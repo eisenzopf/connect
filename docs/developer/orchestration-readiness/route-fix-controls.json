@@ -1,0 +1,103 @@
+{
+ "task": "COS-05",
+ "question": "After the SDK route fix (a send racing connection end is refused as ResyncRequired, not Conflict), does the Firefox CO-R041 control still fail intermittently at old-source retirement, and does the CO-R046 lost-receiver-ack check, last failed on r043, pass again?",
+ "platform": "Local Mac Studio, Darwin arm64; Firefox 158.0.1 pinned; test binary built on D2-2019 and archived as r050",
+ "source_identity": "54bbd94ae195340af4b4db385a4766ae0ce21110",
+ "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+ "control": [
+  {
+   "label": "control-r050-1",
+   "passed": true,
+   "wall_seconds": 16.043,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "ec4c215a93489068fc501dcef865e440fdae8ec629e0357c5cef79c274eab0e3",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "control-r050-2",
+   "passed": true,
+   "wall_seconds": 14.009,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "2488d0025ebfe3df78cd1ee16943a59dc4597b700538ddd0bd6d4088c443d70e",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "control-r050-3",
+   "passed": true,
+   "wall_seconds": 16.362,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "081394c5f250c7d3b28084e5ee74b625a3616dd7f0598ea71518aa44e8efbc6c",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "control-r050-4",
+   "passed": true,
+   "wall_seconds": 16.426,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "257e3260b3eda434c0bed3d714660726d1eab9b8d144826727ae93ec7105ada2",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "control-r050-5",
+   "passed": true,
+   "wall_seconds": 14.3,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "e46ace9e31b0c63fa2d94ab545bab8ac7d7152627acb06a5a8adb6bdbbc1f705",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "control-r050-6",
+   "passed": true,
+   "wall_seconds": 14.428,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "3756489555ded66ef504383aa5c4e6d1b7b205f243b4270d3d83365c54642518",
+   "fault": null,
+   "custody_forced": false
+  }
+ ],
+ "lost_receiver_ack": [
+  {
+   "label": "ack-r050-1",
+   "passed": true,
+   "wall_seconds": 15.409,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "1eb728cda97e38326ef922ab9886bdab40aafb26aaa46f029fb48b1b7eef7119",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "ack-r050-2",
+   "passed": true,
+   "wall_seconds": 14.96,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "9f8df1c72983014d51ffa357c56b161f844c10467c6f9daa139c9e492b6cc32d",
+   "fault": null,
+   "custody_forced": false
+  },
+  {
+   "label": "ack-r050-3",
+   "passed": true,
+   "wall_seconds": 15.356,
+   "binary_sha256": "68715b2326828cba5db5518f7aaa8d460a2654df76d0cede4e89fee1b5326b2f",
+   "frozen_source_manifest_sha256": "236e41fa32b2452509510a35518fd6894caa8f5164b5fe085683e6b689111007",
+   "archive_log_sha256": "e66baf6aed9505c02b776ae912f5bbaa807d3d6c94c24fc1106185da979e8122",
+   "fault": null,
+   "custody_forced": false
+  }
+ ],
+ "result": "CO-R041 control 6 of 6 and CO-R046 lost receiver ack 3 of 3 pass on r050. The earlier Conflict appeared in 1 of 3 runs on r047 only, so 6 clean runs reduce but do not rule out an intermittent; it stays recorded as fixed-by-cause with this run count.",
+ "status": "observed; not independently reviewed"
+}

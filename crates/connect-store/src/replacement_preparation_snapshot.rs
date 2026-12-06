@@ -122,6 +122,7 @@ impl Store {
         &self,
         snapshot: &ReplacementPreparationSnapshot,
     ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.prepare_snapshot");
         self.media_authorization_registry()
             .try_prepare_current(&snapshot.0)
     }

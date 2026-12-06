@@ -76,6 +76,8 @@ pub(crate) struct Runtime {
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_lifecycle_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_codec_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// RT-6: the in-process Session owner, observation only until step 4.
+    pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
     pub(crate) codec_origins: Mutex<
         std::collections::BTreeMap<
             String,
@@ -367,6 +369,7 @@ impl Runtime {
             invitation_jobs: Mutex::new(Default::default()),
             session_lifecycle_worker: Mutex::new(None),
             session_codec_worker: Mutex::new(None),
+            session_owner: std::sync::OnceLock::new(),
             codec_origins: Mutex::new(Default::default()),
             session_reconnect_worker: Mutex::new(None),
             invitation_callers: Mutex::new(Default::default()),

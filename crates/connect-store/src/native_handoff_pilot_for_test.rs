@@ -355,6 +355,22 @@ pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
     body()
 }
 
+/// Guard form of [`scope`] for a whole method body: statements run while the
+/// guard lives are attributed to `name`. Inactive outside a pilot run.
+#[must_use]
+pub struct ScopeGuard(#[allow(dead_code)] NamedScope);
+
+pub fn enter(name: &'static str) -> Option<ScopeGuard> {
+    let run = ACTIVE.load_full()?;
+    Some(ScopeGuard(NamedScope {
+        run,
+        name,
+        start: Instant::now(),
+        initial_sql: THREAD_SQL.get(),
+        previous: LOCAL.replace(Some(SqlCounts::default())),
+    }))
+}
+
 struct NamedScope {
     run: Arc<Run>,
     name: &'static str,

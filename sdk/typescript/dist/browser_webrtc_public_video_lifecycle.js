@@ -9,12 +9,14 @@ const invalid = () => new ConnectError("protocol", "Original reserved public vid
 const cancelled = () => new ConnectError("cancelled", "Original reserved public video wait cancelled");
 class CompletedPublicVideo {
     releaseOwner;
+    onPresented;
     picture;
     track;
     loan;
     floor;
-    constructor(picture, track, releaseOwner) {
+    constructor(picture, track, releaseOwner, onPresented) {
         this.releaseOwner = releaseOwner;
+        this.onPresented = onPresented;
         this.picture = picture;
         this.track = track;
         this.floor = picture.presentedFloor;
@@ -32,6 +34,9 @@ class CompletedPublicVideo {
                     throw invalid();
                 released?.presentedRtp({ rtpTimestamp: rtpTimestamp, presentedFrames: value });
                 this.floor = value;
+                const presented = this.onPresented;
+                this.onPresented = undefined;
+                presented?.();
             },
             release: () => { if (this.loan === token) {
                 released?.release();
@@ -246,7 +251,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             releaseOwner.close();
             throw invalid();
         }
-        this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner);
+        this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner, () => this.original.reportPresented());
         this.publishedRelease = release;
         this.observation = undefined;
         const { root, challenge } = this.original.reservedContext();

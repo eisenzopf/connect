@@ -880,6 +880,7 @@ impl Store {
         &self,
         receipt: &NativeReplacementPrepared,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_prepared");
         local_owner(self, &receipt.owner, &receipt.runtime)?;
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         {

@@ -209,6 +209,7 @@ impl Store {
         preparation: &NativeReplacementCommitPreparation,
         read: &NativeReplacementSceneRead,
     ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.revalidate_commit");
         let c = self.try_connection()?;
         let facts =
             self.native_commit_preparation_facts(&c, &preparation.origin, read, false, None)?;
@@ -381,6 +382,7 @@ impl Store {
         sip: &[crate::SipCutRequest],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.physical_cut");
         self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true, sip)
     }
 

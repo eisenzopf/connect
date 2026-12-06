@@ -47,7 +47,7 @@ class CompletedPublicVideo {
     private track?: MediaStreamTrack;
     private loan?: object;
     private floor: number;
-    constructor(picture: WebRtcPreparedVideo, track: MediaStreamTrack,private releaseOwner?:ReceiverVideoReleaseOwner) {
+    constructor(picture: WebRtcPreparedVideo, track: MediaStreamTrack,private releaseOwner?:ReceiverVideoReleaseOwner,private onPresented?:()=>void) {
         this.picture=picture;this.track=track;this.floor=picture.presentedFloor;
     }
     borrow(track: MediaStreamTrack): WebRtcPublicVideoLoan {
@@ -58,6 +58,7 @@ class CompletedPublicVideo {
             presented:(value:number,rtpTimestamp?:number)=>{
                 if (this.loan!==token || !Number.isSafeInteger(value) || value<=this.floor) throw invalid();
                 released?.presentedRtp({rtpTimestamp:rtpTimestamp!,presentedFrames:value});this.floor=value;
+                const presented=this.onPresented;this.onPresented=undefined;presented?.();
             },
             release:()=>{if(this.loan===token){released?.release();this.loan=undefined;}},
         });
@@ -216,7 +217,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             ? this.observation.takePublished(phase, binding.track, this.original, publication)
             : this.observation.take(phase, binding.track);
         if (!picture) { releaseOwner.close(); throw invalid(); }
-        this.completed=new CompletedPublicVideo(picture,binding.track,releaseOwner);
+        this.completed=new CompletedPublicVideo(picture,binding.track,releaseOwner,()=>this.original.reportPresented());
         this.publishedRelease=release;this.observation=undefined;
         const { root, challenge } = this.original.reservedContext();
         this.resolvePublication(Object.freeze({operationId:root.operationId,sourceConnectionId:root.sourceConnectionId,

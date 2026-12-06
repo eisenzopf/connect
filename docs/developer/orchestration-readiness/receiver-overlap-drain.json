@@ -1,0 +1,201 @@
+{
+ "task": "COS-05",
+ "requirement": "CO-R043",
+ "decision": "VC-D03",
+ "profile": "connect/receiver-overlap/2",
+ "operation": "connection.replace",
+ "platform": "Local Mac Studio, Darwin arm64, Firefox 158.0.1",
+ "question": "After the actual physical publication, does the old receive-only drain end on the successor's signed handoff.presented, and otherwise at the fixed 500 ms deadline, without renewal?",
+ "scope": "One native-to-WebRTC replacement in Firefox with the receipt and overlap profiles negotiated on the actual WebSocket. Implemented and wired only: this file records author-run behaviour on the Mac and does not promote CO-R043. Independent review, repetition under load, revocation and shutdown endings, the Linux VM and the remaining Gate 6 cells are separate. The full matrix is paused.",
+ "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+ "build": {
+  "label": "r048",
+  "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+  "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+  "command": "cargo test --locked --offline --features test-support -p connect-server --test gate6_replacement_video --no-run (CARGO_INCREMENTAL=0, target on the D2 SSD)"
+ },
+ "implementation": {
+  "negotiation": "The successor offers connect/publication-receipt/1 and connect/receiver-overlap/2. The uctp DataHandler wrapper now forwards supports_receiver_overlap, so the server selects both instead of downgrading at sign-in (9b381613).",
+  "wire": "payloads.rs carries only the overlap capability, the HandoffPresented payload and its registry entry on top of the pristine base (67d2dfdb). The earlier regenerated file stalled every replacement.",
+  "drain": "One ReceiveDrainSlot is shared by every plan built from the original preparation, so a drain frozen after planning still arms at the actual cut. The intent substitutes the frozen source programme for the drained source (67d2dfdb).",
+  "bound": "The drain limit is 500 ms from the actual publication, capped by the signing grant's expiry rather than the preparation deadline.",
+  "takeover": "The server verifies the signed handoff.presented against the exact publication identity and frozen track set, then cancels the presented signal. A bounded watcher stops only an armed drain.",
+  "fixture": "The test page now renders at the signed publication and checks the terminal result afterwards (13a17a05). Before, it waited for the operation to settle, so the takeover was sent 679 ms after publication."
+ },
+ "diagnosis": {
+  "r046": "Control and expiry passed. Signed takeover failed: the drain ended Expired after 500 ms although exactly one signed takeover for the same publication was sent.",
+  "instrumented_run": "A diagnostic page timeline (not kept) showed render() called 679 ms after the handoff.published notice; the SDK presented its first eligible frame and sent handoff.presented 13 to 14 ms after render. The SDK does not wait for operation settlement; the page did.",
+  "r047": "Same binary as r046 (ea9da7cb...) with the page fix. Takeover ended the drain at 14 ms twice and expiry at 501 ms once."
+ },
+ "runs": [
+  {
+   "label": "control-r048-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 15.54,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "4c9d0b1058ee4b28187d29ecd157d4cfef7712b1eaf511a5976549814679c21a",
+   "core_drain": null,
+   "takeover_at_ms_after_publication": null
+  },
+  {
+   "label": "control-r048-2",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 16.276,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "0d8f6aa24d81953b8a7515d343df4f702ae6e09dfa7d91ee7404865522651558",
+   "core_drain": null,
+   "takeover_at_ms_after_publication": null
+  },
+  {
+   "label": "control-r048-3",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 14.354,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "d8cc275fdb1234338b1033c58fc7c115ae7b71803fdc70c8c04dbf76b1f8a3df",
+   "core_drain": null,
+   "takeover_at_ms_after_publication": null
+  },
+  {
+   "label": "takeover-r048-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 14.345,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "4ab365c6bb30611172c62991d8fa27f06d5863d06297ad375a68b426d5376c3a",
+   "core_drain": {
+    "end": "Takeover",
+    "held_ms": 14,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 9
+  },
+  {
+   "label": "takeover-r048-2",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 16.229,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "29159fd7c51a8c542d15ccb48db790a78f92f65b14d54e5a5c2c2d8c09a45f48",
+   "core_drain": {
+    "end": "Takeover",
+    "held_ms": 30,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 26
+  },
+  {
+   "label": "takeover-r048-3",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 14.004,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "b46f3916c80c8149c069d822f5ba59f3d3e7c1655e745f72971f5e22c86a440b",
+   "core_drain": {
+    "end": "Takeover",
+    "held_ms": 40,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 36
+  },
+  {
+   "label": "withheld-r048-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 17.052,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "32e163d914384010c7b707b92e738d51ff96eea1bad31afd541ec1a49466b27a",
+   "core_drain": {
+    "end": "Expired",
+    "held_ms": 500,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 23
+  },
+  {
+   "label": "withheld-r048-2",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 16.781,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "5e81ef3bd2890031844c1c083f402d19c175db955c4b16c8b56aa97270d17dd9",
+   "core_drain": {
+    "end": "Expired",
+    "held_ms": 501,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 30
+  },
+  {
+   "label": "withheld-r048-3",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+   "passed": true,
+   "exit_code": 0,
+   "wall_seconds": 15.071,
+   "binary_sha256": "51b5d6e2d07b7c3c484a25a777e2cfda5c21826d2975de75cd0af898e45000e4",
+   "frozen_source_manifest_sha256": "f5f4ff707da4b2daa28f5b5fa09805c1526b2daecc898976aaa16d5b3b9576e7",
+   "test_log_sha256": "071ad1cc46f47d4383f4da96e4c0c919fe1bb5aac9ee2da3b92875c5fdf3460e",
+   "core_drain": {
+    "end": "Expired",
+    "held_ms": 501,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   },
+   "takeover_at_ms_after_publication": 11
+  }
+ ],
+ "results": {
+  "control_co_r041": "3 of 3 passed on r048.",
+  "signed_takeover": "3 of 3 passed. The drain ended Takeover after 14, 30 and 40 ms, well inside the 500 ms limit, with one drain per publication and one core publication.",
+  "withheld_takeover": "3 of 3 passed. With the signed takeover dropped by the page, the drain ended Expired after 500, 501 and 501 ms."
+ },
+ "earlier_failures": [
+  {
+   "label": "takeover-r046b",
+   "outcome": "unexpected-failure",
+   "test_log_sha256": "ada8bc98b0bca7534961af188afac887f73c500abe64fcb042033a0bfb24cfd1",
+   "observed": "Drain ended Expired at 500 ms; takeover sent 798 ms after publication because the page rendered late. Fixed in the fixture."
+  },
+  {
+   "label": "withheld-r047-2",
+   "outcome": "unexpected-failure",
+   "test_log_sha256": "f7bad21562bb8065980151ad7511b67551911fcf2891a05357cf5f96921b34ca",
+   "observed": "The test panicked with an unsigned subtraction overflow while recording the incumbent audio delta: the decoder sample count stepped back. Now reported signed. The drain behaviour was not reached in the record."
+  },
+  {
+   "label": "control-r047",
+   "outcome": "unresolved-intermittent",
+   "test_log_sha256": "38afe94c01989c8eab5d30fff3fb2f067848022de7bd0ed44aac7a0ccc38a077",
+   "observed": "1 of 3 control runs on r047, 0 of 3 on r048 and 0 of 1 on r046: an original native publisher's send_rtp returned Conflict with certainty NotSubmitted at source retirement. The witness only accepts Unsupported or ResyncRequired after a committed retirement, so this is an unclassified refusal at the cut. Not a CO-R043 path (no overlap negotiated). Left open; not counted as a pass."
+  }
+ ],
+ "skipped": [
+  "Revocation and shutdown endings of the drain in Firefox",
+  "Chrome and Safari",
+  "Linux ARM VM",
+  "Independent review"
+ ]
+}

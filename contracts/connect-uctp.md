@@ -550,5 +550,33 @@ have their own evidence. HTTP clients can read authorized operation status.
 Only the signed physical peer can acknowledge receipt.
 
 This extension covers the installed public video release. The associated audio
-is independently observable at the destination. The separate
-`connect/receiver-overlap/2` behavior has its own negotiation and qualification.
+is independently observable at the destination.
+
+### Bounded old receive-only drain
+
+A receiver that negotiated `connect/publication-receipt/1` can also offer
+`connect/receiver-overlap/2` in the same `handoff_profiles` list. The server
+selects it only together with the receipt profile, and the signed challenge,
+response and session must carry exactly the same selected list. Without it, the
+replaced device stops receiving at the cut as before.
+
+When it is selected, the original preparation freezes a fixed local drain
+duration (500 ms) capped by the preparation's grant deadline, and the frozen set
+of required track IDs. The actual physical publication starts the drain once.
+The replaced device keeps only its permitted receive programme; its uplink is no
+longer mixed. The drain ends at the first of: verified takeover, the fixed
+deadline, grant expiry, revocation of the replaced device's admission, End or
+shutdown. Retries, repeated notices, receipts and replays cannot renew it or end
+it before the publication that started it.
+
+The target proves takeover with one signed `handoff.presented` on the same
+physical peer after it accepted that publication's `handoff.published`. It is
+not a reply and carries no `in_reply_to`. Its payload repeats the accepted
+notice identity (operation, effect, publication and notice IDs, target
+connection and generation, owner incarnation and track-set digest) and adds
+`presented_track_ids`, which must equal the frozen set exactly. A partial,
+extra, duplicated or foreign set, a mismatched identity, a failed signature or a
+replayed envelope ID is refused and does not end the drain. Takeover only ends
+the drain. It cannot publish, select media or settle the operation. This first
+binding drains the replaced device's audio receive; its video receive still
+stops at the cut.

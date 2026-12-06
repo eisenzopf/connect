@@ -1,0 +1,330 @@
+{
+ "task": "COS-09",
+ "question": "Why does the Rust-owner ready interval (command_ready to physical publication) miss the proposed 25 ms warm target, and does removing the cause close it?",
+ "platform": "Local Mac Studio, Darwin arm64; test binary built on D2-2019",
+ "test": "canonical_native_connections::consultation::groups::handoff::signed_native_session_observe_owner_comparison",
+ "method": "Rust-owner mode only, one run at a time, with debug traces connect_store::handoff_timing, connect_store::authority_hold and connect_service::handoff_timing. Before runs use the unchanged try-only Begin; after runs use the bounded Begin drain.",
+ "finding": [
+  "The final cut loop refused Begin 0 to 9 times in a row (phase begin-scene-writer, authority-busy), each refusal costing about 4 ms (2 ms service pause plus a turn).",
+  "Begin used try-only Writer admission. Each failed try had already reserved admission and withdrawn the scope media snapshots, whose recapture then took reader guards again before the next try.",
+  "With a bounded 10 ms drain (100 us polling, SQL connection released while waiting) Begin is never refused in 6 runs.",
+  "What remains: a signed operation.get read admitted while the reservation writer holds the identity scope then holds that identity read for about 9 ms, so Begin waits up to 9.8 ms behind it. The reservation itself waits about 3 ms for media snapshot readers to drain."
+ ],
+ "before": [
+  {
+   "run": "hold-3",
+   "passed": true,
+   "revision": "b8850583b922e4aa426e494e3ba46c94af5ea454",
+   "binary_sha256": "df6326e4b4efa3a0ef76f8a7ca8e43298939a2968af2ad43f148353411d906a0",
+   "log_sha256": "2087cd5edf6e2c1fde2dd79ebbf41dc096de03d7fbe7b6f9bbc70c20f75b62c2",
+   "ready_ms": 41.7,
+   "reserve_original_ms": 9.7,
+   "adapter_prepared_to_durable_begin_ms": 26.5,
+   "begin_retries": 5,
+   "begin_authority_us": 910
+  },
+  {
+   "run": "hold-4",
+   "passed": true,
+   "revision": "b8850583b922e4aa426e494e3ba46c94af5ea454",
+   "binary_sha256": "df6326e4b4efa3a0ef76f8a7ca8e43298939a2968af2ad43f148353411d906a0",
+   "log_sha256": "3b8bd9a4ae53a55d9f0b95af87f344a29152680ded332d8b42f01a56697ba9d4",
+   "ready_ms": 56.5,
+   "reserve_original_ms": 8.7,
+   "adapter_prepared_to_durable_begin_ms": 43.0,
+   "begin_retries": 9,
+   "begin_authority_us": 773
+  },
+  {
+   "run": "hold-5",
+   "passed": true,
+   "revision": "b8850583b922e4aa426e494e3ba46c94af5ea454",
+   "binary_sha256": "df6326e4b4efa3a0ef76f8a7ca8e43298939a2968af2ad43f148353411d906a0",
+   "log_sha256": "2ffce5aca506d471447edba67d4128a2e9227a1c24989f02f35589f1530c9e2b",
+   "ready_ms": 26.2,
+   "reserve_original_ms": 14.7,
+   "adapter_prepared_to_durable_begin_ms": 6.0,
+   "begin_retries": 0,
+   "begin_authority_us": 758
+  }
+ ],
+ "after": [
+  {
+   "run": "drain-1",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "5d4ac8d42ac7d70b72f3f247e7f6619ac83c11c76dd66253eb22da04927b2ed5",
+   "ready_ms": 19.2,
+   "reserve_original_ms": 6.8,
+   "adapter_prepared_to_durable_begin_ms": 6.7,
+   "begin_retries": 0,
+   "begin_authority_us": 1342
+  },
+  {
+   "run": "drain-2",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "81c2343d8b65841d0f9ebdf9faed6c2d6aed6c4685688e55778062aae1b89689",
+   "ready_ms": 30.5,
+   "reserve_original_ms": 18.7,
+   "adapter_prepared_to_durable_begin_ms": 6.4,
+   "begin_retries": 0,
+   "begin_authority_us": 1080
+  },
+  {
+   "run": "drain-3",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "d7a9dbf8b94a44f646df84effb22bd950136053ff77f67d59375e08a01f64e3e",
+   "ready_ms": 29.5,
+   "reserve_original_ms": 9.9,
+   "adapter_prepared_to_durable_begin_ms": 14.1,
+   "begin_retries": 0,
+   "begin_authority_us": 8487
+  },
+  {
+   "run": "drain-4",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "a2d0dcb3ab1429e82cf5dd02c317d08a44ff569d42a4b112f2ed9d3d1aa33e68",
+   "ready_ms": 27.3,
+   "reserve_original_ms": 15.7,
+   "adapter_prepared_to_durable_begin_ms": 6.4,
+   "begin_retries": 0,
+   "begin_authority_us": 1224
+  },
+  {
+   "run": "drain-5",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "b95104699a0ae36320674143b753b21a5888ff2a1d3e76006aafd7434a66044a",
+   "ready_ms": 30.7,
+   "reserve_original_ms": 10.0,
+   "adapter_prepared_to_durable_begin_ms": 15.2,
+   "begin_retries": 0,
+   "begin_authority_us": 9837
+  },
+  {
+   "run": "drain-6",
+   "passed": true,
+   "revision": "e687fa6fda2242db399377c653db7fac15bf1160",
+   "binary_sha256": "197a657ba22d0e2ab994a73e3ac0df111c31cf9e6639be5bae112ee14bdd50e7",
+   "log_sha256": "681b2cd14948a32aba7fbb9618a9351362f419ecccdf1c00e65b40805df40e53",
+   "ready_ms": 23.0,
+   "reserve_original_ms": 10.1,
+   "adapter_prepared_to_durable_begin_ms": 7.5,
+   "begin_retries": 0,
+   "begin_authority_us": 1848
+  }
+ ],
+ "store_tests": {
+  "filter": "connect-store --lib handoff",
+  "single_threaded": "109 passed, 0 failed with the change",
+  "parallel": "18 to 19 failures both with and without the change (same tests, two runs each); recorded as a pre-existing parallel-isolation problem, not a pass"
+ },
+ "result": "Begin retries removed. Ready interval after: 19.2, 30.5, 29.5, 27.3, 30.7, 23.0 ms. The 25 ms target is met in 2 of 6 runs; not yet met as a p99.",
+ "next": [
+  "RT-8: answer operation.get for a Rust-owned record from the owner without holding Store identity authority for the whole request, or release that authority as soon as the snapshot is taken.",
+  "RT-7: one durable pre-cut commit instead of reservation plus Begin.",
+  "Requalify with independent review before any requirement status change."
+ ],
+ "status": "observed; not independently reviewed",
+ "status_read_breakdown": {
+  "method": "Same test, three Rust-owner runs with signed command execute and authority hold traces (connect_service::handoff_timing).",
+  "finding": "In every run one SDK operation.get arrives while the reservation writer holds the identity scope. It waits 6 to 11 ms, is admitted when the reservation releases and before Begin starts, then holds the identity read for about 8.2 to 8.5 ms: about 1 to 2 ms of admission SQL and recheck, 5.2 to 5.7 ms executing (about 3.5 ms of it the Store snapshot), and about 1.7 ms until the reply is sent. Begin waits for it. In one run that wait passed the 10 ms drain bound, and Begin was refused once and then succeeded about 5 ms later.",
+  "runs": [
+   {
+    "run": "status-1",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "96c38f82d0aa2e0c649bdc618729966db86cc79d28e3c69af2bef6a9a182438d",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 6135,
+    "status_read_execute_us": 5238,
+    "status_read_held_us": 8498,
+    "begin_authority_us": 8311,
+    "begin_drain_timeouts": 0
+   },
+   {
+    "run": "status-2",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "81e780999fa58a97230d23cf77fe17aa9edc1842d8175b4eb8ae68963e169b05",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 6121,
+    "status_read_execute_us": 5586,
+    "status_read_held_us": 8359,
+    "begin_authority_us": 8628,
+    "begin_drain_timeouts": 0
+   },
+   {
+    "run": "status-3",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "9cd6403353698ec4a20e742b63af0d6aeb5e9d1a4fbd8fbff871c93ef0021a78",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 11302,
+    "status_read_execute_us": 5707,
+    "status_read_held_us": 8196,
+    "begin_authority_us": 899,
+    "begin_drain_timeouts": 1
+   }
+  ]
+ },
+ "observer_gap": {
+  "question": "Does the unexplained 78.8 ms continuing Observer gap tail relate to Begin refusals?",
+  "traced_runs": [
+   {
+    "run": "hold-3",
+    "continuing_gap_ms": 79.364,
+    "begin_retries": 5
+   },
+   {
+    "run": "hold-4",
+    "continuing_gap_ms": 71.594,
+    "begin_retries": 9
+   },
+   {
+    "run": "hold-5",
+    "continuing_gap_ms": 12.113,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-1",
+    "continuing_gap_ms": 43.77,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-2",
+    "continuing_gap_ms": 37.959,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-3",
+    "continuing_gap_ms": 58.608,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-4",
+    "continuing_gap_ms": 39.58,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-5",
+    "continuing_gap_ms": 16.782,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-6",
+    "continuing_gap_ms": 37.374,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-1",
+    "continuing_gap_ms": 40.133,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-2",
+    "continuing_gap_ms": 35.249,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-3",
+    "continuing_gap_ms": 50.469,
+    "begin_retries": 1
+   }
+  ],
+  "traced_finding": "Among 12 traced runs where retries were counted, the only two gaps above 60 ms (79.4 and 71.6 ms) are the two runs with 5 and 9 Begin refusals. Each refusal withdrew the media snapshots of the Writer scopes, so the continuing leg was re-authorized repeatedly. Correlation only: no sender or relay timestamps were recorded.",
+  "fixed_pairs": [
+   {
+    "pair": 1,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "e4294ec7f5a64ad3580b70b8c707a7cc2430aa9be932ead6f16abed09b182d80",
+    "continuing_gap_ms": 35.637,
+    "command_ready_to_physical_published_ms": 172.3
+   },
+   {
+    "pair": 1,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "df593de0505ad0777b870ac2c0cb46a655d9e69ced1d4175faf45a002daabdb0",
+    "continuing_gap_ms": 37.66,
+    "command_ready_to_physical_published_ms": 22.2
+   },
+   {
+    "pair": 2,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "232cf9026faf7f73999cf11c26543e42e5f7b75be3fecca76e08afa7c6ee4e01",
+    "continuing_gap_ms": 75.866,
+    "command_ready_to_physical_published_ms": 171.3
+   },
+   {
+    "pair": 2,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "623023e93c03cbbcbe423a35430ba9e31feca8d5fd1ea60d87add185eeca897b",
+    "continuing_gap_ms": 37.047,
+    "command_ready_to_physical_published_ms": 21.7
+   },
+   {
+    "pair": 3,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "cce89624abf9c499a2fbe5515c3d9e355a63878377e2c716bf21ae74902ca0d6",
+    "continuing_gap_ms": 51.873,
+    "command_ready_to_physical_published_ms": 173.4
+   },
+   {
+    "pair": 3,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "6e451ac0fc462df8a0d6d82ea3989debac38b42058784a72af8b07dcdfe61a4e",
+    "continuing_gap_ms": 43.778,
+    "command_ready_to_physical_published_ms": 32.1
+   },
+   {
+    "pair": 4,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "2355de43d7db62e5314093acc74709ed7c061f580768ecfda13eefa3e27c0e1d",
+    "continuing_gap_ms": 33.818,
+    "command_ready_to_physical_published_ms": 174.6
+   },
+   {
+    "pair": 4,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "b07fa078c2085129b2b7fbded23e7e5688eefd6f08be14e6236bf227e7a4824b",
+    "continuing_gap_ms": 19.055,
+    "command_ready_to_physical_published_ms": 31.1
+   }
+  ],
+  "fixed_method": "Four alternating pairs (current, Rust; Rust, current; Rust, current; current, Rust) on the fixed binary at the original log level (warn plus connect_service::canonical_handoff=debug), as in pilot-gap-repeats.json.",
+  "fixed_result": "Rust owner continuing gap 37.66, 37.047, 43.778, 19.055 ms (median 37.4); current path 35.637, 75.866, 51.873, 33.818 ms (median 43.8). No Rust gap above 60 ms in these 4 runs. Ready interval: Rust owner 22.2, 21.7, 32.1, 31.1 ms; current path about 172 ms, down from 345 to 1,196 ms, because the current path also uses the changed Begin.",
+  "open": "The ordinary 17 to 59 ms continuing gap is unchanged in size and still unexplained; four runs are too few to say the tail is gone."
+ }
+}

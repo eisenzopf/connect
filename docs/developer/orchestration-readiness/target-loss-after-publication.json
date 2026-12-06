@@ -1,0 +1,100 @@
+{
+ "task": "COS-05",
+ "requirement": "CO-R047",
+ "operation": "connection.replace",
+ "platform": "Local Mac Studio, Darwin arm64, Firefox 158.0.1",
+ "question": "When the published WebRTC target disappears permanently after the cut, without connection.end or reconnect, does the server reconcile the exact owner without restoring the retired source or switching again?",
+ "scope": "One native-to-WebRTC replacement in Firefox. Author-run on the Mac; CO-R047 stays specified until independent review. The page closes the RTCPeerConnection and its one control WebSocket (code 4000). Session-wide loss and reconnect grace, restart, other browsers, the Linux VM and the remaining Gate 6 cells are separate. The full matrix is paused.",
+ "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+ "build": {
+  "label": "r049",
+  "frozen_source_manifest_sha256": "50f40eb6e3426f5b3999abcdc7bfb09efac45a37393862e4e6eaaf613d92f619",
+  "binary_sha256": "0d9091af9b187915640843bf2114e1cb47120a742eea4bd82985d898234854bb"
+ },
+ "results": {
+  "target_loss": "3 of 3 passed. The server marked the lost target retired 30 to 32 ms after the page closed it. The retired source stayed retired, Core counted one switch through joined shutdown, the unrelated Session kept decoding with its original bindings, and the original stayed Completed.",
+  "regression": "On the same binary the CO-R043 signed takeover and the CO-R041 control each passed once."
+ },
+ "observed_not_asserted": "The retained native connection read state ready after the loss in all three runs; its state before the loss was not recorded, so this is not a claim.",
+ "runs": [
+  {
+   "label": "lost-r049-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+   "passed": true,
+   "wall_seconds": 15.944,
+   "test_log_sha256": "7a99ea021fd2946d9c87b4bbdcf737432bfeeab338d5c7c0a40bbe363da5499c",
+   "target_state": "retired",
+   "observed_after_ms": 32,
+   "source_state": "retired",
+   "retained_state": "ready",
+   "operation_state": "completed",
+   "browser_output_at_loss": {
+    "draws": 21,
+    "frames": 21,
+    "samples": 32640
+   },
+   "core_publications_after_shutdown": 1
+  },
+  {
+   "label": "lost-r049-2",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+   "passed": true,
+   "wall_seconds": 14.681,
+   "test_log_sha256": "d4dcd8bfbb4a9caf292cd14568b5bb011971c8f58fe08538ed3437b36516451b",
+   "target_state": "retired",
+   "observed_after_ms": 30,
+   "source_state": "retired",
+   "retained_state": "ready",
+   "operation_state": "completed",
+   "browser_output_at_loss": {
+    "draws": 25,
+    "frames": 25,
+    "samples": 37440
+   },
+   "core_publications_after_shutdown": 1
+  },
+  {
+   "label": "lost-r049-3",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+   "passed": true,
+   "wall_seconds": 15.506,
+   "test_log_sha256": "2255d22104f28681bd7e4f2767516ba576a08fff96c67d2be4a4ed89d981a28c",
+   "target_state": "retired",
+   "observed_after_ms": 32,
+   "source_state": "retired",
+   "retained_state": "ready",
+   "operation_state": "completed",
+   "browser_output_at_loss": {
+    "draws": 20,
+    "frames": 20,
+    "samples": 32640
+   },
+   "core_publications_after_shutdown": 1
+  },
+  {
+   "label": "takeover-r049-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+   "passed": true,
+   "wall_seconds": 16.853,
+   "test_log_sha256": "e0b3e568288fd964f9aec86d6b3055be623cb4088bb62ffbf240fb297580ed8a",
+   "core_drain": {
+    "end": "Takeover",
+    "held_ms": 38,
+    "limit_ms": 500,
+    "message": "Old receive-only drain ended"
+   }
+  },
+  {
+   "label": "control-r049-1",
+   "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+   "passed": true,
+   "wall_seconds": 16.465,
+   "test_log_sha256": "059ad695d726abbec795d9d42b92fd8bc6af74a1b2c03f782f305e1cf36ad55c"
+  }
+ ],
+ "skipped": [
+  "Session-wide loss with the reconnect grace",
+  "Revocation ending of the CO-R043 drain in Firefox",
+  "Independent review"
+ ]
+}

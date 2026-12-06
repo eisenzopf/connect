@@ -1,4 +1,4 @@
-import { publicationProfile, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
+import { handoffProfiles, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
 import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
@@ -57,6 +57,8 @@ export interface BrowserClientOptions {
     url: string;
     /** Require the negotiated, signed publication receipt profile on this physical peer. */
     publicationReceipts?: boolean;
+    /** Also offer connect/receiver-overlap/2. Requires publicationReceipts. */
+    receiverOverlap?: boolean;
     credential: string;
     identityId: string;
     device: { id: string; kind: string; platform: string };
@@ -300,6 +302,8 @@ export class BrowserClient {
             url.port === "0" ||
             /\s/.test(options.url) ||
             (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
+            (options.receiverOverlap !== undefined && (typeof options.receiverOverlap !== "boolean" ||
+                (options.receiverOverlap && options.publicationReceipts !== true))) ||
             !identifier(options.identityId) ||
             !identifier(options.device.id) ||
             !options.device.kind ||
@@ -360,7 +364,7 @@ export class BrowserClient {
                     .catch((error: unknown) => physical.close(error)),
             );
             const receiptCapabilities: JsonObject = options.publicationReceipts === true
-                ? { capabilities: { handoff_profiles: [publicationProfile] } }
+                ? { capabilities: { handoff_profiles: handoffProfiles(options.receiverOverlap === true) } }
                 : {};
             const hello = await client.exchange(
                 envelope("auth.hello", {
@@ -393,7 +397,7 @@ export class BrowserClient {
                     "authentication",
                     "Server did not offer connect/2 bearer authentication",
                 );
-            if (options.publicationReceipts && !selectedPublicationProfile(capabilities))
+            if (options.publicationReceipts && !selectedPublicationProfile(capabilities, options.receiverOverlap === true))
                 throw new ConnectError("authentication", "Peer did not negotiate required handoff publication receipts");
             const frames = await client.exchange(
                 envelope(
@@ -413,7 +417,7 @@ export class BrowserClient {
                 auth.type !== "auth.session" ||
                 auth.payload.application_profile !== "connect/2" ||
                 (options.publicationReceipts === true
-                    ? !selectedPublicationProfile(auth.payload.capabilities)
+                    ? !selectedPublicationProfile(auth.payload.capabilities, options.receiverOverlap === true)
                     : jsonObject(auth.payload.capabilities) && auth.payload.capabilities.handoff_profiles !== undefined) ||
                 auth.payload.identity_id !== options.identityId ||
                 typeof auth.payload.session_token !== "string" ||
@@ -433,6 +437,19 @@ export class BrowserClient {
     }
     get negotiatedPublicationReceipts(): boolean {
         return this.auth !== undefined && this.options.publicationReceipts === true;
+    }
+    get negotiatedReceiverOverlap(): boolean {
+        return this.negotiatedPublicationReceipts && this.options.receiverOverlap === true;
+    }
+    /** Send one signed handoff.presented for the accepted publication of this
+     * operation. Only ends the server's bounded old receive-only drain. */
+    reportHandoffPresented(operationId: string, trackIds: string[]): void {
+        if (!this.negotiatedReceiverOverlap) return;
+        const owner = receiptFor(this, operationId);
+        const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
+        if (!owner || !valid() || this.queuedWrites >= 16) return;
+        const frame = owner.present(trackIds);
+        if (frame) void this.write(frame, true, valid).catch(() => {});
     }
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport(): "webtransport" | "websocket" {

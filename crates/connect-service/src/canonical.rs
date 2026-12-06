@@ -433,6 +433,9 @@ impl AuthenticatedHandler for CanonicalHandler {
     fn supports_publication_receipts(&self) -> bool {
         self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
     }
+    fn supports_receiver_overlap(&self) -> bool {
+        self.supports_publication_receipts()
+    }
     async fn admit_peer(
         &self,
         credential: &rvoip_auth_core::bearer::ValidatedBearer,
@@ -464,9 +467,13 @@ impl AuthenticatedHandler for CanonicalHandler {
         .await
         .map_err(|_| DispatchError::Authority)?;
         if let Some(physical) = &self.physical {
+            let capabilities = envelope.original()["payload"].get("capabilities");
             physical.negotiated_receipts.admit(
                 envelope.kind(),
-                envelope.original()["payload"].get("capabilities").is_some(),
+                capabilities.is_some(),
+                capabilities
+                    .and_then(|c| c["handoff_profiles"].as_array())
+                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/receiver-overlap/2")),
                 self.supports_publication_receipts(),
             )?;
         }
@@ -781,10 +788,14 @@ impl AuthenticatedHandler for CanonicalHandler {
                 Err(error) => HandlerReplies::new(vec![problem(a.envelope(), error)?]),
             };
         }
+        let executing = std::time::Instant::now();
         let mut frames = match self.execute(&authorized).await {
             Ok(frames) => frames,
             Err(error) => vec![problem(authorized.envelope(), error)?],
         };
+        tracing::debug!(target: "connect_service::handoff_timing",
+            command = authorized.envelope().payload().kind(),
+            execute_us = executing.elapsed().as_micros() as u64, "Signed command executed");
         // A successful application batch always has an explicit terminator.
         // This is local submission/response completion, never media readiness
         // or completion of an asynchronous logical operation.

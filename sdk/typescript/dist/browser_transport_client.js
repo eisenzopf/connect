@@ -148,6 +148,7 @@ export class BrowserTransportClient {
     resolveEnrollment;
     allowFallback;
     publicationReceipts;
+    receiverOverlap;
     timeoutMs;
     attemptTimeoutMs;
     preferred;
@@ -163,6 +164,8 @@ export class BrowserTransportClient {
             !identifier(options.deviceId) ||
             typeof options.resolveEnrollment !== "function" ||
             (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
+            (options.receiverOverlap !== undefined && (typeof options.receiverOverlap !== "boolean" ||
+                (options.receiverOverlap && options.publicationReceipts !== true))) ||
             (options.preferredTransport !== undefined &&
                 !paths.includes(options.preferredTransport)) ||
             (options.allowFallback !== undefined &&
@@ -171,6 +174,7 @@ export class BrowserTransportClient {
         this.identityId = options.identityId;
         this.deviceId = options.deviceId;
         this.publicationReceipts = options.publicationReceipts === true;
+        this.receiverOverlap = options.receiverOverlap === true;
         this.preferred = options.preferredTransport ?? "webtransport";
         this.allowFallback = options.allowFallback ?? true;
         this.endpoints = Object.freeze({
@@ -283,6 +287,7 @@ export class BrowserTransportClient {
                     const physical = await BrowserClient.open({
                         ...captured,
                         publicationReceipts: this.publicationReceipts,
+                        receiverOverlap: this.receiverOverlap,
                         url,
                         transport: path === "webtransport"
                             ? "webtransport"

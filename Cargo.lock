@@ -965,6 +965,7 @@ dependencies = [
  "chrono",
  "connect-orchestration",
  "connect-protocol",
+ "connect-session-runtime",
  "connect-store",
  "hex",
  "ring",
@@ -992,6 +993,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-session-runtime"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "connect-store"
 version = "0.1.0"
 dependencies = [
@@ -1002,6 +1010,7 @@ dependencies = [
  "connect-connector-api",
  "connect-orchestration",
  "connect-protocol",
+ "connect-session-runtime",
  "ed25519-dalek",
  "fs2",
  "hex",

@@ -4,6 +4,10 @@ mod owned_journal;
 mod retired_candidate;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
+
+/// Begin waits at most this long for current readers of its Writer scopes to
+/// drain after it reserves admission. Busy beyond it returns before any DML.
+const BEGIN_AUTHORITY_DRAIN: std::time::Duration = std::time::Duration::from_millis(10);
 fn emit_role_defaults(
     c: &Connection,
     store: &Store,
@@ -1047,30 +1051,40 @@ impl Store {
         control_wait: Option<&crate::AuthorityWait>,
         issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
+        let started = std::time::Instant::now();
         let remaining = std::time::Duration::from_secs((cutoff - crate::now()).max(0) as u64);
         let default_wait =
             crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).bounded(remaining);
         let (held, mut c) = if let Some(wait) = control_wait {
             // Only this pre-DML admission may return None. The compatible
             // planning read was already consumed; no Writer exists while SQL
-            // readiness waits. Actual authority acquisition itself is try-only.
-            let c = self.try_connection_with_wait(wait)?;
-            let fresh;
-            let scopes = match lease.prepared_writer_scopes.as_deref() {
-                Some(prepared) => prepared,
+            // readiness waits. Authority acquisition waits only a short bounded
+            // drain: each failed try already reserved admission and withdrew
+            // the scope's media snapshots, so retrying try-only admission
+            // re-invited the readers it then lost to.
+            // The SQL connection is released before the drain: a reader we
+            // wait for may need it to finish.
+            let scopes: Arc<[crate::AuthorityScope]> = match &lease.prepared_writer_scopes {
+                Some(prepared) => prepared.clone(),
                 None => {
-                    fresh = selection.scopes(self, &c, true)?;
-                    &fresh
+                    let c = self.try_connection_with_wait(wait)?;
+                    Arc::from(selection.scopes(self, &c, true)?)
                 }
             };
             wait.check()?;
-            let held = match self.try_acquire_authority(scopes) {
+            let drain = wait
+                .bounded(BEGIN_AUTHORITY_DRAIN)
+                .poll_every(std::time::Duration::from_micros(100));
+            let held = match self.acquire_authority(&scopes, &drain) {
                 Ok(held) => held,
                 Err(error) if error.code == "authority-busy" => return Ok(None),
                 Err(error) => return Err(error),
             };
             wait.check()?;
+            let c = self.try_connection_with_wait(wait)?;
             c.bind_available_mutation_authority(self, &held)?;
+            tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-authority",
+                elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin authority acquired");
             (held, c)
         } else {
             let held = self.stable_authority(&default_wait, || {
@@ -1143,7 +1157,10 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
+        let before_commit_us = started.elapsed().as_micros() as u64;
         tx.commit().map_err(|_| Error::storage())?;
+        tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-committed",
+            before_commit_us, elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin timing");
         if lease.session_owner_reservation().is_none() {
             let lane = if lease.has_prepared_writer_scopes() { "sqlite_prepared_begin" } else { "sqlite_legacy_begin" };
             tracing::debug!(target: "connect_store::native_handoff_planner", record=lease.record_id(), lane, "SQLite handoff Begin committed");

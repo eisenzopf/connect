@@ -126,6 +126,7 @@ impl Store {
         origin: Arc<NativeReplacementMediaOrigin>,
         sources: Vec<Arc<NativeMediaOrigin>>,
     ) -> Result<NativeReplacementSceneSnapshot> {
+        let _sql = crate::sql_scope("replace.scene_snapshot");
         if sources.is_empty() || sources.len() > 1024 {
             return Err(Error::forbidden());
         }

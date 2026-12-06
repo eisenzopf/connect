@@ -44,13 +44,15 @@ belongs to a particular role. For example a gateway observation can establish
 the gateway's contracted flow capability while handset playback requires its
 own evidence. The profile registry specifies the required strength.
 
-During implementation, move the reviewed authored table into
-`orchestration/connect.yaml` and build the pure typed compiler/reducer in
-`crates/connect-orchestration`. Generate the production dispatch tables,
-registry manifest and diagrams from that single input. Point this checker and
-its traces at the same authoritative input during cutover. The Store, service,
-server and native adapter implement the effect contracts. The SDK supplies
-signed observations or typed intents through its normal public entry points.
+The authored table now lives in `orchestration/connect.yaml` (model version 2)
+and `crates/connect-orchestration` compiles it into the typed reducer. This
+directory's `model.yaml` is the reviewed reference copy; the checker reads the
+production chart and fails if the two differ apart from the version stamp. The
+Rust Session runtime (`crates/connect-session-runtime`) drives the move traces
+M01–M04, M13 and M14 in `tests/reference_traces.rs` and must keep matching them.
+The Store, service, server and native adapter implement the effect contracts.
+The SDK supplies signed observations or typed intents through its normal
+public entry points.
 
 Production binding must establish the provenance of each guard. For example,
 `appliedWitness` comes from the owner that performed the exact operation,

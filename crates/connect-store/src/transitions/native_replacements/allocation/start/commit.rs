@@ -546,6 +546,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.commit_scene_write");
         let provisional = self.try_native_replacement_scene_read(origin, sources)?;
         let scopes = provisional.scoped_commit_scopes()?;
         let expiry = provisional.media.source.expires_at();
@@ -662,6 +663,7 @@ impl Store {
             NativeReplacementCommitAttempt,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.admit_commit");
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::entry(preparation.attempt_binding());
         wait.check()?;
@@ -892,6 +894,7 @@ impl Store {
         &self,
         captured: &NativeReplacementCommitted,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_committed");
         self.record_replacement_commit(
             &captured.attempt,
             Some(&captured.observation),

@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session runtime migration plan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work document: a migration plan an owner reviews and the team executes
+   IDEA an engineering change order: before/after drawing, numbered work packages, a sequence sheet
+   PICTURE the live decision path today vs. target, with the measured SQL on each step
+   COLOUR ice ground, ink text, hot pink only for SQL in the live path and the open decisions
+   TYPE Space Grotesk headings + Inter text
+   LAYOUT title and ask across the top, before/after drawing full width; phone stacks the two paths */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#06222e);--ice:light-dark(#dff1f7,#0b3243);--ink:light-dark(#06222e,#e8f4f8);--soft:light-dark(#3f5d69,#a9c6d1);--rule:light-dark(#b9d7e2,#1f4a5b);--hot:#ff2e7e;--ok:light-dark(#00795a,#4fd6a8);--card:light-dark(#f4fafc,#0a2b39)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,50px);margin:0 0 14px}
+h2{font-size:28px;margin:0 0 14px}
+h3{font-size:19px;margin:0 0 6px}
+p{max-width:70ch}
+a{color:inherit;text-decoration-color:var(--hot);text-underline-offset:3px}
+code{font:14px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--ice)}
+.lead{font-size:18px;max-width:72ch}
+.ask{border-left:4px solid var(--hot);padding:10px 16px;background:var(--bg);max-width:80ch;margin-top:18px}
+nav.scroll{display:flex;gap:18px;overflow-x:auto;padding:12px max(5vw,16px);border-bottom:1px solid var(--rule);font-size:15px;white-space:nowrap}
+nav.scroll a{flex:none;text-decoration:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;background:var(--bg);z-index:2}}
+.paths{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin-top:28px}
+.path h3{margin-bottom:12px}
+.step{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--rule);padding:10px 14px;position:relative}
+.step+.step{margin-top:22px}
+.step+.step::before{content:"";position:absolute;left:28px;top:-23px;height:22px;border-left:2px solid var(--soft)}
+.step b{display:block;font-weight:600}
+.step span{color:var(--soft);font-size:14px}
+.n{font:600 15px/1 Inter,sans-serif;white-space:nowrap;font-variant-numeric:tabular-nums;text-align:right}
+.sql{color:var(--hot)}
+.zero{color:var(--ok)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:22px}
+.split .step+.step::before{display:none}
+.split .step{margin:0}
+.legend{font-size:14px;color:var(--soft);margin-top:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.ws{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px}
+.w{background:var(--card);border:1px solid var(--rule);padding:16px 18px}
+.w h3 small{font:600 14px Inter,sans-serif;color:var(--soft);margin-right:6px}
+.w dl{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 12px;margin:10px 0 0;font-size:15px}
+.w dt{color:var(--soft)}
+.w dd{margin:0}
+.w ul{margin:0;padding-left:18px}
+.lanes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.lane h3{font-size:16px;border-bottom:2px solid var(--ink);padding-bottom:6px}
+.chip{display:block;border:1px solid var(--rule);background:var(--bg);padding:6px 9px;margin-top:8px;font-size:14px}
+.chip.now{border-color:var(--hot);box-shadow:inset 4px 0 0 var(--hot)}
+.dec{border:1px solid var(--rule);padding:14px 16px;margin-top:12px}
+.dec b{color:var(--hot)}
+@media(max-width:900px){.lanes{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+@media(max-width:600px){.paths,.split{grid-template-columns:minmax(0,1fr)}.lanes{grid-template-columns:minmax(0,1fr)}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--soft)}.stack td:empty{display:none}.w dl{grid-template-columns:minmax(0,1fr)}.w dt{margin-top:6px}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<h1>Move live Session control out of SQLite and into a Rust Session runtime</h1>
+<p class="lead">Every live decision for a Session (who owns it, which route plays, whether a move can cut, what an operation's status is) moves into an in-memory Rust owner. SQLite stays as an asynchronous durable writer for the original command, quota, effect attempts, journal and receipts. Packets never reach the owner, and no owner turn runs SQL. Today only one profile (signed native PCMU Session/Observe handoff) runs this way, and even that one still reads SQL for settle and status.</p>
+<p class="ask" style="border-color:var(--ink)"><b style="color:inherit">Governing rule: operations never block established media.</b> Signaling, orchestration and storage decide only when an installed route handle is swapped; packets never wait on them. Every change is make-before-break, as in an ICE restart, a SIP re-INVITE or <code>RTCRtpSender.replaceTrack</code>: the old route keeps playing until the new path proves readiness, then one compare-and-publish switches it. A slow or failed Store, a stuck peer or another Session's operation leaves admitted media playing and shows the operation as pending. Revocation fences exactly the affected grant. Each workstream proves this with a held-signaling, held-Store test that measures continuous decoded media.</p>
+<p class="ask"><b>Two decisions for you</b>, with the option I'm proceeding on: put the runtime in a new <code>connect-session-runtime</code> crate, and migrate one operation family at a time with the old path deleted when that family qualifies, rather than running both paths side by side. Details in <a href="#decisions">Decisions</a>.</p>
+<p style="font-size:14px;color:var(--soft)">Plan owner: Claude (project thread). Written December 5, 2026 against branch <code>claude/project-thread-fo8exl</code> at 4d5bcd9b. Source design: <a href="connect-session-runtime-proposal.html">connect-session-runtime-proposal.html</a> and <a href="connect-voip3-uctp-design.html">connect-voip3-uctp-design.html</a>. Live progress: <a href="session-runtime-migration-status.html">status page</a>.</p>
+<div class="paths">
+<section class="path" aria-label="Today">
+<h3>Today: a handoff's decisions run inside Store transactions</h3>
+<div class="step"><div><b>Reserve the original</b><span>Store transaction, scene rebuilt</span></div><div class="n sql">1,197 SQL</div></div>
+<div class="step"><div><b>Plan the scene</b><span>Measured on handoff; connection.replace has no owner yet</span></div><div class="n sql">1,131 SQL</div></div>
+<div class="step"><div><b>Capture physical facts</b><span>Read back before the cut</span></div><div class="n sql">665 SQL</div></div>
+<div class="step"><div><b>Cut and publish</b><span>Core prepared cut, gated by the Store pre-commit hook</span></div><div class="n">279 ms submit→publish</div></div>
+<div class="step"><div><b>Settle and status</b><span>Every poll reads the journal</span></div><div class="n sql">~600–800 SQL</div></div>
+</section>
+<section class="path" aria-label="Target">
+<h3>Target: one owner turn decides; the Store writes behind it</h3>
+<div class="step"><div><b>Route to the Session slot</b><span>Tenant + Session → generational slot, one lookup</span></div><div class="n zero">0 SQL</div></div>
+<div class="step"><div><b>Reserve and prepare the move plan</b><span>ReplaceAttachment or TransferResponsibility; durable intent queued</span></div><div class="n zero">0 SQL in turn</div></div>
+<div class="step"><div><b>Readiness slots fill</b><span>Per track and generation; the last one wakes the move</span></div><div class="n zero">0 SQL</div></div>
+<div class="step"><div><b>One guarded compare-and-publish</b><span>rvoip prepared cut; old sender fenced at the cut</span></div><div class="n">63 ms measured (pilot)</div></div>
+<div class="step"><div><b>Status from the owner's receipt index</b><span>Settlement and history written outside the media turn</span></div><div class="n zero">0 SQL</div></div>
+</section>
+</div>
+<p class="legend">Numbers are the December 2026 native PCMU handoff comparison at commit 734c0330 (one run per arm, one Mac, fixed order). The target's zero-SQL status and settle steps are goals, not yet measured. Durable commits the contract promises are counted separately from owner work.</p>
+</div></header>
+
+<nav class="scroll" aria-label="Sections"><a href="#evidence">What the benchmarks showed</a><a href="#target">Target design</a><a href="#today">Code today</a><a href="#work">Workstreams</a><a href="#sequence">Sequence</a><a href="#rt6">Native replace map</a><a href="#proof">How each step is proved</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a></nav>
+
+<section class="band" id="evidence"><div class="wrap">
+<h2>The benchmarks support the direction but cover only one handoff profile</h2>
+<p>I reviewed the receipts the Codex sessions of December 2–4 produced. They agree that taking SQL out of the owner turn removes most of the work, and they leave open the decoded-media gap and everything beyond native PCMU handoff.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Receipt</th><th>Measured</th><th class="num">Before</th><th class="num">After</th><th>Limit</th></tr></thead>
+<tbody>
+<tr><td><code>native-session-owner-comparison.json</code></td><td>SDK submit to physical publish</td><td class="num">279.1 ms</td><td class="num">62.7 ms</td><td>One run per arm</td></tr>
+<tr><td></td><td>Reserve / plan / capture SQL statements</td><td class="num">1,197 / 1,131 / 665</td><td class="num">82 / 9 / 0</td><td>Settle and status unchanged at ~600–800</td></tr>
+<tr><td></td><td>Durable receipt</td><td class="num">312 ms</td><td class="num">98 ms</td><td></td></tr>
+<tr><td><code>native-session-handoff-pilot.json</code></td><td>Begin step SQL statements</td><td class="num">1,724</td><td class="num">444</td><td>Component fixture</td></tr>
+<tr><td><code>native-session-wiring-verification.json</code></td><td>Route query VM steps, 10k unrelated rows</td><td class="num">120,134</td><td class="num">110</td><td>Synthetic data</td></tr>
+<tr><td><code>native-selective-update-comparison.json</code></td><td>Signed hint bytes / updates sent</td><td class="num">3,129 / 7</td><td class="num">1,341 / 3</td><td>Observer audio gap worsened 17→37 ms</td></tr>
+<tr><td><code>session-layout-probe.rs</code></td><td>Work per move, 1 to 100k resident Sessions</td><td class="num">constant</td><td class="num">constant</td><td>Single thread, no media</td></tr>
+</tbody></table></div>
+<p>The continuity regression is real in both pairs (Observer gap 22.9 ms with SQLite against 60.5 ms with the Rust owner). The design gates rollout on decoded continuity, so the plan keeps a decoded-gap measurement in every qualification step and traces the first late quantum before any family is switched.</p>
+</div></section>
+
+<section class="band top" id="target"><div class="wrap">
+<h2>Each live question gets an in-memory structure with a fixed cost</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Runtime question</th><th>Structure in the runtime</th><th>Cost to prove</th></tr></thead>
+<tbody>
+<tr><td>Which Session owns this event?</td><td>Shard-local index (tenant, Session ID) → generational slot in a slab; stale generation rejected after reuse</td><td>One lookup, independent of resident count</td></tr>
+<tr><td>Where does this packet go?</td><td>Installed direction-specific route handle with generation and scoped fence (existing rvoip/Connect fence)</td><td>No SQL, lock or owner message per packet; O(k) fanout</td></tr>
+<tr><td>What changes on a move?</td><td>Adjacency list of actual subscriptions; reverse indices Connection/track/policy → routes</td><td>Work proportional to changed edges only</td></tr>
+<tr><td>Has the media arrived?</td><td>Per-candidate readiness slots keyed by track, direction, generation; outstanding count</td><td>One update per event; duplicates and stale generations ignored</td></tr>
+<tr><td>What is this operation's status?</td><td>Per-owner index original ID → current receipt, bounded hot retention; ledger keeps duplicate protection</td><td>One lookup plus current visibility check</td></tr>
+<tr><td>What expires next?</td><td>Sharded deadline wheel and bounded queues with reserved capacity for completions and revocations</td><td>No timer or task per idle Session</td></tr>
+<tr><td>Who may do this?</td><td>Conversation/policy owner publishes membership and role generations; Session moves read a compatible version</td><td>Revocation fences exactly the affected generation</td></tr>
+</tbody></table></div>
+<div class="split">
+<div class="step"><div><b>Stays in SQLite (existing tables)</b><span>Original operation and intent digest, quota reservation, effect attempts with uniqueness for irreversible dispatch, journal, receipts, subscriber history. Written by an ordered async worker; urgent revocations bypass batching.</span></div></div>
+<div class="step"><div><b>Leaves SQLite's live path</b><span>Session graph, current route selection, readiness, scene planning, move phase, live status. None of these are read from SQL inside an owner turn or a media tick.</span></div></div>
+</div>
+<p>A device change has four phases: the old device serves during preparation; the cut; the new device serves while the old receiver drains; the new device serves alone. The old sender is fenced at the cut. The old receiver is retired by takeover, deadline or revocation, each recorded with its own reason. Reservation, cancellation, uncertainty and notice delivery are typed substates of the original, not extra top-level states.</p>
+</div></section>
+
+<section class="band" id="today"><div class="wrap">
+<h2>Most live control still lives in the Store crate</h2>
+<p>The Store crate is about 250,000 lines, and its transition and peer-authority modules hold the live decisions. The only Rust owner today is <code>NativeSessionOwner</code>, which also sits inside the Store so that the Store's pre-commit hook can invalidate it.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Area</th><th>Where it is</th><th class="num">Lines (non-test)</th><th>Target</th></tr></thead>
+<tbody>
+<tr><td>Native handoff owner</td><td><code>connect-store/src/peer_authority/connection_media/handoff/session_owner.rs</code></td><td class="num">711</td><td>Becomes the first owner inside the runtime crate</td></tr>
+<tr><td>Replacement decisions</td><td><code>connect-store/src/transitions/native_replacements/</code></td><td class="num">16,304</td><td>Owner move plan; Store keeps only durable writes</td></tr>
+<tr><td>Replacement service</td><td><code>connect-service/src/canonical_replacement/</code></td><td class="num">17,418</td><td>Thin adapter between signed command, owner and rvoip</td></tr>
+<tr><td>Connection media authority</td><td><code>connect-store/src/peer_authority/connection_media/</code></td><td class="num">16,169</td><td>Route handles and fences published by the owner</td></tr>
+<tr><td>Other transitions</td><td><code>connect-store/src/transitions/</code> (streams, provider sessions, telephone, offers, returns)</td><td class="num">~24,600</td><td>Migrated family by family</td></tr>
+<tr><td>Writer boundary</td><td><code>connect-store/src/authority_writer_boundary/</code></td><td class="num">7,648</td><td>Becomes the durable worker's input contract</td></tr>
+<tr><td>Control registry</td><td><code>connect-service/src/orchestration_owner/</code> (32 shards, 256 owners)</td><td class="num">1,559</td><td>Admission front of the runtime; limit becomes capacity policy</td></tr>
+<tr><td>Typed statechart</td><td><code>connect-orchestration</code> (145 transitions)</td><td class="num">401 + chart</td><td>Adds the typed move plan and four role-transfer traces</td></tr>
+<tr><td>Media cut and drain</td><td>rvoip-core <code>staged_streams/</code></td><td class="num">77,571</td><td>Keeps the prepared cut; receives one owner decision</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band top" id="work"><div class="wrap">
+<h2>Fourteen workstreams take the code from the pilot to the full design</h2>
+<p>Workstream labels (RT-n) are planning names. Evidence is still recorded in the orchestration ledger against the existing COS, CO-R and RA-F IDs, which the plan preserves.</p>
+<div class="ws" id="wsList"></div>
+</div></section>
+
+<section class="band" id="sequence"><div class="wrap">
+<h2>The owner and the move plan come before any family moves</h2>
+<p>Columns run left to right in time. The pink item is in progress now.</p>
+<div class="lanes" id="lanes"></div>
+</div></section>
+
+<section class="band top" id="rt6"><div class="wrap">
+<h2>Each native replace Store call has one new home</h2>
+<p>These are the 17 Store calls that native <code>connection.replace</code> makes today. Each one now carries an RT-0 SQL scope, so the baseline counts them by name. The table says where each one moves. Nothing in the Runtime column runs SQL. Store-worker writes happen after the owner turn, and none of them sits between the decision and the switch.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Scope</th><th>Store method</th><th>Called from (canonical_replacement/)</th><th>Moves to</th><th>How</th></tr></thead>
+<tbody>
+<tr><td><code>replace.prepare_snapshot</code></td><td><code>try_prepare_replacement_preparation</code></td><td>preparation.rs</td><td>Store worker</td><td>Becomes the durable <code>move.reserved</code> write (RecordIntent). It runs before preparation but outside the owner turn, and its reply comes back as <code>reserved</code>.</td></tr>
+<tr><td><code>replace.scene_snapshot</code></td><td><code>try_register_native_replacement_scene_snapshot</code></td><td>media/snapshots.rs</td><td>Runtime</td><td>The scene comes from the owner's attachments and edges, so no SQL snapshot is registered.</td></tr>
+<tr><td><code>replace.receiver_epoch_read</code></td><td><code>try_native_replacement_receiver_epoch_read</code></td><td>media.rs</td><td>Runtime</td><td>Read <code>epoch(participant)</code> from the owner.</td></tr>
+<tr><td><code>replace.scene_read</code></td><td><code>try_native_replacement_scene_read</code></td><td>preparation.rs</td><td>Runtime</td><td>Read edges and route generation from the owner.</td></tr>
+<tr><td><code>replace.scene_write</code></td><td><code>try_native_replacement_scene_write</code></td><td>preparation.rs</td><td>Runtime</td><td>Becomes part of the CutPlan.</td></tr>
+<tr><td><code>replace.commit_scene_write</code></td><td><code>try_native_replacement_commit_scene_write</code></td><td>preparation.rs</td><td>Runtime</td><td>Becomes part of the CutPlan.</td></tr>
+<tr><td><code>replace.begin_allocation</code></td><td><code>try_begin_native_replacement_allocation_validated</code></td><td>allocation.rs</td><td>Adapter + worker</td><td>The successor's resources are allocated by the rvoip adapter on <code>Prepare</code>. The journal line is written afterwards by the worker.</td></tr>
+<tr><td><code>replace.record_allocated</code></td><td><code>record_native_replacement_allocated</code></td><td>allocation.rs</td><td>Store worker</td><td>Asynchronous journal record.</td></tr>
+<tr><td><code>replace.begin_start</code></td><td><code>try_begin_native_replacement_start_with_read</code></td><td>start.rs, webrtc.rs</td><td>Adapter + runtime</td><td>The adapter starts the successor. The authority read it needs comes from the owner's generations.</td></tr>
+<tr><td><code>replace.record_started</code></td><td><code>record_native_replacement_started</code></td><td>start.rs, webrtc.rs</td><td>Store worker</td><td>Asynchronous journal record.</td></tr>
+<tr><td><code>replace.record_prepared</code></td><td><code>record_native_replacement_prepared</code></td><td>canonical_replacement.rs</td><td>Store worker</td><td>The receipt index answers status. The durable copy follows.</td></tr>
+<tr><td><code>replace.record_media_phase</code></td><td><code>record_native_replacement_media_phase</code></td><td>canonical_replacement.rs, preparation.rs</td><td>Runtime + worker</td><td>Each track readiness becomes <code>observe_ready</code>. The worker records the phase later.</td></tr>
+<tr><td><code>replace.revalidate_commit</code></td><td><code>revalidate_prepared_native_replacement_commit</code></td><td>movement/cold.rs</td><td>Runtime</td><td>Replaced by the generation compare inside <code>begin_cut</code>.</td></tr>
+<tr><td><code>replace.admit_commit</code></td><td><code>try_admit_and_begin_prepared_native_replacement_commit</code></td><td>movement/managed_final.rs</td><td>Runtime</td><td>Replaced by <code>begin_cut</code>. The durable intent already exists from the reservation.</td></tr>
+<tr><td><code>replace.physical_cut</code></td><td><code>try_native_replacement_commit_attempt_physical_cut_with_sip</code></td><td>movement/managed_final.rs</td><td>Adapter</td><td>rvoip applies the CutPlan. No SQL runs between the decision and the switch.</td></tr>
+<tr><td><code>replace.record_committed</code></td><td><code>record_native_replacement_committed</code></td><td>canonical_replacement.rs, movement.rs</td><td>Store worker</td><td>Recorded after <code>complete_cut</code> as Settle. A slow write leaves the receipt at Published and the old media keeps playing.</td></tr>
+<tr><td><code>replace.settle_cleanup</code></td><td><code>settle_native_replacement_cleanup</code></td><td>movement.rs, webrtc.rs</td><td>Store worker</td><td>Settle and ReleaseReservation effects.</td></tr>
+</tbody></table></div>
+<p>The hard part is not the calls themselves. The media path holds Store-issued authority snapshots (<code>NativeMediaRead</code>, backed by <code>AuthorityGuardSet</code> writer keys) and checks them with <code>current()</code>. RT-6 replaces those with route handles and generations published by the owner (RT-5). Until then, the runtime decides and the Store snapshot is only checked for agreement in tests.</p>
+<p>The order of work is:</p>
+<ol>
+<li>Host the runtime in <code>connect-service</code> as one module (<code>session_runtime</code>) that owns the directory, runs the effect loop and feeds replies back.</li>
+<li>Project attachments and edges into the owner from the existing connection registry.</li>
+<li>Mirror the replace lifecycle in tests and assert that the owner's CutPlan matches the Store scene for the same move.</li>
+<li>Switch the decision to <code>begin_cut</code>, delete the scene, admit and revalidate calls, and move the record calls to the worker.</li>
+<li>Replace the media read snapshots with owner generations, then run the held-Store and held-signaling continuity tests.</li>
+</ol>
+</div></section>
+
+<section class="band" id="proof"><div class="wrap">
+<h2>Every switch is proved on the real entry points with counters and a counter-test</h2>
+<ul>
+<li><b>Counters on the normal build.</b> SQL statements by phase, owner turns, changed route edges, owner messages per packet (must be zero), and time inside the publication guard. Durable commits are counted separately from owner work.</li>
+<li><b>A counter-test for every fast path.</b> In an isolated derived build, restore the old dependency (a per-packet lookup, a split check-then-publish, a missing withdrawal) and require the named assertion to fail.</li>
+<li><b>Decoded continuity.</b> Measure from the last decoded pre-cut marker to the first post-cut marker at the continuing receiver. A family does not switch while its gap regresses beyond the agreed margin.</li>
+<li><b>Failure cases with every family.</b> Held or failed Store, status storm, stale readiness, lost outcome, restart with an unsettled original, revocation just before and just after the cut, and a stalled sibling Session that must not block this one.</li>
+<li><b>Scale without size-dependence.</b> Doubling unrelated Sessions or events leaves a move's work count unchanged; 100,000 resident Sessions are first shown on the Mac Studio.</li>
+<li><b>Where tests run.</b> The Mac Studio and its local ARM Linux VM only. No GitHub Actions and no cloud machines. The full G6-058 matrix needs your separate approval.</li>
+<li><b>Who approves.</b> I record implementation and wiring; an independent reviewer marks requirements verified. Unresolved or flaky checks are recorded as such, never as passes.</li>
+</ul>
+</div></section>
+
+<section class="band top" id="decisions"><div class="wrap">
+<h2>Decisions</h2>
+<div class="dec"><h3>D1. Where the runtime lives</h3><p><b>Proceeding with:</b> a new workspace crate <code>connect-session-runtime</code> that depends only on <code>connect-protocol</code> and <code>connect-orchestration</code>. The Store loses its live owner and pre-commit invalidation; the service wires runtime, Store worker and rvoip adapter. This keeps the "one responsibility per crate" rule and makes "no SQL in an owner turn" a compile-time fact, since the crate cannot reach <code>rusqlite</code>. The alternative is a module inside <code>connect-service</code>, which is less churn but lets SQL creep back in.</p></div>
+<div class="dec"><h3>D2. How families switch</h3><p><b>Proceeding with:</b> one family at a time (native replace, native handoff, WebRTC, public video, telephone, end). When a family qualifies, its old Store decision path is deleted in the same change. AGENTS.md allows breaking pre-alpha changes, so there is no long dual-run; the design's shadow comparison runs inside tests only. A guard prevents old and new paths from publishing the same route during the switch.</p></div>
+<div class="dec"><h3>D3. Clients without the overlap profile (already agreed)</h3><p>A device that does not negotiate <code>connect/receiver-overlap/2</code> stops receiving at the cut rather than being refused the move.</p></div>
+</div></section>
+
+<section class="band" id="risks"><div class="wrap">
+<h2>Risks I'm tracking</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Risk</th><th>Effect</th><th>Response</th></tr></thead>
+<tbody>
+<tr><td>Decoded gap regresses (37–60 ms vs 17–23 ms)</td><td>A faster control path sounds worse</td><td>Trace the first late quantum before RT-6 switches native replace; keep the old path for that family until fixed</td></tr>
+<tr><td>Store pre-commit invalidation removed</td><td>A policy change could miss a live owner</td><td>RT-5 publishes generations first; counter-test restores the stale grant and must fail</td></tr>
+<tr><td>Crash between durable intent and publish</td><td>Uncertain physical outcome</td><td>Reconcile under the original attempt ID; Core already separates published from explicitly unpublished</td></tr>
+<tr><td>Size of the Store modules</td><td>Migration takes many changes</td><td>Family-by-family; each change deletes what it replaces</td></tr>
+<tr><td>Video drain not implemented</td><td>Old device's video stops at the cut</td><td>RT-9, after the audio drain is verified</td></tr>
+<tr><td>Flaky Core timing test</td><td>Noise in the full suite</td><td>Recorded as unresolved; investigate the tracing-filter interaction separately</td></tr>
+</tbody></table></div>
+</div></section>
+
+<script>
+{
+const ws=[
+{id:"RT-0",t:"Baseline counters for every live phase",now:"Signed native handoff is measured; connection.replace, status, settle and end are not.",goal:"Count SQL statements by phase, scans, owner turns, lock waits, publication-guard time and time to first decoded media for replace, handoff, status, settle and end on the normal build.",out:["Instrumented SQL counter feature reused from the comparison harness","Baseline receipt for native connection.replace (first family to move)"],maps:"Rollout step 1 · COS-09"},
+{id:"RT-1",t:"Session runtime crate",now:"NativeSessionOwner lives in the Store and is enrolled only for opted-in native PCMU handoff.",goal:"New connect-session-runtime crate: sharded generational slab keyed by tenant and Session, one bounded synchronous transition per Session at a time, owner/installation epoch, receipt index, deadline wheel and bounded queues with reserved capacity for completions and revocations.",out:["NativeSessionOwner decisions lifted out of connect-store","orchestration_owner admission becomes the runtime front door","Layout probe rerun against the real crate"],maps:"Rollout steps 2–3 · COS-03, COS-04 · CO-R025"},
+{id:"RT-2",t:"Typed move plan in the statechart",now:"Separate ORCH-REPLACE/begin and ORCH-HANDOFF/begin rows; role transfer is implicit in native code.",goal:"One internal move plan with ReplaceAttachment and TransferResponsibility variants, four device-change phases and typed substates. Public verbs and row IDs stay; move.publish-request stays as an audit event.",out:["Four successful role-transfer traces (Session/Conversation × Observe/Leave) plus the negative trace","All five validated against the server fixture"],maps:"COS-02 extension · CO-R042"},
+{id:"RT-3",t:"Readiness slots and one guarded cut",now:"Readiness is recomputed through the Store; a second guarded publish-request decision follows readiness.",goal:"Per-track, per-direction, per-generation slots. The last required track wakes the original move, which compares generations once and calls rvoip's prepared compare-and-publish. Unpublished waits for its dependency; uncertain goes to reconciliation.",out:["Owner-side readiness API used by the rvoip adapter","Stale-evidence and duplicate-evidence counter-tests"],maps:"COS-05, COS-07A · CO-R042"},
+{id:"RT-4",t:"Durable Store worker",now:"Owner decisions and durable writes share Store transactions and a pre-commit hook.",goal:"Ordered asynchronous writer for original, quota, effects, journal and receipts on the existing tables. Durable intent is committed before an irreversible dispatch; settlement is scheduled outside the media turn; bounded batching with revocations bypassing it.",out:["Writer queue with original/effect/attempt correlation","Held-Store and slow-Store behaviour: old media keeps playing, status shows pending"],maps:"COS-03 · RA-F03, RA-F07"},
+{id:"RT-5",t:"Exact authority fences",now:"In progress as COS-04: Store-level writer keys revoke the native owner; 20 owner tests pass on 4d5bcd9b.",goal:"Conversation/policy owner publishes membership and role generations. Revocation before the cut denies activation; after it withdraws only the affected generation. Joins serialize against a closing epoch. Late packets or notices cannot restore authority.",out:["co_r025/026/042/053 positive and counter cases in an orchestration_qualification target","Revocation raced before and after the cut on the real wiring"],maps:"COS-04 · CO-R025, CO-R026, CO-R042, CO-R053 · RA-F06, RA-F07"},
+{id:"RT-6",t:"connection.replace on the owner",now:"Entirely on the Store path (native_replacements, canonical_replacement).",goal:"ReplaceAttachment for native PCMU first, then WebRTC, public video and telephone. Remove SQL scene planning and capture from the live path and delete the superseded Store decisions per family.",out:["Signed SDK replace with zero owner-turn SQL","Old receiver drain (CO-R043) integrated with the move plan"],maps:"COS-06 · RA-F02, RA-F03, RA-F05, RA-F07"},
+{id:"RT-7",t:"session.handoff beyond the pilot",now:"Only native PCMU, Session scope, Observe disposition.",goal:"TransferResponsibility for Session and Conversation scope with Observe and Leave, consult and return, across adapters. Conversation scope reserves the Session and Conversation default revisions under one original.",out:["Conversation-scope crash between staging and publication reconciled","Consult/return on the owner"],maps:"COS-05, COS-06"},
+{id:"RT-8",t:"Status, receipts and selective views",now:"Status and settle still run ~600–800 SQL statements per read.",goal:"Status reads the owner's receipt index. Participant-local revision hints go out after the committed projection, only to affected subscribers. History stays paginated from the journal under current visibility.",out:["Zero-SQL ordinary status under a status storm","Selective hints wired to the normal server"],maps:"COS-08 · RA-F01, RA-F08–RA-F11"},
+{id:"RT-9",t:"Old-receiver retirement and video",now:"Audio receive-only drain works in Core (21/21 targeted tests); Firefox checks running. Video stops at the cut.",goal:"Retire the old receiver on presentation, drain deadline or revocation with distinct reasons, for audio and video. Redesign the video frontier.",out:["CO-R043 Firefox evidence","Video drain and presentation takeover"],maps:"COS-07A, COS-07B · CO-R043 · RA-F04, RA-F12"},
+{id:"RT-10",t:"Session end through the owner",now:"Service can commit SQL ended before Core teardown finishes.",goal:"Owner advances its fence first, adapters release concurrently, and access-stopped is kept distinct from teardown-confirmed. A slow peer cannot hold another Session's owner.",out:["ORCH-END rows matched by the server","Adapter error after fence reported against the original"],maps:"COS-06"},
+{id:"RT-11",t:"Adapter parity",now:"Native PCMU is the only owner-driven adapter.",goal:"WebRTC, SIP, QUIC and WebTransport consume owner decisions under explicit capabilities, keeping their wire semantics (ICE, SIP dialogs, RTP clocks) inside the adapter.",out:["Normal public entries for each transport with lost receipts, replay and provider uncertainty"],maps:"Rollout step 4 · COS-07, COS-08"},
+{id:"RT-12",t:"Remove duplicate authorities",now:"Store and owner both hold live state for the pilot profile.",goal:"One authoritative write path per Session. Delete superseded SQL state ownership and the pre-commit invalidation hook once every family is on the owner.",out:["No live-path SQL reads left in connect-store","Bounded rollback that fences outstanding owners first"],maps:"Rollout step 6 · COS-10"},
+{id:"RT-13",t:"Qualification",now:"First native profile verified at 46a88711; matrix not run.",goal:"Close each RA-F failure with causal and integrated evidence, show 100,000 resident Sessions on the Mac, and present matrix readiness. The full G6-058 matrix waits for your approval.",out:["Matched decoded-continuity comparison","Failure closure evidence per RA-F"],maps:"Rollout step 5 · COS-09, COS-10"}
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById("wsList").innerHTML=ws.map(w=>`<article class="w" id="${w.id}"><h3><small>${w.id}</small>${esc(w.t)}</h3><dl><dt>Today</dt><dd>${esc(w.now)}</dd><dt>Change</dt><dd>${esc(w.goal)}</dd><dt>Delivers</dt><dd><ul>${w.out.map(o=>`<li>${esc(o)}</li>`).join("")}</ul></dd><dt>Ledger</dt><dd>${esc(w.maps)}</dd></dl></article>`).join("");
+const lanes=[
+["Foundation",[["RT-9","Finish CO-R043 audio drain evidence",1],["RT-0","Baseline counters"],["RT-1","Runtime crate"],["RT-2","Typed move plan"]]],
+["Core path",[["RT-3","Readiness slots and cut"],["RT-4","Durable Store worker"],["RT-5","Exact authority fences"]]],
+["First families",[["RT-6","Native connection.replace"],["RT-7","Native handoff generalised"],["RT-10","Session end"]]],
+["Breadth",[["RT-8","Status and selective views"],["RT-11","WebRTC, SIP, QUIC, WebTransport"],["RT-9","Video retirement"]]],
+["Close",[["RT-12","Remove duplicate authorities"],["RT-13","Qualification and matrix"]]]
+];
+document.getElementById("lanes").innerHTML=lanes.map(([h,items])=>`<div class="lane"><h3>${h}</h3>${items.map(([id,t,now])=>`<a class="chip${now?" now":""}" href="#${id}"><b>${id}</b> ${esc(t)}</a>`).join("")}</div>`).join("");
+}
+</script>
+</body>
+</html>

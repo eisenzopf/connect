@@ -18,19 +18,26 @@ pub(super) const DELIVERY_LIFETIME: Duration = Duration::from_secs(5);
 /// The negotiated application profile belongs to the physical WSS. Key and credential
 /// incarnations change independently and still fence every individual publication.
 #[derive(Default)]
-pub(crate) struct NegotiatedReceipt(std::sync::OnceLock<bool>);
+pub(crate) struct NegotiatedReceipt(std::sync::OnceLock<(bool, bool)>);
+/// connect/receiver-overlap/2 fixed local drain limit (profiles.json limits.drain_ms).
+pub(crate) const RECEIVER_OVERLAP_DRAIN: Duration = Duration::from_millis(500);
 impl NegotiatedReceipt {
-    pub(crate) fn admit(&self, kind: &str, requested: bool, supported: bool) -> Result<(), DispatchError> {
-        if let Some(selected) = self.0.get() {
-            return if requested && !*selected { Err(DispatchError::Authority) } else { Ok(()) };
+    /// `overlap` is the echoed receiver-overlap/2 selection. The peer protocol
+    /// already refused any echo other than the exact selected intersection.
+    pub(crate) fn admit(&self, kind: &str, requested: bool, overlap: bool, supported: bool) -> Result<(), DispatchError> {
+        if let Some((selected, selected_overlap)) = self.0.get() {
+            return if (requested && !*selected) || (overlap && !*selected_overlap) { Err(DispatchError::Authority) } else { Ok(()) };
         }
-        if kind != "auth.response" || (requested && !supported) {
+        if kind != "auth.response" || (requested && !supported) || (overlap && !requested) {
             return Err(DispatchError::Authority);
         }
-        self.0.set(requested).map_err(|_| DispatchError::Authority)
+        self.0.set((requested, overlap)).map_err(|_| DispatchError::Authority)
     }
     pub(crate) fn selected(&self) -> bool {
-        self.0.get().copied().unwrap_or(false)
+        self.0.get().is_some_and(|selected| selected.0)
+    }
+    pub(crate) fn overlap_selected(&self) -> bool {
+        self.0.get().is_some_and(|selected| selected.0 && selected.1)
     }
 }
 
@@ -239,17 +246,30 @@ mod tests {
     #[test]
     fn refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer() {
         let negotiated = super::NegotiatedReceipt::default();
-        assert!(negotiated.admit("auth.refresh", true, true).is_err());
-        negotiated.admit("auth.response", true, true).unwrap();
-        negotiated.admit("auth.refresh", false, true).unwrap();
-        negotiated.admit("auth.response", false, true).unwrap();
+        assert!(negotiated.admit("auth.refresh", true, false, true).is_err());
+        negotiated.admit("auth.response", true, false, true).unwrap();
+        negotiated.admit("auth.refresh", false, false, true).unwrap();
+        negotiated.admit("auth.response", false, false, true).unwrap();
         assert!(negotiated.selected());
+        assert!(!negotiated.overlap_selected());
+        // A later refresh cannot add receiver overlap the peer did not select.
+        assert!(negotiated.admit("auth.refresh", true, true, true).is_err());
 
         let stock = super::NegotiatedReceipt::default();
-        stock.admit("auth.response", false, true).unwrap();
-        assert!(stock.admit("auth.response", true, true).is_err());
+        stock.admit("auth.response", false, false, true).unwrap();
+        assert!(stock.admit("auth.response", true, false, true).is_err());
         assert!(!stock.selected());
-        assert!(super::NegotiatedReceipt::default().admit("auth.response", true, false).is_err());
+        assert!(super::NegotiatedReceipt::default()
+            .admit("auth.response", true, false, false)
+            .is_err());
+        // Overlap is only selected together with the publication receipt.
+        assert!(super::NegotiatedReceipt::default()
+            .admit("auth.response", false, true, true)
+            .is_err());
+        let overlap = super::NegotiatedReceipt::default();
+        overlap.admit("auth.response", true, true, true).unwrap();
+        assert!(overlap.overlap_selected());
+        overlap.admit("auth.refresh", true, true, true).unwrap();
     }
 
     #[test]

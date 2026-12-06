@@ -1,0 +1,361 @@
+//! Host behaviour: lanes, the effect loop and owner replies. The Store carrier
+//! can be held to prove that media work and status never wait behind it.
+use super::*;
+use connect_session_runtime::{
+    ConnectionId, Direction, DrainPolicy, Edge, MoveVariant, ParticipantId, ReceiptState,
+    SessionId, TenantId, TrackId,
+};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+fn p(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+fn o(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+fn rx(track: &str) -> TrackKey {
+    TrackKey {
+        track: TrackId::new(track).unwrap(),
+        direction: Direction::Receive,
+    }
+}
+fn tx(track: &str) -> TrackKey {
+    TrackKey {
+        track: TrackId::new(track).unwrap(),
+        direction: Direction::Send,
+    }
+}
+fn key(session: &str) -> SessionKey {
+    SessionKey {
+        tenant: TenantId::new("tenant").unwrap(),
+        session: SessionId::new(session).unwrap(),
+    }
+}
+
+#[derive(Default)]
+struct Fake {
+    media: Mutex<Vec<Effect>>,
+    cuts: Mutex<Vec<(SlotRef, CutPlan)>>,
+    durable: Mutex<Vec<Effect>>,
+    notices: Mutex<Vec<Effect>>,
+    /// While true, every durable write waits (a held Store).
+    held: Mutex<bool>,
+    release: Condvar,
+    record_intent: Mutex<Option<DurableOutcome>>,
+}
+
+impl Fake {
+    fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+    fn unhold(&self) {
+        *self.held.lock().unwrap() = false;
+        self.release.notify_all();
+    }
+    fn media(&self) -> Vec<Effect> {
+        self.media.lock().unwrap().clone()
+    }
+    fn durable(&self) -> Vec<Effect> {
+        self.durable.lock().unwrap().clone()
+    }
+    fn prepare_generation(&self) -> Option<u64> {
+        self.media().iter().find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(*generation),
+            _ => None,
+        })
+    }
+}
+
+impl Carriers for Fake {
+    fn media(&self, _slot: SlotRef, effect: Effect) {
+        self.media.lock().unwrap().push(effect);
+    }
+    fn cut(&self, slot: SlotRef, plan: CutPlan) {
+        self.cuts.lock().unwrap().push((slot, plan));
+    }
+    fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
+        let mut held = self.held.lock().unwrap();
+        while *held {
+            held = self.release.wait(held).unwrap();
+        }
+        drop(held);
+        self.durable.lock().unwrap().push(effect.clone());
+        match effect {
+            Effect::RecordIntent { .. } => self
+                .record_intent
+                .lock()
+                .unwrap()
+                .unwrap_or(DurableOutcome::Committed),
+            _ => DurableOutcome::Committed,
+        }
+    }
+    fn notice(&self, _slot: SlotRef, effect: Effect) {
+        self.notices.lock().unwrap().push(effect);
+    }
+}
+
+async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Alice moves from her laptop to her phone while talking to Bob.
+fn two_party(owner: &SessionRuntime) -> SlotRef {
+    let slot = owner.open(key("s1")).unwrap();
+    owner
+        .turn(slot, |s| {
+            s.attach(c("laptop"), p("alice")).unwrap();
+            s.attach(c("bob"), p("bob")).unwrap();
+            s.attach(c("phone"), p("alice")).unwrap();
+            for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
+                s.subscribe(Edge {
+                    source: c(a),
+                    receiver: c(b),
+                    track: TrackId::new("audio").unwrap(),
+                })
+                .unwrap();
+            }
+            ((), Vec::new())
+        })
+        .unwrap();
+    slot
+}
+
+fn replace(original: &str, durable: bool) -> MoveRequest {
+    MoveRequest {
+        original: o(original),
+        digest: format!("digest-{original}"),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("alice"),
+            old: c("laptop"),
+            new: c("phone"),
+        },
+        required: vec![rx("audio"), tx("audio")],
+        deadline: 60_000,
+        drain: Some(DrainPolicy { duration: 500 }),
+        durable,
+        successor_may_receive: [c("bob")].into(),
+    }
+}
+
+fn state(owner: &SessionRuntime, slot: SlotRef, original: &str) -> Option<ReceiptState> {
+    owner.receipt(slot, &o(original)).unwrap().map(|r| r.state)
+}
+
+async fn ready_all(owner: &SessionRuntime, fake: &Fake, slot: SlotRef, original: &str) {
+    eventually("preparation dispatched", || {
+        fake.prepare_generation().is_some()
+    })
+    .await;
+    let generation = fake.prepare_generation().unwrap();
+    for track in [rx("audio"), tx("audio")] {
+        owner
+            .observe_ready(slot, &o(original), &track, generation)
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn durable_reservation_precedes_preparation_and_the_cut_reaches_the_adapter() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    assert_eq!(
+        owner.admit(slot, replace("m1", true)).unwrap(),
+        Ok(Admitted::Accepted)
+    );
+    eventually("intent recorded", || {
+        fake.durable()
+            .iter()
+            .any(|e| matches!(e, Effect::RecordIntent { .. }))
+    })
+    .await;
+    ready_all(&owner, &fake, slot, "m1").await;
+    eventually("cut plan handed to the adapter", || {
+        !fake.cuts.lock().unwrap().is_empty()
+    })
+    .await;
+    let (cut_slot, plan) = fake.cuts.lock().unwrap()[0].clone();
+    assert_eq!(cut_slot, slot);
+    assert_eq!(plan.original, o("m1"));
+    assert_eq!(plan.fence_senders, vec![c("laptop")]);
+    assert_eq!(state(&owner, slot, "m1"), Some(ReceiptState::Publishing));
+    owner
+        .complete_cut(slot, &o("m1"), CutOutcome::Published)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        state(&owner, slot, "m1"),
+        Some(ReceiptState::Published { .. })
+    ));
+    eventually("old receiver drain armed", || {
+        fake.media()
+            .iter()
+            .any(|e| matches!(e, Effect::ArmDrain { .. }))
+    })
+    .await;
+    // The same original with the same intent replays its current receipt.
+    assert!(matches!(
+        owner.admit(slot, replace("m1", true)).unwrap(),
+        Ok(Admitted::Replay(_))
+    ));
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
+    let fake = Arc::new(Fake::default());
+    fake.hold();
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    // An ephemeral profile prepares in the admitting turn; its intent record
+    // waits in the held Store.
+    owner.admit(slot, replace("m2", false)).unwrap().unwrap();
+    ready_all(&owner, &fake, slot, "m2").await;
+    eventually("cut planned while the Store is held", || {
+        !fake.cuts.lock().unwrap().is_empty()
+    })
+    .await;
+    owner
+        .complete_cut(slot, &o("m2"), CutOutcome::Published)
+        .unwrap()
+        .unwrap();
+    // Status answers from the receipt index while no durable write finished.
+    assert!(matches!(
+        state(&owner, slot, "m2"),
+        Some(ReceiptState::Published { .. })
+    ));
+    assert!(fake.durable().is_empty(), "the Store is still held");
+    // Ending the Session fences every route at once, Store still held.
+    owner.close(slot).unwrap();
+    eventually("routes fenced", || {
+        fake.media()
+            .iter()
+            .any(|e| matches!(e, Effect::FenceRoutes { .. }))
+    })
+    .await;
+    assert!(fake.durable().is_empty(), "the Store is still held");
+    fake.unhold();
+    eventually("intent and settlement recorded in order", || {
+        let d = fake.durable();
+        d.len() >= 2
+            && matches!(d[0], Effect::RecordIntent { .. })
+            && d.iter().any(|e| matches!(e, Effect::Settle { .. }))
+    })
+    .await;
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn an_unrecorded_reservation_never_prepares() {
+    for outcome in [DurableOutcome::Refused, DurableOutcome::Unknown] {
+        let fake = Arc::new(Fake::default());
+        *fake.record_intent.lock().unwrap() = Some(outcome);
+        let stop = CancellationToken::new();
+        let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+        let slot = two_party(&owner);
+        owner.admit(slot, replace("m3", true)).unwrap().unwrap();
+        eventually("reservation abandoned", || {
+            state(&owner, slot, "m3") == Some(ReceiptState::Cancelled)
+        })
+        .await;
+        let attempts = fake
+            .durable()
+            .iter()
+            .filter(|e| matches!(e, Effect::RecordIntent { .. }))
+            .count();
+        let expected = match outcome {
+            DurableOutcome::Unknown => DURABLE_UNKNOWN_RETRIES as usize + 1,
+            _ => 1,
+        };
+        assert_eq!(attempts, expected, "{outcome:?}");
+        assert!(fake.prepare_generation().is_none(), "{outcome:?}");
+        assert!(fake.cuts.lock().unwrap().is_empty(), "{outcome:?}");
+        stop.cancel();
+    }
+}
+
+#[tokio::test]
+async fn the_preparation_deadline_fires_from_the_owner_timer() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    let mut request = replace("m4", false);
+    request.deadline = owner.now() + 20;
+    owner.admit(slot, request).unwrap().unwrap();
+    eventually("preparation expired", || {
+        state(&owner, slot, "m4") == Some(ReceiptState::Expired)
+    })
+    .await;
+    eventually("candidate discarded", || {
+        fake.media()
+            .iter()
+            .any(|e| matches!(e, Effect::Discard { .. }))
+    })
+    .await;
+    assert!(fake.cuts.lock().unwrap().is_empty());
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn a_stopped_owner_refuses_turns() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = two_party(&owner);
+    stop.cancel();
+    assert_eq!(
+        owner.admit(slot, replace("m5", false)),
+        Err(RuntimeError::Stale)
+    );
+}
+
+#[tokio::test]
+async fn registry_projection_attaches_replaces_programmes_and_detaches() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = owner
+        .project_attach(key("s2"), c("laptop"), p("alice"))
+        .unwrap();
+    assert_eq!(
+        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        slot,
+        "one owner per Session"
+    );
+    assert_eq!(
+        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        slot,
+        "re-projection is not an error"
+    );
+    let audio = TrackId::new("audio").unwrap();
+    owner
+        .project_programme(slot, &c("bob"), &[(c("laptop"), audio.clone())])
+        .unwrap()
+        .unwrap();
+    owner
+        .project_programme(slot, &c("laptop"), &[(c("bob"), audio.clone())])
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.read(slot, |s| s.edges().count()).unwrap(), 2);
+    owner.project_detach(slot, &c("laptop")).unwrap();
+    eventually("ended connection fenced", || {
+        fake.media().iter().any(|e| {
+            matches!(e, Effect::FenceRoutes { senders, removed, .. }
+                if senders == &vec![c("laptop")] && removed.len() == 2)
+        })
+    })
+    .await;
+    assert_eq!(owner.read(slot, |s| s.edges().count()).unwrap(), 0);
+    stop.cancel();
+}

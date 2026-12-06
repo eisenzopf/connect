@@ -78,7 +78,8 @@
         "session.consult.return",
         "stream.epoch",
         "handoff.published",
-        "handoff.received"
+        "handoff.received",
+        "handoff.presented"
       ]
     },
     "id": {
@@ -4910,6 +4911,64 @@
       ],
       "additionalProperties": false
     },
+    "HandoffPresented": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "const": "connect/publication-receipt/1"
+        },
+        "operation_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "effect_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "publication_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "notice_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "target_connection_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "target_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "owner_incarnation": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "track_set_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "maxLength": 64
+        },
+        "presented_track_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          },
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "profile",
+        "operation_id",
+        "effect_id",
+        "publication_id",
+        "notice_id",
+        "target_connection_id",
+        "target_generation",
+        "owner_incarnation",
+        "track_set_sha256",
+        "presented_track_ids"
+      ],
+      "additionalProperties": false
+    },
     "HandoffReceiptTrack": {
       "type": "object",
       "properties": {
@@ -4955,11 +5014,17 @@
         "handoff_profiles": {
           "type": "array",
           "items": {
-            "const": "connect/publication-receipt/1"
+            "enum": [
+              "connect/publication-receipt/1",
+              "connect/receiver-overlap/2"
+            ]
           },
           "minItems": 1,
-          "maxItems": 1,
-          "uniqueItems": true
+          "maxItems": 2,
+          "uniqueItems": true,
+          "contains": {
+            "const": "connect/publication-receipt/1"
+          }
         }
       },
       "required": [
@@ -6678,6 +6743,42 @@
         "not": {
           "required": [
             "expected_revision"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "handoff.presented"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/HandoffPresented"
+          }
+        },
+        "required": [
+          "cid",
+          "sid",
+          "connid",
+          "operation_id"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "in_reply_to"
+              ]
+            },
+            {
+              "required": [
+                "expected_revision"
+              ]
+            }
           ]
         }
       }

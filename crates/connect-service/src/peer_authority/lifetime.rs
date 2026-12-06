@@ -68,7 +68,8 @@ pub(super) struct CommandTiming {
 }
 impl CommandTiming {
     pub(super) fn start(kind: &'static str, budget: Arc<AtomicUsize>) -> Option<Self> {
-        tracing::enabled!(target: "connect_service::peer_authority_lifetime", tracing::Level::DEBUG)
+        (tracing::enabled!(target: "connect_service::peer_authority_lifetime", tracing::Level::DEBUG)
+            || tracing::enabled!(target: "connect_service::handoff_timing", tracing::Level::DEBUG))
             .then(|| Self {
                 kind,
                 started: Instant::now(),
@@ -86,6 +87,12 @@ impl Drop for CommandTiming {
         let admitted = self.admitted.unwrap_or(now);
         let held_ms = now.duration_since(admitted).as_millis();
         let admission_ms = admitted.duration_since(self.started).as_millis();
+        let held_us = now.duration_since(admitted).as_micros() as u64;
+        if held_us >= 1_000 {
+            tracing::debug!(target: "connect_service::handoff_timing", command = self.kind,
+                admission_us = admitted.duration_since(self.started).as_micros() as u64,
+                held_us, "Peer command authority released");
+        }
         if held_ms.max(admission_ms) < 100 {
             return;
         }

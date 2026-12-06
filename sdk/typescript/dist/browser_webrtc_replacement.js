@@ -330,6 +330,11 @@ export class BrowserWebRtcReplacement {
         return raw;
     }
     get requiresPublicationReceipt() { return this.client.negotiatedPublicationReceipts; }
+    /** The selected public renderer presented the published receiver track. */
+    reportPresented() {
+        if (this.receiptTrack && typeof this.receiptTrack.stream_id === "string")
+            this.client.reportHandoffPresented(this.root.operationId, [this.receiptTrack.stream_id]);
+    }
     async prepareReceipt(marker, receiverTrack, until, current) {
         const { root, challenge } = this.reservedContext();
         if (!this.requiresPublicationReceipt || this.publicReadyOffer || this.receiptTrack || !current())

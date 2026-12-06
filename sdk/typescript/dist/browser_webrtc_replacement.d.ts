@@ -83,6 +83,8 @@ export declare class BrowserWebRtcReplacement {
     reservedBridgeReady(marker: WebRtcBridgeReadyMarker, options: RequestOptions, original?: JsonObject): Promise<void>;
     reservedReceiverWitness(value: JsonObject, final: boolean): unknown;
     get requiresPublicationReceipt(): boolean;
+    /** The selected public renderer presented the published receiver track. */
+    reportPresented(): void;
     prepareReceipt(marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack, until: number, current: () => boolean): Promise<() => void>;
     /** Frozen B marker uses the original signed offer continuation, never a new
      * business operation, challenge, private readiness or media observation. */
