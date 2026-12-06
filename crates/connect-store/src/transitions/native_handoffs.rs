@@ -1047,6 +1047,7 @@ impl Store {
         control_wait: Option<&crate::AuthorityWait>,
         issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
+        let started = std::time::Instant::now();
         let remaining = std::time::Duration::from_secs((cutoff - crate::now()).max(0) as u64);
         let default_wait =
             crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).bounded(remaining);
@@ -1071,6 +1072,8 @@ impl Store {
             };
             wait.check()?;
             c.bind_available_mutation_authority(self, &held)?;
+            tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-authority",
+                elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin authority acquired");
             (held, c)
         } else {
             let held = self.stable_authority(&default_wait, || {
@@ -1143,7 +1146,10 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
+        let before_commit_us = started.elapsed().as_micros() as u64;
         tx.commit().map_err(|_| Error::storage())?;
+        tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-committed",
+            before_commit_us, elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin timing");
         if lease.session_owner_reservation().is_none() {
             let lane = if lease.has_prepared_writer_scopes() { "sqlite_prepared_begin" } else { "sqlite_legacy_begin" };
             tracing::debug!(target: "connect_store::native_handoff_planner", record=lease.record_id(), lane, "SQLite handoff Begin committed");

@@ -127,9 +127,11 @@ impl Store {
         plan: serde_json::Value,
         owner: &Arc<crate::NativeSessionOwner>,
     ) -> Result<Option<NativeHandoffLease>> {
+        let started = std::time::Instant::now();
         let expires = read.expires_at();
         let selection = read.into_selection()?;
         owner.validate_plan(&selection, &plan)?;
+        let validated_us = started.elapsed().as_micros() as u64;
         let (hash, encoded) = digest(&plan)?;
         let selected = crate::provisioning::canonical_json(&selection.snapshot())?;
         if encoded.len() > 32768 || selected.len() > 32768 {
@@ -149,12 +151,14 @@ impl Store {
         let scopes = crate::AuthorityScope::merged(&scopes)?;
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let held = self.acquire_authority(&scopes, &wait)?;
+        let authority_us = started.elapsed().as_micros() as u64;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let transaction_us = started.elapsed().as_micros() as u64;
         let expiry = expires.min(origin.request.expires_at).min(actor.expires_at);
-        reserve(
+        let reserved = reserve(
             self,
             tx,
             selection,
@@ -164,6 +168,10 @@ impl Store {
             scopes.into(),
             owner,
             expiry,
-        )
+        );
+        tracing::debug!(target: "connect_store::handoff_timing", phase = "reserve-original",
+            validated_us, authority_us, transaction_us, total_us = started.elapsed().as_micros() as u64,
+            "Owned handoff reservation timing");
+        reserved
     }
 }
