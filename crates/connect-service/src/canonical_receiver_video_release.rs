@@ -246,17 +246,30 @@ mod tests {
     #[test]
     fn refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer() {
         let negotiated = super::NegotiatedReceipt::default();
-        assert!(negotiated.admit("auth.refresh", true, true).is_err());
-        negotiated.admit("auth.response", true, true).unwrap();
-        negotiated.admit("auth.refresh", false, true).unwrap();
-        negotiated.admit("auth.response", false, true).unwrap();
+        assert!(negotiated.admit("auth.refresh", true, false, true).is_err());
+        negotiated.admit("auth.response", true, false, true).unwrap();
+        negotiated.admit("auth.refresh", false, false, true).unwrap();
+        negotiated.admit("auth.response", false, false, true).unwrap();
         assert!(negotiated.selected());
+        assert!(!negotiated.overlap_selected());
+        // A later refresh cannot add receiver overlap the peer did not select.
+        assert!(negotiated.admit("auth.refresh", true, true, true).is_err());
 
         let stock = super::NegotiatedReceipt::default();
-        stock.admit("auth.response", false, true).unwrap();
-        assert!(stock.admit("auth.response", true, true).is_err());
+        stock.admit("auth.response", false, false, true).unwrap();
+        assert!(stock.admit("auth.response", true, false, true).is_err());
         assert!(!stock.selected());
-        assert!(super::NegotiatedReceipt::default().admit("auth.response", true, false).is_err());
+        assert!(super::NegotiatedReceipt::default()
+            .admit("auth.response", true, false, false)
+            .is_err());
+        // Overlap is only selected together with the publication receipt.
+        assert!(super::NegotiatedReceipt::default()
+            .admit("auth.response", false, true, true)
+            .is_err());
+        let overlap = super::NegotiatedReceipt::default();
+        overlap.admit("auth.response", true, true, true).unwrap();
+        assert!(overlap.overlap_selected());
+        overlap.admit("auth.refresh", true, true, true).unwrap();
     }
 
     #[test]

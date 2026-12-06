@@ -69,6 +69,9 @@ mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
 mod canonical_invitations;
 pub(crate) mod orchestration_owner;
+// Hosted and tested; Service bindings follow in RT-6 steps 2 to 4.
+#[allow(dead_code)]
+mod session_runtime;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;

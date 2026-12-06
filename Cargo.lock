@@ -965,6 +965,7 @@ dependencies = [
  "chrono",
  "connect-orchestration",
  "connect-protocol",
+ "connect-session-runtime",
  "connect-store",
  "hex",
  "ring",
