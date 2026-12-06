@@ -129,9 +129,51 @@
  },
  "result": "Begin retries removed. Ready interval after: 19.2, 30.5, 29.5, 27.3, 30.7, 23.0 ms. The 25 ms target is met in 2 of 6 runs; not yet met as a p99.",
  "next": [
-  "Serve signed operation.get status from the owner receipt index without holding Store identity authority across the request (RT-8).",
+  "RT-8: answer operation.get for a Rust-owned record from the owner without holding Store identity authority for the whole request, or release that authority as soon as the snapshot is taken.",
   "RT-7: one durable pre-cut commit instead of reservation plus Begin.",
   "Requalify with independent review before any requirement status change."
  ],
- "status": "observed; not independently reviewed"
+ "status": "observed; not independently reviewed",
+ "status_read_breakdown": {
+  "method": "Same test, three Rust-owner runs with signed command execute and authority hold traces (connect_service::handoff_timing).",
+  "finding": "In every run one SDK operation.get arrives while the reservation writer holds the identity scope. It waits 6 to 11 ms, is admitted when the reservation releases and before Begin starts, then holds the identity read for about 8.2 to 8.5 ms: about 1 to 2 ms of admission SQL and recheck, 5.2 to 5.7 ms executing (about 3.5 ms of it the Store snapshot), and about 1.7 ms until the reply is sent. Begin waits for it. In one run that wait passed the 10 ms drain bound, and Begin was refused once and then succeeded about 5 ms later.",
+  "runs": [
+   {
+    "run": "status-1",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "96c38f82d0aa2e0c649bdc618729966db86cc79d28e3c69af2bef6a9a182438d",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 6135,
+    "status_read_execute_us": 5238,
+    "status_read_held_us": 8498,
+    "begin_authority_us": 8311,
+    "begin_drain_timeouts": 0
+   },
+   {
+    "run": "status-2",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "81e780999fa58a97230d23cf77fe17aa9edc1842d8175b4eb8ae68963e169b05",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 6121,
+    "status_read_execute_us": 5586,
+    "status_read_held_us": 8359,
+    "begin_authority_us": 8628,
+    "begin_drain_timeouts": 0
+   },
+   {
+    "run": "status-3",
+    "revision": "cc830dfc4ccc6029c87c7a016c46eaf5df9f6ecc",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "9cd6403353698ec4a20e742b63af0d6aeb5e9d1a4fbd8fbff871c93ef0021a78",
+    "passed": true,
+    "status_read_waited_behind_reservation_us": 11302,
+    "status_read_execute_us": 5707,
+    "status_read_held_us": 8196,
+    "begin_authority_us": 899,
+    "begin_drain_timeouts": 1
+   }
+  ]
+ }
 }
