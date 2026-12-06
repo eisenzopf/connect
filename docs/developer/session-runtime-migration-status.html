@@ -99,7 +99,7 @@ ws:[
 ["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
 ["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
 ["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
-["RT-6","connection.replace on the owner","prog","Mapped all 17 Store calls: 8 to the owner, 6 to the Store worker, 3 to the adapter (plan section \u201cNative replace map\u201d).","Host module, topology projection, then the test-only parity check."],
+["RT-6","connection.replace on the owner","prog","Step 1 done (3ef5adee): session_runtime in connect-service routes media, owner, Store and notice lanes and feeds replies back; 5 host tests pass, including a held Store that delays neither preparation, the cut, status nor route fences. Not yet bound to Service. Mapped all 17 Store calls (plan section \u201cNative replace map\u201d).","Step 2: project attachments and edges from the connection registry."],
 ["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
 ["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read. A signed status read holds the identity scope about 9 ms and delays handoff Begin by up to 9.8 ms.","Receipt index in the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
@@ -109,6 +109,7 @@ ws:[
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
+"Unresolved: 2 of 315 connect-service unit tests fail (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop: its child process exits non-zero; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another: shutdown-incomplete). This target did not compile before 3ef5adee, so no baseline exists; neither test touches the changed code. Not counted as passes.",
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Continuing Observer gap: the two traced gaps above 60 ms (79 and 72 ms) were the runs where Begin was refused 5 and 9 times, each refusal withdrawing media snapshots. On the fixed binary, 4 alternating pairs: Rust 19\u201344 ms (median 37.4), current 34\u201376 ms (median 43.8). The ordinary 17\u201359 ms gap is still unexplained.",
 "Ready interval with the Rust owner is now 19.2\u201330.7 ms (2 of 6 runs at or under 25 ms; before the Begin fix 26\u201375 ms). Remaining wait: a signed status read admitted behind the reservation holds the identity scope about 9 ms, and Begin waits for it; the reservation itself waits about 3 ms for media snapshot readers (begin-authority-drain.json). Fix is RT-8 (status from the owner) and RT-7 (one pre-cut commit).",
@@ -120,6 +121,7 @@ issues:[
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","Committed 3ef5adee: RT-6 step 1, the session runtime hosted in connect-service. The same commit repairs the receiver-overlap admission unit test, which had stopped the connect-service unit-test target from compiling; 312 of 315 tests then pass, 2 fail (see issues), 1 ignored."],
 ["Dec 6","4 alternating pairs on the fixed binary: Rust owner ready 21.7\u201332.1 ms, current path about 172 ms (was 345\u20131,196 ms). No Rust Observer gap above 60 ms."],
 ["Dec 6","r050 (built on D2, route fix included): CO-R041 control 6 of 6, CO-R046 lost receiver ack 3 of 3 (route-fix-controls.json)."],
 ["Dec 6","Committed e687fa6f: handoff Begin waits one bounded 10 ms drain instead of retrying try-only admission. Traces showed 0\u20139 back-to-back Begin refusals (up to 35 ms), each failed try withdrawing the media snapshots that then blocked the next. After: no refusals in 6 runs; store handoff tests 109 of 109 single-threaded (the same 18\u201319 parallel failures occur on the unchanged baseline)."],
