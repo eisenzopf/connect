@@ -325,7 +325,8 @@
         "RA-F12"
       ],
       "evidence": [
-        "docs/developer/orchestration-readiness/pilot-gap-repeats.json"
+        "docs/developer/orchestration-readiness/pilot-gap-repeats.json",
+        "docs/developer/orchestration-readiness/begin-authority-drain.json"
       ],
       "review_status": "pending-implementation",
       "vision_requirements": [

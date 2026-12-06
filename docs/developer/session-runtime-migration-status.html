@@ -101,7 +101,7 @@ ws:[
 ["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
 ["RT-6","connection.replace on the owner","prog","Mapped all 17 Store calls: 8 to the owner, 6 to the Store worker, 3 to the adapter (plan section \u201cNative replace map\u201d).","Host module, topology projection, then the test-only parity check."],
 ["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
-["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read.","Receipt index in the owner."],
+["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read. A signed status read holds the identity scope about 9 ms and delays handoff Begin by up to 9.8 ms.","Receipt index in the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
 ["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
@@ -111,7 +111,7 @@ ws:[
 issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Continuing Observer gap: not a repeatable regression over 4 alternating pairs (Rust 17\u201379 ms, median 31.6; SQLite 21\u201338 ms, median 28.9). One 78.8 ms Rust tail is unexplained until sender and relay timestamps are recorded.",
-"Ready interval with the Rust owner is 25.0\u201336.0 ms, so it misses the 25 ms warm target. reserve_original (9\u201315 ms) and the durable begin (6\u201317 ms) are still SQL before the cut; each is one WAL commit with synchronous=FULL (110 and 139 statements, 6 and 4 writes).",
+"Ready interval with the Rust owner is now 19.2\u201330.7 ms (2 of 6 runs at or under 25 ms; before the Begin fix 26\u201375 ms). Remaining wait: a signed status read admitted behind the reservation holds the identity scope about 9 ms, and Begin waits for it; the reservation itself waits about 3 ms for media snapshot readers (begin-authority-drain.json). Fix is RT-8 (status from the owner) and RT-7 (one pre-cut commit).",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
 "Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
 "Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
@@ -120,6 +120,7 @@ issues:[
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","Committed e687fa6f: handoff Begin waits one bounded 10 ms drain instead of retrying try-only admission. Traces showed 0\u20139 back-to-back Begin refusals (up to 35 ms), each failed try withdrawing the media snapshots that then blocked the next. After: no refusals in 6 runs; store handoff tests 109 of 109 single-threaded (the same 18\u201319 parallel failures occur on the unchanged baseline)."],
 ["Dec 6","Pilot gaps re-measured: 4 alternating pairs on one D2-built binary (pilot-gap-repeats.json)."],
 ["Dec 6","Committed b6590524: permanent target loss after publication. On r049 the lost Firefox target was retired in 30\u201332 ms, 3 of 3; source stayed retired, one switch, original Completed (target-loss-after-publication.json)."],
 ["Dec 6","Committed 9fd5c972: CO-R043 evidence and ledger bindings. r048 (binary 51b5d6e2\u2026, built on D2): 9 of 9 runs pass."],
