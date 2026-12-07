@@ -97,6 +97,9 @@ pub(crate) struct Connection {
     preparation: Published<
         Option<Arc<rvoip_core::staged_streams::endpoint_preparation::AudioEndpointPreparation>>,
     >,
+    /// The Session owner's published routes (RT-6 step 5). Media checks
+    /// read it without the owner; an attachment it does not know is unfenced.
+    pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -1001,6 +1004,7 @@ impl Policy {
             activation: Published::new(None),
             binding: Published::new(None),
             preparation: Published::new(None),
+            owner_view: Default::default(),
         });
         connection
             .prepare_snapshot_route(&self.store, None)
@@ -1026,9 +1030,16 @@ impl Policy {
         ) else {
             return;
         };
-        if let Err(error) = owner.project_attach(key, id, participant) {
-            tracing::debug!(target: "connect_service::session_runtime", ?error,
-                "Attachment projection refused");
+        match owner.project_attach(key, id, participant) {
+            Ok(slot) => {
+                if let Ok(view) = owner.route_view(slot) {
+                    let _ = connection.owner_view.set(view);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(target: "connect_service::session_runtime", ?error,
+                    "Attachment projection refused");
+            }
         }
     }
     fn project_detach(&self, connection: &Connection) {

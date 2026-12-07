@@ -1436,10 +1436,42 @@ impl Policy {
         } else {
             None
         };
-        Some(
-            self.scope(scope, target).and_then(|()| {
-                established.admit(source, source_origin.as_ref(), transport, binding)
-            }),
-        )
+        let admitted = self.scope(scope, target).and_then(|()| {
+            established.admit(source, source_origin.as_ref(), transport, binding)
+        });
+        Some(admitted.and_then(|lease| {
+            if self.owner_fences(target, source_origin.as_deref()) {
+                Err(StreamControlError::Authority)
+            } else {
+                Ok(lease)
+            }
+        }))
+    }
+
+    /// RT-6 step 5 dual check: the Store admitted this packet; the owner's
+    /// current route table may still fence its sender or receiver. Only
+    /// attachments the owner knows can be fenced.
+    fn owner_fences(
+        &self,
+        target: &super::Connection,
+        source: Option<&NativeMediaOrigin>,
+    ) -> bool {
+        let Some(view) = target.owner_view.get() else {
+            return false;
+        };
+        let table = view.current();
+        let target_id = target.origin.runtime_connection_id();
+        let fenced = match source {
+            None => table.fences_send(target_id),
+            Some(source) => {
+                table.fences_receive(target_id) || table.fences_send(source.runtime_connection_id())
+            }
+        };
+        if fenced {
+            if let Some(owner) = self.session_owner.get().and_then(std::sync::Weak::upgrade) {
+                owner.agreement.record_fence(target_id, table.version);
+            }
+        }
+        fenced
     }
 }

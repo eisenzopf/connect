@@ -247,6 +247,14 @@ impl SessionRuntime {
         Ok(slot)
     }
 
+    /// The Session's lock-free published routes.
+    pub(crate) fn route_view(
+        &self,
+        slot: SlotRef,
+    ) -> Result<std::sync::Arc<connect_session_runtime::RouteView>, RuntimeError> {
+        self.runtime.read(slot, |s| s.route_view())
+    }
+
     /// Projection: one receiver's complete programme.
     pub(crate) fn project_programme(
         &self,

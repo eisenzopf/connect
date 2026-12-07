@@ -273,6 +273,7 @@ impl Policy {
             preparation: Published::new(
                 old.preparation.snapshot().map_err(denied)?.as_ref().clone(),
             ),
+            owner_view: old.owner_view.clone(),
         });
         Ok(next)
     }

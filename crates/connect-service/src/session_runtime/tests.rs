@@ -430,10 +430,21 @@ mod shadow {
         shadow.store_began_commit();
         shadow.settle(true);
         assert_eq!(counts(&owner), (1, 0, 1, 0));
+        // The owner mirrors the Store's receiver-overlap drain as an upper bound.
         assert!(matches!(
             owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
-            Some(MovePhase::Alone { .. })
+            Some(MovePhase::Draining { .. })
         ));
+        let view = owner.route_view(slot).unwrap();
+        assert!(view.current().fences_send("laptop") && !view.current().fences_receive("laptop"));
+        eventually("drain ends", || {
+            matches!(
+                owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+                Some(MovePhase::Alone { .. })
+            )
+        })
+        .await;
+        assert!(view.current().fences_receive("laptop"));
         assert!(owner
             .read(slot, |s| s
                 .edges()

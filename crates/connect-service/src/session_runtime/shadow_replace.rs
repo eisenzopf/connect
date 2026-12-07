@@ -7,8 +7,8 @@
 //! a disagreement or a commit outside the decision point is logged.
 use super::{session_key, Admitted, SessionRuntime};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutRefusal, Direction, MovePhase, MoveRequest, MoveVariant,
-    OriginalId, SlotRef, TrackId, TrackKey,
+    ConnectionId, CutOutcome, CutRefusal, Direction, DrainPolicy, MovePhase, MoveRequest,
+    MoveVariant, OriginalId, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -24,6 +24,19 @@ pub(crate) struct Agreement {
     pub(crate) disagreed: AtomicU64,
     /// Store commits that did not pass the followed decision point.
     pub(crate) unhooked: AtomicU64,
+    /// Packets the Store admitted and the owner's route table fenced.
+    pub(crate) fenced: AtomicU64,
+}
+
+impl Agreement {
+    /// Counted per packet; logged at the first and each power of two.
+    pub(crate) fn record_fence(&self, connection: &str, version: u64) {
+        let n = self.fenced.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::warn!(target: TARGET, connection, version, fenced = n,
+                "Owner route view fenced a Store-admitted packet");
+        }
+    }
 }
 
 const TARGET: &str = "connect_service::session_runtime";
@@ -131,7 +144,12 @@ impl ShadowReplace {
             },
             required: vec![audio(Direction::Receive)],
             deadline: owner.now() + SHADOW_DEADLINE_MS,
-            drain: None,
+            // An upper bound of the Store's receiver-overlap drain: the owner
+            // starts it at its own completion, after the physical switch.
+            drain: Some(DrainPolicy {
+                duration: crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN
+                    .as_millis() as u64,
+            }),
             // The Store has already reserved the original; the owner's own
             // durable copy belongs to step 4b.
             durable: false,

@@ -36,6 +36,14 @@ macro_rules! id {
             }
         }
 
+        // Ord and Hash of the boxed str equal those of str, so set lookups
+        // by `&str` are exact (media readers look up without allocating).
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(&self.0)

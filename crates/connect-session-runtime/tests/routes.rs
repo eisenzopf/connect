@@ -200,3 +200,47 @@ fn closing_the_session_leaves_held_views_admitting_nothing() {
     assert!(!admits(&view, "bob", "laptop"));
     assert_eq!(view.current().edges().count(), 0);
 }
+
+#[test]
+fn fences_name_only_attachments_the_owner_knows() {
+    let (runtime, slot, view) = session();
+    let table = view.current();
+    assert!(!table.fences_send("laptop") && !table.fences_receive("laptop"));
+    assert!(!table.fences_send("unknown") && !table.fences_receive("unknown"));
+    cut_in_flight(&runtime, slot, None);
+    let pending = view.pending(&o("r1")).unwrap();
+    assert!(pending.fences_send("laptop") && pending.fences_receive("laptop"));
+    assert!(!pending.fences_send("phone") && !pending.fences_receive("phone"));
+    runtime
+        .turn(slot, |s| {
+            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+        })
+        .unwrap()
+        .unwrap();
+    let table = view.current();
+    assert!(table.fences_send("laptop") && table.fences_receive("laptop"));
+    assert_eq!(
+        *table,
+        {
+            let mut p = (*pending).clone();
+            p.version = table.version;
+            p
+        },
+        "the whole post-cut table, fences included, is exactly what was pending"
+    );
+}
+
+#[test]
+fn a_draining_device_is_fenced_for_sending_only() {
+    let (runtime, slot, view) = session();
+    cut_in_flight(&runtime, slot, Some(500));
+    runtime
+        .turn(slot, |s| {
+            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+        })
+        .unwrap()
+        .unwrap();
+    let table = view.current();
+    assert!(table.fences_send("laptop"));
+    assert!(!table.fences_receive("laptop"));
+}

@@ -25,6 +25,10 @@ pub struct RouteTable {
     pub route_generation: u64,
     edges: BTreeSet<Edge>,
     senders: BTreeSet<ConnectionId>,
+    /// Every attachment the owner knows, retired ones included.
+    known: BTreeSet<ConnectionId>,
+    /// Attachments that may receive media (every state but Retired).
+    receivers: BTreeSet<ConnectionId>,
 }
 
 impl RouteTable {
@@ -32,13 +36,28 @@ impl RouteTable {
         route_generation: u64,
         edges: BTreeSet<Edge>,
         senders: BTreeSet<ConnectionId>,
+        known: BTreeSet<ConnectionId>,
+        receivers: BTreeSet<ConnectionId>,
     ) -> Self {
         Self {
             version: 0,
             route_generation,
             edges,
             senders,
+            known,
+            receivers,
         }
+    }
+
+    /// The owner knows this attachment and has fenced its sending. An
+    /// attachment the owner does not know is not fenced by this table.
+    pub fn fences_send(&self, connection: &str) -> bool {
+        self.known.contains(connection) && !self.senders.contains(connection)
+    }
+
+    /// The owner knows this attachment and it may no longer receive.
+    pub fn fences_receive(&self, connection: &str) -> bool {
+        self.known.contains(connection) && !self.receivers.contains(connection)
     }
 
     /// The per-packet question: the edge exists and its source may send.
@@ -64,6 +83,8 @@ impl RouteTable {
         self.route_generation == other.route_generation
             && self.edges == other.edges
             && self.senders == other.senders
+            && self.known == other.known
+            && self.receivers == other.receivers
     }
 }
 

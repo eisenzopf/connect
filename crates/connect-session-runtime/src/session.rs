@@ -225,14 +225,23 @@ impl Session {
             .collect()
     }
 
+    fn receivers(&self) -> BTreeSet<ConnectionId> {
+        self.attachments
+            .iter()
+            .filter(|(_, a)| a.state != AttachmentState::Retired)
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+
+    fn known(&self) -> BTreeSet<ConnectionId> {
+        self.attachments.keys().cloned().collect()
+    }
+
     /// The table that holds after `plan` publishes, exactly as `publish`
     /// applies it: the owner never recomputes a plan at completion.
-    fn projected(
-        &self,
-        plan: &CutPlan,
-        incumbent: &ConnectionId,
-        successor: &ConnectionId,
-    ) -> crate::routes::RouteTable {
+    fn projected(&self, m: &Move, plan: &CutPlan) -> crate::routes::RouteTable {
+        let incumbent = m.request.variant.incumbent();
+        let successor = m.request.variant.successor();
         let mut edges = self.edges.clone();
         for edge in &plan.switch_sources {
             edges.remove(edge);
@@ -251,7 +260,26 @@ impl Session {
         let mut senders = self.senders();
         senders.remove(incumbent);
         senders.insert(successor.clone());
-        crate::routes::RouteTable::new(plan.route_generation, edges, senders)
+        // As `publish` sets the incumbent's state: a drain or an observing
+        // transfer keeps it receiving; otherwise it retires at the cut.
+        let incumbent_receives = match &m.request.variant {
+            MoveVariant::ReplaceAttachment { .. } => m.request.drain.is_some(),
+            MoveVariant::TransferResponsibility { disposition, .. } => {
+                *disposition == Disposition::Observe
+            }
+        };
+        let mut receivers = self.receivers();
+        if !incumbent_receives {
+            receivers.remove(incumbent);
+        }
+        receivers.insert(successor.clone());
+        crate::routes::RouteTable::new(
+            plan.route_generation,
+            edges,
+            senders,
+            self.known(),
+            receivers,
+        )
     }
 
     /// Publish the current routes and every cut-in-flight table. Called by the
@@ -262,6 +290,8 @@ impl Session {
             self.route_generation,
             self.edges.clone(),
             self.senders(),
+            self.known(),
+            self.receivers(),
         );
         let pending = self
             .moves
@@ -271,14 +301,7 @@ impl Session {
             })
             .filter_map(|(o, m)| {
                 let plan = m.plan.as_ref()?;
-                Some((
-                    o.clone(),
-                    self.projected(
-                        plan,
-                        m.request.variant.incumbent(),
-                        m.request.variant.successor(),
-                    ),
-                ))
+                Some((o.clone(), self.projected(m, plan)))
             })
             .collect();
         self.view.publish(current, pending)
