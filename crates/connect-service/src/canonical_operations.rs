@@ -131,7 +131,15 @@ impl Service {
         })
         .await
         .map_err(|_| Error::storage())?;
-        if result.is_ok() {
+        if let Ok(observation) = &result {
+            // RT-8 shadow: the owner's receipt answers beside the Store's.
+            if let Some(owner) = self
+                .canonical_runtime
+                .get()
+                .and_then(|runtime| runtime.session_owner.get())
+            {
+                owner.shadow_status(&observation.record.operation_id, observation.record.state);
+            }
             self.notify_changed();
         }
         result

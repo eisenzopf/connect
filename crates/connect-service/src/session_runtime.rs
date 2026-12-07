@@ -125,6 +125,7 @@ pub(crate) struct SessionRuntime {
     workers: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// RT-6 step 4a: owner versus Store decisions on followed replacements.
     pub(crate) agreement: shadow_replace::Agreement,
+    pub(crate) status: shadow_status::StatusShadow,
 }
 
 impl SessionRuntime {
@@ -153,6 +154,7 @@ impl SessionRuntime {
             clock: std::time::Instant::now(),
             stop: stop.clone(),
             agreement: Default::default(),
+            status: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(5);
@@ -576,6 +578,7 @@ pub(crate) fn session_key(tenant: Option<&str>, session: &str) -> Option<Session
 }
 
 pub(crate) mod shadow_replace;
+pub(crate) mod shadow_status;
 
 #[cfg(test)]
 mod tests;

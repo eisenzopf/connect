@@ -92,6 +92,7 @@ impl ShadowReplace {
         counter.fetch_add(1, Ordering::Relaxed);
         match followed {
             Ok(shadow) => {
+                owner.status.register(operation, shadow.slot);
                 tracing::debug!(target: TARGET, operation, "Shadow replace followed");
                 Some(Arc::new(shadow))
             }
@@ -250,8 +251,12 @@ impl ShadowReplace {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
+        let [agreed, behind, ahead, contradicted, missing] = owner.status.summary();
         tracing::debug!(target: TARGET, original = %self.original, committed,
-            decided = self.decided.load(Ordering::Acquire), "Shadow replace settled");
+            decided = self.decided.load(Ordering::Acquire), status_agreed = agreed,
+            status_behind = behind, status_ahead = ahead,
+            status_contradicted = contradicted, status_missing = missing,
+            "Shadow replace settled");
         if committed && !self.decided.load(Ordering::Acquire) {
             // The Store committed without passing the followed decision point:
             // a path this mode does not yet cover. Decide now and count it.

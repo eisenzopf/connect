@@ -536,3 +536,68 @@ mod shadow {
         assert!(matches!(shadow.decide(), Decision::Refused(_)));
     }
 }
+
+/// RT-8 first slice: status from the owner's receipt index beside the Store.
+mod status {
+    use super::super::shadow_replace::ShadowReplace;
+    use super::super::shadow_status::{relation, Relation};
+    use super::*;
+    use connect_protocol::transitions::OperationState as S;
+    use connect_session_runtime::ReceiptState as R;
+
+    #[test]
+    fn the_relation_allows_settlement_lag_and_rejects_another_outcome() {
+        let published = R::Published {
+            route_generation: 1,
+        };
+        assert_eq!(relation(S::Preparing, &R::Preparing), Relation::Agree);
+        assert_eq!(relation(S::Committing, &R::Publishing), Relation::Agree);
+        assert_eq!(relation(S::Completed, &published), Relation::Agree);
+        assert_eq!(relation(S::Cancelled, &R::Cancelled), Relation::Agree);
+        assert_eq!(relation(S::Completed, &R::Publishing), Relation::Behind);
+        assert_eq!(relation(S::Committing, &R::Preparing), Relation::Behind);
+        assert_eq!(relation(S::Committing, &published), Relation::Ahead);
+        assert_eq!(relation(S::Completed, &R::Cancelled), Relation::Contradict);
+        assert_eq!(relation(S::Failed, &published), Relation::Contradict);
+        assert_eq!(relation(S::Preparing, &published), Relation::Contradict);
+    }
+
+    #[tokio::test]
+    async fn status_of_a_followed_replacement_is_answered_by_the_owner_without_sql() {
+        let owner = SessionRuntime::start(
+            4,
+            64,
+            Arc::new(ShadowCarriers::default()),
+            CancellationToken::new(),
+        );
+        let slot = owner
+            .project_attach(key("s"), c("laptop"), p("alice"))
+            .unwrap();
+        owner.project_attach(key("s"), c("bob"), p("bob")).unwrap();
+        // Not followed: no comparison is counted.
+        owner.shadow_status("other", S::Preparing);
+        assert_eq!(owner.status.summary(), [0; 5]);
+        let shadow =
+            ShadowReplace::follow(&owner, Some("tenant"), "s", "op1", "laptop", "phone").unwrap();
+        owner.shadow_status("op1", S::Accepted);
+        eventually("owner preparing", || {
+            owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap()
+                == Some(connect_session_runtime::MovePhase::Preparing)
+        })
+        .await;
+        shadow.ready();
+        assert_eq!(shadow.decide(), super::super::shadow_replace::Decision::Cut);
+        shadow.store_began_commit();
+        owner.shadow_status("op1", S::Committing);
+        shadow.settle(true);
+        owner.shadow_status("op1", S::Completed);
+        assert_eq!(owner.status.summary(), [3, 0, 0, 0, 0]);
+        // A contradicting Store answer is counted, never hidden.
+        owner.shadow_status("op1", S::Failed);
+        assert_eq!(owner.status.summary(), [3, 0, 0, 1, 0]);
+        // Closing the Session drops the receipt; the read is counted missing.
+        owner.runtime.close(slot).unwrap();
+        owner.shadow_status("op1", S::Completed);
+        assert_eq!(owner.status.summary()[4], 1);
+    }
+}

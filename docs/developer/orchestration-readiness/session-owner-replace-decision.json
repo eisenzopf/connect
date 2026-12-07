@@ -1,13 +1,15 @@
 {
  "task": "RT-6",
- "step": "4a (owner follows and decides beside the Store) and 4b (owner decision gates the Store commit)",
+ "step": "4a (owner follows and decides beside the Store), 4b (owner decision gates the Store commit) and 5 part 2 (native media packets also check the owner's route fences)",
  "platform": "Local Mac Studio, Darwin arm64; Firefox 158.0.1 pinned; test binaries built on D2-2019",
  "entry": "connect-server gate6_replacement_video, native_rtc_public_b cases, run through .local/co-r043/integrated/run.py",
  "binaries": {
   "r051": {"source": "c6a25ba6", "binary_sha256": "fcbef4ffd38153b40af74292b294847be83ac1de5afc98dbadbb58ea59065650", "manifest_sha256": "c9c7a3f799430126d589413d1f9b203d24e4bf736691e233e1a0340bf9869b9c"},
   "r052": {"source": "add12521", "binary_sha256": "499bff1f726547e9d950861c22c9ea02063b7a50ca6554abccdedf7c04f5c5b9", "manifest_sha256": "b345634a50ba0f367be5a7a6819849571b281be5712e5e692797eba7b2b015ea"},
   "r053": {"source": "44a9235f", "binary_sha256": "135cfd33d932aa8b3ac2f768f0798c2aed4750122c1c67b909daabcc530c98fe", "manifest_sha256": "2545da01afa13036966ca4bdd8f56846d0913330004a1c310ea449ab0955f737"},
-  "r054": {"source": "cf769262", "binary_sha256": "30612db36cc92f0886b733fe14ae94137d75a2af31f3bd90174cea3b58736b22", "manifest_sha256": "98ddb6a7426464d420e9cc995d194eb387a102bf8d58f9f72ec83813fd7b5ccc"}
+  "r054": {"source": "cf769262", "binary_sha256": "30612db36cc92f0886b733fe14ae94137d75a2af31f3bd90174cea3b58736b22", "manifest_sha256": "98ddb6a7426464d420e9cc995d194eb387a102bf8d58f9f72ec83813fd7b5ccc"},
+  "r055": {"source": "26ca897b", "binary_sha256": "f03e9d74583904f69f90ce8d998e9c2580b647df439a3253dc227aa6212f6749", "manifest_sha256": "033150f4867608db3a9b95c2d2a7e849c78d1e7cbf1284bbd39e59c2a9842be4"},
+  "r056": {"source": "3a72a912", "binary_sha256": "e92d66270f6eccf2badc5d8959e66a63cd81196ed01968c422c8778131d27989", "manifest_sha256": "1af0b47b0c3f9ef5e2132c84f664dd84e72c2eef7b5d677789eae96c98924597"}
  },
  "runs": [
   {"binary": "r051", "mode": "follow", "cases": "co_r041_handoff_waits_for_candidate_audio x3", "passed": 3, "failed": 0, "owner": "3 disagreements: owner phase Cancelled at the Store commit", "finding": "bug: the shadow carrier refused the owner's intent record, which withdraws the move; fixed in add12521"},
@@ -15,7 +17,9 @@
   {"binary": "r053", "mode": "follow", "cases": "all 10 cases once, lost_first_release x3 in total", "passed": 11, "failed": 1, "owner": "12 followed, 12 agreements, 0 disagreements, 0 commits outside the decision point"},
   {"binary": "r053", "mode": "follow", "cases": "co_r046_lost_receiver_ack x5 repeats", "passed": 4, "failed": 1, "owner": "5 agreements"},
   {"binary": "r050/r053 alternating", "mode": "r050 has no owner; r053 follows", "cases": "co_r046_lost_receiver_ack, 6 pairs", "passed": 12, "failed": 0},
-  {"binary": "r054", "mode": "owner decision gates the Store commit", "cases": "10 cases x2", "passed": 19, "failed": 1, "owner": "19 followed and agreed at the Store commit, 0 owner refusals; the failed run is the only disagreement, see rule_fix"}
+  {"binary": "r054", "mode": "owner decision gates the Store commit", "cases": "10 cases x2", "passed": 19, "failed": 1, "owner": "19 followed and agreed at the Store commit, 0 owner refusals; the failed run is the only disagreement, see rule_fix"},
+  {"binary": "r055", "mode": "gate plus route fences", "cases": "the 10 native_rtc_public_b cases x2", "passed": 19, "failed": 1, "owner": "20 followed, 20 agreed, 0 disagreed, 0 refused, 0 Store-admitted packets fenced by the owner", "finding": "co_r047_target_lost-1 failed at the lost-target poll with state 'ready': the test treated a candidate whose activation projection was not yet written as the loss. Test fixed in 3a72a912; owner not involved."},
+  {"binary": "r056", "mode": "gate plus route fences", "cases": "co_r047_target_lost_permanently_after_publication x4", "passed": 4, "failed": 0, "owner": "followed and agreed", "finding": "the poll fix holds"}
  ],
  "unresolved_failures": [
   {"run": "sweep-r053-co_r046_lost_receiver_ack...-1", "symptom": "original live video receiver failed: Deadline", "owner": "followed and agreed"},
@@ -27,8 +31,10 @@
  "not_covered": [
   "No live run exercised an owner refusal; the refusal path is covered only by unit tests (the_owner_decision_gates_the_store_commit)",
   "Telephone (SIP) replacement and the WebRTC replacement path are not followed",
-  "The Store still journals the original and supplies the media read; scene, admit and revalidate calls are not yet removed (step 5)",
-  "Owner programmes are not projected from Core audiences, so the owner's plan has no edges in live runs"
+  "Owner programmes are not projected from Core audiences, so the owner's plan has no edges in live runs",
+  "Zero owner fences in r055 shows agreement, not that the dual check refused a live packet; the fence path is covered by connect-session-runtime tests/routes.rs only",
+  "The owner's receive drain is an upper bound of the Store's receiver-overlap drain (500 ms from the owner's own completion), not the Store's takeover-ended drain",
+  "The Store still journals the original and supplies the media read; scene, admit and revalidate calls are not yet removed"
  ],
  "independent_review": "pending"
 }
