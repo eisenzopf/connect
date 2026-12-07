@@ -234,6 +234,7 @@ impl Runtime {
         until: tokio::time::Instant,
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
         candidate_lifetime: Option<Arc<crate::canonical_media::PhysicalRetirement>>,
+        owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
     ) -> Result<Outcome> {
         if candidate_lifetime.as_ref().is_some_and(|candidate| candidate.peer_ended()) {
             return Err(Error::forbidden());
@@ -445,6 +446,18 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     drop(try_role_turn(&role_projection)?);
+                    // RT-7: a followed handoff's durable Begin waits for the
+                    // owner's guarded cut decision (as RT-6 step 4b does for a
+                    // replacement). A handoff the owner could not follow is
+                    // counted and left to the Store in this first slice.
+                    if let Some(shadow) = &owner_shadow {
+                        use crate::session_runtime::shadow_replace::Decision;
+                        match shadow.decide() {
+                            Decision::Cut => {}
+                            Decision::NotYet => return Ok(Turn::BeforeEntryBusy),
+                            Decision::Refused(_) => return Ok(Turn::Terminal(Error::forbidden())),
+                        }
+                    }
                     let dispatch = post.begin_dispatch();
                     let begin_cancel = cancel.clone();
                     let begin_candidate = candidate_lifetime.clone();
@@ -488,6 +501,9 @@ impl Runtime {
                         return Ok(Turn::BeforeEntryBusy);
                     };
                     attempt = Some(original);
+                    if let Some(shadow) = &owner_shadow {
+                        shadow.store_began_commit();
+                    }
                     (read, sealed)
                 };
                 phase = "seal-public-rtp";

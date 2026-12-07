@@ -7,8 +7,8 @@
 //! a disagreement or a commit outside the decision point is logged.
 use super::{session_key, Admitted, SessionRuntime};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutRefusal, Direction, DrainPolicy, MovePhase, MoveRequest,
-    MoveVariant, OriginalId, SlotRef, TrackId, TrackKey,
+    ConnectionId, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy, MovePhase,
+    MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -61,7 +61,19 @@ pub(crate) enum Decision {
     Refused(&'static str),
 }
 
-/// One followed replacement. Dropping it without a Store outcome counts as a
+/// Which Store move the owner follows. A replacement moves one participant
+/// to a new device; a handoff (RT-7) transfers the speaking role to another
+/// participant's live connection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    Replace,
+    Transfer {
+        disposition: Disposition,
+        scope: RoleScope,
+    },
+}
+
+/// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
     owner: Weak<SessionRuntime>,
@@ -83,7 +95,38 @@ impl ShadowReplace {
         old: &str,
         new: &str,
     ) -> Option<Arc<Self>> {
-        let followed = Self::try_follow(owner, tenant, session, operation, old, new);
+        Self::follow_move(owner, tenant, session, operation, old, new, Kind::Replace)
+    }
+
+    /// RT-7: follow one Store-reserved handoff. The incoming connection is
+    /// already live, so its readiness is observed at once.
+    pub(crate) fn follow_transfer(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        outgoing: &str,
+        incoming: &str,
+        disposition: Disposition,
+        scope: RoleScope,
+    ) -> Option<Arc<Self>> {
+        let kind = Kind::Transfer { disposition, scope };
+        let shadow =
+            Self::follow_move(owner, tenant, session, operation, outgoing, incoming, kind)?;
+        shadow.ready();
+        Some(shadow)
+    }
+
+    fn follow_move(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+        kind: Kind,
+    ) -> Option<Arc<Self>> {
+        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind);
         let counter = if followed.is_ok() {
             &owner.agreement.followed
         } else {
@@ -93,11 +136,11 @@ impl ShadowReplace {
         match followed {
             Ok(shadow) => {
                 owner.status.register(operation, shadow.slot);
-                tracing::debug!(target: TARGET, operation, "Shadow replace followed");
+                tracing::debug!(target: TARGET, operation, ?kind, "Shadow replace followed");
                 Some(Arc::new(shadow))
             }
             Err(reason) => {
-                tracing::info!(target: TARGET, operation, reason, "Shadow replace not followed");
+                tracing::info!(target: TARGET, operation, ?kind, reason, "Shadow replace not followed");
                 None
             }
         }
@@ -110,23 +153,34 @@ impl ShadowReplace {
         operation: &str,
         old: &str,
         new: &str,
+        kind: Kind,
     ) -> Result<Self, &'static str> {
         let key = session_key(tenant, session).ok_or("invalid-session-key")?;
         let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
         let old = ConnectionId::new(old).map_err(|_| "invalid-old")?;
         let new = ConnectionId::new(new).map_err(|_| "invalid-new")?;
         let slot = owner.resolve(&key).map_err(|_| "session-not-projected")?;
-        // The incumbent is projected from the registry. The candidate is
-        // attached for the same participant if the registry has not yet.
-        let participant = owner
-            .read(slot, |s| s.attachment(&old).map(|a| a.participant.clone()))
-            .map_err(|_| "stale-slot")?
-            .ok_or("incumbent-not-projected")?;
+        // The incumbent is projected from the registry. A replacement's
+        // candidate is attached for the same participant if the registry has
+        // not yet; a handoff's incoming connection must already be projected.
+        let (participant, incoming) = owner
+            .read(slot, |s| {
+                (
+                    s.attachment(&old).map(|a| a.participant.clone()),
+                    s.attachment(&new).map(|a| a.participant.clone()),
+                )
+            })
+            .map_err(|_| "stale-slot")?;
+        let participant = participant.ok_or("incumbent-not-projected")?;
+        let incoming = match kind {
+            Kind::Replace => participant.clone(),
+            Kind::Transfer { .. } => incoming.ok_or("incoming-not-projected")?,
+        };
         // Shadow grant: the incumbent's current sources. Per-pair permission
         // parity is covered by the Store fixture tests, not by this mode.
         let grant = owner
             .turn(slot, |s| {
-                let _ = s.attach(new.clone(), participant.clone());
+                let _ = s.attach(new.clone(), incoming.clone());
                 let grant = s
                     .edges()
                     .filter(|e| e.receiver == old && e.source != new)
@@ -137,17 +191,30 @@ impl ShadowReplace {
             .map_err(|_| "stale-slot")?;
         let request = MoveRequest {
             original: original.clone(),
-            digest: format!("shadow-replace:{old}:{new}"),
-            variant: MoveVariant::ReplaceAttachment {
-                participant,
-                old,
-                new: new.clone(),
+            digest: match kind {
+                Kind::Replace => format!("shadow-replace:{old}:{new}"),
+                Kind::Transfer { .. } => format!("shadow-handoff:{old}:{new}"),
+            },
+            variant: match kind {
+                Kind::Replace => MoveVariant::ReplaceAttachment {
+                    participant,
+                    old,
+                    new: new.clone(),
+                },
+                Kind::Transfer { disposition, scope } => MoveVariant::TransferResponsibility {
+                    from: participant,
+                    from_connection: old,
+                    to: incoming,
+                    to_connection: new.clone(),
+                    disposition,
+                    scope,
+                },
             },
             required: vec![audio(Direction::Receive)],
             deadline: owner.now() + SHADOW_DEADLINE_MS,
             // An upper bound of the Store's receiver-overlap drain: the owner
             // starts it at its own completion, after the physical switch.
-            drain: Some(DrainPolicy {
+            drain: matches!(kind, Kind::Replace).then(|| DrainPolicy {
                 duration: crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN
                     .as_millis() as u64,
             }),
@@ -297,6 +364,24 @@ impl ShadowReplace {
         } else {
             let _ = owner.cancel(self.slot, &self.original);
         }
+    }
+
+    /// The Store's physical publication outcome is unknown. The owner keeps
+    /// the cut uncertain (sending fenced, no route applied) until the Store's
+    /// reconciliation, which this mode does not yet follow.
+    pub(crate) fn settle_uncertain(&self) {
+        if self.settled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if !self.decided.load(Ordering::Acquire) {
+            self.store_began_commit();
+        }
+        tracing::info!(target: TARGET, original = %self.original,
+            "Shadow replace settled uncertain");
+        let _ = owner.complete_cut(self.slot, &self.original, CutOutcome::Uncertain);
     }
 
     fn compare(&self, point: &'static str, agrees: impl FnOnce(Option<&MovePhase>) -> bool) {

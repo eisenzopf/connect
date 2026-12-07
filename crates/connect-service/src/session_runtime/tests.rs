@@ -601,3 +601,128 @@ mod status {
         assert_eq!(owner.status.summary()[4], 1);
     }
 }
+
+/// RT-7 first slice: the owner follows a Store-reserved handoff.
+mod transfer {
+    use super::super::shadow_replace::{Decision, ShadowReplace};
+    use super::*;
+    use connect_session_runtime::{Disposition, MovePhase, RoleScope};
+
+    fn session() -> (Arc<SessionRuntime>, SlotRef) {
+        let owner = SessionRuntime::start(
+            4,
+            64,
+            Arc::new(ShadowCarriers::default()),
+            CancellationToken::new(),
+        );
+        let slot = owner
+            .project_attach(key("s"), c("agent"), p("alice"))
+            .unwrap();
+        owner
+            .project_attach(key("s"), c("caller"), p("carol"))
+            .unwrap();
+        owner
+            .project_attach(key("s"), c("expert"), p("erin"))
+            .unwrap();
+        let audio = TrackId::new("audio").unwrap();
+        owner
+            .project_programme(slot, &c("agent"), &[(c("caller"), audio.clone())])
+            .unwrap()
+            .unwrap();
+        owner
+            .project_programme(slot, &c("caller"), &[(c("agent"), audio)])
+            .unwrap()
+            .unwrap();
+        (owner, slot)
+    }
+
+    async fn handoff(disposition: Disposition) -> (Arc<SessionRuntime>, SlotRef) {
+        let (owner, slot) = session();
+        let shadow = ShadowReplace::follow_transfer(
+            &owner,
+            Some("tenant"),
+            "s",
+            "h1",
+            "agent",
+            "expert",
+            disposition,
+            RoleScope::Conversation {
+                default_revision: 0,
+            },
+        )
+        .expect("followed");
+        eventually("owner preparing", || {
+            owner.read(slot, |s| s.phase(&o("h1")).cloned()).unwrap() == Some(MovePhase::Preparing)
+        })
+        .await;
+        // The incoming connection is live: readiness was observed at follow.
+        eventually("owner cuts", || shadow.decide() == Decision::Cut).await;
+        shadow.store_began_commit();
+        shadow.settle(true);
+        assert_eq!(owner.agreement.disagreed.load(Ordering::Relaxed), 0);
+        assert!(owner.agreement.agreed.load(Ordering::Relaxed) >= 1);
+        (owner, slot)
+    }
+
+    #[tokio::test]
+    async fn an_observed_handoff_fences_the_old_speaker_and_keeps_it_receiving() {
+        let (owner, slot) = handoff(Disposition::Observe).await;
+        let table = owner.route_view(slot).unwrap().current();
+        assert!(table.fences_send("agent") && !table.fences_receive("agent"));
+        assert!(!table.fences_send("expert"));
+        assert!(owner
+            .read(slot, |s| s
+                .edges()
+                .any(|e| e.source == c("expert") && e.receiver == c("caller")))
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_leave_handoff_fences_the_old_speaker_entirely() {
+        let (owner, slot) = handoff(Disposition::Leave).await;
+        let table = owner.route_view(slot).unwrap().current();
+        assert!(table.fences_send("agent") && table.fences_receive("agent"));
+    }
+
+    #[tokio::test]
+    async fn an_incoming_connection_the_owner_does_not_know_is_not_followed() {
+        let (owner, _) = session();
+        assert!(ShadowReplace::follow_transfer(
+            &owner,
+            Some("tenant"),
+            "s",
+            "h2",
+            "agent",
+            "ghost",
+            Disposition::Observe,
+            RoleScope::Session,
+        )
+        .is_none());
+        assert_eq!(owner.agreement.not_followed.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn an_uncertain_handoff_keeps_the_owner_cut_uncertain() {
+        let (owner, slot) = session();
+        let shadow = ShadowReplace::follow_transfer(
+            &owner,
+            Some("tenant"),
+            "s",
+            "h3",
+            "agent",
+            "expert",
+            Disposition::Observe,
+            RoleScope::Session,
+        )
+        .unwrap();
+        eventually("owner cuts", || shadow.decide() == Decision::Cut).await;
+        shadow.store_began_commit();
+        shadow.settle_uncertain();
+        drop(shadow);
+        let phase = owner.read(slot, |s| s.phase(&o("h3")).cloned()).unwrap();
+        assert!(
+            matches!(phase, Some(MovePhase::Uncertain { .. })),
+            "dropping after an uncertain outcome must not withdraw it: {phase:?}"
+        );
+    }
+}
