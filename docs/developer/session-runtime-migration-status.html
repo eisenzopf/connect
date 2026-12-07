@@ -85,23 +85,23 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 6, 2026, 07:30 UTC",
-commit:"b6590524",
+updated:"December 6, 2026, 23:59 UTC",
+commit:"730883ba",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. In Firefox, the successor\u2019s signed takeover now ends the old receive-only drain within 40 ms, and without it the drain stops at its fixed 500 ms.",
+summary:"The Session owner now decides every native device replacement before the Store commits, and native media packets also check the owner\u2019s route fences. On r055, 19 of 20 live Firefox runs pass, the owner agreed every time, and it fenced no packet the Store admitted. A signed connection.replace costs about 60,000 SQL statements and 3.0 s (RT-0). Status reads now also ask the owner\u2019s receipt index.",
 
-figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["RT-6 step 1: host the runtime in connect-service. For the handoff pilot, keep one durable commit before the cut (the reservation) and move the durable Begin after it (RT-7), then remeasure."],
+figs:[["0 / 14","workstreams done"],["7","in progress"],["~60,000","SQL per signed replace"],["19 / 20","r055 live runs pass"]],
+now:["RT-8: check owner status against the Store live on r057, then let the owner answer status for followed replacements without SQL. Then RT-7."],
 ws:[
-["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
+["RT-0", "Baseline counters", "prog", "Signed native-to-Firefox connection.replace measured on r056, 3 runs: 59,563\u201362,861 SQL statements and 2,938\u20133,059 ms from submit to Completed; a signed status read costs about 175 statements (session-runtime-replace-baseline.json).", "Owner turns, lock waits, first decoded media; status, settle and end baselines."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
 ["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
 ["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
 ["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
 ["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
-["RT-6","connection.replace on the owner","prog","Steps 1\u20134 done for native replacement. 4a: the owner follows each live replacement the Store reserves and decides beside it. 4b (cf769262): the owner\u2019s guarded cut decision now gates the Store commit; a refusal stops the commit, not-ready retries. Live Firefox runs on r054: 19 of 20 pass, the owner agreed at every Store commit. Two bugs found live and fixed: the owner withdrew every followed move (r051), and an abandoned replacement left the owner\u2019s unpublished cut open (session-owner-replace-decision.json).","Step 5: replace the Store media read with owner generations, then remove the scene, admit and revalidate calls."],
+["RT-6", "connection.replace on the owner", "prog", "Steps 1\u20135 wired for native replacement. 4b: the owner\u2019s cut decision gates the Store commit. 5 (26ca897b): a lock-free route view; native QUIC packets the Store admits are refused when the owner fences the sender or receiver. r055: 19 of 20 pass, 20 agreements, 0 fenced packets; the failure was a test race, fixed in 3a72a912 (4 of 4 reruns pass).", "Project Core audiences into the owner; then remove the Store scene, admit and revalidate calls."],
 ["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
-["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read. A signed status read holds the identity scope about 9 ms and delays handoff Begin by up to 9.8 ms.","Receipt index in the owner."],
+["RT-8", "Status and selective views", "prog", "730883ba: every status read for a followed replacement is also answered from the owner\u2019s receipt index without SQL and counted (agree, behind, ahead, contradict). The Store\u2019s answer is still returned. 14 of 14 owner tests pass.", "Live comparison on r057; then serve followed replacements from the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
 ["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
@@ -116,11 +116,14 @@ issues:[
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
 "Fixed by cause: the CO-R041 control Conflict (1 of 3 runs on r047) came from an SDK send racing connection end; with the route fix the control passes 6 of 6 on r050. Six clean runs do not rule out a rarer intermittent.",
 "co_r046_lost_receiver_ack_recovers_one_original_physical_switch passes 3 of 3 on r050 (it failed on r043 with an SDK deadline).",
-"The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
+"The media path still checks Store-issued authority snapshots; the owner\u2019s fences are an additional check, not yet a replacement. Owner programmes are not projected from Core audiences, so owner edges are empty in live runs.",
 "CO-R043 revocation ending is not exercised in Firefox: in this fixture revoking the old device\u2019s credential also ends its unrelated pooled connection. Core covers the Revoked ending.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6", "RT-8 first slice (730883ba): status reads compared with the owner\u2019s receipt index; 14 of 14 owner unit tests pass. connect-service: 319 pass, the same 2 known failures."],
+["Dec 6", "RT-0 baseline on r056: about 60,000 SQL statements and 3.0 s per signed connection.replace, 3 runs. Target-lost test race fixed; 4 of 4 reruns pass."],
+["Dec 6", "RT-6 step 5 on r055 (26ca897b): native media packets check the owner\u2019s fences too. 19 of 20 runs pass, 20 agreements, 0 owner-fenced packets. The owner now mirrors the Store\u2019s 500 ms receive drain as an upper bound."],
 ["Dec 6","RT-6 step 4b on r054: 19 of 20 live Firefox replacement runs pass with the owner deciding first. Three intermittent failures across r053 and r054 (two Firefox exits, one video receiver deadline) are unresolved; 12 alternating r050/r053 runs all passed."],
 ["Dec 6","RT-6 step 4a: r051 showed the owner cancelling every followed move (fixed); r053 sweep: 12 followed, 12 agreements, 0 disagreements."],
 ["Dec 6","RT-6 step 3: Store parity tests pass (2 Store fixtures, 1 runtime test; runtime crate 32 of 32). The receive-permission bug they found is fixed. Not covered: SIP sources, video, transfer, the commit phase, live media."],
