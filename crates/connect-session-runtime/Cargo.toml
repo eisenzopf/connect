@@ -9,6 +9,8 @@ description = "In-memory owner of live Connect Sessions. No storage, clocks, I/O
 
 # Deliberately no storage dependency: an owner turn cannot reach SQL.
 [dependencies]
+# Lock-free route publication for media readers; no I/O.
+arc-swap.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

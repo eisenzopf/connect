@@ -1,0 +1,202 @@
+//! The owner's published route view: what media delivery may read without
+//! the owner, and when each change becomes visible.
+use connect_session_runtime::*;
+use std::sync::Arc;
+
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+fn p(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+fn o(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+fn t(s: &str) -> TrackId {
+    TrackId::new(s).unwrap()
+}
+fn e(source: &str, receiver: &str) -> Edge {
+    Edge {
+        source: c(source),
+        receiver: c(receiver),
+        track: t("audio"),
+    }
+}
+fn admits(view: &RouteView, source: &str, receiver: &str) -> bool {
+    view.admits(&c(source), &c(receiver), &t("audio"))
+}
+
+/// Alice's laptop talks to Bob; her phone is attached but receives nothing.
+fn session() -> (Runtime, SlotRef, Arc<RouteView>) {
+    let runtime = Runtime::new(2, 16);
+    let slot = runtime
+        .open(SessionKey {
+            tenant: TenantId::new("t").unwrap(),
+            session: SessionId::new("s").unwrap(),
+        })
+        .unwrap();
+    let view = runtime
+        .turn(slot, |s| {
+            s.attach(c("laptop"), p("alice")).unwrap();
+            s.attach(c("bob"), p("bob")).unwrap();
+            s.attach(c("phone"), p("alice")).unwrap();
+            s.subscribe(e("laptop", "bob")).unwrap();
+            s.subscribe(e("bob", "laptop")).unwrap();
+            s.route_view()
+        })
+        .unwrap();
+    (runtime, slot, view)
+}
+
+fn replace(drain: Option<u64>) -> MoveRequest {
+    MoveRequest {
+        original: o("r1"),
+        digest: "r1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("alice"),
+            old: c("laptop"),
+            new: c("phone"),
+        },
+        required: vec![TrackKey {
+            track: t("audio"),
+            direction: Direction::Receive,
+        }],
+        deadline: 1_000,
+        drain: drain.map(|duration| DrainPolicy { duration }),
+        durable: false,
+        successor_may_receive: [c("bob")].into(),
+    }
+}
+
+fn cut_in_flight(runtime: &Runtime, slot: SlotRef, drain: Option<u64>) -> CutPlan {
+    runtime
+        .turn(slot, |s| {
+            let AdmitOutcome::Accepted(effects) = s.admit(replace(drain)).unwrap() else {
+                panic!("accepted")
+            };
+            let generation = effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Prepare { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .unwrap();
+            s.observe_ready(
+                &o("r1"),
+                &TrackKey {
+                    track: t("audio"),
+                    direction: Direction::Receive,
+                },
+                generation,
+            );
+            s.begin_cut(&o("r1"), 10).unwrap()
+        })
+        .unwrap()
+}
+
+#[test]
+fn routes_are_readable_without_the_owner_and_fences_apply_in_the_deciding_turn() {
+    let (runtime, slot, view) = session();
+    assert!(admits(&view, "laptop", "bob"));
+    assert!(admits(&view, "bob", "laptop"));
+    assert!(
+        !admits(&view, "phone", "bob"),
+        "an attached device without an edge"
+    );
+    let before = view.current().version;
+    runtime.read(slot, |s| s.edges().count()).unwrap();
+    runtime.turn(slot, |_| ()).unwrap();
+    assert_eq!(view.current().version, before, "no change, no publication");
+
+    runtime.turn(slot, |s| s.detach(&c("bob"))).unwrap();
+    assert!(!admits(&view, "laptop", "bob"));
+    assert!(!admits(&view, "bob", "laptop"));
+    assert_eq!(view.current().version, before + 1);
+}
+
+#[test]
+fn a_cut_in_flight_publishes_the_post_cut_table_and_completion_makes_it_current() {
+    let (runtime, slot, view) = session();
+    cut_in_flight(&runtime, slot, None);
+    // The incumbent still serves until the adapter switches.
+    assert!(admits(&view, "laptop", "bob"));
+    assert!(!admits(&view, "phone", "bob"));
+    let pending = view.pending(&o("r1")).expect("post-cut table published");
+    assert!(pending.admits(&c("phone"), &c("bob"), &t("audio")));
+    assert!(pending.admits(&c("bob"), &c("phone"), &t("audio")));
+    assert!(!pending.admits(&c("laptop"), &c("bob"), &t("audio")));
+    assert!(!pending.sends(&c("laptop")));
+
+    runtime
+        .turn(slot, |s| {
+            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+        })
+        .unwrap()
+        .unwrap();
+    let current = view.current();
+    assert_eq!(
+        current.edges().collect::<Vec<_>>(),
+        pending.edges().collect::<Vec<_>>(),
+        "completion applies exactly the published plan"
+    );
+    assert_eq!(current.route_generation, pending.route_generation);
+    assert!(current.sends(&c("phone")) && !current.sends(&c("laptop")));
+    assert!(view.pending(&o("r1")).is_none());
+}
+
+#[test]
+fn a_drain_keeps_the_old_device_receiving_in_both_tables() {
+    let (runtime, slot, view) = session();
+    cut_in_flight(&runtime, slot, Some(500));
+    let pending = view.pending(&o("r1")).unwrap();
+    assert!(pending.admits(&c("bob"), &c("laptop"), &t("audio")));
+    assert!(!pending.sends(&c("laptop")));
+    runtime
+        .turn(slot, |s| {
+            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+        })
+        .unwrap()
+        .unwrap();
+    assert!(admits(&view, "bob", "laptop"), "receive-only drain");
+    assert!(!admits(&view, "laptop", "bob"));
+}
+
+#[test]
+fn an_unpublished_cut_withdraws_its_pending_table() {
+    let (runtime, slot, view) = session();
+    cut_in_flight(&runtime, slot, None);
+    runtime
+        .turn(slot, |s| {
+            s.complete_cut(&o("r1"), CutOutcome::Unpublished, 20)
+        })
+        .unwrap()
+        .unwrap();
+    assert!(view.pending(&o("r1")).is_none());
+    assert!(
+        admits(&view, "laptop", "bob"),
+        "the incumbent keeps serving"
+    );
+}
+
+#[test]
+fn a_revocation_while_the_cut_is_in_flight_withdraws_the_pending_table_at_once() {
+    let (runtime, slot, view) = session();
+    cut_in_flight(&runtime, slot, None);
+    runtime
+        .turn(slot, |s| s.withdraw(&p("alice"), Withdrawal::Send, 1))
+        .unwrap();
+    assert!(
+        view.pending(&o("r1")).is_none(),
+        "the adapter cannot switch to a table built on the old grant"
+    );
+    assert!(!view.current().sends(&c("laptop")), "sending is fenced now");
+}
+
+#[test]
+fn closing_the_session_leaves_held_views_admitting_nothing() {
+    let (runtime, slot, view) = session();
+    runtime.close(slot).unwrap();
+    assert!(!admits(&view, "laptop", "bob"));
+    assert!(!admits(&view, "bob", "laptop"));
+    assert_eq!(view.current().edges().count(), 0);
+}

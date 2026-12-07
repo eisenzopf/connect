@@ -133,6 +133,7 @@ impl Runtime {
             .ok_or(RuntimeError::Stale)?;
         self.turns.fetch_add(1, Ordering::Relaxed);
         let out = f(session);
+        session.publish_routes();
         let due = session.take_scheduled();
         for (original, at, timer) in due {
             s.deadlines
@@ -161,7 +162,9 @@ impl Runtime {
         if let Some(key) = s.keys.remove(&slot.index) {
             s.index.remove(&key);
         }
-        Ok(session.end())
+        let effects = session.end();
+        session.publish_routes();
+        Ok(effects)
     }
 
     /// Fire every deadline due at `now`, one bounded turn each. Entries for
@@ -181,6 +184,7 @@ impl Runtime {
                     continue;
                 };
                 let effects = session.expire(&original, timer, now);
+                session.publish_routes();
                 let due = session.take_scheduled();
                 self.fired.fetch_add(1, Ordering::Relaxed);
                 let slot = SlotRef {

@@ -188,6 +188,8 @@ pub struct Session {
     /// Attachments whose connection ended while a cut that names them was in
     /// flight. They are detached in the turn that learns the cut's outcome.
     pending_detach: BTreeSet<ConnectionId>,
+    /// The lock-free route publication media delivery reads.
+    view: std::sync::Arc<crate::routes::RouteView>,
 }
 
 impl Session {
@@ -205,7 +207,81 @@ impl Session {
             work: SessionWork::default(),
             scheduled: Vec::new(),
             pending_detach: BTreeSet::new(),
+            view: Default::default(),
         }
+    }
+
+    /// The Session's published routes. Media bindings keep this handle; it
+    /// stays valid across turns and answers without the owner.
+    pub fn route_view(&self) -> std::sync::Arc<crate::routes::RouteView> {
+        self.view.clone()
+    }
+
+    fn senders(&self) -> BTreeSet<ConnectionId> {
+        self.attachments
+            .iter()
+            .filter(|(_, a)| a.sends && a.state != AttachmentState::Retired)
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+
+    /// The table that holds after `plan` publishes, exactly as `publish`
+    /// applies it: the owner never recomputes a plan at completion.
+    fn projected(
+        &self,
+        plan: &CutPlan,
+        incumbent: &ConnectionId,
+        successor: &ConnectionId,
+    ) -> crate::routes::RouteTable {
+        let mut edges = self.edges.clone();
+        for edge in &plan.switch_sources {
+            edges.remove(edge);
+            edges.insert(Edge {
+                source: successor.clone(),
+                receiver: edge.receiver.clone(),
+                track: edge.track.clone(),
+            });
+        }
+        for edge in &plan.add_receivers {
+            edges.insert(edge.clone());
+        }
+        for edge in &plan.remove {
+            edges.remove(edge);
+        }
+        let mut senders = self.senders();
+        senders.remove(incumbent);
+        senders.insert(successor.clone());
+        crate::routes::RouteTable::new(plan.route_generation, edges, senders)
+    }
+
+    /// Publish the current routes and every cut-in-flight table. Called by the
+    /// directory at the end of each mutating turn. A cut whose authority
+    /// changed while in flight publishes no pending table.
+    pub(crate) fn publish_routes(&self) -> bool {
+        let current = crate::routes::RouteTable::new(
+            self.route_generation,
+            self.edges.clone(),
+            self.senders(),
+        );
+        let pending = self
+            .moves
+            .iter()
+            .filter(|(_, m)| {
+                matches!(m.phase, MovePhase::CutInFlight { .. }) && m.deferred.is_empty()
+            })
+            .filter_map(|(o, m)| {
+                let plan = m.plan.as_ref()?;
+                Some((
+                    o.clone(),
+                    self.projected(
+                        plan,
+                        m.request.variant.incumbent(),
+                        m.request.variant.successor(),
+                    ),
+                ))
+            })
+            .collect();
+        self.view.publish(current, pending)
     }
 
     /// Deadline requests emitted by the last turn, for the directory's queue.

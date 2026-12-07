@@ -18,6 +18,7 @@ mod host;
 mod ids;
 mod moves;
 mod receipts;
+mod routes;
 mod session;
 mod slab;
 
@@ -29,6 +30,7 @@ pub use moves::{
     ReadyOutcome, RetireReason, RoleScope, TimerKind,
 };
 pub use receipts::{Receipt, ReceiptState};
+pub use routes::{RouteTable, RouteView};
 pub use session::{
     AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, MoveError, Session,
     SessionWork, TrackKey, Withdrawal,
