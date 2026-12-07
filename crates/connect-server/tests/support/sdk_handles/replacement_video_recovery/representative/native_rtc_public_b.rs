@@ -6,6 +6,7 @@ mod public_video_artifacts;
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
 use futures_util::FutureExt;
+use connect_store::native_handoff_pilot_for_test::{mark, PilotRun};
 const MIXED: &str = "native-rtc-public-b-original";
 #[path = "native_rtc_public_b/postcut_terminal_write.rs"]
 mod postcut_terminal_write;
@@ -769,6 +770,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     eprintln!(
         "native-replacement-control-diagnostic subscriber_installed={control_trace_installed}"
     );
+    // RT-0: opt-in SQL baseline of one signed connection.replace. Every Store
+    // connection opened while the run is active is traced by statement kind.
+    let pilot = std::env::var_os("CONNECT_REPLACE_BASELINE").map(|_| PilotRun::start());
     let mut f =
         Fixture::with_extra_scopes("EdDSA", 12, true, true, true, &["connection.replace"]).await;
     let mut retained_artifacts = public_video_artifacts::Capture::new(
@@ -918,6 +922,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let epochs=progress[2..].iter().map(|p|p.lock().unwrap().epoch.clone().expect("actual unrelated native source decoded before freeze")).collect();
             works.push(monitor_pooled_originals(progress[2..].to_vec(),epochs,stop.clone(),cutoff));original
         };
+        if let Some(pilot)=&pilot {
+            f.server.store.check_native_handoff_pilot_sql_tracing_for_test().unwrap();
+            pilot.reset_after_calibration();
+            mark("replace_submit");
+        }
         let operation=connections[0].replace_device(sdk::MoveInput {retain:connections[1].id().clone(),target:sdk::MoveTarget::Endpoint(endpoint.parse().unwrap()),expected_topology_revision:topology,
             video:Some(ReplacementVideo {publications:vec![ReplacementVideoStream {previous:"representative-video-0".into(),replacement:"mixed-target-video".into()}],receivers:vec![ReplacementVideoStream {previous:"representative-video-3".into(),replacement:"mixed-target-incoming".into()}]})},programme::mutation_at(MIXED,cutoff)).await.unwrap();
         // Status observes the accepted original command; its record may precede
@@ -951,6 +960,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             }
         }).await.expect("same original8s native allocation observation cutoff");
         assert_eq!(generation,2);
+        mark("replace_allocated");
         *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
         let remaining=cutoff.checked_duration_since(Instant::now()).unwrap();let expires_at_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+remaining.as_millis();
         publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"retained":connections[1].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
@@ -1277,7 +1287,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             }
             Some(witnessed_release)
         } else { None };
-        let completed=operation.wait(fresh_until(cutoff)).await.unwrap();assert_eq!(completed.value.connection.id().as_str(),candidate);assert!(retirements[0].committed());
+        let completed=operation.wait(fresh_until(cutoff)).await.unwrap();mark("replace_completed");assert_eq!(completed.value.connection.id().as_str(),candidate);assert!(retirements[0].committed());
         if engine == "firefox" {
             assert_eq!(connections[0].refresh(fresh_until(cutoff)).await.unwrap().state,"retired");
             let stale = connections[0].stream_by_id("representative-video-3".parse().unwrap()).request_keyframe(fresh_until(cutoff)).await;
@@ -1442,7 +1452,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             };
             let (target_state, observed_ms) = timeout_at(after, async { loop {
                 let current = state(&candidate);
-                if current != "active" { break (current, lost_at.elapsed().as_millis() as u64); }
+                // `ready` precedes the activation projection, which may land
+                // after the browser has already closed the target.
+                if current != "active" && current != "ready" { break (current, lost_at.elapsed().as_millis() as u64); }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }}).await.expect("the server observed the lost published target");
             assert!(["interrupted", "failed", "retired", "unknown"].contains(&target_state.as_str()), "lost target state {target_state}");
@@ -1565,6 +1577,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         if let Err(error) = joined {
             cleanup.push(format!("original browser group: {error}"));
         }
+    }
+    if let Some(pilot) = &pilot {
+        eprintln!("connect-replace-baseline {}", serde_json::to_string(&pilot.report()).unwrap());
     }
     let joined = f.server.shutdown().await;
     if count_original_switch && work.is_ok() && cleanup.is_empty() && joined.is_ok() {
