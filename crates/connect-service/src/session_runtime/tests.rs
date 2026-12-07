@@ -499,4 +499,27 @@ mod shadow {
         assert_eq!(owner.agreement.unhooked.load(Ordering::Relaxed), 1);
         assert_eq!(counts(&owner), (1, 0, 1, 0));
     }
+
+    #[tokio::test]
+    async fn the_owner_decision_gates_the_store_commit() {
+        use super::super::shadow_replace::Decision;
+        let (owner, _) = projected();
+        let shadow = follow(&owner);
+        assert_eq!(shadow.decide(), Decision::NotYet, "no readiness yet");
+        shadow.ready();
+        assert_eq!(shadow.decide(), Decision::Cut);
+        assert_eq!(
+            shadow.decide(),
+            Decision::Cut,
+            "a repeated turn keeps the same cut"
+        );
+
+        let (owner, slot) = projected();
+        let shadow = follow(&owner);
+        // The candidate's connection ended while it prepared: the move is
+        // revoked and a later readiness report cannot revive it.
+        owner.project_detach(slot, &c("phone")).unwrap();
+        shadow.ready();
+        assert!(matches!(shadow.decide(), Decision::Refused(_)));
+    }
 }

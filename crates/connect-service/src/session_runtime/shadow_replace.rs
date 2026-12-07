@@ -1,13 +1,14 @@
-//! RT-6 step 4a: the Session owner follows each live native device
-//! replacement and takes its own cut decision next to the Store's, without
-//! acting on it. Every terminal outcome is compared and counted; a
-//! disagreement is logged with both sides. The Store path still decides,
-//! allocates and publishes. Step 4b makes the owner's decision authoritative
-//! once live runs show no disagreement.
+//! RT-6 step 4: the Session owner follows each live native device
+//! replacement the Store has reserved. Step 4b: at the commit decision point
+//! the owner takes the guarded cut decision first (`decide`); the Store's
+//! commit begins only on `Cut`. The Store still journals the original and
+//! supplies the media read until step 5 replaces it with owner generations.
+//! Each Store commit is then checked against the owner's phase and counted;
+//! a disagreement or a commit outside the decision point is logged.
 use super::{session_key, Admitted, SessionRuntime};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, Direction, MovePhase, MoveRequest, MoveVariant, OriginalId, SlotRef,
-    TrackId, TrackKey,
+    ConnectionId, CutOutcome, CutRefusal, Direction, MovePhase, MoveRequest, MoveVariant,
+    OriginalId, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,6 +36,16 @@ fn audio(direction: Direction) -> TrackKey {
         track: TrackId::new("audio").expect("static id"),
         direction,
     }
+}
+
+/// The owner's answer at the commit decision point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Cut,
+    /// Not ready yet; the Store retries the same turn.
+    NotYet,
+    /// The move cannot cut; the Store must not begin its commit.
+    Refused(&'static str),
 }
 
 /// One followed replacement. Dropping it without a Store outcome counts as a
@@ -159,6 +170,37 @@ impl ShadowReplace {
                 generation,
             );
         }
+    }
+
+    /// RT-6 step 4b: the owner's guarded cut decision, taken before the
+    /// Store's commit begins. Only `Cut` lets the Store commit and publish.
+    /// A runnable move the owner worker already cut counts as `Cut`.
+    pub(crate) fn decide(&self) -> Decision {
+        let Some(owner) = self.owner.upgrade() else {
+            return Decision::Refused("owner-stopped");
+        };
+        let now = owner.now();
+        let decision = owner.turn(self.slot, |s| {
+            let decision = match s.phase(&self.original) {
+                Some(MovePhase::Preparing) => match s.begin_cut(&self.original, now) {
+                    Ok(_) | Err(CutRefusal::InFlight) => Decision::Cut,
+                    Err(CutRefusal::NotReady) => Decision::NotYet,
+                    Err(CutRefusal::Expired) => Decision::Refused("expired"),
+                    Err(CutRefusal::Changed) => Decision::Refused("changed"),
+                    Err(CutRefusal::NotPreparing) => Decision::Refused("not-preparing"),
+                },
+                Some(MovePhase::CutInFlight { .. }) => Decision::Cut,
+                Some(MovePhase::Reserving) => Decision::NotYet,
+                _ => Decision::Refused("terminal"),
+            };
+            (decision, Vec::new())
+        });
+        let decision = decision.unwrap_or(Decision::Refused("stale-slot"));
+        if let Decision::Refused(reason) = decision {
+            tracing::info!(target: TARGET, original = %self.original, reason,
+                "Owner refused the replacement cut");
+        }
+        decision
     }
 
     /// The Store admitted and began its commit: the owner must cut too. A

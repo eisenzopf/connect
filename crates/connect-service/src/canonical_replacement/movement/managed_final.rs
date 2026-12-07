@@ -252,6 +252,27 @@ impl Runtime {
                     }
                     read
                 } else {
+                    // RT-6 step 4b: the Session owner decides the cut first.
+                    // The Store commit begins only after the owner's guarded
+                    // decision; the Store still journals the original and
+                    // supplies the media read until step 5.
+                    let decision = match root.owner_shadow.get() {
+                        Some(owner_move) => owner_move.decide(),
+                        None => crate::session_runtime::shadow_replace::Decision::Refused(
+                            "not-followed",
+                        ),
+                    };
+                    match decision {
+                        crate::session_runtime::shadow_replace::Decision::Cut => {}
+                        crate::session_runtime::shadow_replace::Decision::NotYet => {
+                            drop(roles);
+                            return Ok(Turn::BeforeEntryBusy);
+                        }
+                        crate::session_runtime::shadow_replace::Decision::Refused(_) => {
+                            drop(roles);
+                            return Ok(Turn::Refused(Error::forbidden()));
+                        }
+                    }
                     let facts = metadata.clone();
                     let dispatch = post.begin_dispatch();
                     #[cfg(feature = "test-support")]
