@@ -328,7 +328,8 @@
       "evidence": [
         "docs/developer/orchestration-readiness/pilot-gap-repeats.json",
         "docs/developer/orchestration-readiness/begin-authority-drain.json",
-        "docs/developer/orchestration-readiness/session-owner-store-parity.json"
+        "docs/developer/orchestration-readiness/session-owner-store-parity.json",
+        "docs/developer/orchestration-readiness/session-owner-replace-decision.json"
       ],
       "review_status": "pending-implementation",
       "vision_requirements": [

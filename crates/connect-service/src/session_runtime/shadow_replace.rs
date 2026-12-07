@@ -243,10 +243,15 @@ impl ShadowReplace {
             self.store_began_commit();
         }
         if !committed && !self.decided.load(Ordering::Acquire) {
-            // The Store never began a commit. The owner may have cut on its
-            // own readiness; that is recorded, then the move is withdrawn.
+            // The Store never began a commit. The owner may have taken its
+            // cut decision on its own readiness, but nothing applied that
+            // plan, so it ends unpublished. Only a published owner cut
+            // (draining or alone) contradicts an abandoned replacement.
             self.compare("store-abandoned", |phase| {
-                !matches!(phase, Some(MovePhase::CutInFlight { .. }))
+                !matches!(
+                    phase,
+                    Some(MovePhase::Draining { .. } | MovePhase::Alone { .. })
+                )
             });
         }
         let in_flight = owner
@@ -261,6 +266,11 @@ impl ShadowReplace {
                 CutOutcome::Unpublished
             };
             let _ = owner.complete_cut(self.slot, &self.original, outcome);
+            if !committed {
+                // An unpublished cut may be retried; the Store will not, so
+                // the owner's move is withdrawn rather than left preparing.
+                let _ = owner.cancel(self.slot, &self.original);
+            }
         } else {
             let _ = owner.cancel(self.slot, &self.original);
         }

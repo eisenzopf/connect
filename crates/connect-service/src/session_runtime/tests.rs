@@ -450,7 +450,7 @@ mod shadow {
     }
 
     #[tokio::test]
-    async fn an_abandoned_replacement_agrees_only_if_the_owner_did_not_cut() {
+    async fn an_abandoned_replacement_withdraws_an_unpublished_owner_cut() {
         let (owner, slot) = projected();
         drop(follow(&owner));
         assert_eq!(counts(&owner), (1, 0, 1, 0));
@@ -470,11 +470,13 @@ mod shadow {
         })
         .await;
         drop(shadow);
-        assert_eq!(counts(&owner), (1, 0, 0, 1));
-        assert!(!matches!(
+        // The owner's unapplied cut ends unpublished and the move is
+        // withdrawn: no contradiction with the Store's abandonment.
+        assert_eq!(counts(&owner), (1, 0, 1, 0));
+        assert_eq!(
             owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
-            Some(MovePhase::Alone { .. })
-        ));
+            Some(MovePhase::Cancelled)
+        );
     }
 
     #[tokio::test]
