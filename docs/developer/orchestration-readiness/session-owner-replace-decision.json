@@ -9,7 +9,8 @@
   "r053": {"source": "44a9235f", "binary_sha256": "135cfd33d932aa8b3ac2f768f0798c2aed4750122c1c67b909daabcc530c98fe", "manifest_sha256": "2545da01afa13036966ca4bdd8f56846d0913330004a1c310ea449ab0955f737"},
   "r054": {"source": "cf769262", "binary_sha256": "30612db36cc92f0886b733fe14ae94137d75a2af31f3bd90174cea3b58736b22", "manifest_sha256": "98ddb6a7426464d420e9cc995d194eb387a102bf8d58f9f72ec83813fd7b5ccc"},
   "r055": {"source": "26ca897b", "binary_sha256": "f03e9d74583904f69f90ce8d998e9c2580b647df439a3253dc227aa6212f6749", "manifest_sha256": "033150f4867608db3a9b95c2d2a7e849c78d1e7cbf1284bbd39e59c2a9842be4"},
-  "r056": {"source": "3a72a912", "binary_sha256": "e92d66270f6eccf2badc5d8959e66a63cd81196ed01968c422c8778131d27989", "manifest_sha256": "1af0b47b0c3f9ef5e2132c84f664dd84e72c2eef7b5d677789eae96c98924597"}
+  "r056": {"source": "3a72a912", "binary_sha256": "e92d66270f6eccf2badc5d8959e66a63cd81196ed01968c422c8778131d27989", "manifest_sha256": "1af0b47b0c3f9ef5e2132c84f664dd84e72c2eef7b5d677789eae96c98924597"},
+  "r057": {"source": "73e24e90", "binary_sha256": "17fa48e501f1c259ea0f0378df78a6ceb72221c33222580809d4b5a0c6483b48", "manifest_sha256": "b227d4048c44ee06f1d7d7443f9c7b75287292368b7d27aadd6aa615f3181249"}
  },
  "runs": [
   {"binary": "r051", "mode": "follow", "cases": "co_r041_handoff_waits_for_candidate_audio x3", "passed": 3, "failed": 0, "owner": "3 disagreements: owner phase Cancelled at the Store commit", "finding": "bug: the shadow carrier refused the owner's intent record, which withdraws the move; fixed in add12521"},
@@ -19,7 +20,8 @@
   {"binary": "r050/r053 alternating", "mode": "r050 has no owner; r053 follows", "cases": "co_r046_lost_receiver_ack, 6 pairs", "passed": 12, "failed": 0},
   {"binary": "r054", "mode": "owner decision gates the Store commit", "cases": "10 cases x2", "passed": 19, "failed": 1, "owner": "19 followed and agreed at the Store commit, 0 owner refusals; the failed run is the only disagreement, see rule_fix"},
   {"binary": "r055", "mode": "gate plus route fences", "cases": "the 10 native_rtc_public_b cases x2", "passed": 19, "failed": 1, "owner": "20 followed, 20 agreed, 0 disagreed, 0 refused, 0 Store-admitted packets fenced by the owner", "finding": "co_r047_target_lost-1 failed at the lost-target poll with state 'ready': the test treated a candidate whose activation projection was not yet written as the loss. Test fixed in 3a72a912; owner not involved."},
-  {"binary": "r056", "mode": "gate plus route fences", "cases": "co_r047_target_lost_permanently_after_publication x4", "passed": 4, "failed": 0, "owner": "followed and agreed", "finding": "the poll fix holds"}
+  {"binary": "r056", "mode": "gate plus route fences", "cases": "co_r047_target_lost_permanently_after_publication x4", "passed": 4, "failed": 0, "owner": "followed and agreed", "finding": "the poll fix holds"},
+  {"binary": "r057", "mode": "gate, route fences and status comparison", "cases": "the 10 native_rtc_public_b cases x1", "passed": 10, "failed": 0, "owner": "10 agreements, 0 disagreements, 0 owner-fenced packets; status: 0 contradictions, per run 5-8 agree, 4 behind, 15-28 ahead (the owner reaches Publishing or Published before the Store writes Committing or Completed)"}
  ],
  "unresolved_failures": [
   {"run": "sweep-r053-co_r046_lost_receiver_ack...-1", "symptom": "original live video receiver failed: Deadline", "owner": "followed and agreed"},

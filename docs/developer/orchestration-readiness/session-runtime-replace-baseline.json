@@ -323,5 +323,282 @@
     "Media and browser work run concurrently; times are wall-clock on the shared host",
     "Owner turns, lock waits and time to first decoded media are not yet counted; status, settle and end baselines are not yet recorded"
   ],
-  "independent_review": "pending"
+  "independent_review": "pending",
+  "attribution": {
+    "binary": {
+      "build": "r057",
+      "source": "73e24e90",
+      "binary_sha256": "17fa48e501f1c259ea0f0378df78a6ceb72221c33222580809d4b5a0c6483b48"
+    },
+    "method": "Unscoped statements aggregated by value-free shape inside the trace callback (quoted strings, blobs and numbers replaced).",
+    "runs": [
+      {
+        "run": "r057-baseline-1",
+        "completed": {
+          "ms": 3023,
+          "statements": 63261
+        },
+        "window_statements": 92763,
+        "unscoped_statements": 71459,
+        "top_unscoped_shapes": [
+          [
+            "SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.active,p.removal_reason FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id JOIN conversations v ON v.id=",
+            6503
+          ],
+          [
+            "SELECT EXISTS( SELECT ? FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=? JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_",
+            4789
+          ],
+          [
+            "SELECT owner_id FROM audience_resources WHERE id=? AND conversation_id=? AND kind=?",
+            2731
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=? AND v.id=?)",
+            2621
+          ],
+          [
+            "SELECT issuer_credential_id,user_identity_id,intent_json FROM user_delegations WHERE credential_id=?",
+            2413
+          ],
+          [
+            "SELECT tenant_id FROM identities WHERE id=? AND revoked=?",
+            1855
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM initial_telephone_operations WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_consultation_attempts WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_consultation_returns WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_handoffs WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_offer_operations WHERE operation_record_id=?) OR EXISTS(SELECT ? FROM native_offer_rejections WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_stream_operations WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM operation_control_receipts WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM operation_decisions d WHERE d.operation_record_id=? AND (EXISTS(SELECT ? FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT ? F",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM private_provider_contexts WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM received_dtmf_sources WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM session_codec_batches WHERE operation_record_id=?)",
+            1481
+          ],
+          [
+            "SELECT count(n.operation_record_id)>?, count(t.operation_record_id)>? FROM native_replacements n LEFT JOIN telephone_replacement_commits t ON t.operation_record_id=n.operation_record_id WHERE n.operat",
+            1481
+          ],
+          [
+            "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=? ORDER BY id",
+            1481
+          ],
+          [
+            "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,",
+            1481
+          ],
+          [
+            "SELECT worker_cleanup FROM operations WHERE record_id=?",
+            1481
+          ],
+          [
+            "SELECT id,identity_id,operations,recipients,expires_at FROM credentials WHERE id=? AND revoked=? AND expires_at>? AND EXISTS(SELECT ? FROM identities i WHERE i.id=credentials.identity_id AND i.revoked",
+            1473
+          ],
+          [
+            "SELECT o.digest,o.intent_json,o.result_json,o.problem_json,o.state,o.conversation_id,x.resources_json,x.task_id,x.grant_id,x.actor_participant_id,x.actor_membership_epoch,x.actor_authority FROM operat",
+            1240
+          ],
+          [
+            "SELECT identity_id FROM participants WHERE conversation_id=? AND active=? ORDER BY identity_id LIMIT ?",
+            1144
+          ],
+          [
+            "SELECT id FROM client_enrollments WHERE credential_id=?",
+            1013
+          ],
+          [
+            "SELECT c.issued_at,i.tenant_id,n.id FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n WHERE c.id=? AND n.singleton=?",
+            940
+          ],
+          [
+            "SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at FROM peer_signing_keys k JOIN credential_signing_keys b ON b.key_id=k.key_id JOIN credentials cr ON cr.id=b.credenti",
+            785
+          ],
+          [
+            "SELECT identity_id FROM participants WHERE participant_id=? AND conversation_id=?",
+            760
+          ],
+          [
+            "-- Deduplicate journal rows that mention the original in several fields. Each -- branch selects sequences using an operation index before evaluating visibility. WITH candidates(sequence) AS MATERIALIZ",
+            740
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM client_enrollments WHERE credential_id=? AND key_id!=?)",
+            712
+          ]
+        ]
+      },
+      {
+        "run": "r057-baseline-2",
+        "completed": {
+          "ms": 2917,
+          "statements": 61181
+        },
+        "window_statements": 91461,
+        "unscoped_statements": 70975,
+        "top_unscoped_shapes": [
+          [
+            "SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.active,p.removal_reason FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id JOIN conversations v ON v.id=",
+            6476
+          ],
+          [
+            "SELECT EXISTS( SELECT ? FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=? JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_",
+            4771
+          ],
+          [
+            "SELECT owner_id FROM audience_resources WHERE id=? AND conversation_id=? AND kind=?",
+            2722
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=? AND v.id=?)",
+            2612
+          ],
+          [
+            "SELECT issuer_credential_id,user_identity_id,intent_json FROM user_delegations WHERE credential_id=?",
+            2359
+          ],
+          [
+            "SELECT tenant_id FROM identities WHERE id=? AND revoked=?",
+            1840
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM initial_telephone_operations WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_consultation_attempts WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_consultation_returns WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_handoffs WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_offer_operations WHERE operation_record_id=?) OR EXISTS(SELECT ? FROM native_offer_rejections WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM native_stream_operations WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM operation_control_receipts WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM operation_decisions d WHERE d.operation_record_id=? AND (EXISTS(SELECT ? FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT ? F",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM private_provider_contexts WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM received_dtmf_sources WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM session_codec_batches WHERE operation_record_id=?)",
+            1455
+          ],
+          [
+            "SELECT count(n.operation_record_id)>?, count(t.operation_record_id)>? FROM native_replacements n LEFT JOIN telephone_replacement_commits t ON t.operation_record_id=n.operation_record_id WHERE n.operat",
+            1455
+          ],
+          [
+            "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=? ORDER BY id",
+            1455
+          ],
+          [
+            "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,",
+            1455
+          ],
+          [
+            "SELECT worker_cleanup FROM operations WHERE record_id=?",
+            1455
+          ],
+          [
+            "SELECT id,identity_id,operations,recipients,expires_at FROM credentials WHERE id=? AND revoked=? AND expires_at>? AND EXISTS(SELECT ? FROM identities i WHERE i.id=credentials.identity_id AND i.revoked",
+            1440
+          ],
+          [
+            "SELECT o.digest,o.intent_json,o.result_json,o.problem_json,o.state,o.conversation_id,x.resources_json,x.task_id,x.grant_id,x.actor_participant_id,x.actor_membership_epoch,x.actor_authority FROM operat",
+            1236
+          ],
+          [
+            "SELECT identity_id FROM participants WHERE conversation_id=? AND active=? ORDER BY identity_id LIMIT ?",
+            1133
+          ],
+          [
+            "SELECT id FROM client_enrollments WHERE credential_id=?",
+            990
+          ],
+          [
+            "SELECT c.issued_at,i.tenant_id,n.id FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n WHERE c.id=? AND n.singleton=?",
+            919
+          ],
+          [
+            "SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at FROM peer_signing_keys k JOIN credential_signing_keys b ON b.key_id=k.key_id JOIN credentials cr ON cr.id=b.credenti",
+            772
+          ],
+          [
+            "SELECT identity_id FROM participants WHERE participant_id=? AND conversation_id=?",
+            745
+          ],
+          [
+            "-- Deduplicate journal rows that mention the original in several fields. Each -- branch selects sequences using an operation index before evaluating visibility. WITH candidates(sequence) AS MATERIALIZ",
+            726
+          ],
+          [
+            "SELECT EXISTS(SELECT ? FROM client_enrollments WHERE credential_id=? AND key_id!=?)",
+            701
+          ]
+        ]
+      }
+    ],
+    "reading": [
+      "About 1,450-1,480 repetitions of one group of about 16 queries (operations, operation_effects and existence checks over 12 operation-kind tables): the full operation-record loader in transitions/rows.rs, run roughly 490 times a second during the replace. About 23,000 statements per run.",
+      "About 22,000 statements of authorization reads: participants joined with identities, membership EXISTS checks, audience_resources owner, identity tenant, credentials and user_delegations.",
+      "Callers are not yet established from shapes alone; a sampled call-path run (CONNECT_SQL_CALLERS) follows."
+    ]
+  }
 }
