@@ -190,6 +190,9 @@ pub struct Report {
     /// The most frequent unscoped statement shapes in the measured window.
     /// Literals are replaced by `?` inside the callback; no value is kept.
     pub unscoped_shapes: Vec<(String, u64)>,
+    /// With CONNECT_SQL_CALLERS set: sampled Connect call paths (function
+    /// names only) per unscoped shape, one capture every 64 statements.
+    pub unscoped_callers: Vec<(String, String, u64)>,
 }
 
 struct Window {
@@ -210,6 +213,7 @@ struct Run {
     read_canaries: AtomicU64,
     measuring: AtomicBool,
     shapes: Mutex<BTreeMap<String, u64>>,
+    callers: Option<Mutex<BTreeMap<(String, String), u64>>>,
 }
 
 pub struct PilotRun(Arc<Run>);
@@ -237,6 +241,7 @@ impl PilotRun {
             read_canaries: Default::default(),
             measuring: Default::default(),
             shapes: Default::default(),
+            callers: std::env::var_os("CONNECT_SQL_CALLERS").map(|_| Default::default()),
         });
         ACTIVE.store(Some(run.clone()));
         Self(run)
@@ -256,6 +261,9 @@ impl PilotRun {
         w.marks.clear();
         w.scopes.clear();
         self.0.shapes.lock().expect("pilot shapes").clear();
+        if let Some(callers) = &self.0.callers {
+            callers.lock().expect("pilot callers").clear();
+        }
     }
 
     pub fn start_instant(&self) -> Instant {
@@ -293,6 +301,16 @@ impl PilotRun {
                 top.truncate(40);
                 top
             },
+            unscoped_callers: self.0.callers.as_ref().map_or_else(Vec::new, |callers| {
+                let callers = callers.lock().expect("pilot callers");
+                let mut top: Vec<_> = callers
+                    .iter()
+                    .map(|((shape, path), n)| (shape.clone(), path.clone(), *n))
+                    .collect();
+                top.sort_by(|a, b| b.2.cmp(&a.2));
+                top.truncate(60);
+                top
+            }),
         }
     }
 }
@@ -426,11 +444,48 @@ fn observe(sql: &str) {
     } else {
         run.unscoped.count(kind);
         if run.measuring.load(Ordering::Relaxed) {
-            if let Ok(mut shapes) = run.shapes.lock() {
-                *shapes.entry(shape(sql)).or_default() += 1;
+            let shape = shape(sql);
+            let seen = run.shapes.lock().ok().map(|mut shapes| {
+                let n = shapes.entry(shape.clone()).or_default();
+                *n += 1;
+                *n
+            });
+            if let (Some(callers), Some(seen)) = (&run.callers, seen) {
+                if seen % 64 == 1 {
+                    let path = call_path();
+                    if let Ok(mut callers) = callers.lock() {
+                        *callers.entry((shape, path)).or_default() += 64;
+                    }
+                }
             }
         }
     }
+}
+
+/// Connect function names on the current stack, innermost first, without the
+/// trace machinery itself. Names only: no arguments, values or SQL.
+fn call_path() -> String {
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    let mut path: Vec<String> = Vec::new();
+    for line in trace.lines() {
+        let Some((_, name)) = line.trim_start().split_once(": ") else {
+            continue;
+        };
+        if !(name.starts_with("connect_store::") || name.starts_with("connect_service::"))
+            || name.contains("native_handoff_pilot_for_test")
+        {
+            continue;
+        }
+        let name = name.trim_end_matches(|c: char| c == '}' || c.is_ascii_hexdigit());
+        let name = name.trim_end_matches("::h").trim_end_matches("::{{closure");
+        if path.last().map(String::as_str) != Some(name) {
+            path.push(name.to_owned());
+        }
+        if path.len() == 8 {
+            break;
+        }
+    }
+    path.join(" < ")
 }
 
 /// Statement shape without values: quoted strings, blobs and numbers become
