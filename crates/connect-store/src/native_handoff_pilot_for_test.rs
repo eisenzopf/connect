@@ -191,7 +191,7 @@ pub struct Report {
     /// Literals are replaced by `?` inside the callback; no value is kept.
     pub unscoped_shapes: Vec<(String, u64)>,
     /// With CONNECT_SQL_CALLERS set: sampled Connect call paths (function
-    /// names only) per unscoped shape, one capture every 64 statements.
+    /// names only) per unscoped shape, one capture every 256 statements.
     pub unscoped_callers: Vec<(String, String, u64)>,
 }
 
@@ -451,10 +451,10 @@ fn observe(sql: &str) {
                 *n
             });
             if let (Some(callers), Some(seen)) = (&run.callers, seen) {
-                if seen % 64 == 1 {
+                if seen % 256 == 1 {
                     let path = call_path();
                     if let Ok(mut callers) = callers.lock() {
-                        *callers.entry((shape, path)).or_default() += 64;
+                        *callers.entry((shape, path)).or_default() += 256;
                     }
                 }
             }
@@ -476,12 +476,21 @@ fn call_path() -> String {
         {
             continue;
         }
-        let name = name.trim_end_matches(|c: char| c == '}' || c.is_ascii_hexdigit());
-        let name = name.trim_end_matches("::h").trim_end_matches("::{{closure");
+        // Drop the symbol hash suffix (`::h` and 16 hex digits) only.
+        let name = match name.rsplit_once("::h") {
+            Some((head, hash))
+                if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                head
+            }
+            _ => name,
+        };
+        // Generic closures carry long type lists; keep the item path.
+        let name = name.split("::<").next().unwrap_or(name);
         if path.last().map(String::as_str) != Some(name) {
             path.push(name.to_owned());
         }
-        if path.len() == 8 {
+        if path.len() == 16 {
             break;
         }
     }
