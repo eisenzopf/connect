@@ -1,0 +1,87 @@
+{
+ "task": "RT-7",
+ "step": "first slice: the Session owner follows Store-reserved native handoffs and its cut decision gates the durable Begin",
+ "commits": {
+  "follow_and_gate": "05551679",
+  "tenant_fix": "43a9f73a"
+ },
+ "platform": "Local Mac Studio, Darwin arm64; connect-server gate6_canonical_runtime built on D2-2019",
+ "unit_tests": {
+  "target": "connect-service --lib session_runtime",
+  "passed": 18,
+  "failed": 0,
+  "cases": [
+   "transfer::an_observed_handoff_fences_the_old_speaker_and_keeps_it_receiving",
+   "transfer::a_leave_handoff_fences_the_old_speaker_entirely",
+   "transfer::an_incoming_connection_the_owner_does_not_know_is_not_followed",
+   "transfer::an_uncertain_handoff_keeps_the_owner_cut_uncertain"
+  ]
+ },
+ "server_tests": [
+  {
+   "test": "sdk_movements::production_public_rust_sdk_handoff_scopes_and_dispositions_keep_actual_remote_audio",
+   "source": "05551679",
+   "result": "pass",
+   "owner": "no owner log line; whether the owner was running is not established"
+  },
+  {
+   "test": "handoff::production_native_private_handoff_commits_roles_and_retains_remote_audio",
+   "source": "05551679",
+   "result": "pass",
+   "owner": "no owner log line"
+  },
+  {
+   "test": "handoff::production_mcp_handoff_keeps_decoded_native_audio_roles_original_recovery_and_one_effect",
+   "source": "05551679",
+   "result": "pass",
+   "owner": "no owner log line"
+  },
+  {
+   "test": "handoff::handoff_failure_snapshot_preserves_private_consistent_state_and_case_metadata",
+   "source": "05551679",
+   "result": "pass",
+   "owner": "no owner log line"
+  },
+  {
+   "test": "handoff::diagnostic_mcp_leave_conversation_handoff_scene",
+   "source": "05551679",
+   "result": "pass",
+   "owner": "no owner log line"
+  },
+  {
+   "test": "preparation::takeover::production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit",
+   "source": "05551679",
+   "result": "fail",
+   "owner": "not followed: session-not-projected (tenant mismatch, fixed in 43a9f73a)"
+  },
+  {
+   "test": "preparation::takeover::production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit",
+   "source": "43a9f73a",
+   "result": "fail",
+   "owner": "followed; no disagreement or refusal logged (agreement lines are debug and the fixture prints INFO and above)"
+  },
+  {
+   "test": "preparation::chain::production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer",
+   "source": "05551679",
+   "result": "fail",
+   "owner": "see pre_existing"
+  }
+ ],
+ "pre_existing": {
+  "note": "Both prepared-handoff failures reproduce identically on main 8acf9593 (dependencies prepared from main's own source lock) and on 730883ba with the RT-7 wiring reverted.",
+  "failures": [
+   "production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer: unwrap on Error authority-busy",
+   "production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit: prepared-after-cancel did not settle (state Accepted)"
+  ],
+  "status": "unresolved, not attributed, not counted as passes"
+ },
+ "evidence_logs": ".local/rt7/ (the first-run logs of the two failing tests were overwritten by a copy of the main logs; their summaries above come from the run output)",
+ "not_covered": [
+  "The owner's start is tied to the Session codec worker; the five passing tests logged no owner activity, so their handoffs may not have been followed",
+  "The Conversation default revision is not projected (carried as 0)",
+  "Consult and return on the owner are not implemented",
+  "A live owner refusal of a handoff is covered by unit tests only",
+  "No signed SDK handoff with the Rust-owner comparison (signed_native_session_observe_runtime_pilot) was rerun"
+ ],
+ "independent_review": "pending"
+}

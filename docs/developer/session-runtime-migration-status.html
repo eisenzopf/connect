@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 6, 2026, 23:59 UTC",
-commit:"730883ba",
+updated:"December 10, 2026, 09:00 UTC",
+commit:"43a9f73a",
 pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The Session owner now decides every native device replacement before the Store commits, and native media packets also check the owner\u2019s route fences. On r055, 19 of 20 live Firefox runs pass, the owner agreed every time, and it fenced no packet the Store admitted. A signed connection.replace costs about 60,000 SQL statements and 3.0 s (RT-0). Status reads now also ask the owner\u2019s receipt index.",
 
-figs:[["0 / 14","workstreams done"],["7","in progress"],["~60,000","SQL per signed replace"],["19 / 20","r055 live runs pass"]],
-now:["RT-8: check owner status against the Store live on r057, then let the owner answer status for followed replacements without SQL. Then RT-7."],
+figs:[["0 / 14","workstreams done"],["8","in progress"],["~11,500","SQL in replace\u2019s own Store calls"],["19 / 20","r055 live runs pass"]],
+now:["Attribute the ~70,000 SQL statements outside the replace\u2019s own Store calls, then move status reads for followed replacements onto the owner (RT-8) and the scene and cut reads onto the owner\u2019s route table (RT-6)."],
 ws:[
 ["RT-0", "Baseline counters", "prog", "Signed native-to-Firefox connection.replace measured on r056, 3 runs: 59,563\u201362,861 SQL statements and 2,938\u20133,059 ms from submit to Completed; a signed status read costs about 175 statements (session-runtime-replace-baseline.json).", "Owner turns, lock waits, first decoded media; status, settle and end baselines."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -100,7 +100,7 @@ ws:[
 ["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
 ["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
 ["RT-6", "connection.replace on the owner", "prog", "Steps 1\u20135 wired for native replacement. 4b: the owner\u2019s cut decision gates the Store commit. 5 (26ca897b): a lock-free route view; native QUIC packets the Store admits are refused when the owner fences the sender or receiver. r055: 19 of 20 pass, 20 agreements, 0 fenced packets; the failure was a test race, fixed in 3a72a912 (4 of 4 reruns pass).", "Project Core audiences into the owner; then remove the Store scene, admit and revalidate calls."],
-["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
+["RT-7", "Handoff beyond the pilot", "prog", "05551679 and 43a9f73a: the owner follows each Store-reserved native handoff (Observe or Leave, Session or Conversation scope) and its cut decision gates the durable Begin. 18 of 18 owner tests pass. Server handoff tests: 5 pass; 2 prepared-handoff tests fail identically on main (pre-existing). session-owner-handoff-follow.json.", "Consult and return; project the Conversation default revision; confirm the owner runs in the passing handoff tests."],
 ["RT-8", "Status and selective views", "prog", "730883ba: every status read for a followed replacement is also answered from the owner\u2019s receipt index without SQL and counted (agree, behind, ahead, contradict). The Store\u2019s answer is still returned. 14 of 14 owner tests pass.", "Live comparison on r057; then serve followed replacements from the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
@@ -109,6 +109,7 @@ ws:[
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
+"Pre-existing on main 8acf9593: production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer (authority-busy) and production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit (prepared-after-cancel stays Accepted) fail with and without the migration. Unresolved.",
 "Unresolved: 2 of 315 connect-service unit tests fail (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop: its child process exits non-zero; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another: shutdown-incomplete). This target did not compile before 3ef5adee, so no baseline exists; neither test touches the changed code. Not counted as passes.",
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Continuing Observer gap: the two traced gaps above 60 ms (79 and 72 ms) were the runs where Begin was refused 5 and 9 times, each refusal withdrawing media snapshots. On the fixed binary, 4 alternating pairs: Rust 19\u201344 ms (median 37.4), current 34\u201376 ms (median 43.8). The ordinary 17\u201359 ms gap is still unexplained.",
@@ -121,6 +122,7 @@ issues:[
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 10", "RT-7 first slice: owner follows native handoffs and gates their Begin (05551679); tenant fix 43a9f73a. RT-0 breakdown: the replace\u2019s own Store calls are about 11,500 statements, status polling about 8,700; about 70,000 more are not yet attributed."],
 ["Dec 6", "RT-8 first slice (730883ba): status reads compared with the owner\u2019s receipt index; 14 of 14 owner unit tests pass. connect-service: 319 pass, the same 2 known failures."],
 ["Dec 6", "RT-0 baseline on r056: about 60,000 SQL statements and 3.0 s per signed connection.replace, 3 runs. Target-lost test race fixed; 4 of 4 reruns pass."],
 ["Dec 6", "RT-6 step 5 on r055 (26ca897b): native media packets check the owner\u2019s fences too. 19 of 20 runs pass, 20 agreements, 0 owner-fenced packets. The owner now mirrors the Store\u2019s 500 ms receive drain as an upper bound."],

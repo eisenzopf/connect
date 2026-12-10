@@ -194,7 +194,8 @@
         "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
         "docs/developer/orchestration-readiness/receiver-overlap-drain.json",
         "docs/developer/orchestration-readiness/target-loss-after-publication.json",
-        "docs/developer/orchestration-readiness/route-fix-controls.json"
+        "docs/developer/orchestration-readiness/route-fix-controls.json",
+        "docs/developer/orchestration-readiness/session-owner-handoff-follow.json"
       ],
       "review_status": "pending-implementation"
     },
