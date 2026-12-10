@@ -148,6 +148,9 @@ impl StorePeerAuthority {
                 let command_timings = command_timings.clone();
                 let check = tokio::task::spawn_blocking(move || {
                     for watch in watches {
+                        #[cfg(feature = "test-support")]
+                        let _sql =
+                            connect_store::native_handoff_pilot_for_test::enter("peer_watch_check");
                         let current =
                             StoreCredentialBinding::from_validated(&store, &watch.credential)
                                 .and_then(|_| store.check_peer_authority(&watch.request));
@@ -458,6 +461,9 @@ impl StorePeerAuthority {
                 span
             });
             let _read_entered = read_span.as_ref().map(tracing::Span::enter);
+            // Test-only SQL accounting, named by the closed static wire kind.
+            #[cfg(feature = "test-support")]
+            let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
             let mut proof = store
                 .admit_peer_authority(&request, &wait)
                 .map_err(|error| {

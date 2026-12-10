@@ -190,6 +190,10 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
+    // Test-only SQL accounting; the call itself is unchanged.
+    #[cfg(feature = "test-support")]
+    let original =
+        move || connect_store::native_handoff_pilot_for_test::scope(kind.callsite(), original);
     if !enabled() {
         return tokio::task::spawn_blocking(original);
     }
