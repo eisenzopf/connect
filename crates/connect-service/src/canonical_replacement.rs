@@ -770,8 +770,11 @@ impl Runtime {
                         let _ = retry_metadata(&self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
-                            store_call(move || store.record_telephone_replacement_commit_uncertain(&capture))
-                        }).await;
+                            store_call(move || {
+                                store.record_telephone_replacement_commit_uncertain(&capture)
+                            })
+                        })
+                        .await;
                     }
                 }
             }
@@ -903,7 +906,8 @@ impl Runtime {
                     operation=%saved.origin.request().operation_id,connection=%saved.handle.intent().replacement,
                     elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
                 let newly_cancelled = saved.handle.cancel();
-                if let Some(telephone) = telephone.as_ref().filter(|_| !saved.handle.is_committed()) {
+                if let Some(telephone) = telephone.as_ref().filter(|_| !saved.handle.is_committed())
+                {
                     // Only private submissions belong to this preparation watcher.
                     // The committed route has an independent owner and revocation path.
                     let _ = self.abandon_telephone_submission(telephone).await;
@@ -1069,7 +1073,6 @@ impl Runtime {
     }
 }
 
-#[cfg(feature = "test-support")]
 impl Runtime {
     /// RT-6 step 4a: once the Store has reserved this replacement, the Session
     /// owner admits the same move and decides alongside, without acting.
@@ -1089,6 +1092,10 @@ impl Runtime {
             let _ = root.owner_shadow.set(shadow);
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+impl Runtime {
     pub(crate) fn replacement_audio_observer_for_test(
         &self,
         record: &str,
