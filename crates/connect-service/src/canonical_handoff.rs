@@ -669,6 +669,8 @@ impl Runtime {
             .clone();
         let request = plan.media().request();
         let followed_pair = (request.old.as_str().to_owned(), request.admitted.as_str().to_owned());
+        // Connections are projected under their principal's tenant.
+        let followed_tenant = principal.tenant.clone();
         // Retain the selected physical candidate's completion notice even if
         // its custodian removes it from the registry before settlement.
         let candidate = session_owner.as_ref()
@@ -707,7 +709,7 @@ impl Runtime {
         };
         // RT-7: the Session owner follows the reserved handoff and decides
         // before the durable Begin.
-        let owner_shadow = self.follow_handoff_in_owner(&origin, &command, &followed_pair);
+        let owner_shadow = self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
@@ -817,7 +819,7 @@ impl Runtime {
     /// revision is not projected in this mode; the owner carries it only.
     fn follow_handoff_in_owner(
         &self,
-        origin: &connect_store::NativeHandoffOrigin,
+        tenant: Option<&str>,
         command: &TransitionCommand,
         (outgoing, incoming): &(String, String),
     ) -> Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>> {
@@ -838,7 +840,7 @@ impl Runtime {
         };
         crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer(
             owner,
-            Some(origin.tenant()).filter(|tenant| !tenant.is_empty()),
+            tenant,
             &command.session_id,
             &command.operation_id,
             outgoing,
