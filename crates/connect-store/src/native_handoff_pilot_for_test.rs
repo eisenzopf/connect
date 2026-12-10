@@ -213,7 +213,8 @@ struct Run {
     read_canaries: AtomicU64,
     measuring: AtomicBool,
     shapes: Mutex<BTreeMap<String, u64>>,
-    callers: Option<Mutex<BTreeMap<(String, String), u64>>>,
+    /// Raw stack captures, resolved to names only when the report is built.
+    callers: Option<Mutex<Vec<(String, std::backtrace::Backtrace)>>>,
 }
 
 pub struct PilotRun(Arc<Run>);
@@ -303,9 +304,15 @@ impl PilotRun {
             },
             unscoped_callers: self.0.callers.as_ref().map_or_else(Vec::new, |callers| {
                 let callers = callers.lock().expect("pilot callers");
-                let mut top: Vec<_> = callers
-                    .iter()
-                    .map(|((shape, path), n)| (shape.clone(), path.clone(), *n))
+                let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
+                for (shape, trace) in callers.iter() {
+                    *counts
+                        .entry((shape.clone(), call_path(&trace.to_string())))
+                        .or_default() += 256;
+                }
+                let mut top: Vec<_> = counts
+                    .into_iter()
+                    .map(|((shape, path), n)| (shape, path, n))
                     .collect();
                 top.sort_by(|a, b| b.2.cmp(&a.2));
                 top.truncate(60);
@@ -452,9 +459,11 @@ fn observe(sql: &str) {
             });
             if let (Some(callers), Some(seen)) = (&run.callers, seen) {
                 if seen % 256 == 1 {
-                    let path = call_path();
+                    let trace = std::backtrace::Backtrace::force_capture();
                     if let Ok(mut callers) = callers.lock() {
-                        *callers.entry((shape, path)).or_default() += 256;
+                        if callers.len() < 4096 {
+                            callers.push((shape, trace));
+                        }
                     }
                 }
             }
@@ -464,8 +473,7 @@ fn observe(sql: &str) {
 
 /// Connect function names on the current stack, innermost first, without the
 /// trace machinery itself. Names only: no arguments, values or SQL.
-fn call_path() -> String {
-    let trace = std::backtrace::Backtrace::force_capture().to_string();
+fn call_path(trace: &str) -> String {
     let mut path: Vec<String> = Vec::new();
     for line in trace.lines() {
         let Some((_, name)) = line.trim_start().split_once(": ") else {
