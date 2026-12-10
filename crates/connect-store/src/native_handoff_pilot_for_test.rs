@@ -187,6 +187,9 @@ pub struct Report {
     pub unscoped: SqlCounts,
     pub marks: BTreeMap<&'static str, Mark>,
     pub scopes: BTreeMap<&'static str, ScopeCount>,
+    /// The most frequent unscoped statement shapes in the measured window.
+    /// Literals are replaced by `?` inside the callback; no value is kept.
+    pub unscoped_shapes: Vec<(String, u64)>,
 }
 
 struct Window {
@@ -206,6 +209,7 @@ struct Run {
     writers: AtomicU64,
     read_canaries: AtomicU64,
     measuring: AtomicBool,
+    shapes: Mutex<BTreeMap<String, u64>>,
 }
 
 pub struct PilotRun(Arc<Run>);
@@ -232,6 +236,7 @@ impl PilotRun {
             writers: Default::default(),
             read_canaries: Default::default(),
             measuring: Default::default(),
+            shapes: Default::default(),
         });
         ACTIVE.store(Some(run.clone()));
         Self(run)
@@ -250,6 +255,7 @@ impl PilotRun {
         w.unscoped_base = self.0.unscoped.read();
         w.marks.clear();
         w.scopes.clear();
+        self.0.shapes.lock().expect("pilot shapes").clear();
     }
 
     pub fn start_instant(&self) -> Instant {
@@ -280,6 +286,13 @@ impl PilotRun {
             unscoped: self.0.unscoped.read().since(w.unscoped_base),
             marks: w.marks.clone(),
             scopes: w.scopes.clone(),
+            unscoped_shapes: {
+                let shapes = self.0.shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(40);
+                top
+            },
         }
     }
 }
@@ -412,6 +425,82 @@ fn observe(sql: &str) {
         LOCAL.set(Some(count));
     } else {
         run.unscoped.count(kind);
+        if run.measuring.load(Ordering::Relaxed) {
+            if let Ok(mut shapes) = run.shapes.lock() {
+                *shapes.entry(shape(sql)).or_default() += 1;
+            }
+        }
+    }
+}
+
+/// Statement shape without values: quoted strings, blobs and numbers become
+/// `?`, whitespace collapses, and the text is cut to 200 characters.
+fn shape(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len().min(256));
+    let mut chars = sql.chars().peekable();
+    let mut space = false;
+    while let Some(c) = chars.next() {
+        if out.len() >= 200 {
+            break;
+        }
+        match c {
+            '\'' => {
+                // A quoted literal, with '' escapes; a blob's X prefix is dropped.
+                if out.ends_with('X') || out.ends_with('x') {
+                    out.pop();
+                }
+                while let Some(n) = chars.next() {
+                    if n == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push('?');
+                space = false;
+            }
+            c if c.is_ascii_digit()
+                && !out
+                    .chars()
+                    .last()
+                    .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_') =>
+            {
+                while chars
+                    .peek()
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '.')
+                {
+                    chars.next();
+                }
+                out.push('?');
+                space = false;
+            }
+            c if c.is_whitespace() => {
+                if !space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = true;
+            }
+            c => {
+                out.push(c);
+                space = false;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod shape_tests {
+    #[test]
+    fn values_never_survive_the_shape() {
+        assert_eq!(
+            super::shape(
+                "SELECT a FROM t WHERE id='secret''s' AND n=42 AND b=X'0aff'\n  AND c2=1.5"
+            ),
+            "SELECT a FROM t WHERE id=? AND n=? AND b=? AND c2=?"
+        );
     }
 }
 
@@ -504,7 +593,9 @@ mod tests {
         scope("outer_reservation", || {
             scope("nested_journal", || {
                 let reader = store.snapshot_reader.take(None).unwrap();
-                reader.query_row("SELECT 8", [], |r| r.get::<_, i64>(0)).unwrap();
+                reader
+                    .query_row("SELECT 8", [], |r| r.get::<_, i64>(0))
+                    .unwrap();
             });
         });
         let counts = pilot.report();
