@@ -87,7 +87,7 @@ fn a_fact_is_read_once_until_a_commit_changes_it() {
     // This Unit sees its own uncommitted row and shares it with nobody.
     assert_eq!(f.revoked(&tx), (true, true));
     assert_eq!(f.revoked(&tx), (true, true));
-    assert_eq!(f.owner.facts().current(), None);
+    assert_eq!(f.owner.facts().current(Kind::Authority), None);
     tx.commit().unwrap();
     drop(c);
     assert_eq!(f.revoked(&f.store.connection().unwrap()), (true, true));
@@ -187,4 +187,62 @@ fn concurrent_reads_never_return_a_state_older_than_a_finished_change() {
         }
         done.store(true, Ordering::Release);
     });
+}
+
+#[test]
+fn a_state_fact_lasts_until_any_commit_and_never_covers_an_open_write() {
+    let f = Fixture::new();
+    let loads = Cell::new(0);
+    let count = |c: &Connection| {
+        read_state(c, "test-identities", &[], || {
+            loads.set(loads.get() + 1);
+            c.query_row("SELECT count(*) FROM identities", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(|_| Error::storage())
+        })
+        .unwrap()
+    };
+    let first = count(&f.store.connection().unwrap());
+    assert_eq!(count(&f.store.connection().unwrap()), first);
+    assert_eq!(loads.get(), 1);
+
+    let held = f.writer();
+    let mut c = f.store.connection_with_authority(&held).unwrap();
+    let tx = c.transaction().unwrap();
+    assert_eq!(count(&tx), first);
+    assert_eq!(loads.get(), 1, "nothing written yet");
+    f.set_revoked(&tx, true);
+    count(&tx);
+    count(&tx);
+    assert_eq!(loads.get(), 3, "an open write reads its own rows");
+    tx.commit().unwrap();
+    assert_eq!(f.owner.facts().current(Kind::State), None);
+    drop(c);
+    drop(held);
+
+    count(&f.store.connection().unwrap());
+    count(&f.store.connection().unwrap());
+    assert_eq!(loads.get(), 4);
+    f.store.create_identity("another").unwrap();
+    assert_eq!(count(&f.store.connection().unwrap()), first + 1);
+    assert_eq!(loads.get(), 5);
+}
+
+#[test]
+fn a_value_that_used_process_state_is_never_kept() {
+    let f = Fixture::new();
+    let loads = Cell::new(0);
+    let c = f.store.connection().unwrap();
+    for _ in 0..2 {
+        read_state(&c, "outer", &[], || {
+            read_state(&c, "inner", &[], || {
+                loads.set(loads.get() + 1);
+                used_process_state();
+                Ok(())
+            })
+        })
+        .unwrap();
+    }
+    assert_eq!(loads.get(), 2);
 }

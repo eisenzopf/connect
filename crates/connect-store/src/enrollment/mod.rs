@@ -370,14 +370,16 @@ pub(crate) fn credential_binding(
     c: &Connection,
     credential: &str,
 ) -> Result<Option<EnrollmentCredentialBinding>> {
-    let id: Option<String> = c
-        .query_row(
+    let key = [credential];
+    let id: Option<String> = crate::authority_facts::read(c, "enrollment", &key, || {
+        c.query_row(
             "SELECT id FROM client_enrollments WHERE credential_id=?1",
             [credential],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())
+    })?;
     let Some(id) = id else {
         return Ok(None);
     };

@@ -15,7 +15,10 @@ pub(crate) enum Purpose {
 }
 impl Purpose {
     pub(crate) fn media(self) -> bool {
-        matches!(self, Self::Media | Self::CurrentMedia | Self::InstalledMedia)
+        matches!(
+            self,
+            Self::Media | Self::CurrentMedia | Self::InstalledMedia
+        )
     }
 }
 
@@ -388,12 +391,16 @@ pub(crate) fn registered_current(
         } else {
             active::validate_for(store, c, record, &selected, &audience_json, purpose)?
         };
-        if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia | Purpose::InstalledMedia) {
+        if matches!(
+            purpose,
+            Purpose::Signal | Purpose::CurrentMedia | Purpose::InstalledMedia
+        ) {
             active::require_provider(store, c, record, &selected, &audience_json, &mut physical)?;
         }
         scopes.extend(physical.scopes);
         expires_at = expires_at.min(physical.expires_at);
     } else if kind == "sip" {
+        crate::authority_facts::used_process_state();
         let original = store
             .private_initial_telephone_origins
             .lock()
@@ -407,7 +414,9 @@ pub(crate) fn registered_current(
         let (physical, binding, expiry) =
             store.initial_telephone_audience_facts_for(c, &original, purpose)?;
         let expiry = if purpose == Purpose::InstalledMedia {
-            binding["physical_expires_at"].as_i64().ok_or_else(Error::forbidden)?
+            binding["physical_expires_at"]
+                .as_i64()
+                .ok_or_else(Error::forbidden)?
         } else {
             expiry
         };

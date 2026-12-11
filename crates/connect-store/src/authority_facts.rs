@@ -1,14 +1,16 @@
-//! Committed authority facts kept in memory while one runtime owns the Store.
+//! Committed facts kept in memory while one runtime owns the Store.
 //!
 //! The installation lock excludes every other writing process, and each write
-//! here passes one SQL Unit. TEMP triggers drop all facts when a statement
-//! touches an authority table, and nothing is cached again until that Unit
-//! ends. A revocation is therefore seen by the first read after its commit.
-//! A fact is a row, never a grant: expiry, scopes and file custody are still
-//! checked by every caller.
+//! here passes one SQL Unit. Two kinds of fact are kept. An authority fact
+//! (identity, credential, membership, audience) is dropped when a statement
+//! touches one of its tables. A state fact is dropped by any commit at all.
+//! Nothing of that kind is kept again until the Unit ends, so the first read
+//! after a revocation commits sees it. A fact is a row or a value derived from
+//! rows, never a grant: expiry, scopes and file custody are still checked by
+//! every caller.
 use crate::installation_ownership::InstallationOwnership;
 use connect_protocol::{Error, Result};
-use rusqlite::{functions::FunctionFlags, Connection};
+use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
 use std::{
     any::Any,
     cell::RefCell,
@@ -23,7 +25,7 @@ use std::{
 const CHANGE: &str = "connect_store_authority_fact_v1";
 const MAX_FACTS: usize = 8_192;
 /// Every table a cached fact reads, and the columns whose update changes one.
-const TABLES: [(&str, &str); 11] = [
+const TABLES: [(&str, &str); 16] = [
     ("identities", ""),
     ("credentials", ""),
     ("user_delegations", ""),
@@ -35,6 +37,11 @@ const TABLES: [(&str, &str); 11] = [
     ("artifact_audiences", ""),
     ("history_shares", ""),
     ("history_share_items", ""),
+    ("client_enrollments", ""),
+    ("peer_signing_keys", ""),
+    ("credential_signing_keys", ""),
+    ("devices", ""),
+    ("endpoints", ""),
 ];
 
 /// Changes by a handle that had no installation owner to tell.
@@ -42,55 +49,76 @@ static UNOWNED: AtomicU64 = AtomicU64::new(0);
 
 type Key = (&'static str, Vec<Box<str>>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Authority,
+    State,
+}
+
 #[derive(Default)]
 pub(crate) struct Facts(Mutex<Inner>);
 #[derive(Default)]
 struct Inner {
-    epoch: u64,
-    /// Units that changed a fact and have not ended. Nothing is cached then.
-    changing: u64,
     unowned: u64,
+    authority: Rows,
+    state: Rows,
+}
+#[derive(Default)]
+struct Rows {
+    epoch: u64,
+    /// Units changing these facts that have not ended. Nothing is kept then.
+    changing: u64,
     rows: HashMap<Key, Arc<dyn Any + Send + Sync>>,
 }
-impl Inner {
-    fn drop_facts(&mut self) {
+impl Rows {
+    fn clear(&mut self) {
         self.epoch += 1;
         self.rows.clear();
     }
     /// The epoch new reads belong to, or none while a change is in progress.
-    fn current(&mut self) -> Option<u64> {
-        let unowned = UNOWNED.load(Ordering::Acquire);
-        if self.unowned != unowned {
-            self.unowned = unowned;
-            self.drop_facts();
-        }
+    fn current(&self) -> Option<u64> {
         (self.changing == 0).then_some(self.epoch)
     }
 }
+impl Inner {
+    fn rows(&mut self, kind: Kind) -> &mut Rows {
+        let unowned = UNOWNED.load(Ordering::Acquire);
+        if self.unowned != unowned {
+            self.unowned = unowned;
+            self.authority.clear();
+            self.state.clear();
+        }
+        match kind {
+            Kind::Authority => &mut self.authority,
+            Kind::State => &mut self.state,
+        }
+    }
+}
 impl Facts {
-    fn current(&self) -> Option<u64> {
-        self.0.lock().ok()?.current()
+    fn current(&self, kind: Kind) -> Option<u64> {
+        self.0.lock().ok()?.rows(kind).current()
     }
 }
 
-/// One SQL Unit's change to a fact, held from its first row until the Unit has
-/// committed or rolled back.
-pub(crate) struct Change(Option<Arc<InstallationOwnership>>);
+/// One SQL Unit's change, held from its first changed row (authority) or its
+/// COMMIT (state) until the Unit has ended.
+pub(crate) struct Change(Option<Arc<InstallationOwnership>>, Kind);
 impl Change {
-    pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>) -> Self {
+    pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>, kind: Kind) -> Self {
         match &owner {
             // A poisoned map stays unused, so every read goes to SQL.
             Some(owner) => {
                 if let Ok(mut inner) = owner.facts().0.lock() {
-                    inner.changing += 1;
-                    inner.drop_facts();
+                    let rows = inner.rows(kind);
+                    rows.changing += 1;
+                    rows.clear();
                 }
             }
             None => {
                 UNOWNED.fetch_add(1, Ordering::AcqRel);
             }
         }
-        Self(owner)
+        Self(owner, kind)
     }
 }
 impl Drop for Change {
@@ -98,8 +126,9 @@ impl Drop for Change {
         match &self.0 {
             Some(owner) => {
                 if let Ok(mut inner) = owner.facts().0.lock() {
-                    inner.changing -= 1;
-                    inner.drop_facts();
+                    let rows = inner.rows(self.1);
+                    rows.changing -= 1;
+                    rows.clear();
                 }
             }
             None => {
@@ -113,14 +142,26 @@ struct Active {
     id: u64,
     connection: usize,
     owner: Arc<InstallationOwnership>,
-    epoch: Option<u64>,
+    authority: Option<u64>,
+    state: Option<u64>,
+    /// Rows this connection had written, so its own uncommitted ones count.
+    written: u64,
 }
 thread_local! {
     // SQL guards stay on the thread that took them, so this names the facts
     // that belong to a borrowed Connection without changing every reader.
     static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
 }
+thread_local! {
+    static PROCESS_STATE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The value being loaded used live process state, not only rows: no enclosing
+/// read may keep it.
+pub(crate) fn used_process_state() {
+    PROCESS_STATE.set(PROCESS_STATE.get().wrapping_add(1));
+}
 
 /// Facts may be used on this connection until the guard drops. Take it before
 /// the first read: that fixes the oldest state a transaction here can see.
@@ -136,14 +177,17 @@ impl Interval {
     ) -> Option<Self> {
         let owner = owner?.clone();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let epoch = owner.facts().current();
+        let authority = owner.facts().current(Kind::Authority);
+        let state = owner.facts().current(Kind::State);
         ACTIVE
             .try_with(|active| {
                 active.borrow_mut().push(Active {
                     id,
                     connection: connection as *const Connection as usize,
                     owner,
-                    epoch,
+                    authority,
+                    state,
+                    written: connection.total_changes(),
                 })
             })
             .ok()?;
@@ -165,37 +209,45 @@ impl Drop for Interval {
     }
 }
 
-/// Read one committed fact from memory, or with `load` and remember it.
-/// Errors are never remembered.
+/// Read one committed authority fact from memory, or with `load` and remember
+/// it. `load` may read only `TABLES`. Errors are never remembered.
 pub(crate) fn read<T: Clone + Send + Sync + 'static>(
     connection: &Connection,
-    kind: &'static str,
+    name: &'static str,
     key: &[&str],
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let tag = connection as *const Connection as usize;
-    let found = ACTIVE
-        .try_with(|active| {
-            let mut active = active.borrow_mut();
-            let entry = active.iter_mut().rev().find(|e| e.connection == tag)?;
-            let current = entry.owner.facts().current();
-            if entry.epoch != current && connection.is_autocommit() {
-                // No transaction pins an older state, so this read is current.
-                entry.epoch = current;
-            }
-            let epoch = entry.epoch.filter(|_| entry.epoch == current)?;
-            Some((entry.owner.clone(), epoch))
-        })
-        .ok()
-        .flatten();
-    let Some((owner, epoch)) = found else {
+    read_kind(connection, Kind::Authority, name, key, load)
+}
+
+/// The same for any value `load` derives from this Store's rows and `key`. It
+/// is valid only until the next commit. A value that depends on the clock must
+/// have the second in its key. `used_process_state` keeps a value out of memory.
+pub(crate) fn read_state<T: Clone + Send + Sync + 'static>(
+    connection: &Connection,
+    name: &'static str,
+    key: &[&str],
+    load: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    read_kind(connection, Kind::State, name, key, load)
+}
+
+fn read_kind<T: Clone + Send + Sync + 'static>(
+    connection: &Connection,
+    kind: Kind,
+    name: &'static str,
+    key: &[&str],
+    load: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some((owner, epoch)) = usable(connection, kind) else {
         return load();
     };
-    let key = (kind, key.iter().map(|part| Box::from(*part)).collect());
+    let key = (name, key.iter().map(|part| Box::from(*part)).collect());
     let known = {
         let mut inner = owner.facts().0.lock().map_err(|_| Error::storage())?;
-        if inner.current() == Some(epoch) {
-            inner.rows.get(&key).cloned()
+        let rows = inner.rows(kind);
+        if rows.current() == Some(epoch) {
+            rows.rows.get(&key).cloned()
         } else {
             None
         }
@@ -206,16 +258,53 @@ pub(crate) fn read<T: Clone + Send + Sync + 'static>(
             .cloned()
             .ok_or_else(Error::storage);
     }
+    let process_state = PROCESS_STATE.get();
     let value = load()?;
+    if process_state != PROCESS_STATE.get() {
+        return Ok(value);
+    }
     if let Ok(mut inner) = owner.facts().0.lock() {
-        if inner.current() == Some(epoch) {
-            if inner.rows.len() >= MAX_FACTS {
-                inner.rows.clear();
+        let rows = inner.rows(kind);
+        if rows.current() == Some(epoch) {
+            if rows.rows.len() >= MAX_FACTS {
+                rows.rows.clear();
             }
-            inner.rows.insert(key, Arc::new(value.clone()));
+            rows.rows.insert(key, Arc::new(value.clone()));
         }
     }
     Ok(value)
+}
+
+/// The owner and epoch this connection may use, if what it sees is current.
+fn usable(connection: &Connection, kind: Kind) -> Option<(Arc<InstallationOwnership>, u64)> {
+    let tag = connection as *const Connection as usize;
+    ACTIVE
+        .try_with(|active| {
+            let mut active = active.borrow_mut();
+            let entry = active.iter_mut().rev().find(|e| e.connection == tag)?;
+            let current = entry.owner.facts().current(kind);
+            let autocommit = connection.is_autocommit();
+            if kind == Kind::State {
+                let written = connection.total_changes();
+                if autocommit {
+                    entry.written = written;
+                } else if entry.written != written {
+                    return None;
+                }
+            }
+            let epoch = match kind {
+                Kind::Authority => &mut entry.authority,
+                Kind::State => &mut entry.state,
+            };
+            if autocommit {
+                // No transaction pins an older state, so this read is current.
+                *epoch = current;
+            }
+            let epoch = epoch.filter(|_| *epoch == current)?;
+            Some((entry.owner.clone(), epoch))
+        })
+        .ok()
+        .flatten()
 }
 
 /// `changed` runs for every changed row and keeps one `Change` for its Unit.
@@ -251,6 +340,37 @@ pub(crate) fn install_triggers(connection: &Connection) -> Result<()> {
         }
     }
     connection.execute_batch(&sql).map_err(|_| Error::storage())
+}
+
+/// The tenant of an identity that is not revoked.
+pub(crate) fn tenant(connection: &Connection, identity: &str) -> Result<Option<String>> {
+    read(connection, "tenant", &[identity], || {
+        connection
+            .prepare_cached("SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0")
+            .and_then(|mut statement| statement.query_row([identity], |r| r.get(0)).optional())
+            .map_err(|_| Error::storage())
+    })
+}
+
+/// The identity behind a participant, whether or not it is still a member.
+pub(crate) fn participant_identity(
+    connection: &Connection,
+    conversation: &str,
+    participant: &str,
+) -> Result<Option<String>> {
+    let key = [conversation, participant];
+    read(connection, "participant-identity", &key, || {
+        connection
+            .prepare_cached(
+                "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_row([participant, conversation], |r| r.get(0))
+                    .optional()
+            })
+            .map_err(|_| Error::storage())
+    })
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ mod authority_row;
 pub(super) use authority_row::{
     operation_source_scopes as authority_operation_scopes, AuthoritySaved,
 };
+#[derive(Clone)]
 pub(crate) struct Saved {
     pub record: OperationRecord,
     pub tenant: String,
@@ -147,8 +148,49 @@ impl Kinds {
         })
     }
 }
+/// One operation exactly as committed, read again only after another commit.
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    let row=cached_row(c, ROW,[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?,r.get::<_,u64>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<i64>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?,r.get::<_,Option<String>>(12)?,r.get::<_,Option<String>>(13)?,r.get::<_,Option<String>>(14)?,r.get::<_,Option<u64>>(15)?,r.get::<_,String>(16)?,r.get::<_,u64>(17)?,r.get::<_,Option<i64>>(18)?,r.get::<_,i64>(19)?,r.get::<_,i64>(20)?,r.get::<_,bool>(21)?,r.get::<_,Option<String>>(22)?,r.get::<_,Option<String>>(23)?,r.get::<_,bool>(24)?,Kinds::read(r,25)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let name = if render_causal_page {
+        "operation-page"
+    } else {
+        "operation"
+    };
+    crate::authority_facts::read_state(c, name, &[id], || load_row(c, id, render_causal_page))
+}
+fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
+    let row = cached_row(c, ROW, [id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, bool>(4)?,
+            r.get::<_, bool>(5)?,
+            r.get::<_, u64>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<i64>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, String>(10)?,
+            r.get::<_, String>(11)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, Option<String>>(13)?,
+            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<u64>>(15)?,
+            r.get::<_, String>(16)?,
+            r.get::<_, u64>(17)?,
+            r.get::<_, Option<i64>>(18)?,
+            r.get::<_, i64>(19)?,
+            r.get::<_, i64>(20)?,
+            r.get::<_, bool>(21)?,
+            r.get::<_, Option<String>>(22)?,
+            r.get::<_, Option<String>>(23)?,
+            r.get::<_, bool>(24)?,
+            Kinds::read(r, 25)?,
+        ))
+    })
+    .optional()
+    .map_err(|_| Error::storage())?
+    .ok_or_else(Error::forbidden)?;
     let (
         tenant,
         owner,
@@ -270,11 +312,14 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         false
     };
     let (causal_event_ids, events_omitted) = if render_causal_page {
-        let mut events = c.prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
+        let mut events = c
+            .prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
             .map_err(|_| Error::storage())?;
         let mut causal_event_ids = Vec::new();
         let mut total = 0u64;
-        let mut rows = events.query(params![owner, id, operation_id]).map_err(|_| Error::storage())?;
+        let mut rows = events
+            .query(params![owner, id, operation_id])
+            .map_err(|_| Error::storage())?;
         while let Some(row) = rows.next().map_err(|_| Error::storage())? {
             causal_event_ids.push(row.get(0).map_err(|_| Error::storage())?);
             total = row.get(1).map_err(|_| Error::storage())?;

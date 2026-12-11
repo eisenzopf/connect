@@ -112,6 +112,13 @@ impl State {
             return true;
         }
         let slot = &mut *slot;
+        if slot.state_change.is_none() {
+            // Before the new state can be seen, not after.
+            slot.state_change = Some(crate::authority_facts::Change::begin(
+                slot.owner.clone(),
+                crate::authority_facts::Kind::State,
+            ));
+        }
         slot.pending_changes.commit(&mut slot.committed_changes);
         let changes = std::mem::take(&mut slot.established_changes);
         if changes.is_empty() {

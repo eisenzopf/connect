@@ -15,7 +15,13 @@ impl Sources {
         endpoints: BTreeMap<String, u64>,
         incarnation: &str,
     ) -> Self {
-        Self { members, connections, endpoints, additional_readers: Vec::new(), session_incarnation: Some(incarnation.to_owned()) }
+        Self {
+            members,
+            connections,
+            endpoints,
+            additional_readers: Vec::new(),
+            session_incarnation: Some(incarnation.to_owned()),
+        }
     }
 }
 pub(super) fn admission_readers(
@@ -34,24 +40,10 @@ pub(super) fn admission_readers(
     crate::AuthorityScope::merged(&readers)
 }
 pub(crate) fn tenant(c: &Connection, actor: &Actor) -> Result<String> {
-    c.query_row(
-        "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-        [&actor.identity_id],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| Error::storage())?
-    .ok_or_else(Error::forbidden)
+    crate::authority_facts::tenant(c, &actor.identity_id)?.ok_or_else(Error::forbidden)
 }
 fn member(c: &Connection, actor: &Actor, cid: &str, pid: &str) -> Result<MemberView> {
-    let identity: Option<String> = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
-            params![pid, cid],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     let value = crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)?;
     if !actor.permits_recipient(&value.identity_id) {
         return Err(Error::forbidden());
@@ -73,7 +65,14 @@ fn add_member(
     Ok(m)
 }
 fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) -> Result<()> {
-    let revision:Option<u64>=c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let revision: Option<u64> = crate::authority_facts::read(
+        c,
+        "endpoint-revision",
+        &[id, owner],
+        || {
+            c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())
+        },
+    )?;
     sources
         .endpoints
         .insert(id.into(), revision.ok_or_else(Error::forbidden)?);

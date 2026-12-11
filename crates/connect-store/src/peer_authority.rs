@@ -7,12 +7,12 @@ use connect_protocol::{transitions::OperationAction, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
-pub(crate) use connection_media::OwnerSealFacts;
-pub use connection_media::{NativeSessionOwner, NativeSessionReservation};
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::EstablishedSipPeer;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
+pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
+pub use connection_media::{NativeSessionOwner, NativeSessionReservation};
 pub(crate) mod connection_projection;
 
 enum PeerAdmissionMode {
@@ -253,7 +253,17 @@ impl std::fmt::Debug for PeerAuthorityGuard {
     }
 }
 fn device(c: &Connection, meta: &CredentialMetadata, d: &PeerDeviceClaim) -> Result<()> {
-    let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)",params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let key = [
+        &d.id,
+        &meta.actor.identity_id,
+        &meta.tenant_id,
+        &d.kind,
+        &d.platform,
+    ]
+    .map(|part| part.as_str());
+    let valid: bool = crate::authority_facts::read(c, "device", &key, || {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)",params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())
+    })?;
     if valid {
         Ok(())
     } else {
@@ -968,12 +978,24 @@ impl Store {
             _ => None,
         };
         let read_sql = || {
-            if let (Some("operation.get"), PeerCommand::Operation(crate::PeerOperationClaim {
-                action: OperationAction::Get { operation_id }, ..
-            }), Some(credential)) = (bounded_read, &request.command, request.credentials.last()) {
-                return crate::transitions::OperationSql::get_metadata(self, credential, operation_id, wait);
+            if let (
+                Some("operation.get"),
+                PeerCommand::Operation(crate::PeerOperationClaim {
+                    action: OperationAction::Get { operation_id },
+                    ..
+                }),
+                Some(credential),
+            ) = (bounded_read, &request.command, request.credentials.last())
+            {
+                return crate::transitions::OperationSql::get_metadata(
+                    self,
+                    credential,
+                    operation_id,
+                    wait,
+                );
             }
-            self.try_connection_with_wait(wait).map(crate::transitions::OperationSql::Command)
+            self.try_connection_with_wait(wait)
+                .map(crate::transitions::OperationSql::Command)
         };
         loop {
             wait.check()?;
@@ -995,7 +1017,9 @@ impl Store {
                 self.acquire_authority(&scopes, wait)?
             };
             let mut c = match bounded_read {
-                Some(command) => observe_peer_read_admission(command, "final-metadata-sql", read_sql)?,
+                Some(command) => {
+                    observe_peer_read_admission(command, "final-metadata-sql", read_sql)?
+                }
                 None => crate::transitions::OperationSql::Command(self.connection()?),
             };
             let tx = c.transaction().map_err(|_| Error::storage())?;

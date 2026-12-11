@@ -73,6 +73,8 @@ struct Slot {
     committed_changes: Vec<StoreChange>,
     /// This Unit changed an authority fact; caching resumes when it ends.
     facts_change: Option<crate::authority_facts::Change>,
+    /// This Unit reached COMMIT; state facts are kept again when it ends.
+    state_change: Option<crate::authority_facts::Change>,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -170,7 +172,10 @@ impl State {
             state.slot.lock().is_ok_and(|mut slot| {
                 if slot.facts_change.is_none() {
                     let owner = slot.owner.clone();
-                    slot.facts_change = Some(crate::authority_facts::Change::begin(owner));
+                    slot.facts_change = Some(crate::authority_facts::Change::begin(
+                        owner,
+                        crate::authority_facts::Kind::Authority,
+                    ));
                 }
                 true
             })
@@ -510,7 +515,7 @@ impl Unit {
                     std::mem::take(&mut slot.owner_suspended),
                     std::mem::take(&mut slot.owner_tokens),
                     std::mem::take(&mut slot.committed_changes),
-                    slot.facts_change.take(),
+                    (slot.facts_change.take(), slot.state_change.take()),
                 )
             } else {
                 (
@@ -521,7 +526,7 @@ impl Unit {
                     Vec::new(),
                     Default::default(),
                     Vec::new(),
-                    None,
+                    (None, None),
                 )
             };
         // SQL has committed or rolled back, and nobody else can write yet.

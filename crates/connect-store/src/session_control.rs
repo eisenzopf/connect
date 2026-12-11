@@ -19,14 +19,7 @@ fn member(
     cid: &str,
     pid: &str,
 ) -> Result<connect_protocol::membership::MemberView> {
-    let identity: Option<String> = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
-            params![pid, cid],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)
 }
 // Resolve only current members of this explicit Conversation. Preserve the

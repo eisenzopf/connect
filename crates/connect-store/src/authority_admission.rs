@@ -283,12 +283,14 @@ pub(crate) fn conversation_scopes(
     mode: AuthorityMode,
 ) -> Result<Vec<AuthorityScope>> {
     let mut scopes = vec![AuthorityScope::conversation(cid, mode)?];
-    let mut st=c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id LIMIT 1024").map_err(|_|Error::storage())?;
-    let members = st
-        .query_map([cid], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    let members = crate::authority_facts::read(c, "active-identities", &[cid], || {
+        let mut st=c.prepare_cached("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id LIMIT 1024").map_err(|_|Error::storage())?;
+        let rows = st
+            .query_map([cid], |r| r.get::<_, String>(0))
+            .map_err(|_| Error::storage())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())
+    })?;
     if members.len() >= 1023 {
         return Err(Error::new(
             "capacity-exceeded",
