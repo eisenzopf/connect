@@ -181,7 +181,7 @@ impl Runtime {
         listener: Arc<Listener>,
     ) -> bool {
         let policy = Arc::new(Policy {
-            runtime: Arc::downgrade(&self),
+            runtime: Arc::downgrade(&self).into(),
             leg: leg.clone(),
             target: target.clone(),
             listener,
@@ -249,7 +249,7 @@ impl Runtime {
     }
 }
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     leg: SipLeg,
     target: ReceivedDtmfTarget,
     listener: Arc<Listener>,
@@ -283,74 +283,77 @@ impl Policy {
     }
 }
 impl Policy {
-    async fn acquire_native_body(
-        &self,
-        route: &DtmfRouteScope<'_>,
-        native: &DtmfNativeWriteScope<'_>,
-    ) -> std::result::Result<DtmfWriteLease, DtmfWriteError> {
-        let runtime = self.runtime.upgrade().ok_or(DtmfWriteError::Refused)?;
-        let source = self.target.source();
-        let recipient = self.target.origin();
-        let actual = native.recipient;
-        let facts = self.target.observation();
-        let method = match facts.kind {
-            SourceKind::SipInfo => DtmfMethod::Info,
-            SourceKind::SipRfc4733 => DtmfMethod::Rfc4733,
-        };
-        if self.stopped(&runtime)
-            || !self.leg.matches(source)
-            || !Arc::ptr_eq(&self.listener.entry.origin, recipient)
-            || route.source.connection() != &self.leg.connection()?
-            || route.source.session().as_str() != source.session_id()
-            || route.source.conversation().as_str() != source.conversation_id()
-            || route.source.participant().as_str() != source.participant_id()
-            || route.recipient.connection().as_str() != recipient.runtime_connection_id()
-            || route.recipient.session().as_str() != recipient.session_id()
-            || route.recipient.conversation().as_str() != recipient.conversation_id()
-            || route.recipient.participant().as_str() != recipient.participant_id()
-            || route.intent != native.intent
-            || route.observation != native.observation
-            || route.intent.operation_id() != self.target.operation_id()
-            || route.intent.digits() != facts.digits
-            || route.intent.duration_ms() != facts.duration_ms
-            || route.intent.method() != method
-            || route.observation.kind().as_str() != facts.kind.as_str()
-            || route.observation.observation_id() != Some(facts.observation_id.as_str())
-            || route.observation.received_at() != facts.received_at
-            || actual.connection.as_str() != recipient.runtime_connection_id()
-            || actual.session.as_str() != recipient.session_id()
-            || actual.conversation.as_str() != recipient.conversation_id()
-            || actual.participant.as_str() != recipient.participant_id()
-            || actual.membership_epoch != recipient.membership_epoch()
-            || actual.wire_connection != recipient.connection_id()
-            || actual.wire_session != recipient.session_id()
-            || actual.wire_conversation != recipient.conversation_id()
-            || !rvoip_core::staged_streams::reliable_data::same_credential(
-                &actual.principal,
-                &self.listener.entry.principal,
-            )
-        {
-            return Err(DtmfWriteError::Refused);
-        }
-        let frame = Envelope::parse(native.wire_envelope).map_err(|_| DtmfWriteError::Refused)?;
-        if frame.kind() != "dtmf.received"
-            || frame.scope(Scope::Operation) != Some(self.target.operation_id())
-            || frame.scope(Scope::Conversation) != Some(recipient.conversation_id())
-            || frame.scope(Scope::Session) != Some(recipient.session_id())
-            || frame.scope(Scope::Connection) != Some(recipient.connection_id())
-            || frame.original()["payload"]["digits"] != facts.digits
-            || frame.original()["payload"]["duration_ms"] != facts.duration_ms
-            || frame.original()["payload"]["source"] != facts.kind.as_str()
-            || frame.original()["payload"]["received_at"] != serde_json::json!(facts.received_at)
-        {
-            return Err(DtmfWriteError::Refused);
-        }
-        let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = loop {
-            if self.stopped(&runtime) {
+    fn acquire_native_body<'a>(
+        &'a self,
+        route: &'a DtmfRouteScope<'a>,
+        native: &'a DtmfNativeWriteScope<'a>,
+    ) -> crate::back_reference::Work<'a, std::result::Result<DtmfWriteLease, DtmfWriteError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DtmfWriteError::Refused)?;
+            let source = self.target.source();
+            let recipient = self.target.origin();
+            let actual = native.recipient;
+            let facts = self.target.observation();
+            let method = match facts.kind {
+                SourceKind::SipInfo => DtmfMethod::Info,
+                SourceKind::SipRfc4733 => DtmfMethod::Rfc4733,
+            };
+            if self.stopped(&runtime)
+                || !self.leg.matches(source)
+                || !Arc::ptr_eq(&self.listener.entry.origin, recipient)
+                || route.source.connection() != &self.leg.connection()?
+                || route.source.session().as_str() != source.session_id()
+                || route.source.conversation().as_str() != source.conversation_id()
+                || route.source.participant().as_str() != source.participant_id()
+                || route.recipient.connection().as_str() != recipient.runtime_connection_id()
+                || route.recipient.session().as_str() != recipient.session_id()
+                || route.recipient.conversation().as_str() != recipient.conversation_id()
+                || route.recipient.participant().as_str() != recipient.participant_id()
+                || route.intent != native.intent
+                || route.observation != native.observation
+                || route.intent.operation_id() != self.target.operation_id()
+                || route.intent.digits() != facts.digits
+                || route.intent.duration_ms() != facts.duration_ms
+                || route.intent.method() != method
+                || route.observation.kind().as_str() != facts.kind.as_str()
+                || route.observation.observation_id() != Some(facts.observation_id.as_str())
+                || route.observation.received_at() != facts.received_at
+                || actual.connection.as_str() != recipient.runtime_connection_id()
+                || actual.session.as_str() != recipient.session_id()
+                || actual.conversation.as_str() != recipient.conversation_id()
+                || actual.participant.as_str() != recipient.participant_id()
+                || actual.membership_epoch != recipient.membership_epoch()
+                || actual.wire_connection != recipient.connection_id()
+                || actual.wire_session != recipient.session_id()
+                || actual.wire_conversation != recipient.conversation_id()
+                || !rvoip_core::staged_streams::reliable_data::same_credential(
+                    &actual.principal,
+                    &self.listener.entry.principal,
+                )
+            {
                 return Err(DtmfWriteError::Refused);
             }
-            match runtime
+            let frame =
+                Envelope::parse(native.wire_envelope).map_err(|_| DtmfWriteError::Refused)?;
+            if frame.kind() != "dtmf.received"
+                || frame.scope(Scope::Operation) != Some(self.target.operation_id())
+                || frame.scope(Scope::Conversation) != Some(recipient.conversation_id())
+                || frame.scope(Scope::Session) != Some(recipient.session_id())
+                || frame.scope(Scope::Connection) != Some(recipient.connection_id())
+                || frame.original()["payload"]["digits"] != facts.digits
+                || frame.original()["payload"]["duration_ms"] != facts.duration_ms
+                || frame.original()["payload"]["source"] != facts.kind.as_str()
+                || frame.original()["payload"]["received_at"]
+                    != serde_json::json!(facts.received_at)
+            {
+                return Err(DtmfWriteError::Refused);
+            }
+            let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
+            let fence = loop {
+                if self.stopped(&runtime) {
+                    return Err(DtmfWriteError::Refused);
+                }
+                match runtime
                 .core
                 .received_native_dtmf_audience_fence(disclosure, actual)
             {
@@ -362,93 +365,94 @@ impl Policy {
                 ) => tokio::time::sleep(Duration::from_millis(5)).await,
                 Err(_) => return Err(DtmfWriteError::Refused),
             }
-        };
-        loop {
-            if self.stopped(&runtime) {
-                return Err(DtmfWriteError::Refused);
-            }
-            let read = match runtime.media.store.try_received_dtmf_read(&self.target) {
-                Ok(r) => Arc::new(r),
-                Err(e) if busy(&e) => {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                    continue;
-                }
-                Err(_) => return Err(DtmfWriteError::Refused),
             };
-            let view = read.pair().native().target();
-            if actual.identity.as_str() != view.session.actor.identity_id
-                || actual.device.as_str() != view.device_id
-                || actual.endpoint.as_str() != view.connection.endpoint_id
-            {
-                return Err(DtmfWriteError::Refused);
-            }
-            let owner = self
-                .listener
-                .entry
-                .owner(view, &actual.principal, false)
-                .map_err(|_| DtmfWriteError::Refused)?;
-            let owner = self
-                .listener
-                .entry
-                .activation()
-                .map_err(|_| DtmfWriteError::Refused)?
-                .ok_or(DtmfWriteError::Refused)?
-                .current(owner)
-                .map_err(|_| DtmfWriteError::Refused)?;
-            let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                .ok_or(DtmfWriteError::Refused)?
-                - chrono::Utc::now())
-            .to_std()
-            .map_err(|_| DtmfWriteError::Refused)?;
-            let reserved = {
-                let mut flight = self
-                    .flight
-                    .state
-                    .lock()
-                    .map_err(|_| DtmfWriteError::Refused)?;
-                if flight.0 || !read.current() {
+            loop {
+                if self.stopped(&runtime) {
                     return Err(DtmfWriteError::Refused);
                 }
-                let r = runtime
-                    .media
-                    .store
-                    .try_start_received_dtmf_write(&read, frame.id());
-                if r.is_ok() {
-                    flight.1 += 1;
+                let read = match runtime.media.store.try_received_dtmf_read(&self.target) {
+                    Ok(r) => Arc::new(r),
+                    Err(e) if busy(&e) => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        continue;
+                    }
+                    Err(_) => return Err(DtmfWriteError::Refused),
+                };
+                let view = read.pair().native().target();
+                if actual.identity.as_str() != view.session.actor.identity_id
+                    || actual.device.as_str() != view.device_id
+                    || actual.endpoint.as_str() != view.connection.endpoint_id
+                {
+                    return Err(DtmfWriteError::Refused);
                 }
-                r
-            };
-            match reserved {
-                Ok(()) => (),
-                Err(e) if busy(&e) => {
-                    drop(owner);
-                    drop(read);
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                    continue;
+                let owner = self
+                    .listener
+                    .entry
+                    .owner(view, &actual.principal, false)
+                    .map_err(|_| DtmfWriteError::Refused)?;
+                let owner = self
+                    .listener
+                    .entry
+                    .activation()
+                    .map_err(|_| DtmfWriteError::Refused)?
+                    .ok_or(DtmfWriteError::Refused)?
+                    .current(owner)
+                    .map_err(|_| DtmfWriteError::Refused)?;
+                let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
+                    .ok_or(DtmfWriteError::Refused)?
+                    - chrono::Utc::now())
+                .to_std()
+                .map_err(|_| DtmfWriteError::Refused)?;
+                let reserved = {
+                    let mut flight = self
+                        .flight
+                        .state
+                        .lock()
+                        .map_err(|_| DtmfWriteError::Refused)?;
+                    if flight.0 || !read.current() {
+                        return Err(DtmfWriteError::Refused);
+                    }
+                    let r = runtime
+                        .media
+                        .store
+                        .try_start_received_dtmf_write(&read, frame.id());
+                    if r.is_ok() {
+                        flight.1 += 1;
+                    }
+                    r
+                };
+                match reserved {
+                    Ok(()) => (),
+                    Err(e) if busy(&e) => {
+                        drop(owner);
+                        drop(read);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        continue;
+                    }
+                    Err(_) => return Err(DtmfWriteError::Refused),
                 }
-                Err(_) => return Err(DtmfWriteError::Refused),
+                let current = Arc::downgrade(&read);
+                let stop = runtime.stop.clone();
+                let leg = self.leg.clone();
+                let physical = self.listener.physical.clone();
+                return DtmfWriteLease::new(
+                    Lease {
+                        read: Some(read),
+                        _owner: owner,
+                        flight: self.flight.clone(),
+                    },
+                    Instant::now() + remaining.min(Duration::from_millis(200)),
+                    move || {
+                        current.upgrade().is_some_and(|r| r.current())
+                            && !stop.is_cancelled()
+                            && !leg.cancelled()
+                            && !physical.is_cancelled()
+                    },
+                )
+                .with_fence(fence.clone())?
+                .with_fence(Arc::new(Touch(self.touched.clone())));
             }
-            let current = Arc::downgrade(&read);
-            let stop = runtime.stop.clone();
-            let leg = self.leg.clone();
-            let physical = self.listener.physical.clone();
-            return DtmfWriteLease::new(
-                Lease {
-                    read: Some(read),
-                    _owner: owner,
-                    flight: self.flight.clone(),
-                },
-                Instant::now() + remaining.min(Duration::from_millis(200)),
-                move || {
-                    current.upgrade().is_some_and(|r| r.current())
-                        && !stop.is_cancelled()
-                        && !leg.cancelled()
-                        && !physical.is_cancelled()
-                },
-            )
-            .with_fence(fence.clone())?
-            .with_fence(Arc::new(Touch(self.touched.clone())));
-        }
+        })
     }
 }
 #[async_trait::async_trait]

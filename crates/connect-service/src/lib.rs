@@ -159,7 +159,7 @@ pub struct Service {
     /// Process-local readiness; no credentials or message contents.
     pub readiness: Arc<readiness::OperationalReadiness>,
     pub store: Arc<Store>,
-    pub(crate) canonical_runtime: std::sync::OnceLock<Arc<canonical_runtime::Runtime>>,
+    pub(crate) canonical_runtime: back_reference::Late<Arc<canonical_runtime::Runtime>>,
     pub(crate) record_references:
         std::sync::OnceLock<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
     changed: tokio::sync::Notify,
@@ -193,7 +193,7 @@ impl Service {
             assurance_policy: std::sync::OnceLock::new(),
             runtime,
             store,
-            canonical_runtime: std::sync::OnceLock::new(),
+            canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
             readiness,
@@ -1305,11 +1305,12 @@ impl Service {
     }
 }
 impl Service {
-    async fn handle_body(
-        &self,
+    fn handle_body<'a>(
+        &'a self,
         context: ApplicationContext,
         envelope: UctpEnvelope,
-    ) -> std::result::Result<UctpEnvelope, ApplicationError> {
+    ) -> crate::back_reference::Work<'a, std::result::Result<UctpEnvelope, ApplicationError>> {
+        Box::pin(async move {
         let result = if envelope.v != rvoip_uctp::UCTP_ENVELOPE_VERSION
             || envelope.msg_type != MessageType::Unknown(REQUEST_TYPE.into())
         {
@@ -1376,6 +1377,7 @@ impl Service {
         );
         response.cid = envelope.cid;
         Ok(response)
+    })
     }
 }
 #[async_trait]
@@ -1522,7 +1524,7 @@ mod tests {
             assurance_policy: std::sync::OnceLock::new(),
             store,
             control_owners: Default::default(),
-            canonical_runtime: std::sync::OnceLock::new(),
+            canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),

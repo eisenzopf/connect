@@ -9,11 +9,18 @@
 //! The same walk is repeated inside every `#[async_trait]` method that names a
 //! thread-safe bound on one of these types, because the macro adds lifetime
 //! bounds that keep the compiler from using its remembered answer. Those
-//! methods therefore only call a plain `<name>_body` method.
+//! methods therefore only call a plain `<name>_body` method that returns
+//! `Work`, and their own types hold a `BackRef` instead of a `Weak`.
 use std::{
     any::Any,
-    sync::{Arc, Weak},
+    future::Future,
+    marker::PhantomData,
+    pin::Pin,
+    sync::{Arc, OnceLock, Weak},
 };
+
+/// An async body whose type the caller does not have to look into.
+pub(crate) type Work<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(crate) struct BackRef<T> {
     owner: Weak<dyn Any + Send + Sync>,
@@ -50,6 +57,28 @@ impl<T> Clone for BackRef<T> {
     }
 }
 
+/// A part set once after its owner was built, with the same end to the walk.
+pub(crate) struct Late<T>(OnceLock<Box<dyn Any + Send + Sync>>, PhantomData<fn() -> T>);
+
+impl<T> Default for Late<T> {
+    fn default() -> Self {
+        Self(OnceLock::new(), PhantomData)
+    }
+}
+
+impl<T: Any> Late<T> {
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.0.get()?.downcast_ref()
+    }
+}
+
+impl<T: Any + Send + Sync> Late<T> {
+    /// Fails when the part was already set.
+    pub(crate) fn set(&self, part: T) -> Result<(), ()> {
+        self.0.set(Box::new(part)).map_err(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,5 +91,14 @@ mod tests {
         assert_eq!(Arc::strong_count(&owner), 1);
         drop(owner);
         assert!(back.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_late_part_is_set_once() {
+        let late = Late::<Arc<u32>>::default();
+        assert!(late.get().is_none());
+        assert!(late.set(Arc::new(1)).is_ok());
+        assert!(late.set(Arc::new(2)).is_err());
+        assert_eq!(late.get().map(|part| **part), Some(1));
     }
 }

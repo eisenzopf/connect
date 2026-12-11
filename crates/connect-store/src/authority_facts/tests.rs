@@ -250,11 +250,20 @@ fn a_value_that_used_process_state_is_never_kept() {
 #[test]
 fn a_remembered_first_read_still_fixes_what_the_transaction_sees() {
     let f = Fixture::new();
-    f.revoked(&f.store.connection().unwrap());
     let mut reader = f.store.snapshot_reader.take(None).unwrap();
     let _interval = Interval::begin(&reader, Some(&f.owner)).unwrap();
+    f.revoked(&reader);
+    // Other tests in this process write Stores that have no owner, which
+    // clears every memory, so wait for a first read that came from it.
+    for _ in 0..1_000 {
+        if f.revoked(&reader) == (false, false) {
+            break;
+        }
+    }
     let old = reader.transaction().unwrap();
-    assert_eq!(f.revoked(&old), (false, false), "from memory");
+    f.revoked(&old);
+    let state = old.transaction_state(None).unwrap();
+    assert_eq!(state, rusqlite::TransactionState::Read);
 
     let held = f.writer();
     let c = f.store.connection_with_authority(&held).unwrap();

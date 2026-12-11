@@ -610,7 +610,7 @@ impl Runtime {
         let store = &self.media.store;
         let target = &batch.targets()[index];
         let policy = Arc::new(Policy {
-            runtime: Arc::downgrade(&self),
+            runtime: Arc::downgrade(&self).into(),
             source: source.clone(),
             target: listener,
             observed: observed.clone(),
@@ -727,7 +727,7 @@ impl DtmfIoFence for Touch {
     }
 }
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     source: Arc<Connection>,
     target: Arc<Listener>,
     observed: NativeDtmfObservation,
@@ -737,114 +737,92 @@ struct Policy {
     touched: Arc<AtomicBool>,
 }
 impl Policy {
-    async fn acquire_native_body(
-        &self,
-        route: &DtmfRouteScope<'_>,
-        native: &DtmfNativeWriteScope<'_>,
-    ) -> std::result::Result<DtmfWriteLease, DtmfWriteError> {
-        let runtime = self.runtime.upgrade().ok_or(DtmfWriteError::Refused)?;
-        let target = &self.batch.targets()[self.index];
-        let source = &self.source.origin;
-        let recipient = &self.target.entry.origin;
-        let actual = native.recipient;
-        let wire = &self.batch.intent();
-        tracing::debug!(
-            stage = "native-scope",
-            "Native DTMF writer acquiring current signal authority"
-        );
-        if route.source.connection().as_str() != source.runtime_connection_id()
-            || route.recipient.connection().as_str() != recipient.runtime_connection_id()
-            || route.source.session().as_str() != source.session_id()
-            || route.recipient.session().as_str() != recipient.session_id()
-            || route.source.participant().as_str() != source.participant_id()
-            || route.recipient.participant().as_str() != recipient.participant_id()
-            || route.source.conversation().as_str() != source.conversation_id()
-            || route.recipient.conversation().as_str() != recipient.conversation_id()
-            || route.intent != native.intent
-            || route.observation != native.observation
-            || route.intent.operation_id() != wire.operation_id
-            || route.intent.digits() != self.observed.digits()
-            || route.intent.duration_ms() != self.observed.duration_ms()
-            || route.intent.method()
-                != match self.observed.method() {
-                    rvoip_uctp::v2::native_dtmf::NativeDtmfMethod::Info => DtmfMethod::Info,
-                    rvoip_uctp::v2::native_dtmf::NativeDtmfMethod::Rfc4733 => DtmfMethod::Rfc4733,
-                }
-            || route.observation.observation_id() != Some(self.observed.observation_id())
-            || route.observation.received_at() != self.observed.received_at()
-            || route.observation.kind() != DtmfSourceKind::Native
-            || actual.connection.as_str() != recipient.runtime_connection_id()
-            || actual.session.as_str() != recipient.session_id()
-            || actual.conversation.as_str() != recipient.conversation_id()
-            || actual.participant.as_str() != recipient.participant_id()
-            || actual.membership_epoch != recipient.membership_epoch()
-            || actual.wire_connection != recipient.connection_id()
-            || actual.wire_session != recipient.session_id()
-            || actual.wire_conversation != recipient.conversation_id()
-            || !rvoip_core::staged_streams::reliable_data::same_credential(
-                &actual.principal,
-                &self.target.entry.principal,
-            )
-            || !self.target.registration.current()
-            || self.target.physical.is_cancelled()
-            || runtime.stop.is_cancelled()
-        {
+    fn acquire_native_body<'a>(
+        &'a self,
+        route: &'a DtmfRouteScope<'a>,
+        native: &'a DtmfNativeWriteScope<'a>,
+    ) -> crate::back_reference::Work<'a, std::result::Result<DtmfWriteLease, DtmfWriteError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DtmfWriteError::Refused)?;
+            let target = &self.batch.targets()[self.index];
+            let source = &self.source.origin;
+            let recipient = &self.target.entry.origin;
+            let actual = native.recipient;
+            let wire = &self.batch.intent();
             tracing::debug!(
                 stage = "native-scope",
-                "Native DTMF immutable scope refused"
+                "Native DTMF writer acquiring current signal authority"
             );
-            return Err(DtmfWriteError::Refused);
-        }
-        let frame = Envelope::parse(native.wire_envelope).map_err(|_| DtmfWriteError::Refused)?;
-        if frame.kind() != "dtmf.received"
-            || frame.scope(Scope::Operation) != Some(wire.operation_id.as_str())
-            || frame.scope(Scope::Conversation) != Some(recipient.conversation_id())
-            || frame.scope(Scope::Session) != Some(recipient.session_id())
-            || frame.scope(Scope::Connection) != Some(recipient.connection_id())
-            || frame.original()["payload"]["digits"] != self.observed.digits()
-            || frame.original()["payload"]["duration_ms"] != self.observed.duration_ms()
-            || frame.original()["payload"]["source"] != "uctp-native"
-            || frame.original()["payload"]["received_at"]
-                != serde_json::json!(self.observed.received_at())
-        {
-            tracing::debug!(
-                stage = "signed-frame",
-                "Native DTMF signed frame scope refused"
-            );
-            return Err(DtmfWriteError::Refused);
-        }
-        // Scene metadata carries no permission. Wait for its try-locks before
-        // acquiring domain readers, so a queued authority writer can progress.
-        // Actual IO still composes this original/current scene fence with the
-        // subsequently acquired exact fresh source/recipient Store interval.
-        let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
-        let fence = loop {
-            if self
-                .flight
-                .state
-                .lock()
-                .map_err(|_| DtmfWriteError::Refused)?
-                .0
-                || runtime.stop.is_cancelled()
+            if route.source.connection().as_str() != source.runtime_connection_id()
+                || route.recipient.connection().as_str() != recipient.runtime_connection_id()
+                || route.source.session().as_str() != source.session_id()
+                || route.recipient.session().as_str() != recipient.session_id()
+                || route.source.participant().as_str() != source.participant_id()
+                || route.recipient.participant().as_str() != recipient.participant_id()
+                || route.source.conversation().as_str() != source.conversation_id()
+                || route.recipient.conversation().as_str() != recipient.conversation_id()
+                || route.intent != native.intent
+                || route.observation != native.observation
+                || route.intent.operation_id() != wire.operation_id
+                || route.intent.digits() != self.observed.digits()
+                || route.intent.duration_ms() != self.observed.duration_ms()
+                || route.intent.method()
+                    != match self.observed.method() {
+                        rvoip_uctp::v2::native_dtmf::NativeDtmfMethod::Info => DtmfMethod::Info,
+                        rvoip_uctp::v2::native_dtmf::NativeDtmfMethod::Rfc4733 => {
+                            DtmfMethod::Rfc4733
+                        }
+                    }
+                || route.observation.observation_id() != Some(self.observed.observation_id())
+                || route.observation.received_at() != self.observed.received_at()
+                || route.observation.kind() != DtmfSourceKind::Native
+                || actual.connection.as_str() != recipient.runtime_connection_id()
+                || actual.session.as_str() != recipient.session_id()
+                || actual.conversation.as_str() != recipient.conversation_id()
+                || actual.participant.as_str() != recipient.participant_id()
+                || actual.membership_epoch != recipient.membership_epoch()
+                || actual.wire_connection != recipient.connection_id()
+                || actual.wire_session != recipient.session_id()
+                || actual.wire_conversation != recipient.conversation_id()
+                || !rvoip_core::staged_streams::reliable_data::same_credential(
+                    &actual.principal,
+                    &self.target.entry.principal,
+                )
+                || !self.target.registration.current()
                 || self.target.physical.is_cancelled()
+                || runtime.stop.is_cancelled()
             {
+                tracing::debug!(
+                    stage = "native-scope",
+                    "Native DTMF immutable scope refused"
+                );
                 return Err(DtmfWriteError::Refused);
             }
-            match runtime.core.native_dtmf_audience_fence(disclosure, actual) {
-                Ok(fence) => break fence,
-                Err(
-                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
-                        rvoip_core::staged_streams::StreamControlError::NotReady,
-                    ),
-                ) => tokio::time::sleep(Duration::from_millis(5)).await,
-                Err(error) => {
-                    tracing::debug!(?error, stage = "audience", "Native DTMF admission refused");
-                    return Err(DtmfWriteError::Refused);
-                }
+            let frame =
+                Envelope::parse(native.wire_envelope).map_err(|_| DtmfWriteError::Refused)?;
+            if frame.kind() != "dtmf.received"
+                || frame.scope(Scope::Operation) != Some(wire.operation_id.as_str())
+                || frame.scope(Scope::Conversation) != Some(recipient.conversation_id())
+                || frame.scope(Scope::Session) != Some(recipient.session_id())
+                || frame.scope(Scope::Connection) != Some(recipient.connection_id())
+                || frame.original()["payload"]["digits"] != self.observed.digits()
+                || frame.original()["payload"]["duration_ms"] != self.observed.duration_ms()
+                || frame.original()["payload"]["source"] != "uctp-native"
+                || frame.original()["payload"]["received_at"]
+                    != serde_json::json!(self.observed.received_at())
+            {
+                tracing::debug!(
+                    stage = "signed-frame",
+                    "Native DTMF signed frame scope refused"
+                );
+                return Err(DtmfWriteError::Refused);
             }
-        };
-        'reservation: loop {
-            let read = loop {
+            // Scene metadata carries no permission. Wait for its try-locks before
+            // acquiring domain readers, so a queued authority writer can progress.
+            // Actual IO still composes this original/current scene fence with the
+            // subsequently acquired exact fresh source/recipient Store interval.
+            let disclosure = self.observed.disclosure().ok_or(DtmfWriteError::Refused)?;
+            let fence = loop {
                 if self
                     .flight
                     .state
@@ -856,144 +834,174 @@ impl Policy {
                 {
                     return Err(DtmfWriteError::Refused);
                 }
-                match runtime.media.store.try_native_dtmf_read(target) {
-                    Ok(v) => break Arc::new(v),
-                    Err(e)
-                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
+                match runtime.core.native_dtmf_audience_fence(disclosure, actual) {
+                Ok(fence) => break fence,
+                Err(
+                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
+                        rvoip_core::staged_streams::StreamControlError::NotReady,
+                    ),
+                ) => tokio::time::sleep(Duration::from_millis(5)).await,
+                Err(error) => {
+                    tracing::debug!(?error, stage = "audience", "Native DTMF admission refused");
+                    return Err(DtmfWriteError::Refused);
+                }
+            }
+            };
+            'reservation: loop {
+                let read = loop {
+                    if self
+                        .flight
+                        .state
+                        .lock()
+                        .map_err(|_| DtmfWriteError::Refused)?
+                        .0
+                        || runtime.stop.is_cancelled()
+                        || self.target.physical.is_cancelled()
                     {
-                        tokio::time::sleep(Duration::from_millis(5)).await
+                        return Err(DtmfWriteError::Refused);
+                    }
+                    match runtime.media.store.try_native_dtmf_read(target) {
+                        Ok(v) => break Arc::new(v),
+                        Err(e)
+                            if matches!(
+                                e.code.as_str(),
+                                "authority-busy" | "storage-unavailable"
+                            ) =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(5)).await
+                        }
+                        Err(error) => {
+                            tracing::debug!(code=%error.code,stage="fresh-signal-read","Native DTMF admission refused");
+                            return Err(DtmfWriteError::Refused);
+                        }
+                    }
+                };
+                let view = read.media().target();
+                if actual.identity.as_str() != view.session.actor.identity_id
+                    || actual.device.as_str() != view.device_id
+                    || actual.endpoint.as_str() != view.connection.endpoint_id
+                {
+                    return Err(DtmfWriteError::Refused);
+                }
+                let source_view = read.media().source().ok_or(DtmfWriteError::Refused)?;
+                let source_owner = self
+                    .source
+                    .owner(source_view, &self.source.principal, false)
+                    .map_err(|error| {
+                        tracing::debug!(
+                            ?error,
+                            stage = "source-owner",
+                            "Native DTMF admission refused"
+                        );
+                        DtmfWriteError::Refused
+                    })?;
+                let target_owner = self
+                    .target
+                    .entry
+                    .owner(view, &actual.principal, false)
+                    .map_err(|error| {
+                        tracing::debug!(
+                            ?error,
+                            stage = "recipient-owner",
+                            "Native DTMF admission refused"
+                        );
+                        DtmfWriteError::Refused
+                    })?;
+                let source_owner = self
+                    .source
+                    .activation()
+                    .map_err(|_| DtmfWriteError::Refused)?
+                    .ok_or(DtmfWriteError::Refused)?
+                    .current(source_owner)
+                    .map_err(|error| {
+                        tracing::debug!(
+                            ?error,
+                            stage = "source-activation",
+                            "Native DTMF admission refused"
+                        );
+                        DtmfWriteError::Refused
+                    })?;
+                let target_owner = self
+                    .target
+                    .entry
+                    .activation()
+                    .map_err(|_| DtmfWriteError::Refused)?
+                    .ok_or(DtmfWriteError::Refused)?
+                    .current(target_owner)
+                    .map_err(|error| {
+                        tracing::debug!(
+                            ?error,
+                            stage = "recipient-activation",
+                            "Native DTMF admission refused"
+                        );
+                        DtmfWriteError::Refused
+                    })?;
+                let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
+                    .ok_or(DtmfWriteError::Refused)?
+                    - chrono::Utc::now())
+                .to_std()
+                .map_err(|_| DtmfWriteError::Refused)?;
+                let current = Arc::downgrade(&read);
+                let stop = runtime.stop.clone();
+                let physical = self.target.physical.clone();
+                let reserved = {
+                    let mut flight = self
+                        .flight
+                        .state
+                        .lock()
+                        .map_err(|_| DtmfWriteError::Refused)?;
+                    if flight.0 || !read.current() {
+                        return Err(DtmfWriteError::Refused);
+                    }
+                    let result = runtime
+                        .media
+                        .store
+                        .try_start_native_dtmf_write(&read, frame.id());
+                    if result.is_ok() {
+                        flight.1 += 1;
+                    }
+                    result
+                };
+                match reserved {
+                    Ok(()) => (),
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable"
+                        ) =>
+                    {
+                        tracing::debug!(code=%error.code,stage="frame-reservation","Native DTMF reservation deferred before IO");
+                        // The signed frame is unchanged and no write lease was issued.
+                        // Release all actual readers/owners before the bounded wait;
+                        // the next pass must reacquire complete current authority.
+                        drop(source_owner);
+                        drop(target_owner);
+                        drop(read);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        continue 'reservation;
                     }
                     Err(error) => {
-                        tracing::debug!(code=%error.code,stage="fresh-signal-read","Native DTMF admission refused");
+                        tracing::debug!(code=%error.code,stage="frame-reservation","Native DTMF reservation refused");
                         return Err(DtmfWriteError::Refused);
                     }
                 }
-            };
-            let view = read.media().target();
-            if actual.identity.as_str() != view.session.actor.identity_id
-                || actual.device.as_str() != view.device_id
-                || actual.endpoint.as_str() != view.connection.endpoint_id
-            {
-                return Err(DtmfWriteError::Refused);
+                return DtmfWriteLease::new(
+                    LeaseOwner {
+                        read: Some(read),
+                        _owners: (source_owner, target_owner),
+                        flight: self.flight.clone(),
+                    },
+                    Instant::now() + remaining.min(Duration::from_millis(200)),
+                    move || {
+                        current.upgrade().is_some_and(|r| r.current())
+                            && !stop.is_cancelled()
+                            && !physical.is_cancelled()
+                    },
+                )
+                .with_fence(fence.clone())?
+                .with_fence(Arc::new(Touch(self.touched.clone())));
             }
-            let source_view = read.media().source().ok_or(DtmfWriteError::Refused)?;
-            let source_owner = self
-                .source
-                .owner(source_view, &self.source.principal, false)
-                .map_err(|error| {
-                    tracing::debug!(
-                        ?error,
-                        stage = "source-owner",
-                        "Native DTMF admission refused"
-                    );
-                    DtmfWriteError::Refused
-                })?;
-            let target_owner = self
-                .target
-                .entry
-                .owner(view, &actual.principal, false)
-                .map_err(|error| {
-                    tracing::debug!(
-                        ?error,
-                        stage = "recipient-owner",
-                        "Native DTMF admission refused"
-                    );
-                    DtmfWriteError::Refused
-                })?;
-            let source_owner = self
-                .source
-                .activation()
-                .map_err(|_| DtmfWriteError::Refused)?
-                .ok_or(DtmfWriteError::Refused)?
-                .current(source_owner)
-                .map_err(|error| {
-                    tracing::debug!(
-                        ?error,
-                        stage = "source-activation",
-                        "Native DTMF admission refused"
-                    );
-                    DtmfWriteError::Refused
-                })?;
-            let target_owner = self
-                .target
-                .entry
-                .activation()
-                .map_err(|_| DtmfWriteError::Refused)?
-                .ok_or(DtmfWriteError::Refused)?
-                .current(target_owner)
-                .map_err(|error| {
-                    tracing::debug!(
-                        ?error,
-                        stage = "recipient-activation",
-                        "Native DTMF admission refused"
-                    );
-                    DtmfWriteError::Refused
-                })?;
-            let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                .ok_or(DtmfWriteError::Refused)?
-                - chrono::Utc::now())
-            .to_std()
-            .map_err(|_| DtmfWriteError::Refused)?;
-            let current = Arc::downgrade(&read);
-            let stop = runtime.stop.clone();
-            let physical = self.target.physical.clone();
-            let reserved = {
-                let mut flight = self
-                    .flight
-                    .state
-                    .lock()
-                    .map_err(|_| DtmfWriteError::Refused)?;
-                if flight.0 || !read.current() {
-                    return Err(DtmfWriteError::Refused);
-                }
-                let result = runtime
-                    .media
-                    .store
-                    .try_start_native_dtmf_write(&read, frame.id());
-                if result.is_ok() {
-                    flight.1 += 1;
-                }
-                result
-            };
-            match reserved {
-                Ok(()) => (),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    tracing::debug!(code=%error.code,stage="frame-reservation","Native DTMF reservation deferred before IO");
-                    // The signed frame is unchanged and no write lease was issued.
-                    // Release all actual readers/owners before the bounded wait;
-                    // the next pass must reacquire complete current authority.
-                    drop(source_owner);
-                    drop(target_owner);
-                    drop(read);
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                    continue 'reservation;
-                }
-                Err(error) => {
-                    tracing::debug!(code=%error.code,stage="frame-reservation","Native DTMF reservation refused");
-                    return Err(DtmfWriteError::Refused);
-                }
-            }
-            return DtmfWriteLease::new(
-                LeaseOwner {
-                    read: Some(read),
-                    _owners: (source_owner, target_owner),
-                    flight: self.flight.clone(),
-                },
-                Instant::now() + remaining.min(Duration::from_millis(200)),
-                move || {
-                    current.upgrade().is_some_and(|r| r.current())
-                        && !stop.is_cancelled()
-                        && !physical.is_cancelled()
-                },
-            )
-            .with_fence(fence.clone())?
-            .with_fence(Arc::new(Touch(self.touched.clone())));
-        }
+        })
     }
 }
 #[async_trait::async_trait]

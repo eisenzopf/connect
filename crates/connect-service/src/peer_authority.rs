@@ -83,7 +83,7 @@ pub(crate) use webrtc::{
 /// Explicit composition only. Unsupported commands receive only Identity/key
 /// proof for a bounded rejection, never a resource grant or stock Core fallback.
 pub struct StorePeerAuthority {
-    runtime: Weak<crate::canonical_runtime::Runtime>,
+    runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     assurance: Arc<crate::canonical_assurance::Policy>,
     store: Arc<Store>,
     id: String,
@@ -217,7 +217,7 @@ impl StorePeerAuthority {
             }
         });
         Ok(Arc::new(Self {
-            runtime,
+            runtime: runtime.into(),
             assurance,
             store,
             id: uuid::Uuid::new_v4().to_string(),
@@ -625,116 +625,128 @@ impl Drop for StorePeerAuthority {
     }
 }
 impl StorePeerAuthority {
-    async fn step_up_body(
-        &self,
-        old: &ValidatedBearer,
-        next: &ValidatedBearer,
-        d: &Device,
-        i: &Identifier,
-        requirement: &rvoip_uctp::v2::auth_peer::AssuranceRequirement,
-        blocked: &Envelope,
-        response: &Envelope,
-    ) -> Result<AuthorityLease, DispatchError> {
-        if !matches!(response.payload(), Payload::IdentityStepUpResponse(_))
-            || response.scope(Scope::Reply).is_none()
-            || [
-                Scope::Conversation,
-                Scope::Session,
-                Scope::Connection,
-                Scope::Operation,
-            ]
-            .iter()
-            .any(|scope| response.scope(*scope) != blocked.scope(*scope))
-            || response
-                .expected_revision()
-                .is_some_and(|revision| Some(revision) != blocked.expected_revision())
-            || self.assurance.requirement(blocked).as_ref() != Some(requirement)
-            || !self.assurance.permits(blocked, &next.principal)
-        {
-            return Err(DispatchError::Authority);
-        }
-        // Validate both enrolled credentials without projecting the successor
-        // as the old native source. The original command gets its own current
-        // grant after the exact physical credential transition.
-        if let PeerCommand::NativeStream(intent) = self.request(&[old, next], d, blocked)?.command {
-            if intent.command != connect_protocol::native_streams::Command::Dtmf
-                && !next.principal.has_scope("connection.offer")
+    fn step_up_body<'a>(
+        &'a self,
+        old: &'a ValidatedBearer,
+        next: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        requirement: &'a rvoip_uctp::v2::auth_peer::AssuranceRequirement,
+        blocked: &'a Envelope,
+        response: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            if !matches!(response.payload(), Payload::IdentityStepUpResponse(_))
+                || response.scope(Scope::Reply).is_none()
+                || [
+                    Scope::Conversation,
+                    Scope::Session,
+                    Scope::Connection,
+                    Scope::Operation,
+                ]
+                .iter()
+                .any(|scope| response.scope(*scope) != blocked.scope(*scope))
+                || response
+                    .expected_revision()
+                    .is_some_and(|revision| Some(revision) != blocked.expected_revision())
+                || self.assurance.requirement(blocked).as_ref() != Some(requirement)
+                || !self.assurance.permits(blocked, &next.principal)
             {
-                return Err(DispatchError::ScopeDenied);
+                return Err(DispatchError::Authority);
             }
-        }
-        self.admit(vec![old.clone(), next.clone()], d, i, response)
-            .await
-    }
-}
-impl StorePeerAuthority {
-    async fn step_up_media_body(
-        &self,
-        transition: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
-        d: &Device,
-        i: &Identifier,
-        blocked: &Envelope,
-        held: AuthorityLease,
-    ) -> Result<AuthorityLease, DispatchError> {
-        let media = credential_refresh::refresh(self, transition.clone(), held).await?;
-        // Do not nest new readers behind a queued writer while retaining the
-        // larger transition union. New media already requires the observed
-        // successor's current authority, independently of this pending command.
-        drop(media);
-        self.admit(vec![transition.next().clone()], d, i, blocked)
-            .await
-    }
-}
-impl StorePeerAuthority {
-    async fn identity_body(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
-        if self.stop.is_cancelled() {
-            return Err(DispatchError::Authority);
-        }
-        let store = self.store.clone();
-        let c = c.clone();
-        let d = device(d);
-        tokio::task::spawn_blocking(move || {
-            let binding = StoreCredentialBinding::from_validated(&store, &c)
-                .map_err(|_| DispatchError::Authority)?;
-            store
-                .inspect_peer_device(binding.credential_id(), &d)
-                .map_err(|_| DispatchError::Authority)?;
-            Identifier::try_from(c.principal.subject).map_err(DispatchError::from)
+            // Validate both enrolled credentials without projecting the successor
+            // as the old native source. The original command gets its own current
+            // grant after the exact physical credential transition.
+            if let PeerCommand::NativeStream(intent) =
+                self.request(&[old, next], d, blocked)?.command
+            {
+                if intent.command != connect_protocol::native_streams::Command::Dtmf
+                    && !next.principal.has_scope("connection.offer")
+                {
+                    return Err(DispatchError::ScopeDenied);
+                }
+            }
+            self.admit(vec![old.clone(), next.clone()], d, i, response)
+                .await
         })
-        .await
-        .map_err(|_| DispatchError::Authority)?
     }
 }
 impl StorePeerAuthority {
-    async fn refresh_body(
-        &self,
-        old: &ValidatedBearer,
-        next: &ValidatedBearer,
-        d: &Device,
-        i: &Identifier,
-        e: &Envelope,
-    ) -> Result<AuthorityLease, DispatchError> {
-        self.admit(vec![old.clone(), next.clone()], d, i, e).await
+    fn step_up_media_body<'a>(
+        &'a self,
+        transition: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
+        d: &'a Device,
+        i: &'a Identifier,
+        blocked: &'a Envelope,
+        held: AuthorityLease,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let media = credential_refresh::refresh(self, transition.clone(), held).await?;
+            // Do not nest new readers behind a queued writer while retaining the
+            // larger transition union. New media already requires the observed
+            // successor's current authority, independently of this pending command.
+            drop(media);
+            self.admit(vec![transition.next().clone()], d, i, blocked)
+                .await
+        })
     }
 }
 impl StorePeerAuthority {
-    async fn refresh_media_body(
-        &self,
+    fn identity_body<'a>(
+        &'a self,
+        c: &'a ValidatedBearer,
+        d: &'a Device,
+    ) -> crate::back_reference::Work<'a, Result<Identifier, DispatchError>> {
+        Box::pin(async move {
+            if self.stop.is_cancelled() {
+                return Err(DispatchError::Authority);
+            }
+            let store = self.store.clone();
+            let c = c.clone();
+            let d = device(d);
+            tokio::task::spawn_blocking(move || {
+                let binding = StoreCredentialBinding::from_validated(&store, &c)
+                    .map_err(|_| DispatchError::Authority)?;
+                store
+                    .inspect_peer_device(binding.credential_id(), &d)
+                    .map_err(|_| DispatchError::Authority)?;
+                Identifier::try_from(c.principal.subject).map_err(DispatchError::from)
+            })
+            .await
+            .map_err(|_| DispatchError::Authority)?
+        })
+    }
+}
+impl StorePeerAuthority {
+    fn refresh_body<'a>(
+        &'a self,
+        old: &'a ValidatedBearer,
+        next: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { self.admit(vec![old.clone(), next.clone()], d, i, e).await })
+    }
+}
+impl StorePeerAuthority {
+    fn refresh_media_body<'a>(
+        &'a self,
         refresh: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
         held: AuthorityLease,
-    ) -> Result<AuthorityLease, DispatchError> {
-        credential_refresh::refresh(self, refresh, held).await
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { credential_refresh::refresh(self, refresh, held).await })
     }
 }
 impl StorePeerAuthority {
-    async fn acquire_body(
-        &self,
-        c: &ValidatedBearer,
-        d: &Device,
-        i: &Identifier,
-        e: &Envelope,
-    ) -> Result<AuthorityLease, DispatchError> {
-        self.admit(vec![c.clone()], d, i, e).await
+    fn acquire_body<'a>(
+        &'a self,
+        c: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { self.admit(vec![c.clone()], d, i, e).await })
     }
 }
 #[async_trait]
@@ -765,7 +777,8 @@ impl PeerAuthority for StorePeerAuthority {
         blocked: &Envelope,
         response: &Envelope,
     ) -> Result<AuthorityLease, DispatchError> {
-        self.step_up_body(old, next, d, i, requirement, blocked, response).await
+        self.step_up_body(old, next, d, i, requirement, blocked, response)
+            .await
     }
     async fn step_up_media(
         &self,
@@ -775,7 +788,8 @@ impl PeerAuthority for StorePeerAuthority {
         blocked: &Envelope,
         held: AuthorityLease,
     ) -> Result<AuthorityLease, DispatchError> {
-        self.step_up_media_body(transition, d, i, blocked, held).await
+        self.step_up_media_body(transition, d, i, blocked, held)
+            .await
     }
     async fn identity(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
         self.identity_body(c, d).await
@@ -993,22 +1007,24 @@ struct Bound {
     identity: Identifier,
 }
 impl Bound {
-    async fn acquire_body(
-        &self,
-        p: &rvoip_core::AuthenticatedPrincipal,
-        e: &Envelope,
-    ) -> Result<AuthorityLease, DispatchError> {
-        let original = &self.credential.principal;
-        if !p.has_same_owner(original)
-            || p.scopes != original.scopes
-            || p.expires_at != original.expires_at
-            || p.method != original.method
-        {
-            return Err(DispatchError::Authority);
-        }
-        self.policy
-            .acquire(&self.credential, &self.device, &self.identity, e)
-            .await
+    fn acquire_body<'a>(
+        &'a self,
+        p: &'a rvoip_core::AuthenticatedPrincipal,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let original = &self.credential.principal;
+            if !p.has_same_owner(original)
+                || p.scopes != original.scopes
+                || p.expires_at != original.expires_at
+                || p.method != original.method
+            {
+                return Err(DispatchError::Authority);
+            }
+            self.policy
+                .acquire(&self.credential, &self.device, &self.identity, e)
+                .await
+        })
     }
 }
 #[async_trait]

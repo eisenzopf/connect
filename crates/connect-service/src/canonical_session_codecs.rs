@@ -27,49 +27,50 @@ mod admission;
 use admission::Slot;
 
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
     target: SessionCodecTarget,
     domain: Arc<()>,
     attempt: Arc<Slot<NativeStreamLease>>,
 }
 impl Policy {
-    async fn authorize_codec_body(
-        &self,
-        scope: &NativeRequestScope,
-        plan: &NativeSessionCodecPlan,
-        operation: &str,
-    ) -> Result<AuthorityLease, DispatchError> {
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        if runtime.stop.is_cancelled() {
-            return Err(DispatchError::Closed);
-        }
-        // Claim once without retaining a mutex across Store work or await.
-        let pending = self.attempt.claim()?;
-        let source = Arc::new(
+    fn authorize_codec_body<'a>(
+        &'a self,
+        scope: &'a NativeRequestScope,
+        plan: &'a NativeSessionCodecPlan,
+        operation: &'a str,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            if runtime.stop.is_cancelled() {
+                return Err(DispatchError::Closed);
+            }
+            // Claim once without retaining a mutex across Store work or await.
+            let pending = self.attempt.claim()?;
+            let source = Arc::new(
             runtime
                 .media
                 .store
                 .try_native_session_codec_read(&self.entry.origin, &self.target)
                 .map_err(|error| { tracing::debug!(target:"connect_service::canonical_session_codecs",code=%error.code,"Current codec source deferred"); DispatchError::Authority })?,
         );
-        // The temporary complete grant checks the original selected publisher
-        // set, but none of its source Reads may survive into SQL mutation.
-        let grant = runtime.media.codec_grant(
-            self.domain.clone(),
-            self.entry.clone(),
-            scope,
-            source.clone(),
-            plan,
-            operation.into(),
-            runtime.stop.child_token(),
-        )?;
-        let descriptor = grant.descriptor()?;
-        drop(grant);
-        let source = Arc::try_unwrap(source).map_err(|_| DispatchError::Authority)?;
-        let store = runtime.media.store.clone();
-        let original_operation = operation.to_owned();
-        runtime
+            // The temporary complete grant checks the original selected publisher
+            // set, but none of its source Reads may survive into SQL mutation.
+            let grant = runtime.media.codec_grant(
+                self.domain.clone(),
+                self.entry.clone(),
+                scope,
+                source.clone(),
+                plan,
+                operation.into(),
+                runtime.stop.child_token(),
+            )?;
+            let descriptor = grant.descriptor()?;
+            drop(grant);
+            let source = Arc::try_unwrap(source).map_err(|_| DispatchError::Authority)?;
+            let store = runtime.media.store.clone();
+            let original_operation = operation.to_owned();
+            runtime
             .owned_store_call(move || {
                 // Store the opaque original reservation before returning to a
                 // cancellable receiver. No dropped waiter can lose custody.
@@ -79,44 +80,47 @@ impl Policy {
             })
             .await
             .map_err(|error| { tracing::debug!(target:"connect_service::canonical_session_codecs",code=%error.code,"Codec admission deferred"); DispatchError::Authority })?;
-        if runtime.stop.is_cancelled() {
-            return Err(DispatchError::Closed);
-        }
-        // An original reservation already exists. A transient immediate SQL
-        // refusal must retain it and retry only this fresh read, never begin.
-        let until = self.attempt.with_ready(|lease| Ok(lease.expires_at()))?;
-        let cutoff = tokio::time::Instant::now()
-            + Duration::from_secs((until - chrono::Utc::now().timestamp()).max(0) as u64);
-        retry_original_codec_current(
-            &runtime.stop,
-            cutoff,
-            || chrono::Utc::now().timestamp() < until,
-            || self.current_attempt_grant(&runtime, scope, plan, operation),
-        )
-        .await
+            if runtime.stop.is_cancelled() {
+                return Err(DispatchError::Closed);
+            }
+            // An original reservation already exists. A transient immediate SQL
+            // refusal must retain it and retry only this fresh read, never begin.
+            let until = self.attempt.with_ready(|lease| Ok(lease.expires_at()))?;
+            let cutoff = tokio::time::Instant::now()
+                + Duration::from_secs((until - chrono::Utc::now().timestamp()).max(0) as u64);
+            retry_original_codec_current(
+                &runtime.stop,
+                cutoff,
+                || chrono::Utc::now().timestamp() < until,
+                || self.current_attempt_grant(&runtime, scope, plan, operation),
+            )
+            .await
+        })
     }
 }
 impl Policy {
-    async fn authorize_codec_activation_body(
-        &self,
-        original: &rvoip_uctp::v2::native_session_codecs::NativeSessionCodecActivation,
-    ) -> Result<AuthorityLease, DispatchError> {
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        // Borrow only the original Slot receipt; never claim or begin again.
-        retry_original_codec_current(
-            &runtime.stop,
-            original.deadline(),
-            || original.current(),
-            || {
-                self.current_attempt_grant(
-                    &runtime,
-                    original.scope(),
-                    original.plan(),
-                    original.operation(),
-                )
-            },
-        )
-        .await
+    fn authorize_codec_activation_body<'a>(
+        &'a self,
+        original: &'a rvoip_uctp::v2::native_session_codecs::NativeSessionCodecActivation,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            // Borrow only the original Slot receipt; never claim or begin again.
+            retry_original_codec_current(
+                &runtime.stop,
+                original.deadline(),
+                || original.current(),
+                || {
+                    self.current_attempt_grant(
+                        &runtime,
+                        original.scope(),
+                        original.plan(),
+                        original.operation(),
+                    )
+                },
+            )
+            .await
+        })
     }
 }
 #[async_trait]
@@ -389,7 +393,7 @@ async fn execute(
             match native.plan_native_session_codecs(&id, &origin, &target.codec_preferences) {
                 Ok(plan) => {
                     let policy = Arc::new(Policy {
-                        runtime: runtime.clone(),
+                        runtime: runtime.clone().into(),
                         entry: entry.clone(),
                         target: target.clone(),
                         domain: Arc::new(()),

@@ -429,10 +429,11 @@ impl CanonicalHandler {
 }
 
 impl CanonicalHandler {
-    async fn handle_replies_body(
-        &self,
+    fn handle_replies_body<'a>(
+        &'a self,
         authorized: AuthorizedEnvelope,
-    ) -> Result<HandlerReplies, DispatchError> {
+    ) -> crate::back_reference::Work<'a, Result<HandlerReplies, DispatchError>> {
+        Box::pin(async move {
         if matches!(
             authorized.envelope().payload(),
             Payload::RecordingVconFetch(_)
@@ -709,16 +710,18 @@ impl CanonicalHandler {
             );
         }
         HandlerReplies::new(frames)
+    })
     }
 }
 impl CanonicalHandler {
-    async fn admit_peer_body(
-        &self,
-        credential: &rvoip_auth_core::bearer::ValidatedBearer,
-        device: &rvoip_uctp::v2::payloads::Device,
-        envelope: &Envelope,
-        held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
-    ) -> Result<(), DispatchError> {
+    fn admit_peer_body<'a>(
+        &'a self,
+        credential: &'a rvoip_auth_core::bearer::ValidatedBearer,
+        device: &'a rvoip_uctp::v2::payloads::Device,
+        envelope: &'a Envelope,
+        held: &'a rvoip_uctp::v2::auth_dispatch::AuthorityLease,
+    ) -> crate::back_reference::Work<'a, Result<(), DispatchError>> {
+        Box::pin(async move {
         if !held.current() {
             return Err(DispatchError::Authority);
         }
@@ -754,12 +757,14 @@ impl CanonicalHandler {
             )?;
         }
         Ok(())
+    })
     }
 }
 impl CanonicalHandler {
-    async fn next_delivery_body(
-        &self,
-    ) -> Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError> {
+    fn next_delivery_body<'a>(
+        &'a self,
+    ) -> crate::back_reference::Work<'a, Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError>> {
+        Box::pin(async move {
         let subscription = async {
             match &self.subscriptions {
                 Some(subscriptions) => subscriptions.next(&self.service).await,
@@ -791,6 +796,7 @@ impl CanonicalHandler {
             }
         };
         tokio::select! { result=subscription=>result, result=lifecycle=>result, result=capabilities=>result, result=reconciliations=>result, result=dtmf=>result }
+    })
     }
 }
 #[async_trait]

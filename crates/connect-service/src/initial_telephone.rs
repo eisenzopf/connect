@@ -151,7 +151,8 @@ impl Service {
 }
 struct Initializer(Arc<Host>);
 impl Initializer {
-    async fn initialize_body(&self, invocation: SessionInitialization) -> Result<()> {
+    fn initialize_body<'a>(&'a self, invocation: SessionInitialization) -> crate::back_reference::Work<'a, Result<()>> {
+        Box::pin(async move {
         let host = &self.0;
         let runtime = host.runtime.upgrade().ok_or_else(Error::forbidden)?;
         if matches!(
@@ -216,6 +217,7 @@ impl Initializer {
             state.jobs.spawn(async move {let _active=active;let result=runner.run(request,target,route,cancel).await;if let Err(error)=&result{tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Initial telephone job stopped");}result});
         }
         Ok(())
+    })
     }
 }
 #[async_trait::async_trait]

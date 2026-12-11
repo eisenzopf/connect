@@ -169,7 +169,7 @@ impl Queue {
                     break;
                 }
                 let policy = Arc::new(Policy {
-                    runtime: Arc::downgrade(runtime),
+                    runtime: Arc::downgrade(runtime).into(),
                     source: queued.source.clone(),
                     target: queued.target.clone(),
                 });
@@ -351,7 +351,7 @@ impl Runtime {
 }
 
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     source: Arc<Source>,
     target: Arc<Listener>,
 }
@@ -379,55 +379,59 @@ fn matches(
         && matches!(view.connection.state.as_str(), "ready" | "active")
 }
 impl Policy {
-    async fn acquire_body(
-        &self,
-        declaration: &NativeCapabilityDeclaration,
-        listener: &NativeCapabilityRegistration,
-    ) -> std::result::Result<AuthorityLease, DispatchError> {
-        if !std::ptr::eq(declaration, self.source.declaration.as_ref())
-            || !std::ptr::eq(listener, self.target.registration.as_ref())
-        {
-            return Err(DispatchError::Authority);
-        }
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        let read = loop {
-            if runtime.stop.is_cancelled() || self.target.physical.is_cancelled() {
-                return Err(DispatchError::Closed);
+    fn acquire_body<'a>(
+        &'a self,
+        declaration: &'a NativeCapabilityDeclaration,
+        listener: &'a NativeCapabilityRegistration,
+    ) -> crate::back_reference::Work<'a, std::result::Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            if !std::ptr::eq(declaration, self.source.declaration.as_ref())
+                || !std::ptr::eq(listener, self.target.registration.as_ref())
+            {
+                return Err(DispatchError::Authority);
             }
-            match runtime.media.store.try_native_capability_delivery_read(
-                &self.target.entry.origin,
-                &self.source.entry.origin,
-                &self.source.record,
-                declaration.payload(),
-            ) {
-                Ok(read) => break Arc::new(read),
-                Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                    tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.target.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            let read = loop {
+                if runtime.stop.is_cancelled() || self.target.physical.is_cancelled() {
+                    return Err(DispatchError::Closed);
                 }
-                Err(_) => return Err(DispatchError::Authority),
+                match runtime.media.store.try_native_capability_delivery_read(
+                    &self.target.entry.origin,
+                    &self.source.entry.origin,
+                    &self.source.record,
+                    declaration.payload(),
+                ) {
+                    Ok(read) => break Arc::new(read),
+                    Err(e)
+                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
+                    {
+                        tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.target.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
+                    }
+                    Err(_) => return Err(DispatchError::Authority),
+                }
+            };
+            if !read.current()
+                || !matches(&self.target.entry, listener.scope(), read.target())
+                || !read
+                    .source()
+                    .is_some_and(|v| matches(&self.source.entry, declaration.scope(), v))
+            {
+                return Err(DispatchError::Authority);
             }
-        };
-        if !read.current()
-            || !matches(&self.target.entry, listener.scope(), read.target())
-            || !read
-                .source()
-                .is_some_and(|v| matches(&self.source.entry, declaration.scope(), v))
-        {
-            return Err(DispatchError::Authority);
-        }
-        let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-            .ok_or(DispatchError::Authority)?
-            - chrono::Utc::now())
-        .to_std()
-        .map_err(|_| DispatchError::Authority)?;
-        let current = read.clone();
-        let physical = self.target.physical.clone();
-        let stop = runtime.stop.clone();
-        Ok(AuthorityLease::checking(
-            read,
-            Instant::now() + remaining.min(Duration::from_secs(1)),
-            move || current.current() && !physical.is_cancelled() && !stop.is_cancelled(),
-        ))
+            let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
+                .ok_or(DispatchError::Authority)?
+                - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| DispatchError::Authority)?;
+            let current = read.clone();
+            let physical = self.target.physical.clone();
+            let stop = runtime.stop.clone();
+            Ok(AuthorityLease::checking(
+                read,
+                Instant::now() + remaining.min(Duration::from_secs(1)),
+                move || current.current() && !physical.is_cancelled() && !stop.is_cancelled(),
+            ))
+        })
     }
 }
 #[async_trait::async_trait]
