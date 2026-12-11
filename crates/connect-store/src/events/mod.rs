@@ -162,6 +162,7 @@ impl Store {
         let owned = if peer.is_none() {
             Some(self.stable_authority(wait, || {
                 let mut c = self.snapshot_reader.take(Some(wait))?;
+                let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
                 let tx = c.transaction().map_err(|_| Error::storage())?;
                 let actor = actor_from_connection(&tx, credential)?;
                 admission::snapshot_scopes(&tx, &actor, cid, &query, self)
@@ -176,6 +177,7 @@ impl Store {
         let mut c = self
             .snapshot_reader
             .take(if peer.is_none() { Some(wait) } else { None })?;
+        let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
         let tx = c.transaction().map_err(|_| Error::storage())?;
         if let Some(peer) = peer {
             self.require_peer_snapshot_source(&tx, peer, credential, cid, &query)?;

@@ -111,6 +111,7 @@ pub use transitions::{
     TelephoneSignalDirection, TelephoneSignalRead, TransitionLease,
 };
 mod authority_admission;
+mod authority_facts;
 mod authority_fences;
 mod authority_writer_boundary;
 mod packet_observation;
@@ -902,6 +903,7 @@ impl Store {
         // handle before exposing it, including handles opened before any Session is live.
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
+        authority_facts::install_triggers(&connection)?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),

@@ -198,7 +198,21 @@ impl Runtime {
     /// Retain the actual blocking handle through waiter cancellation using the
     /// existing control-poll custody/drain. A dropped result receiver releases
     /// any returned authority inside the original closure, before it exits.
-    pub(crate) async fn owned_store_call<T: Send + 'static>(
+    #[cfg_attr(feature = "test-support", track_caller)]
+    pub(crate) fn owned_store_call<'a, T: Send + 'static>(
+        &'a self,
+        call: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> impl Future<Output = Result<T>> + Send + 'a {
+        // Test-only SQL accounting by call site; the call itself is unchanged.
+        #[cfg(feature = "test-support")]
+        let call = {
+            use connect_store::native_handoff_pilot_for_test::{line_scope, scope};
+            let caller = line_scope(std::panic::Location::caller());
+            move || scope(caller, call)
+        };
+        self.run_owned_store_call(call)
+    }
+    async fn run_owned_store_call<T: Send + 'static>(
         &self,
         call: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {

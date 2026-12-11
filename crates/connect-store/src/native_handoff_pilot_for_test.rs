@@ -32,6 +32,7 @@ thread_local! {
     // temporarily replace this slot. No thread-local guard may cross an await.
     static THREAD_SQL: Cell<SqlCounts> = Cell::new(SqlCounts::default());
     static LOCAL: Cell<Option<SqlCounts>> = const { Cell::new(None) };
+    static TAKER: Cell<Option<&'static std::panic::Location<'static>>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +165,8 @@ pub struct ScopeCount {
     pub sql: SqlCounts,
     /// All synchronous statement executions on this worker during this scope.
     pub inclusive_sql: SqlCounts,
+    /// When each of the first 64 calls started, in ms from the window start.
+    pub started_ms: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,6 +193,11 @@ pub struct Report {
     /// The most frequent unscoped statement shapes in the measured window.
     /// Literals are replaced by `?` inside the callback; no value is kept.
     pub unscoped_shapes: Vec<(String, u64)>,
+    /// The same for every statement, scoped or not.
+    pub all_shapes: Vec<(String, u64)>,
+    /// Unscoped statements by the source line that last took a connection on
+    /// the thread that ran them.
+    pub unscoped_takers: Vec<(String, u64)>,
     /// With CONNECT_SQL_CALLERS set: sampled Connect call paths (function
     /// names only) per unscoped shape, one capture every 256 statements.
     pub unscoped_callers: Vec<(String, String, u64)>,
@@ -213,6 +221,8 @@ struct Run {
     read_canaries: AtomicU64,
     measuring: AtomicBool,
     shapes: Mutex<BTreeMap<String, u64>>,
+    all_shapes: Mutex<BTreeMap<String, u64>>,
+    takers: Mutex<BTreeMap<(&'static str, u32), u64>>,
     /// Raw stack captures, resolved to names only when the report is built.
     callers: Option<Mutex<Vec<(String, std::backtrace::Backtrace)>>>,
 }
@@ -242,6 +252,8 @@ impl PilotRun {
             read_canaries: Default::default(),
             measuring: Default::default(),
             shapes: Default::default(),
+            all_shapes: Default::default(),
+            takers: Default::default(),
             callers: std::env::var_os("CONNECT_SQL_CALLERS").map(|_| Default::default()),
         });
         ACTIVE.store(Some(run.clone()));
@@ -262,6 +274,8 @@ impl PilotRun {
         w.marks.clear();
         w.scopes.clear();
         self.0.shapes.lock().expect("pilot shapes").clear();
+        self.0.all_shapes.lock().expect("pilot shapes").clear();
+        self.0.takers.lock().expect("pilot takers").clear();
         if let Some(callers) = &self.0.callers {
             callers.lock().expect("pilot callers").clear();
         }
@@ -300,6 +314,23 @@ impl PilotRun {
                 let mut top: Vec<_> = shapes.iter().map(|(k, v)| (k.clone(), *v)).collect();
                 top.sort_by(|a, b| b.1.cmp(&a.1));
                 top.truncate(40);
+                top
+            },
+            all_shapes: {
+                let shapes = self.0.all_shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(80);
+                top
+            },
+            unscoped_takers: {
+                let takers = self.0.takers.lock().expect("pilot takers");
+                let mut top: Vec<_> = takers
+                    .iter()
+                    .map(|((file, line), n)| (format!("{file}:{line}"), *n))
+                    .collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(60);
                 top
             },
             unscoped_callers: self.0.callers.as_ref().map_or_else(Vec::new, |callers| {
@@ -393,6 +424,23 @@ pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
     body()
 }
 
+/// Remember which source line took a connection on this thread.
+pub(crate) fn taken_by(caller: &'static std::panic::Location<'static>) {
+    TAKER.set(Some(caller));
+}
+
+/// A stable scope name for a source line.
+pub fn line_scope(caller: &'static std::panic::Location<'static>) -> &'static str {
+    static NAMES: Mutex<BTreeMap<(&'static str, u32), &'static str>> = Mutex::new(BTreeMap::new());
+    let mut names = NAMES.lock().expect("pilot names");
+    names
+        .entry((caller.file(), caller.line()))
+        .or_insert_with(|| {
+            let file = caller.file().rsplit("/src/").next().unwrap_or_default();
+            Box::leak(format!("{file}:{}", caller.line()).into_boxed_str())
+        })
+}
+
 /// Guard form of [`scope`] for a whole method body: statements run while the
 /// guard lives are attributed to `name`. Inactive outside a pilot run.
 #[must_use]
@@ -427,8 +475,13 @@ impl Drop for NamedScope {
             // named interval. Its actual statements remain in the process-wide total.
             return;
         }
+        let epoch = w.epoch;
         let count = w.scopes.entry(self.name).or_default();
         count.calls += 1;
+        if count.started_ms.len() < 64 {
+            let at = self.start.saturating_duration_since(epoch).as_millis();
+            count.started_ms.push(u64::try_from(at).unwrap_or(u64::MAX));
+        }
         count.unwound += u64::from(std::thread::panicking());
         count.elapsed_us = count.elapsed_us.saturating_add(elapsed_us);
         count.sql = count.sql.combine(sql, u64::saturating_add);
@@ -442,6 +495,11 @@ fn observe(sql: &str) {
     let Some(run) = active.as_ref() else { return };
     let kind = Kind::from_sql(sql);
     run.sql.count(kind);
+    if run.measuring.load(Ordering::Relaxed) {
+        if let Ok(mut shapes) = run.all_shapes.lock() {
+            *shapes.entry(shape(sql)).or_default() += 1;
+        }
+    }
     let mut thread_sql = THREAD_SQL.get();
     thread_sql.count(kind);
     THREAD_SQL.set(thread_sql);
@@ -451,6 +509,9 @@ fn observe(sql: &str) {
     } else {
         run.unscoped.count(kind);
         if run.measuring.load(Ordering::Relaxed) {
+            if let (Some(taker), Ok(mut takers)) = (TAKER.get(), run.takers.lock()) {
+                *takers.entry((taker.file(), taker.line())).or_default() += 1;
+            }
             let shape = shape(sql);
             let seen = run.shapes.lock().ok().map(|mut shapes| {
                 let n = shapes.entry(shape.clone()).or_default();

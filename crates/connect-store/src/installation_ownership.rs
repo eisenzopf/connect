@@ -80,6 +80,7 @@ pub struct InstallationOwnership {
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
+    facts: crate::authority_facts::Facts,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
 }
@@ -169,6 +170,7 @@ impl InstallationOwnership {
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
             change_signals: Mutex::new(vec![]),
+            facts: Default::default(),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
         });
@@ -236,6 +238,9 @@ impl InstallationOwnership {
                 signal.changed(change);
             }
         }
+    }
+    pub(crate) fn facts(&self) -> &crate::authority_facts::Facts {
+        &self.facts
     }
     /// Nonblocking predicate for already admitted transport custody.
     pub(crate) fn current(&self) -> bool {
@@ -314,6 +319,7 @@ impl Binding {
 pub(crate) struct ConnectionGuard<'a> {
     store: &'a Store,
     connection: MutexGuard<'a, rusqlite::Connection>,
+    _facts: Option<crate::authority_facts::Interval>,
     _owner: Option<Arc<InstallationOwnership>>,
     immediate: bool,
     writer: crate::authority_writer_boundary::Unit,
@@ -322,6 +328,7 @@ pub(crate) struct ConnectionGuard<'a> {
 }
 pub(crate) struct PacketConnectionGuard<'a> {
     connection: crate::packet_observation::Guard<'a>,
+    _facts: Option<crate::authority_facts::Interval>,
     _owner: Option<Arc<InstallationOwnership>>,
     _timing: Option<SqlCustodyTiming>,
 }
@@ -610,6 +617,8 @@ impl Store {
     ) -> Result<PacketConnectionGuard<'a>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         // Reservation itself owns no installation permit or SQL. Reacquisition
         // still checks the original runtime owner on every actual SQL interval.
         let owner = self.runtime_ownership.permit(&self.path)?;
@@ -619,7 +628,9 @@ impl Store {
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(PacketConnectionGuard {
+            _facts: facts,
             connection,
             _owner: owner,
             _timing: SqlCustodyTiming::capture(),
@@ -641,12 +652,16 @@ impl Store {
     ) -> Result<PacketConnectionGuard<'a>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.packet_connections.connection(observation, original)?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(PacketConnectionGuard {
+            _facts: facts,
             connection,
             _owner: owner,
             _timing: SqlCustodyTiming::capture(),
@@ -732,6 +747,8 @@ impl Store {
     ) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let connection = self.connection.lock().map_err(|_| Error::storage())?;
         let timing = SqlCustodyTiming::capture();
         // Retirement can happen while this caller is waiting for SQLite.
@@ -741,7 +758,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
+            _facts: facts,
             writer,
             store: self,
             connection,
@@ -757,6 +776,8 @@ impl Store {
     pub(crate) fn try_connection(&self) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.connection.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => {
@@ -774,7 +795,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
+            _facts: facts,
             writer,
             store: self,
             connection,
@@ -791,6 +814,8 @@ impl Store {
     ) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         loop {
             wait.check()?;
             match self.try_connection() {

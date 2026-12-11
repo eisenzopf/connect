@@ -178,18 +178,23 @@ pub(crate) fn revalidate(
     actor: &Actor,
     now: i64,
 ) -> Result<Option<UserAuthorization>> {
-    let row:Option<(String,String,String)>=c.query_row("SELECT issuer_credential_id,user_identity_id,intent_json FROM user_delegations WHERE credential_id=?1",[&actor.credential_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-    let Some((issuer, user_id, intent)) = row else {
+    let row = crate::authority_facts::read(c, "delegation", &[&actor.credential_id], || {
+        // Source must be ordinary; a successor cannot manufacture a consent chain.
+        c.prepare_cached("SELECT d.issuer_credential_id,d.user_identity_id,d.intent_json,EXISTS(SELECT 1 FROM user_delegations s WHERE s.credential_id=d.issuer_credential_id) FROM user_delegations d WHERE d.credential_id=?1")
+            .and_then(|mut statement| {
+                statement
+                    .query_row([&actor.credential_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .optional()
+            })
+            .map_err(|_| Error::storage())
+    })?;
+    let Some((issuer, user_id, intent, issuer_delegated)): Option<(String, String, String, bool)> =
+        row
+    else {
         return Ok(None);
     };
-    // Source must be ordinary; a successor cannot manufacture a consent chain.
-    let issuer_delegated: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM user_delegations WHERE credential_id=?1)",
-            [&issuer],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
     if issuer_delegated {
         return Err(Error::unauthorized());
     }

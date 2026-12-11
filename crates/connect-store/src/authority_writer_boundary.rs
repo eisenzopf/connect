@@ -71,6 +71,8 @@ struct Slot {
     /// Changes a commit in this Unit made. Kept across a later rollback in the
     /// same Unit: a spurious wake is harmless, a lost one not.
     committed_changes: Vec<StoreChange>,
+    /// This Unit changed an authority fact; caching resumes when it ends.
+    facts_change: Option<crate::authority_facts::Change>,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -163,6 +165,16 @@ impl State {
         self.register_established_changes(connection)?;
         self.register_owner_receipts(connection)?;
         self.register_store_changes(connection)?;
+        let state = self.clone();
+        crate::authority_facts::register(connection, move || {
+            state.slot.lock().is_ok_and(|mut slot| {
+                if slot.facts_change.is_none() {
+                    let owner = slot.owner.clone();
+                    slot.facts_change = Some(crate::authority_facts::Change::begin(owner));
+                }
+                true
+            })
+        })?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
@@ -475,7 +487,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens, changes) =
+        let (proofs, phase, owner, established, owners, tokens, changes, facts) =
             if let Ok(mut slot) = self.state.slot.lock() {
                 slot.failed |= !clean
                     || slot.birth.is_some()
@@ -498,6 +510,7 @@ impl Unit {
                     std::mem::take(&mut slot.owner_suspended),
                     std::mem::take(&mut slot.owner_tokens),
                     std::mem::take(&mut slot.committed_changes),
+                    slot.facts_change.take(),
                 )
             } else {
                 (
@@ -508,8 +521,11 @@ impl Unit {
                     Vec::new(),
                     Default::default(),
                     Vec::new(),
+                    None,
                 )
             };
+        // SQL has committed or rolled back, and nobody else can write yet.
+        drop(facts);
         if !tokens.is_empty() || !owners.is_empty() {
             let committed = clean
                 .then(|| session_owner_commit::take_committed(connection, &tokens))
