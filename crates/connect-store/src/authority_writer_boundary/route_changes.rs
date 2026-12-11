@@ -115,6 +115,7 @@ impl State {
         if changes.is_empty() {
             return false;
         }
+        slot.peer_binding_changed |= changes.iter().any(established::Key::peer_binding);
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };

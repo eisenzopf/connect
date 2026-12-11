@@ -986,9 +986,13 @@ impl Store {
                     self.acquire_authority(&scopes, wait)
                 })?
             } else {
-                self.stable_authority(wait, || {
-                    current(&*self.connection()?).map(|(_, _, scopes, _)| scopes)
-                })?
+                // Plan once to learn which fences to hold, then check once more
+                // under them below. A plan that went stale in between retries.
+                let scopes = {
+                    let c = self.connection()?;
+                    current(&c).map(|(_, _, scopes, _)| scopes)?
+                };
+                self.acquire_authority(&scopes, wait)?
             };
             let mut c = match bounded_read {
                 Some(command) => observe_peer_read_admission(command, "final-metadata-sql", read_sql)?,

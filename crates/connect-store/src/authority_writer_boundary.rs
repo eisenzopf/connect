@@ -64,6 +64,9 @@ struct Slot {
     owner: Option<Arc<InstallationOwnership>>,
     established_changes: BTreeSet<established::Key>,
     established_insert_changes: BTreeSet<established::Key>,
+    /// A commit in this Unit changed peer binding facts. Kept across a later
+    /// rollback in the same Unit: a spurious wake is harmless, a lost one not.
+    peer_binding_changed: bool,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -466,7 +469,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens) =
+        let (proofs, phase, owner, established, owners, tokens, peer_changed) =
             if let Ok(mut slot) = self.state.slot.lock() {
                 slot.failed |= !clean
                     || slot.birth.is_some()
@@ -488,6 +491,7 @@ impl Unit {
                     established,
                     std::mem::take(&mut slot.owner_suspended),
                     std::mem::take(&mut slot.owner_tokens),
+                    std::mem::take(&mut slot.peer_binding_changed),
                 )
             } else {
                 (
@@ -497,6 +501,7 @@ impl Unit {
                     Vec::new(),
                     Vec::new(),
                     Default::default(),
+                    false,
                 )
             };
         if !tokens.is_empty() || !owners.is_empty() {
@@ -515,6 +520,9 @@ impl Unit {
             } else {
                 route.epoch.revoke();
             }
+        }
+        if let Some(owner) = owner.as_ref().filter(|_| peer_changed) {
+            owner.peer_authority_changed();
         }
         drop(phase);
         drop(proofs);

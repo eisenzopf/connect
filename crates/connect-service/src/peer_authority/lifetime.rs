@@ -35,7 +35,14 @@ fn diagnostic(budget: &AtomicUsize) -> bool {
             .is_ok()
 }
 
-pub(super) fn observe(signal: &CancellationToken, observation: Result<()>, budget: &AtomicUsize) {
+/// Returns true when current authority could not be read, so the caller must
+/// look again: no further change is owed for a fact that was never observed.
+#[must_use]
+pub(super) fn observe(
+    signal: &CancellationToken,
+    observation: Result<()>,
+    budget: &AtomicUsize,
+) -> bool {
     if let Err(error) = observation {
         if matches!(
             error.code.as_str(),
@@ -48,6 +55,7 @@ pub(super) fn observe(signal: &CancellationToken, observation: Result<()>, budge
                 tracing::debug!(target: "connect_service::peer_authority_lifetime", code=%error.code,
                     "Peer lifetime observation deferred");
             }
+            return true;
         } else {
             signal.cancel();
             if diagnostic(budget) {
@@ -56,6 +64,7 @@ pub(super) fn observe(signal: &CancellationToken, observation: Result<()>, budge
             }
         }
     }
+    false
 }
 
 // Explicit debug lane only. Payload::kind supplies a closed static wire tag.

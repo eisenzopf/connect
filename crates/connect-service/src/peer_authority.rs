@@ -2,8 +2,9 @@
 use crate::{StoreCredentialBinding, StoreInvocationAuthority};
 use async_trait::async_trait;
 use connect_store::{
-    AuthorityWait, PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConversationCommand,
-    PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, RuntimeRetirementSignal, Store,
+    AuthorityWait, PeerAuthorityChangeSignal, PeerAuthorityGuard, PeerAuthorityRequest,
+    PeerCommand, PeerConversationCommand, PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
+    RuntimeRetirementSignal, Store,
 };
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_uctp::v2::{
@@ -24,6 +25,15 @@ impl RuntimeRetirementSignal for RuntimeSignal {
         self.0.cancel();
     }
 }
+/// Retry spacing after an unreadable check, and the minimum gap between two
+/// checks while authority keeps changing. An idle runtime does not check.
+const WATCH_SPACING: Duration = Duration::from_millis(100);
+struct ChangeSignal(Arc<tokio::sync::Notify>);
+impl PeerAuthorityChangeSignal for ChangeSignal {
+    fn changed(&self) {
+        self.0.notify_one();
+    }
+}
 struct Watch {
     credential: ValidatedBearer,
     request: PeerAuthorityRequest,
@@ -33,6 +43,14 @@ struct Registry {
     watches: Mutex<Vec<Weak<Watch>>>,
     capacity: usize,
     command_timings: Arc<std::sync::atomic::AtomicUsize>,
+    wake: Arc<tokio::sync::Notify>,
+    checks: Arc<std::sync::atomic::AtomicU64>,
+}
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // The waiting observer holds only a Weak reference; let it finish.
+        self.wake.notify_one();
+    }
 }
 pub(crate) struct Grant {
     policy: String,
@@ -69,6 +87,7 @@ pub struct StorePeerAuthority {
     id: String,
     stop: CancellationToken,
     _runtime_signal: Arc<dyn RuntimeRetirementSignal>,
+    _change_signal: Arc<dyn PeerAuthorityChangeSignal>,
     registry: Arc<Registry>,
     record_references: Option<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
 }
@@ -108,10 +127,17 @@ impl StorePeerAuthority {
         let signal: Arc<dyn RuntimeRetirementSignal> = Arc::new(RuntimeSignal(stop.clone()));
         let setup_store = store.clone();
         let setup_signal = signal.clone();
-        tokio::task::spawn_blocking(move || setup_store.register_runtime_retirement(&setup_signal))
-            .await
-            .map_err(|_| DispatchError::Authority)?
-            .map_err(|_| DispatchError::Authority)?;
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let change_signal: Arc<dyn PeerAuthorityChangeSignal> =
+            Arc::new(ChangeSignal(wake.clone()));
+        let setup_changes = change_signal.clone();
+        tokio::task::spawn_blocking(move || {
+            setup_store.register_runtime_retirement(&setup_signal)?;
+            setup_store.register_peer_authority_changes(&setup_changes)
+        })
+        .await
+        .map_err(|_| DispatchError::Authority)?
+        .map_err(|_| DispatchError::Authority)?;
         if stop.is_cancelled() {
             return Err(DispatchError::Authority);
         }
@@ -119,14 +145,32 @@ impl StorePeerAuthority {
             watches: Mutex::new(vec![]),
             capacity,
             command_timings: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            wake: wake.clone(),
+            checks: Default::default(),
         });
         let weak = Arc::downgrade(&registry);
         let shutdown = stop.clone();
         let observed_store = store.clone();
         let command_timings = registry.command_timings.clone();
+        let checks = registry.checks.clone();
+        // Wait for a committed authority change or a new binding. Expiry is the
+        // lifetime's own deadline and runtime loss its own signal, so neither
+        // needs a periodic Store read.
         tokio::spawn(async move {
+            let mut last: Option<tokio::time::Instant> = None;
+            let mut deferred = false;
             loop {
-                tokio::select! {biased; _=shutdown.cancelled()=>break,_=tokio::time::sleep(Duration::from_millis(100))=>{}}
+                tokio::select! {biased;
+                    _=shutdown.cancelled()=>break,
+                    _=wake.notified()=>{},
+                    _=tokio::time::sleep(WATCH_SPACING), if deferred=>{},
+                }
+                if let Some(last) = last {
+                    tokio::select! {biased;
+                        _=shutdown.cancelled()=>break,
+                        _=tokio::time::sleep_until(last + WATCH_SPACING)=>{},
+                    }
+                }
                 let Some(registry) = weak.upgrade() else {
                     break;
                 };
@@ -142,26 +186,33 @@ impl StorePeerAuthority {
                 };
                 drop(registry);
                 if watches.is_empty() {
+                    deferred = false;
                     continue;
                 }
                 let store = observed_store.clone();
                 let command_timings = command_timings.clone();
+                let checks = checks.clone();
                 let check = tokio::task::spawn_blocking(move || {
+                    let mut deferred = false;
                     for watch in watches {
+                        checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         #[cfg(feature = "test-support")]
                         let _sql =
                             connect_store::native_handoff_pilot_for_test::enter("peer_watch_check");
                         let current =
                             StoreCredentialBinding::from_validated(&store, &watch.credential)
                                 .and_then(|_| store.check_peer_authority(&watch.request));
-                        lifetime::observe(&watch.signal, current, &command_timings);
+                        deferred |= lifetime::observe(&watch.signal, current, &command_timings);
                     }
+                    deferred
                 })
                 .await;
-                if check.is_err() {
+                last = Some(tokio::time::Instant::now());
+                let Ok(unread) = check else {
                     shutdown.cancel();
                     break;
-                }
+                };
+                deferred = unread;
             }
         });
         Ok(Arc::new(Self {
@@ -171,9 +222,17 @@ impl StorePeerAuthority {
             id: uuid::Uuid::new_v4().to_string(),
             stop,
             _runtime_signal: signal,
+            _change_signal: change_signal,
             registry,
             record_references,
         }))
+    }
+    /// How many binding lifetimes have been re-read from the Store.
+    #[doc(hidden)]
+    pub fn lifetime_checks(&self) -> u64 {
+        self.registry
+            .checks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
     fn request(
         &self,
@@ -817,6 +876,8 @@ impl PeerAuthority for StorePeerAuthority {
         }
         records.push(Arc::downgrade(&watch));
         drop(records);
+        // Cover a change committed before this binding was being watched.
+        self.registry.wake.notify_one();
         // The union lease protects refresh verification and delivery under both
         // credentials. The new binding's lifetime belongs to its own current
         // credential and key, so it does not inherit the predecessor's expiry.
