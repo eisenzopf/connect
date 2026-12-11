@@ -47,9 +47,8 @@ impl Store {
     }
     /// Current issuer facts, never inferred from the time a token is validated.
     pub fn credential_metadata(&self, credential_id: &str) -> Result<CredentialMetadata> {
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        credential_metadata(&tx, credential_id)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| credential_metadata(tx, credential_id))
     }
 
     /// One current lookup. The caller must retain a separate owned authority

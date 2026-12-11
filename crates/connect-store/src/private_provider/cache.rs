@@ -4,8 +4,8 @@ use super::*;
 use std::{collections::BTreeMap, sync::Mutex};
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Version {
-    data: i64,
-    schema: i64,
+    database: crate::authority_facts::Version,
+    recent: bool,
     changes: u64,
     second: i64,
 }
@@ -17,13 +17,10 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<BTreeMap<String, Entry>>);
 fn version(c: &Connection) -> Result<Version> {
+    let (database, recent) = crate::authority_facts::version(c)?;
     Ok(Version {
-        data: c
-            .query_row("PRAGMA data_version", [], |r| r.get(0))
-            .map_err(|_| Error::storage())?,
-        schema: c
-            .query_row("PRAGMA schema_version", [], |r| r.get(0))
-            .map_err(|_| Error::storage())?,
+        database,
+        recent,
         changes: c.total_changes(),
         second: crate::now(),
     })
@@ -61,10 +58,7 @@ pub(crate) fn ready_until(
         // connections, schema changes and every integer policy-clock boundary all
         // invalidate the memo. Never publish a result assembled across versions.
         let after = version(c)?;
-        if after.data != before.data
-            || after.schema != before.schema
-            || after.changes != before.changes
-        {
+        if after.database != before.database || after.changes != before.changes {
             return Err(Error::new(
                 "authority-busy",
                 "Private provider policy changed; retry current authority",

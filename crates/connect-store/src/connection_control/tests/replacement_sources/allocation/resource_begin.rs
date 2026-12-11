@@ -108,7 +108,9 @@ fn resource_begin_keeps_original_io(start: bool) {
                 .map(|e| e.code);
             let capture = attempt.started(expected)?;
             (
-                task_store.record_native_replacement_started_with_peer(&capture, &proof)?,
+                task_store.recorded(
+                    task_store.record_native_replacement_started_with_peer(&capture, &proof),
+                )?,
                 duplicate,
             )
         } else {
@@ -129,7 +131,9 @@ fn resource_begin_keeps_original_io(start: bool) {
                 .map(|e| e.code);
             let capture = attempt.allocated(expected).map_err(|(_, error)| error)?;
             (
-                task_store.record_native_replacement_allocated_with_peer(&capture, &proof)?,
+                task_store.recorded(
+                    task_store.record_native_replacement_allocated_with_peer(&capture, &proof),
+                )?,
                 duplicate,
             )
         };

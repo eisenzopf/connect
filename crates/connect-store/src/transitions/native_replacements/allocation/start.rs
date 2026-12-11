@@ -411,7 +411,7 @@ impl Store {
         &self,
         captured: &NativeReplacementStarted,
         proof: &PeerAuthorityGuard,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         self.record_replacement_start(
             &captured.attempt,
             Some(&captured.observation),
@@ -421,9 +421,19 @@ impl Store {
     pub fn record_native_replacement_started(
         &self,
         captured: &NativeReplacementStarted,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let _sql = crate::sql_scope("replace.record_started");
         self.record_replacement_start(&captured.attempt, Some(&captured.observation), None)
+    }
+    /// The same for the caller that answers its request with the operation.
+    pub fn native_replacement_started_reply(
+        &self,
+        captured: &NativeReplacementStarted,
+    ) -> Result<OperationRecord> {
+        self.record_native_replacement_started(captured)?;
+        let record = &captured.attempt.allocated.attempt.prepared.record;
+        let c = self.try_connection()?;
+        Ok(rows::by_record(&c, record)?.record)
     }
     pub fn native_replacement_start_uncertain_with_peer(
         &self,
@@ -431,21 +441,19 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
         self.record_replacement_start(&uncertain.attempt, None, Some(Self::peer_scopes(proof)))
-            .map(|_| ())
     }
     pub fn native_replacement_start_uncertain(
         &self,
         uncertain: &NativeReplacementStartUncertain,
     ) -> Result<()> {
         self.record_replacement_start(&uncertain.attempt, None, None)
-            .map(|_| ())
     }
     fn record_replacement_start(
         &self,
         attempt: &NativeReplacementStartAttempt,
         observation: Option<&str>,
         interval: Option<&Arc<AuthorityGuardSet>>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.allocated.attempt.prepared;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
         if let Some(observation) = observation {
@@ -457,8 +465,8 @@ impl Store {
                 target: &attempt.target,
                 observation,
             };
-            if let Some(record) = self.try_record_positive_native_resource(capture, interval)? {
-                return Ok(record);
+            if self.try_record_positive_native_resource(capture, interval)? {
+                return Ok(());
             }
         }
         let held = self.stable_authority_with(
@@ -475,7 +483,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &prepared.record)?;
+        let row = rows::unlisted(&tx, &prepared.record)?;
         admission::require_row(self, &held, &row)?;
         let (_, _, required) = self.native_replacement_bookkeeping_scopes(&tx, &prepared.record)?;
         if !self.authority_covers(&held, &required) {
@@ -488,7 +496,7 @@ impl Store {
                 if old != observation {
                     return Err(conflict());
                 }
-                return Ok(row.record);
+                return Ok(());
             }
             if !matches!(
                 row.record.state,
@@ -510,7 +518,7 @@ impl Store {
                 )
                 .map_err(|_| Error::storage())?;
             if recorded {
-                return Ok(row.record);
+                return Ok(());
             }
             tx.execute(
                 "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
@@ -525,9 +533,8 @@ impl Store {
             workers::invalidate(&tx, &prepared.record)?;
         }
         native_handoffs::touch(&tx, &prepared.record, self)?;
-        let result = rows::by_record(&tx, &prepared.record)?.record;
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
+        Ok(())
     }
     pub fn native_replacement_media_origin(
         &self,
@@ -917,11 +924,7 @@ impl Store {
                         // current_prepared checked this exact original reservation
                         // in the SAME SQL capture. Its existing persisted expiry,
                         // not a new relative window, also bounds the returned IO.
-                        let reservation_expiry: i64 = c.query_row(
-                            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3",
-                            params![prepared.record, prepared.runtime, prepared.reservation],
-                            |row| row.get(0),
-                        ).map_err(|_| Error::storage())?;
+                        let reservation_expiry: i64 = crate::authority_facts::one(c, "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3", params![prepared.record, prepared.runtime, prepared.reservation], |row| row.get(0))?;
                         Ok((
                             (context.clone(), member, saved, facts),
                             AuthorityScope::merged(&scopes)?,

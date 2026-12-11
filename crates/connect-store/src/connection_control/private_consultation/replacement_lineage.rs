@@ -295,7 +295,7 @@ fn established(c: &Connection, record: &str) -> Result<Option<(String, String, S
 fn has_private_ancestor(c: &Connection, connection: &str) -> Result<bool> {
     crate::authority_facts::one(
         c,
-        "WITH RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)",
+        "WITH /*completed replacements only*/ RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)",
         params![connection],
         |r| r.get(0),
     )
@@ -306,7 +306,7 @@ fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
 pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
     let mut matches = crate::authority_facts::all(
         c,
-        "SELECT operation_record_id,partner_connection_id,audience_json,is_candidate
+        "SELECT /*completed replacements only*/ operation_record_id,partner_connection_id,audience_json,is_candidate
          FROM native_private_content_floors WHERE connection_id=?1 LIMIT 2",
         params![connection],
         |r| {
@@ -340,7 +340,7 @@ pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
     // A successor must name an existing still-private primary floor. No
     // arbitrary `connections.replaces`, signed offer field or receipt alone
     // introduces a new private audience.
-    let records = crate::authority_facts::all(c, "SELECT DISTINCT json_extract(s.observation_json,'$.projection.private_successor.consultation_record_id') FROM native_replacement_steps s JOIN operations o ON o.record_id=s.operation_record_id AND o.state='completed' JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE s.phase='commit' AND s.started=1 AND n.candidate_connection_id=?1 AND json_extract(o.result_json,'$.activation_state')='ready' AND json_type(s.observation_json,'$.projection.private_successor')='object' LIMIT 2", params![connection], |r| r.get::<_, String>(0))?;
+    let records = crate::authority_facts::all(c, "SELECT /*completed replacements only*/ DISTINCT json_extract(s.observation_json,'$.projection.private_successor.consultation_record_id') FROM native_replacement_steps s JOIN operations o ON o.record_id=s.operation_record_id AND o.state='completed' JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE s.phase='commit' AND s.started=1 AND n.candidate_connection_id=?1 AND json_extract(o.result_json,'$.activation_state')='ready' AND json_type(s.observation_json,'$.projection.private_successor')='object' LIMIT 2", params![connection], |r| r.get::<_, String>(0))?;
     if records.len() > 1 {
         return Err(Error::forbidden());
     }

@@ -128,12 +128,11 @@ impl Store {
     /// Bounded committed metadata scan, independent of foreground media locks.
     /// The cursor rotates through accepted/ready and active Sessions; returned IDs confer no grant.
     pub fn session_reconnect_page(&self, after: &str) -> Result<(String, Vec<(String, String)>)> {
-        self.require_runtime_owner()?;
-        let mut snapshot = self.session_readers.reconnect()?;
-        let tx = snapshot
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
-            .map_err(|_| Error::storage())?;
-        let rows = crate::authority_facts::all(&tx, "SELECT s.conversation_id,s.id,b.deadline_millis,s.state FROM sessions s LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.state IN ('accepted','ready','active') AND s.id>?1 ORDER BY s.id LIMIT 16", rusqlite::params![after], |r| {
+        let owner = self.require_runtime_owner()?;
+        let snapshot = self.session_readers.reconnect()?;
+        let _facts = crate::authority_facts::Interval::begin(&snapshot, Some(&owner));
+        crate::authority_facts::steady(&snapshot, |tx| {
+            let rows = crate::authority_facts::all(tx, "SELECT s.conversation_id,s.id,b.deadline_millis,s.state FROM sessions s LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.state IN ('accepted','ready','active') AND s.id>?1 ORDER BY s.id LIMIT 16", rusqlite::params![after], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -141,29 +140,30 @@ impl Store {
                     r.get::<_, String>(3)?,
                 ))
             })?;
-        let next = if rows.len() == 16 {
-            rows.last()
-                .map(|(_, sid, _, _)| sid.clone())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let mut pending = vec![];
-        let now = chrono::Utc::now().timestamp_millis();
-        for (cid, sid, deadline, state) in rows {
-            if matches!(state.as_str(), "accepted" | "ready") {
-                pending.push((cid, sid));
-                continue;
+            let next = if rows.len() == 16 {
+                rows.last()
+                    .map(|(_, sid, _, _)| sid.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let mut pending = vec![];
+            let now = chrono::Utc::now().timestamp_millis();
+            for (cid, sid, deadline, state) in rows {
+                if matches!(state.as_str(), "accepted" | "ready") {
+                    pending.push((cid, sid));
+                    continue;
+                }
+                let live = connected_now(tx, self, &sid)?;
+                if crate::session_participant_lifecycle::has_departed_presence(tx, self, &sid)?
+                    || (live && deadline.is_some())
+                    || (!live && deadline.is_none_or(|d| d <= now))
+                {
+                    pending.push((cid, sid));
+                }
             }
-            let live = connected_now(&tx, self, &sid)?;
-            if crate::session_participant_lifecycle::has_departed_presence(&tx, self, &sid)?
-                || (live && deadline.is_some())
-                || (!live && deadline.is_none_or(|d| d <= now))
-            {
-                pending.push((cid, sid));
-            }
-        }
-        Ok((next, pending))
+            Ok((next, pending))
+        })
     }
     pub fn reconcile_session_reconnect(&self, cid: &str, sid: &str) -> Result<bool> {
         self.require_runtime_owner()?;

@@ -91,6 +91,11 @@ pub(super) fn find_for_authority(
 pub(super) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
     load(c, id, true)
 }
+/// Without the events that mention it, so never to be shown as a record: for a
+/// step that checks the operation and answers nothing.
+pub(super) fn unlisted(c: &Connection, id: &str) -> Result<Saved> {
+    load(c, id, false)
+}
 
 /// Same fresh authority facts/effects/kind dispatch, without public causal-page
 /// rendering. The opaque wrapper cannot be returned as a public operation view.
@@ -166,14 +171,32 @@ impl Kinds {
 }
 /// One operation exactly as committed, read again only after another commit.
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    let name = if render_causal_page {
-        "operation-page"
-    } else {
-        "operation"
-    };
-    crate::authority_facts::read_state(c, name, &[id], || load_row(c, id, render_causal_page))
+    use crate::authority_facts::read_state;
+    let mut row = read_state(c, "operation", &[id], || load_row(c, id))?;
+    if render_causal_page {
+        let record = &mut row.record;
+        let key = [&*row.owner, id, &*record.operation_id];
+        (record.causal_event_ids, record.events_omitted) =
+            read_state(c, "operation-page", &key, || causal_page(c, key))?;
+    }
+    Ok(row)
 }
-fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
+/// The newest events that mention the operation, and how many older ones do.
+fn causal_page(c: &Connection, key: [&str; 3]) -> Result<(Vec<String>, u64)> {
+    let mut events = c
+        .prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
+        .map_err(|_| Error::storage())?;
+    let mut ids = Vec::new();
+    let mut total = 0u64;
+    let mut rows = events.query(key).map_err(|_| Error::storage())?;
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        ids.push(row.get(0).map_err(|_| Error::storage())?);
+        total = row.get(1).map_err(|_| Error::storage())?;
+    }
+    let omitted = total.saturating_sub(ids.len() as u64);
+    Ok((ids, omitted))
+}
+fn load_row(c: &Connection, id: &str) -> Result<Saved> {
     let row = cached_row(c, ROW, [id], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -322,24 +345,6 @@ fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved>
     } else {
         false
     };
-    let (causal_event_ids, events_omitted) = if render_causal_page {
-        let mut events = c
-            .prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
-            .map_err(|_| Error::storage())?;
-        let mut causal_event_ids = Vec::new();
-        let mut total = 0u64;
-        let mut rows = events
-            .query(params![owner, id, operation_id])
-            .map_err(|_| Error::storage())?;
-        while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-            causal_event_ids.push(row.get(0).map_err(|_| Error::storage())?);
-            total = row.get(1).map_err(|_| Error::storage())?;
-        }
-        let events_omitted = total.saturating_sub(causal_event_ids.len() as u64);
-        (causal_event_ids, events_omitted)
-    } else {
-        (Vec::new(), 0)
-    };
     Ok(Saved {
         record: OperationRecord {
             operation_id,
@@ -359,8 +364,8 @@ fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved>
             result,
             problem,
             effects,
-            causal_event_ids,
-            events_omitted,
+            causal_event_ids: Vec::new(),
+            events_omitted: 0,
         },
         tenant,
         owner,

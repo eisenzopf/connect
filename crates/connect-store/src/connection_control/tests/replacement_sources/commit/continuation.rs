@@ -52,9 +52,15 @@ fn fixture_write<T>(
     action: impl FnOnce(&rusqlite::Connection) -> T,
 ) -> T {
     let writer = fixture_writer(m, store, activation);
-    let c = store.connection_with_authority(&writer).unwrap();
-    action(&c)
+    let written = {
+        let c = store.connection_with_authority(&writer).unwrap();
+        action(&c)
+    };
     // SQL Unit drops before its complete Writer; no Writer crosses packet read.
+    drop(writer);
+    // Facts derived right after a write are derived once more before they stay.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    written
 }
 fn held_complete_source_pair(
     m: &Movement,

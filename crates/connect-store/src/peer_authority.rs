@@ -826,18 +826,18 @@ impl Store {
         credential: &str,
         claim: &PeerDeviceClaim,
     ) -> Result<CredentialMetadata> {
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let meta = crate::peer_credentials::credential_metadata(&tx, credential)?;
-        device(&tx, &meta, claim)?;
-        Ok(meta)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| {
+            let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
+            device(tx, &meta, claim)?;
+            Ok(meta)
+        })
     }
     /// Current facts for negative lifetime hints, never a reusable permission.
     pub fn check_peer_authority(&self, request: &PeerAuthorityRequest) -> Result<()> {
         self.require_runtime_owner()?;
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        checked(self, &tx, request).map(|_| ())
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| checked(self, tx, request).map(|_| ()))
     }
     pub fn admit_peer_authority(
         &self,
@@ -1016,58 +1016,70 @@ impl Store {
                 };
                 self.acquire_authority(&scopes, wait)?
             };
-            let mut c = match bounded_read {
+            let c = match bounded_read {
                 Some(command) => {
                     observe_peer_read_admission(command, "final-metadata-sql", read_sql)?
                 }
                 None => crate::transitions::OperationSql::Command(self.connection()?),
             };
-            let tx = c.transaction().map_err(|_| Error::storage())?;
-            self.require_runtime_owner()?;
-            let (metadata, key, scopes, expires_at) = match bounded_read {
-                Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
-                    let facts = current(&tx)?;
-                    wait.check()?;
-                    Ok(facts)
-                })?,
-                None => current(&tx)?,
-            };
-            if !self.authority_covers(&guard, &scopes) {
-                drop(tx);
+            // Every fact below belongs to one committed state.
+            let admitted = crate::authority_facts::steady(&c, |tx| {
+                self.require_runtime_owner()?;
+                let (metadata, key, scopes, expires_at) = match bounded_read {
+                    Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
+                        let facts = current(tx)?;
+                        wait.check()?;
+                        Ok(facts)
+                    })?,
+                    None => current(tx)?,
+                };
+                if !self.authority_covers(&guard, &scopes) {
+                    return Ok(None);
+                }
+                let creation_id = match &request.command {
+                    PeerCommand::Conversation(PeerConversationCommand {
+                        operation:
+                            connect_protocol::Operation::Create {
+                                request_id,
+                                request: input,
+                            },
+                        candidate_cid: Some(candidate),
+                    }) => Some(
+                        crate::conversation_control::create_plan(
+                            tx,
+                            &metadata.actor,
+                            request_id,
+                            input,
+                            candidate,
+                            self,
+                        )?
+                        .0,
+                    ),
+                    _ => None,
+                };
+                let native_cid = match &request.command {
+                    PeerCommand::NativeConnectionOffer(intent) => Some(&intent.conversation_id),
+                    PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
+                    _ => None,
+                };
+                let native_member = if let Some(cid) = native_cid {
+                    let member =
+                        crate::audience::member(tx, &metadata.actor.identity_id, cid, true)?;
+                    Some((member.participant_id, member.membership_epoch))
+                } else {
+                    None
+                };
+                Ok(Some((
+                    metadata,
+                    key,
+                    expires_at,
+                    creation_id,
+                    native_member,
+                )))
+            })?;
+            let Some((metadata, key, expires_at, creation_id, native_member)) = admitted else {
                 drop(guard);
                 continue;
-            }
-            let creation_id = match &request.command {
-                PeerCommand::Conversation(PeerConversationCommand {
-                    operation:
-                        connect_protocol::Operation::Create {
-                            request_id,
-                            request: input,
-                        },
-                    candidate_cid: Some(candidate),
-                }) => Some(
-                    crate::conversation_control::create_plan(
-                        &tx,
-                        &metadata.actor,
-                        request_id,
-                        input,
-                        candidate,
-                        self,
-                    )?
-                    .0,
-                ),
-                _ => None,
-            };
-            let native_cid = match &request.command {
-                PeerCommand::NativeConnectionOffer(intent) => Some(&intent.conversation_id),
-                PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
-                _ => None,
-            };
-            let native_member = if let Some(cid) = native_cid {
-                let member = crate::audience::member(&tx, &metadata.actor.identity_id, cid, true)?;
-                Some((member.participant_id, member.membership_epoch))
-            } else {
-                None
             };
             let proof = PeerAuthorityGuard {
                 native_member,

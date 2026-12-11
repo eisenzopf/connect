@@ -43,12 +43,12 @@ impl Store {
         &self,
         capture: PositiveResourceCapture<'_>,
         interval: Option<&Arc<AuthorityGuardSet>>,
-    ) -> Result<Option<OperationRecord>> {
+    ) -> Result<bool> {
         let prepared = capture.prepared;
         let (mut c, held, initial) = if let Some(held) = interval {
             let c = self.try_connection()?;
             let Some(initial) = capture.state(&c)? else {
-                return Ok(None);
+                return Ok(false);
             };
             // The caller already owns the actual signed scope. Reuse its
             // original single primary SQL admission through the transaction.
@@ -57,11 +57,11 @@ impl Store {
             let (initial, scopes) = {
                 let c = self.try_connection()?;
                 let Some(initial) = capture.state(&c)? else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 (
                     initial,
-                    admission::row_scopes(&rows::by_record(&c, &prepared.record)?)?,
+                    admission::row_scopes(&rows::unlisted(&c, &prepared.record)?)?,
                 )
             };
             let held = self.acquire_authority(
@@ -77,12 +77,12 @@ impl Store {
             })
             .map_err(|_| Error::storage())?;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
-        let row = rows::by_record(&tx, &prepared.record)?;
+        let row = rows::unlisted(&tx, &prepared.record)?;
         admission::require_row(self, &held, &row)?;
         match capture.state(&tx)? {
-            Some(CaptureState::Recorded) => return Ok(Some(row.record)),
+            Some(CaptureState::Recorded) => return Ok(true),
             Some(CaptureState::Submitting) if matches!(initial, CaptureState::Submitting) => {}
-            _ => return Ok(None),
+            _ => return Ok(false),
         }
         let permit = self
             .authority_writer_boundary
@@ -115,9 +115,25 @@ impl Store {
             return Err(conflict());
         }
         native_handoffs::touch(&tx, &prepared.record, self)?;
-        let result = rows::by_record(&tx, &prepared.record)?.record;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(Some(result))
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// The latest replacement as it stands after a step, which returns nothing.
+    pub(crate) fn recorded(&self, step: Result<()>) -> Result<OperationRecord> {
+        step?;
+        let c = self.connection()?;
+        let record: String = c
+            .query_row(
+                "SELECT operation_record_id FROM native_replacements ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        Ok(rows::by_record(&c, &record)?.record)
     }
 }

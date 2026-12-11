@@ -60,6 +60,8 @@ struct Slot {
     // Identity of the actual primary Connection borrowed by this Unit. This
     // tag is compared only; it is never dereferenced or an authorization grant.
     connection: usize,
+    /// Rows that connection had changed when this Unit began.
+    changes_before: u64,
     next_birth_nonce: u64,
     birth: Option<BirthKey>,
     phase_ledger: Option<phase_ledger::Active>,
@@ -186,6 +188,7 @@ impl State {
         connection.commit_hook(Some(move || state.before_commit()));
         let state = self.clone();
         connection.rollback_hook(Some(move || {
+            crate::authority_facts::footprint::undone();
             let previous = if let Ok(mut slot) = state.slot.lock() {
                 slot.birth = None;
                 slot.history = None;
@@ -407,6 +410,7 @@ impl State {
         slot.active = true;
         slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
+        slot.changes_before = connection.total_changes();
         crate::authority_facts::footprint::unit_begins();
         Ok(Unit {
             state: self.clone(),
@@ -496,6 +500,12 @@ impl Unit {
         }
         let (proofs, phase, owner, established, owners, tokens, changes, mut facts) =
             if let Ok(mut slot) = self.state.slot.lock() {
+                if let Some(owner) = &slot.owner {
+                    let rows = connection
+                        .total_changes()
+                        .saturating_sub(slot.changes_before);
+                    crate::authority_facts::rows_changed(owner, rows);
+                }
                 slot.failed |= !clean
                     || slot.birth.is_some()
                     || slot.phase_ledger.is_some()
@@ -533,6 +543,12 @@ impl Unit {
             };
         // SQL has committed or rolled back, and nobody else can write yet.
         let committed = facts.1.is_some();
+        let known = owner.as_ref().map(|owner| owner.facts().known());
+        let read = crate::authority_facts::settle(
+            known.filter(|_| clean && committed),
+            connection,
+            statements.as_ref(),
+        );
         if let (Some(change), Some(owner), Some(statements)) = (&mut facts.1, &owner, &statements) {
             let known = owner.facts().known();
             change.wrote(
@@ -542,6 +558,7 @@ impl Unit {
                     })
                     .flatten(),
             );
+            change.read(read);
         }
         drop(facts);
         if !tokens.is_empty() || !owners.is_empty() {

@@ -161,11 +161,12 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let owned = if peer.is_none() {
             Some(self.stable_authority(wait, || {
-                let mut c = self.snapshot_reader.take(Some(wait))?;
+                let c = self.snapshot_reader.take(Some(wait))?;
                 let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
-                let tx = c.transaction().map_err(|_| Error::storage())?;
-                let actor = actor_from_connection(&tx, credential)?;
-                admission::snapshot_scopes(&tx, &actor, cid, &query, self)
+                crate::authority_facts::steady(&c, |tx| {
+                    let actor = actor_from_connection(tx, credential)?;
+                    admission::snapshot_scopes(tx, &actor, cid, &query, self)
+                })
             })?)
         } else {
             None
@@ -174,50 +175,52 @@ impl Store {
             Some(proof) => Self::peer_scopes(proof),
             None => owned.as_ref().ok_or_else(Error::forbidden)?,
         };
-        let mut c = self
+        let c = self
             .snapshot_reader
             .take(if peer.is_none() { Some(wait) } else { None })?;
         let _facts = crate::authority_facts::Interval::begin(&c, owner.as_ref());
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        if let Some(peer) = peer {
-            self.require_peer_snapshot_source(&tx, peer, credential, cid, &query)?;
-        }
-        let actor = actor_from_connection(&tx, credential)?;
-        let epoch = authorize(&tx, &actor, cid, "conversation.get")?;
-        let size = limit(self, query.limit)?;
-        // One read-only deferred snapshot freezes the SQL projection while current
-        // source fences exclude authority changes. Validate the very items we
-        // return instead of capturing the entire topology three times. The
-        // final actor/key/peer checks and both coverage checks remain current.
-        let (result, scopes) = if let Some(page) = &query.page {
-            let result = snapshots::page(&tx, &actor, cid, epoch, page, size, self)?;
-            let scopes = admission::snapshot_projection_scopes(&tx, &actor, cid, &result.items)?;
+        let result = crate::authority_facts::steady(&c, |tx| {
+            if let Some(peer) = peer {
+                self.require_peer_snapshot_source(tx, peer, credential, cid, &query)?;
+            }
+            let actor = actor_from_connection(tx, credential)?;
+            let epoch = authorize(tx, &actor, cid, "conversation.get")?;
+            let size = limit(self, query.limit)?;
+            // One read-only deferred snapshot freezes the SQL projection while current
+            // source fences exclude authority changes. Validate the very items we
+            // return instead of capturing the entire topology three times. The
+            // final actor/key/peer checks and both coverage checks remain current.
+            let (result, scopes) = if let Some(page) = &query.page {
+                let result = snapshots::page(tx, &actor, cid, epoch, page, size, self)?;
+                let scopes = admission::snapshot_projection_scopes(tx, &actor, cid, &result.items)?;
+                if !self.authority_covers(held, &scopes) {
+                    return Err(admission::changed());
+                }
+                (result, scopes)
+            } else {
+                let captured = snapshots::capture(tx, &actor, cid)?;
+                let scopes = admission::snapshot_projection_scopes(tx, &actor, cid, &captured.1)?;
+                if !self.authority_covers(held, &scopes) {
+                    return Err(admission::changed());
+                }
+                let result =
+                    snapshots::create_captured(tx, &actor, cid, epoch, size, self, captured)?;
+                (result, scopes)
+            };
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
-            (result, scopes)
-        } else {
-            let captured = snapshots::capture(&tx, &actor, cid)?;
-            let scopes = admission::snapshot_projection_scopes(&tx, &actor, cid, &captured.1)?;
-            if !self.authority_covers(held, &scopes) {
-                return Err(admission::changed());
+            current(tx, &actor)?;
+            if let Some(peer) = peer {
+                self.require_peer_snapshot_source(tx, peer, credential, cid, &query)?;
             }
-            let result = snapshots::create_captured(&tx, &actor, cid, epoch, size, self, captured)?;
-            (result, scopes)
-        };
-        if !self.authority_covers(held, &scopes) {
-            return Err(admission::changed());
-        }
-        current(&tx, &actor)?;
-        if let Some(peer) = peer {
-            self.require_peer_snapshot_source(&tx, peer, credential, cid, &query)?;
-        }
-        if let Some(owner) = &owner {
-            owner.check(&self.path)?;
-        }
-        #[cfg(test)]
-        snapshot_test_probe::checkpoint();
-        tx.commit().map_err(|_| Error::storage())?;
+            if let Some(owner) = &owner {
+                owner.check(&self.path)?;
+            }
+            #[cfg(test)]
+            snapshot_test_probe::checkpoint();
+            Ok(result)
+        })?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }

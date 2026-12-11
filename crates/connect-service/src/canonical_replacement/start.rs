@@ -575,7 +575,12 @@ impl Runtime {
             retirement?;
             return Err(Error::storage());
         }
-        let record = self.record_started_replacement(&started).await?;
+        let record = retry_metadata(&self.stop, || {
+            let store = self.media.store.clone();
+            let receipt = started.receipt.clone();
+            self.owned_store_call(move || store.native_replacement_started_reply(&receipt))
+        })
+        .await?;
         tracing::debug!(target:"connect_service::canonical_replacement",stage="origin","Replacement resource start");
         let origin = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
@@ -659,7 +664,7 @@ impl Runtime {
         &self,
         started: &StartedReplacement,
         a: Arc<AuthorizedEnvelope>,
-    ) -> Result<connect_protocol::transitions::OperationRecord> {
+    ) -> Result<()> {
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = started.receipt.clone();
@@ -673,7 +678,7 @@ impl Runtime {
     pub(super) async fn record_started_replacement(
         &self,
         started: &StartedReplacement,
-    ) -> Result<connect_protocol::transitions::OperationRecord> {
+    ) -> Result<()> {
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = started.receipt.clone();

@@ -39,8 +39,8 @@ fn same_slot_reopen_invalidates_old_memo_despite_equal_sql_counters() {
     );
     let second = memo.0.lock().unwrap()[0].version;
     assert_eq!(
-        first.external, second.external,
-        "SQLite counters restart independently of generation"
+        first.database, second.database,
+        "reopening an observer commits nothing"
     );
     assert_eq!(first.changes, second.changes);
     assert_ne!(

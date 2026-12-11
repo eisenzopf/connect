@@ -25,10 +25,17 @@ use std::{
 };
 
 pub(crate) mod footprint;
+mod journal_size;
+mod outside;
+mod pending;
 mod statements;
+pub(crate) use journal_size::{changed as rows_changed, fits as journal_fits};
+pub(crate) use outside::{version, Version};
+pub(crate) use pending::settle;
 pub(crate) use statements::{all, one, row};
 
 const CHANGE: &str = "connect_store_authority_fact_v1";
+const OPERATION: &str = "connect_store_operation_row_v1";
 const MAX_FACTS: usize = 8_192;
 /// A state fact is read again after this long, so unused ones do not pile up.
 const STATE_LIFE: Duration = Duration::from_secs(10);
@@ -55,7 +62,12 @@ const TABLES: [(&str, &str); 16] = [
 /// Changes by a handle that had no installation owner to tell.
 static UNOWNED: AtomicU64 = AtomicU64::new(0);
 
-type Key = (&'static str, Vec<Box<str>>);
+#[cfg(test)]
+pub(crate) fn unowned_writes() -> u64 {
+    UNOWNED.load(Ordering::Acquire)
+}
+
+pub(crate) type Key = (&'static str, Vec<Box<str>>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -64,7 +76,11 @@ pub(crate) enum Kind {
 }
 
 #[derive(Default)]
-pub(crate) struct Facts(Mutex<Inner>, footprint::Known);
+pub(crate) struct Facts(
+    Mutex<Inner>,
+    footprint::Known,
+    pub(super) journal_size::Size,
+);
 #[derive(Default)]
 struct Inner {
     unowned: u64,
@@ -76,10 +92,12 @@ struct Rows {
     epoch: u64,
     /// Units changing these facts that have not ended. Nothing is kept then.
     changing: u64,
+    /// Commits by this owner's Units. Other handles show in the log file.
+    commits: u64,
     rows: HashMap<Key, Fact>,
 }
 #[derive(Clone)]
-struct Fact {
+pub(crate) struct Fact {
     value: Arc<dyn Any + Send + Sync>,
     sources: footprint::Sources,
     read: Instant,
@@ -130,6 +148,11 @@ impl Facts {
     fn current(&self, kind: Kind) -> Option<u64> {
         self.0.lock().ok()?.rows(kind).current()
     }
+    /// Commits so far, or none while one is in progress.
+    fn commits(&self) -> Option<u64> {
+        let inner = self.0.lock().ok()?;
+        (inner.state.changing == 0).then_some(inner.state.commits)
+    }
 }
 
 /// One SQL Unit's change, held from its first changed row (authority) or its
@@ -138,6 +161,7 @@ pub(crate) struct Change(
     Option<Arc<InstallationOwnership>>,
     Kind,
     Option<footprint::Written>,
+    Vec<(Key, Fact)>,
 );
 impl Change {
     pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>, kind: Kind) -> Self {
@@ -157,11 +181,15 @@ impl Change {
                 UNOWNED.fetch_add(1, Ordering::AcqRel);
             }
         }
-        Self(owner, kind, None)
+        Self(owner, kind, None, Vec::new())
     }
     /// Without this, the end of the change drops every fact of its kind.
     pub(crate) fn wrote(&mut self, written: Option<footprint::Written>) {
         self.2 = written;
+    }
+    /// What the transaction read after its own changes and then committed.
+    pub(crate) fn read(&mut self, facts: Vec<(Key, Fact)>) {
+        self.3 = facts;
     }
 }
 impl Drop for Change {
@@ -171,8 +199,14 @@ impl Drop for Change {
                 if let Ok(mut inner) = owner.facts().0.lock() {
                     let rows = inner.rows(self.1);
                     rows.changing -= 1;
+                    rows.commits += 1;
                     match &self.2 {
-                        Some(written) if self.1 == Kind::State => rows.keep(written),
+                        Some(written) if self.1 == Kind::State => {
+                            rows.keep(written);
+                            if rows.changing == 0 && rows.rows.len() < MAX_FACTS {
+                                rows.rows.extend(self.3.drain(..));
+                            }
+                        }
                         _ => rows.clear(),
                     }
                 }
@@ -318,7 +352,7 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     };
     let known = owner.facts().known();
     // This transaction has written: a fact still holds if none of those
-    // statements changed what it was read from. Nothing is kept from here.
+    // statements changed what it was read from. What it reads now is its own.
     let own = if dirty {
         match footprint::unit_so_far(known, connection) {
             Some(own) => Some(own),
@@ -342,6 +376,10 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
             None
         }
     };
+    let remembered = match remembered {
+        None if dirty => pending::get(known, connection, &key),
+        remembered => remembered,
+    };
     // A deferred transaction starts at its first SQL read. Start it before a
     // remembered value is used in its place, or a commit between the two would
     // mix an old value with new rows.
@@ -360,10 +398,22 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
             .ok_or_else(Error::storage);
     }
     let process_state = PROCESS_STATE.get();
+    let (point, changes) = (footprint::clock(), connection.total_changes());
     let reading = footprint::Load::begin();
     let value = load()?;
     let sources = reading.finish(known, connection);
-    if dirty || process_state != PROCESS_STATE.get() {
+    if process_state != PROCESS_STATE.get() {
+        return Ok(value);
+    }
+    let fact = Fact {
+        value: Arc::new(value.clone()),
+        sources,
+        read: Instant::now(),
+    };
+    if dirty {
+        if let Some(point) = point {
+            pending::keep(connection, key, fact, point, changes);
+        }
         return Ok(value);
     }
     if let Ok(mut inner) = owner.facts().0.lock() {
@@ -372,14 +422,50 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
             if rows.rows.len() >= MAX_FACTS {
                 rows.rows.clear();
             }
-            let fact = Fact {
-                value: Arc::new(value.clone()),
-                sources,
-                read: Instant::now(),
-            };
             rows.rows.insert(key, fact);
         }
     }
+    Ok(value)
+}
+
+/// Several reads that must see one committed state. Each commit here is
+/// counted, so when none happened meanwhile they did, without a transaction
+/// and without any SQL when every fact is remembered. Otherwise `read` runs
+/// again inside one. It may only read.
+pub(crate) fn steady<T>(
+    connection: &Connection,
+    mut read: impl FnMut(&Connection) -> Result<T>,
+) -> Result<T> {
+    let state = || {
+        if !connection.is_autocommit() {
+            return None;
+        }
+        let tag = connection as *const Connection as usize;
+        let owner = ACTIVE
+            .try_with(|active| {
+                let active = active.borrow();
+                let entry = active.iter().rev().find(|e| e.connection == tag)?;
+                Some(entry.owner.clone())
+            })
+            .ok()??;
+        let facts = owner.facts();
+        Some((
+            UNOWNED.load(Ordering::Acquire),
+            facts.current(Kind::Authority)?,
+            facts.current(Kind::State)?,
+        ))
+    };
+    if let Some(before) = state() {
+        let value = read(connection);
+        if state() == Some(before) {
+            return value;
+        }
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|_| Error::storage())?;
+    let value = read(&transaction)?;
+    transaction.commit().map_err(|_| Error::storage())?;
     Ok(value)
 }
 
@@ -444,6 +530,15 @@ pub(crate) fn register(
                 Err(rusqlite::Error::InvalidQuery)
             }
         })
+        .and_then(|()| {
+            connection.create_scalar_function(OPERATION, 1, FunctionFlags::SQLITE_UTF8, |context| {
+                if footprint::operation_changed(context.get(0)?) {
+                    Ok(1_i64)
+                } else {
+                    Err(rusqlite::Error::InvalidQuery)
+                }
+            })
+        })
         .map_err(|_| Error::storage())
 }
 
@@ -462,7 +557,54 @@ pub(crate) fn install_triggers(connection: &Connection) -> Result<()> {
             ));
         }
     }
+    operation_triggers(&mut sql);
     connection.execute_batch(&sql).map_err(|_| Error::storage())
+}
+
+/// Report whether each changed row belongs to a replacement that had not
+/// completed before or after the change.
+fn operation_triggers(sql: &mut String) {
+    const ROWS: [(&str, &str); 2] = [("NEW", "insert"), ("OLD", "delete")];
+    let mut add = |table: &str, name: &str, unfinished: String| {
+        sql.push_str(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_operation_{table}_{name}
+             AFTER {name} ON main.{table} BEGIN SELECT {OPERATION}({unfinished}); END;\n"
+        ));
+    };
+    let own = |row: &str| {
+        format!("({row}.command_type='connection.replace' AND {row}.state!='completed')")
+    };
+    for (row, name) in ROWS {
+        add("operations", name, own(row));
+    }
+    add(
+        "operations",
+        "update",
+        format!("{} AND {}", own("OLD"), own("NEW")),
+    );
+    for table in [
+        "operation_effects",
+        "native_replacement_steps",
+        "native_replacement_media_steps",
+    ] {
+        let parent = |row: &str| {
+            format!(
+                "EXISTS(SELECT 1 FROM main.operations o WHERE o.record_id={row}.operation_record_id
+                 AND o.command_type='connection.replace' AND o.state!='completed')"
+            )
+        };
+        for (row, name) in ROWS {
+            add(table, name, parent(row));
+        }
+        add(
+            table,
+            "update",
+            format!(
+                "NEW.operation_record_id=OLD.operation_record_id AND {}",
+                parent("NEW")
+            ),
+        );
+    }
 }
 
 /// Names everything an authorization check reads from this actor.

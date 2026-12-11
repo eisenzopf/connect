@@ -32,10 +32,11 @@ impl Store {
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<PeerConnectionProjection> {
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let (_, _, view) = self.prepared_connection_at(&tx, credential, proof)?;
-        Ok(view)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| {
+            let (_, _, view) = self.prepared_connection_at(tx, credential, proof)?;
+            Ok(view)
+        })
     }
     pub(crate) fn prepared_connection_at(
         &self,
@@ -133,7 +134,7 @@ pub(crate) fn current_projection(
         crate::connection_control::handoff_preparation::current(c, actor, intent)?;
     let private =
         crate::connection_control::private_consultation::context(c, intent, Some(endpoint_id))?;
-    let publication_suspended = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f JOIN native_consultation_attempts n ON n.operation_record_id=f.operation_record_id WHERE f.connection_id=?1 AND f.is_candidate=0 AND n.started=0)", params![&intent.connection_id], |r| r.get(0))?;
+    let publication_suspended = crate::authority_facts::one(c, "SELECT /*completed replacements only*/ EXISTS(SELECT 1 FROM native_private_content_floors f JOIN native_consultation_attempts n ON n.operation_record_id=f.operation_record_id WHERE f.connection_id=?1 AND f.is_candidate=0 AND n.started=0)", params![&intent.connection_id], |r| r.get(0))?;
     let mut endpoint_capabilities: Vec<String> =
         serde_json::from_str(&row.endpoint_caps).map_err(|_| Error::storage())?;
     if private.is_some()

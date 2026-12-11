@@ -227,7 +227,7 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
     cancel(&f, &key, &command);
     let record = f
         .store
-        .record_native_replacement_allocated(&captured)
+        .recorded(f.store.record_native_replacement_allocated(&captured))
         .unwrap();
     assert_eq!(record.state, OperationState::Unknown);
     assert!(record.result.is_none());
@@ -239,7 +239,7 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
     let journal = f.count("journal");
     assert_eq!(
         f.store
-            .record_native_replacement_allocated(&captured)
+            .recorded(f.store.record_native_replacement_allocated(&captured))
             .unwrap(),
         record
     );
@@ -734,7 +734,10 @@ fn signed_allocation_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     let stable = Store::inspect_snapshot(f.store.path()).unwrap();
     let (replay_immediate, blocked_replay) = call_while_primary_held(&f, || {
@@ -758,7 +761,10 @@ fn signed_allocation_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert!(replay.effects.is_empty());
     assert_eq!(
         f.store
-            .record_native_replacement_allocated_with_peer(&captured, &proof)
+            .recorded(
+                f.store
+                    .record_native_replacement_allocated_with_peer(&captured, &proof)
+            )
             .unwrap(),
         record
     );
@@ -810,7 +816,10 @@ fn signed_allocation_capture_does_not_wait_for_another_sqlite_writer() {
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     assert!(record.effects.iter().all(|effect| effect.attempt == 1));
     assert_eq!(f.count("native_replacement_steps"), 2);
@@ -1011,7 +1020,9 @@ fn signed_allocation_uncertain_sql_refusal_retains_same_attempt_and_records_unkn
         let mut c = f.store.connection().unwrap();
         f.store
             .record_replacement_allocation_in(&mut c, &attempt, None, Store::peer_scopes(&proof))
-            .unwrap()
+            .unwrap();
+        drop(c);
+        f.store.recorded(Ok(())).unwrap()
     };
     assert_eq!(record.state, OperationState::Unknown);
     let effect = record
@@ -1178,7 +1189,7 @@ fn positive_allocation_capture_preserves_original_queued_epoch_and_replay() {
         &store,
         &sources[0],
         "native-replacement-allocate",
-        || store.record_native_replacement_allocated(&capture),
+        || store.recorded(store.record_native_replacement_allocated(&capture)),
     );
 }
 
@@ -1292,7 +1303,10 @@ fn captured_allocation_for_reply(
     );
     let recorded = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     let current = f
         .store

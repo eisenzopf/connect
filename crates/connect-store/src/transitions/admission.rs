@@ -56,9 +56,13 @@ pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
         && row.record.expires_at.is_some_and(|expiry| expiry > crate::now())
 }
 
-pub(super) fn read_only_handoff_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
+pub(super) fn read_only_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
     if row.unsupported_handoff_model || fresh_handoff_status(row) {
         return Ok(true);
+    }
+    if row.native_replacement {
+        // Nothing to recover means nothing to write: do not take the writer.
+        return Ok(super::native_replacements::recovery_disposition(c, row, store)?.is_none());
     }
     let live_attempt = row.native_handoff
         && row.ledger
@@ -295,7 +299,7 @@ impl Store {
                 authority::read(&c, &actor, &row)?;
                 read_only_handoff.set(false);
                 if !mutation && required == ["operation.get"] {
-                    if read_only_handoff_status(&c, &row, self)? {
+                    if read_only_status(&c, &row, self)? {
                         read_only_handoff.set(true);
                         return owner_and_conversation_readers(&row);
                     }

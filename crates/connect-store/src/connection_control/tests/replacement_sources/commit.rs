@@ -7,6 +7,8 @@ use std::sync::Arc;
 mod continuation;
 mod publication_sql;
 mod scoped_handoff;
+#[cfg(feature = "test-support")]
+mod statement_budget;
 mod writer_boundary;
 struct Movement {
     f: Fixture,

@@ -1204,21 +1204,18 @@ impl Runtime {
                 // Send-checked worker boundary. No task, cancellation owner or
                 // poll/drop custody changes; avoid recursive Send obligations
                 // through the full RTC replacement coroutine.
-                let capture: OriginalWorker<'_, connect_protocol::transitions::OperationRecord> =
-                    Box::pin(async move {
-                        let result = self
-                            .owned_store_call(move || {
-                                store.record_native_replacement_started(&receipt)
-                            })
-                            .await;
-                        #[cfg(feature = "test-support")]
-                        if result.as_ref().is_err_and(|e| e.code == "authority-busy") {
-                            if let Some(probe) = &record_probe {
-                                probe.store(3, Ordering::Release);
-                            }
+                let capture: OriginalWorker<'_, ()> = Box::pin(async move {
+                    let result = self
+                        .owned_store_call(move || store.record_native_replacement_started(&receipt))
+                        .await;
+                    #[cfg(feature = "test-support")]
+                    if result.as_ref().is_err_and(|e| e.code == "authority-busy") {
+                        if let Some(probe) = &record_probe {
+                            probe.store(3, Ordering::Release);
                         }
-                        result
-                    });
+                    }
+                    result
+                });
                 capture
             },
         )

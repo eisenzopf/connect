@@ -73,14 +73,10 @@ pub(super) fn event_data(
     data: &TaskEventData,
     store: &Store,
 ) -> Result<()> {
-    let count: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !super::budget::journal(c, store.limits.journal_events, count, 1)? {
+    let fits = crate::authority_facts::journal_fits(c, |stored| {
+        super::budget::journal(c, store.limits.journal_events, stored, 1)
+    })?;
+    if !fits {
         return Err(Error::new(
             "capacity-exceeded",
             "Task journal capacity exceeded; no acceptance recorded",

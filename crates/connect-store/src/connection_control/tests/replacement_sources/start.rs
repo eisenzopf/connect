@@ -103,7 +103,10 @@ fn replacement_start_has_separate_once_only_effect_and_fresh_provisional_generat
     drop(read);
     let record = f
         .store
-        .record_native_replacement_started_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_started_with_peer(&captured, &proof),
+        )
         .unwrap();
     assert_eq!(record.state, OperationState::Preparing);
     assert!(record.result.is_none());
@@ -163,7 +166,7 @@ fn replacement_start_has_separate_once_only_effect_and_fresh_provisional_generat
     let journal = f.count("journal");
     assert_eq!(
         f.store
-            .record_native_replacement_started(&captured)
+            .recorded(f.store.record_native_replacement_started(&captured))
             .unwrap(),
         record
     );
@@ -174,7 +177,7 @@ fn replacement_start_has_separate_once_only_effect_and_fresh_provisional_generat
     assert!(f.store.try_native_replacement_media_read(&origin).is_err());
     let frozen = f
         .store
-        .record_native_replacement_started(&captured)
+        .recorded(f.store.record_native_replacement_started(&captured))
         .unwrap();
     assert_eq!(frozen.state, OperationState::Unknown);
     assert!(frozen.result.is_none());
@@ -670,7 +673,7 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         drop(read);
         let record = f
             .store
-            .record_native_replacement_media_phase(&capture)
+            .recorded(f.store.record_native_replacement_media_phase(&capture))
             .unwrap();
         assert_eq!(record.state, OperationState::Preparing);
         assert!(record.result.is_none());
@@ -678,7 +681,7 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         let journal = f.count("journal");
         assert_eq!(
             f.store
-                .record_native_replacement_media_phase(&capture)
+                .recorded(f.store.record_native_replacement_media_phase(&capture))
                 .unwrap(),
             record
         );
@@ -730,7 +733,7 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
     for capture in captures {
         assert_eq!(
             f.store
-                .record_native_replacement_media_phase(&capture)
+                .recorded(f.store.record_native_replacement_media_phase(&capture))
                 .unwrap(),
             result
         );
@@ -756,7 +759,7 @@ fn uncertain_private_attach_does_not_reexecute_and_exact_native_retirement_settl
     let captured = attempt.uncertain();
     let unknown = f
         .store
-        .record_native_replacement_media_phase(&captured)
+        .recorded(f.store.record_native_replacement_media_phase(&captured))
         .unwrap();
     assert_eq!(unknown.state, OperationState::Unknown);
     assert!(f.store.try_native_replacement_media_read(&origin).is_err());
@@ -955,7 +958,10 @@ fn signed_start_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let record = f
         .store
-        .record_native_replacement_started_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_started_with_peer(&captured, &proof),
+        )
         .unwrap();
     let stable = Store::inspect_snapshot(f.store.path()).unwrap();
     let (replay_immediate, blocked_replay) = super::allocation::call_while_primary_held(&f, || {
@@ -979,7 +985,10 @@ fn signed_start_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert!(replay.effects.is_empty());
     assert_eq!(
         f.store
-            .record_native_replacement_started_with_peer(&captured, &proof)
+            .recorded(
+                f.store
+                    .record_native_replacement_started_with_peer(&captured, &proof)
+            )
             .unwrap(),
         record
     );
@@ -1212,6 +1221,6 @@ fn positive_start_capture_preserves_original_queued_epoch_and_replay() {
         &store,
         &sources[0],
         "native-replacement-start",
-        || store.record_native_replacement_started(&capture),
+        || store.recorded(store.record_native_replacement_started(&capture)),
     );
 }

@@ -217,7 +217,7 @@ fn a_state_fact_lasts_until_a_commit_changes_it_and_never_covers_an_open_write()
     f.set_revoked(&tx, true);
     count(&tx);
     count(&tx);
-    assert_eq!(loads.get(), 3, "an open write reads its own rows");
+    assert_eq!(loads.get(), 2, "an open write reads its own rows, once");
     tx.commit().unwrap();
     assert_eq!(f.owner.facts().current(Kind::State), None);
     drop(c);
@@ -225,10 +225,10 @@ fn a_state_fact_lasts_until_a_commit_changes_it_and_never_covers_an_open_write()
 
     count(&f.store.connection().unwrap());
     count(&f.store.connection().unwrap());
-    assert_eq!(loads.get(), 4);
+    assert_eq!(loads.get(), 2, "what it read last is what it committed");
     f.store.create_identity("another").unwrap();
     assert_eq!(count(&f.store.connection().unwrap()), first + 1);
-    assert_eq!(loads.get(), 5);
+    assert_eq!(loads.get(), 3);
 }
 
 #[test]
@@ -529,4 +529,167 @@ fn a_query_is_kept_for_its_place_text_and_parameters_and_never_for_the_time() {
         .unwrap(),
         None
     );
+}
+
+#[test]
+fn grouped_reads_need_no_transaction_unless_something_was_committed_meanwhile() {
+    let f = Fixture::new();
+    let (turns, transactions) = (Cell::new(0), Cell::new(0));
+    let group = |c: &Connection, during: &dyn Fn()| {
+        turns.set(0);
+        transactions.set(0);
+        steady(c, |c| {
+            turns.set(turns.get() + 1);
+            transactions.set(transactions.get() + usize::from(!c.is_autocommit()));
+            let first = f.revoked(c).0;
+            if turns.get() == 1 {
+                during();
+            }
+            Ok((first, f.revoked(c).0))
+        })
+        .unwrap()
+    };
+    let reader = Connection::open(f.store.path()).unwrap();
+    let interval = Interval::begin(&reader, Some(&f.owner));
+    // Other tests' unowned writes may send one group to a transaction.
+    assert!((0..50).any(|_| {
+        assert_eq!(group(&reader, &|| ()), (false, false));
+        (turns.get(), transactions.get()) == (1, 0)
+    }));
+    // A revocation between the two reads: both are read again, in one state.
+    let revoke = || {
+        let held = f.writer();
+        let mut c = f.store.connection_with_authority(&held).unwrap();
+        let tx = c.transaction().unwrap();
+        f.set_revoked(&tx, true);
+        tx.commit().unwrap();
+    };
+    assert_eq!(group(&reader, &revoke), (true, true));
+    assert_eq!((turns.get(), transactions.get()), (2, 1));
+    drop(interval);
+    // Nothing counts commits for this connection now.
+    assert_eq!(group(&reader, &|| ()), (true, true));
+    assert_eq!((turns.get(), transactions.get()), (1, 1));
+}
+
+#[test]
+fn a_transactions_own_reads_join_the_facts_only_when_it_commits() {
+    let f = Fixture::new();
+    let loads = Cell::new(0);
+    let revoked = |c: &Connection| {
+        row(
+            c,
+            "SELECT revoked FROM identities WHERE id=?1",
+            &[&f.identity],
+            |row| {
+                loads.set(loads.get() + 1);
+                row.get::<_, bool>(0)
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let counted = |c: &Connection| {
+        let before = loads.get();
+        (revoked(c), loads.get() - before)
+    };
+    let held = f.writer();
+    for commit in [false, true] {
+        let mut c = f.store.connection_with_authority(&held).unwrap();
+        let tx = c.transaction().unwrap();
+        assert!(!revoked(&tx));
+        f.set_revoked(&tx, true);
+        assert_eq!(counted(&tx), (true, 1), "its own change is read");
+        assert_eq!(counted(&tx), (true, 0), "and then known");
+        // The same text again: the earlier reading no longer holds.
+        f.set_revoked(&tx, false);
+        assert_eq!(counted(&tx), (false, 1));
+        f.set_revoked(&tx, true);
+        assert_eq!(counted(&tx), (true, 1));
+        if commit {
+            tx.commit().unwrap();
+        } else {
+            tx.rollback().unwrap();
+            assert_eq!(counted(&c).0, false);
+        }
+        drop(c);
+        let c = f.store.connection().unwrap();
+        assert_eq!(counted(&c).0, commit);
+        if commit {
+            assert_eq!(counted(&c), (true, 0));
+        }
+    }
+}
+
+#[test]
+fn a_savepoint_that_is_undone_takes_its_reads_with_it() {
+    let f = Fixture::new();
+    let revoked = |c: &Connection| {
+        row(
+            c,
+            "SELECT revoked FROM identities WHERE id=?1",
+            &[&f.identity],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let held = f.writer();
+    let mut c = f.store.connection_with_authority(&held).unwrap();
+    let mut tx = c.transaction().unwrap();
+    let mut inner = tx.savepoint().unwrap();
+    f.set_revoked(&inner, true);
+    assert!(revoked(&inner));
+    inner.rollback().unwrap();
+    assert!(!revoked(&inner));
+    drop(inner);
+    tx.commit().unwrap();
+    drop(c);
+    assert!(!revoked(&f.store.connection().unwrap()));
+}
+
+#[test]
+fn the_journal_is_counted_again_only_when_its_bound_no_longer_fits() {
+    let f = Fixture::new();
+    let count = |c: &Connection| -> u64 {
+        c.query_row(
+            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let add = |c: &Connection, id: &str| {
+        c.execute(
+            "INSERT INTO task_events(id,task_id,actor_id,created_at,data_json)
+             VALUES(?1,'none','none',0,'{}')",
+            [id],
+        )
+        .unwrap();
+    };
+    let held = f.writer();
+    let mut c = f.store.connection_with_authority(&held).unwrap();
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    let tx = c.transaction().unwrap();
+    let asked = Cell::new(0);
+    let fits = |limit: u64| {
+        asked.set(0);
+        journal_fits(&tx, |events| {
+            asked.set(asked.get() + 1);
+            Ok(events <= limit)
+        })
+        .unwrap()
+    };
+    let start = count(&tx);
+    assert!(fits(start) && asked.get() == 1);
+    for n in 1..=3 {
+        add(&tx, &format!("event-{n}"));
+        // Never too low: the limit is refused as soon as it is passed.
+        assert!(!fits(start + n - 1));
+        assert!(fits(start + n));
+    }
+    // Rows that are no events only make the bound too high, so it counts.
+    f.set_revoked(&tx, true);
+    assert!(fits(start + 3) && asked.get() == 2);
+    assert!(fits(start + 3) && asked.get() == 1);
 }

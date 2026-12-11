@@ -17,6 +17,17 @@ use std::{
 
 const MAX_TEXTS: usize = 4_096;
 
+/// A query that says this cannot change its result while a replacement runs:
+/// for these tables it uses only rows of other operations and of completed
+/// replacements. `install_triggers` sorts each changed row.
+pub(super) const SETTLED: &str = "/*completed replacements only*/";
+const REPLACEMENT_ROWS: [&str; 4] = [
+    "operations",
+    "operation_effects",
+    "native_replacement_steps",
+    "native_replacement_media_steps",
+];
+
 #[derive(Default, Debug)]
 pub(crate) struct Access {
     reads: BTreeSet<(Box<str>, Box<str>)>,
@@ -29,6 +40,10 @@ pub(crate) struct Access {
     /// Changes tables themselves, or something this module does not know.
     schema: bool,
     seen: bool,
+    /// The text carries `SETTLED`.
+    settled: bool,
+    /// Replaces rows on conflict, which no trigger reports.
+    replaces: bool,
 }
 impl Access {
     fn note(&mut self, action: AuthAction<'_>) {
@@ -89,22 +104,35 @@ impl Access {
 }
 
 /// Everything one Unit changed.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub(crate) struct Written {
     rows: HashSet<Box<str>>,
     updates: HashSet<(Box<str>, Box<str>)>,
+    /// Every changed row of `REPLACEMENT_ROWS` belongs to a replacement that
+    /// had not completed before or after.
+    unfinished: bool,
 }
 impl Written {
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.updates.is_empty()
+    }
     /// Whether this change can alter what `access` read.
     pub(super) fn alters(&self, access: &Access) -> bool {
-        access
-            .reads
-            .iter()
-            .any(|read| self.rows.contains(&read.0) || self.updates.contains(read))
+        let unchanged = |read: &(Box<str>, Box<str>)| {
+            self.unfinished
+                && access.settled
+                && REPLACEMENT_ROWS.contains(&&*read.0)
+                && &*read.1 != "connection_id"
+        };
+        access.reads.iter().any(|read| {
+            (self.rows.contains(&read.0) && !unchanged(&(read.0.clone(), "".into())))
+                || (self.updates.contains(read) && !unchanged(read))
+        })
     }
 }
 
-pub(crate) type Texts = HashSet<Box<str>>;
+/// Each text and when it last finished, in statements of this thread.
+pub(crate) type Texts = HashMap<Box<str>, u64>;
 /// What a remembered value was read from. None: any commit may change it.
 pub(super) type Sources = Option<Arc<[Arc<Access>]>>;
 
@@ -122,6 +150,14 @@ struct Thread {
     units: usize,
     unit: Texts,
     learning: Option<Access>,
+    /// Statements finished on this thread, and how many when one undid others.
+    clock: u64,
+    undone: u64,
+    unit_began: u64,
+    /// When a row of an unfinished replacement, or of anything else in
+    /// `REPLACEMENT_ROWS`, last changed.
+    unfinished: u64,
+    other: u64,
 }
 thread_local! {
     static THREAD: RefCell<Thread> = RefCell::new(Thread::default());
@@ -144,13 +180,22 @@ fn finished(text: &str, _: Duration) {
     #[cfg(feature = "test-support")]
     crate::native_handoff_pilot_for_test::observe(text);
     with(|thread| {
+        thread.clock += 1;
+        if text.len() >= 8 && text.as_bytes()[..8].eq_ignore_ascii_case(b"rollback") {
+            thread.undone = thread.clock;
+        }
         let Thread {
-            loads, units, unit, ..
+            loads,
+            units,
+            unit,
+            clock,
+            ..
         } = thread;
         let load = loads.last_mut().map(|load| &mut load.texts);
         for texts in load.into_iter().chain((*units > 0).then_some(unit)) {
-            if !texts.contains(text) {
-                texts.insert(text.into());
+            match texts.get_mut(text) {
+                Some(last) => *last = *clock,
+                None => drop(texts.insert(text.into(), *clock)),
             }
         }
     });
@@ -188,6 +233,11 @@ impl Known {
             let tables = access.updates.iter().map(|update| update.0.clone());
             access.rows.extend(tables.collect::<Vec<_>>());
         }
+        access.settled = text.contains(SETTLED);
+        access.replaces = {
+            let text = text.to_ascii_lowercase();
+            text.contains("or replace") || text.trim_start().starts_with("replace")
+        };
         let access = (compiled && access.seen).then(|| Arc::new(access));
         let mut known = self.0.lock().ok()?;
         if known.len() >= MAX_TEXTS {
@@ -239,7 +289,7 @@ fn sources(reading: Reading, known: &Known, connection: &Connection) -> Sources 
             result.push(access.clone());
         }
     }
-    for text in reading.texts {
+    for text in reading.texts.into_keys() {
         let access = known.access(connection, &text)?;
         if access.unstable || access.schema || access.writes() {
             super::used_process_state();
@@ -264,7 +314,12 @@ pub(super) fn used(sources: &Sources) {
 }
 
 pub(crate) fn unit_begins() {
-    with(|thread| thread.units += 1);
+    with(|thread| {
+        if thread.units == 0 {
+            thread.unit_began = thread.clock;
+        }
+        thread.units += 1;
+    });
 }
 /// The statements since the outermost Unit on this thread began.
 pub(crate) fn unit_ends() -> Option<Texts> {
@@ -277,6 +332,58 @@ pub(crate) fn unit_ends() -> Option<Texts> {
         }
     })
 }
+/// Called from a trigger for each changed row of `REPLACEMENT_ROWS`, so before
+/// its statement has finished.
+pub(super) fn operation_changed(unfinished: bool) -> bool {
+    with(|thread| {
+        let last = if unfinished {
+            &mut thread.unfinished
+        } else {
+            &mut thread.other
+        };
+        *last = thread.clock + 1;
+    })
+    .is_some()
+}
+pub(super) fn in_unit() -> bool {
+    with(|thread| thread.units > 0).unwrap_or(false)
+}
+/// SQLite undid this connection's open transaction, with or without being told.
+pub(crate) fn undone() {
+    with(|thread| {
+        thread.clock += 1;
+        thread.undone = thread.clock;
+    });
+}
+/// A point in this thread's statements, to ask later what came after it.
+pub(super) fn clock() -> Option<u64> {
+    with(|thread| thread.clock)
+}
+/// What the Unit in progress has changed after that point. None when that
+/// cannot be said, or when something before it was undone.
+pub(super) fn unit_since(known: &Known, connection: &Connection, point: u64) -> Option<Written> {
+    since(
+        known,
+        connection,
+        point,
+        with(|thread| thread.unit.clone())?,
+    )
+}
+pub(super) fn since(
+    known: &Known,
+    connection: &Connection,
+    point: u64,
+    mut texts: Texts,
+) -> Option<Written> {
+    if with(|thread| thread.undone)? > point {
+        return None;
+    }
+    texts.retain(|_, last| *last > point);
+    if texts.is_empty() {
+        return Some(Written::default());
+    }
+    written_since(known, connection, &texts, point)
+}
 /// What the Unit in progress on this thread has changed so far.
 pub(super) fn unit_so_far(known: &Known, connection: &Connection) -> Option<Written> {
     let texts = with(|thread| (thread.units > 0).then(|| thread.unit.clone())).flatten()?;
@@ -284,18 +391,32 @@ pub(super) fn unit_so_far(known: &Known, connection: &Connection) -> Option<Writ
 }
 /// What those statements changed, or None when that cannot be said.
 pub(crate) fn written(known: &Known, connection: &Connection, texts: &Texts) -> Option<Written> {
+    let began = with(|thread| thread.unit_began)?;
+    written_since(known, connection, texts, began)
+}
+fn written_since(
+    known: &Known,
+    connection: &Connection,
+    texts: &Texts,
+    point: u64,
+) -> Option<Written> {
     // Something was committed, so a watched connection has named statements.
     if texts.is_empty() {
         return None;
     }
-    let mut written = Written::default();
-    for text in texts {
+    let mut written = Written {
+        // Nothing reported is no proof: the triggers may be missing.
+        unfinished: with(|thread| thread.unfinished > point && thread.other <= point)?,
+        ..Default::default()
+    };
+    for text in texts.keys() {
         let access = known.access(connection, text);
         let Some(access) = access.filter(|access| !access.schema) else {
             // A changed schema can change what every other text touches.
             known.forget();
             return None;
         };
+        written.unfinished &= !access.replaces;
         written.rows.extend(access.rows.iter().cloned());
         written.updates.extend(access.updates.iter().cloned());
     }

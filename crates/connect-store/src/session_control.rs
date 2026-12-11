@@ -710,12 +710,13 @@ fn emit_transition_inner(
 }
 impl Store {
     pub fn session_view(&self, credential: &str, cid: &str, sid: &str) -> Result<SessionView> {
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let actor = crate::identity::actor_from_connection(&tx, credential)?;
-        actor.require("session_get")?;
-        crate::audience::require(&tx, &actor, cid, ContentKind::Session, sid)?;
-        view(&tx, cid, sid)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| {
+            let actor = crate::identity::actor_from_connection(tx, credential)?;
+            actor.require("session_get")?;
+            crate::audience::require(tx, &actor, cid, ContentKind::Session, sid)?;
+            view(tx, cid, sid)
+        })
     }
     pub fn execute_session_control_with_peer(
         &self,

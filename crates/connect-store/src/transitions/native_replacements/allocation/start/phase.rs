@@ -249,13 +249,13 @@ impl Store {
     pub fn record_native_replacement_media_phase(
         &self,
         captured: &NativeReplacementMediaCapture,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let _sql = crate::sql_scope("replace.record_media_phase");
         let a = &captured.attempt;
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
         let (held, mut c) = self.try_replacement_capture_projection(None, |c| {
-            let row = rows::by_record(c, &p.record)?;
+            let row = rows::unlisted(c, &p.record)?;
             let mut scopes = if positive_capture(c, captured)? {
                 admission::row_scopes(&row)?
             } else {
@@ -277,7 +277,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &p.record)?;
+        let row = rows::unlisted(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
         let old:Option<(Option<String>,String)>=tx.query_row("SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_media_steps s ON s.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase=?5 AND s.attempt_id=?6 AND s.effect_id=?7 AND s.started=1 AND e.observation_json=?8",params![p.record,p.runtime,p.reservation,p.hash,a.phase.name(),a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         let (old, state) = old.ok_or_else(Error::forbidden)?;
@@ -286,12 +286,12 @@ impl Store {
                 if let Some(audience) = &captured.audience {
                     audience.require_recorded(&tx, &a.effect)?;
                 }
-                return Ok(row.record);
+                return Ok(());
             }
             return Err(conflict());
         }
         if captured.observation.is_none() && state == "unknown" {
-            return Ok(row.record);
+            return Ok(());
         }
         // Revalidate eligibility under the same original SQL transaction. A
         // state change to Unknown/cancel/audience cannot upgrade this reader.
@@ -362,10 +362,9 @@ impl Store {
             audience.record(&tx, self, &a.effect)?;
         }
         native_handoffs::touch(&tx, &p.record, self)?;
-        let result = rows::by_record(&tx, &p.record)?.record;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
+        Ok(())
     }
 }
 
@@ -433,9 +432,9 @@ fn positive_capture(c: &Connection, captured: &NativeReplacementMediaCapture) ->
         return Ok(false);
     }
     let p = &a.origin.started.attempt.allocated.attempt.prepared;
-    let current:Option<(Option<String>,String,bool)>=c.query_row(
+    let current:Option<(Option<String>,String,bool)>=crate::authority_facts::row(c,
         "SELECT s.observation_json,e.state,(o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND NOT EXISTS(SELECT 1 FROM native_replacement_steps commit_step WHERE commit_step.operation_record_id=o.record_id AND commit_step.phase='commit' AND commit_step.started=1)) FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_media_steps s ON s.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase=?5 AND s.attempt_id=?6 AND s.effect_id=?7 AND s.started=1 AND e.provider='native-replacement-'||s.phase AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.observation_json=?8 AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL",
-        params![p.record,p.runtime,p.reservation,p.hash,a.phase.name(),a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        params![p.record,p.runtime,p.reservation,p.hash,a.phase.name(),a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     Ok(current.is_some_and(|(old, state, preparing)| {
         (old.as_deref() == Some(a.expected.as_str()) && state == "confirmed")
             || (old.is_none() && state == "submitting" && preparing)

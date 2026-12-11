@@ -49,7 +49,10 @@ fn replacement_start_keeps_identity_readers_and_records_with_exact_current_read(
     drop(read);
     let record = f
         .store
-        .record_native_replacement_started_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_started_with_peer(&captured, &proof),
+        )
         .unwrap();
     assert_eq!(record.effects.len(), 3);
     assert!(record
@@ -59,7 +62,10 @@ fn replacement_start_keeps_identity_readers_and_records_with_exact_current_read(
     let journal = f.count("journal");
     assert_eq!(
         f.store
-            .record_native_replacement_started_with_peer(&captured, &proof)
+            .recorded(
+                f.store
+                    .record_native_replacement_started_with_peer(&captured, &proof)
+            )
             .unwrap(),
         record
     );

@@ -255,24 +255,16 @@ pub(crate) fn authorized_conversation(
     })
 }
 pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -> Result<bool> {
-    let stored_events: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let stored_bytes: u64 = c
-        .query_row(
-            "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    Ok(
-        crate::tasks::budget::journal(c, store.limits.journal_events, stored_events, events)?
-            && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes,
-    )
+    let fits = crate::authority_facts::journal_fits(c, |stored| {
+        crate::tasks::budget::journal(c, store.limits.journal_events, stored, events)
+    })?;
+    let stored_bytes: u64 = crate::authority_facts::one(
+        c,
+        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
+        &[],
+        |r| r.get(0),
+    )?;
+    Ok(fits && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes)
 }
 pub(crate) fn insert_event(
     c: &Connection,

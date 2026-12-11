@@ -10,6 +10,7 @@ use std::sync::{Arc, MutexGuard};
 pub(crate) enum OperationSql<'a> {
     Command(ConnectionGuard<'a>),
     Snapshot {
+        _facts: Option<crate::authority_facts::Interval>,
         connection: MutexGuard<'a, Connection>,
         _owner: Option<Arc<InstallationOwnership>>,
     },
@@ -39,6 +40,7 @@ impl<'a> OperationSql<'a> {
             owner.check(&store.path)?;
         }
         Ok(Self::Snapshot {
+            _facts: crate::authority_facts::Interval::begin(&connection, owner.as_ref()),
             connection,
             _owner: owner,
         })
@@ -63,7 +65,7 @@ impl<'a> OperationSql<'a> {
         // This indexed classification makes no authorization or recovery decision.
         let original: bool = crate::authority_facts::one(&reader, "SELECT EXISTS(SELECT 1 FROM credentials k JOIN identities i ON i.id=k.identity_id
              JOIN operations o ON o.tenant_id=i.tenant_id AND o.owner_id=i.id
-             WHERE k.id=?1 AND o.operation_id=?2 AND o.ledger_version=1 AND o.command_type='session.handoff')", params![credential,operation], |r| r.get(0))?;
+             WHERE k.id=?1 AND o.operation_id=?2 AND o.ledger_version=1 AND o.command_type IN ('session.handoff','connection.replace'))", params![credential,operation], |r| r.get(0))?;
         if original {
             return Ok(reader);
         }

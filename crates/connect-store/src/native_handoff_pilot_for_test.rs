@@ -32,6 +32,7 @@ thread_local! {
     // temporarily replace this slot. No thread-local guard may cross an await.
     static THREAD_SQL: Cell<SqlCounts> = Cell::new(SqlCounts::default());
     static LOCAL: Cell<Option<SqlCounts>> = const { Cell::new(None) };
+    static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
     static TAKER: Cell<Option<&'static std::panic::Location<'static>>> = const { Cell::new(None) };
 }
 
@@ -195,6 +196,9 @@ pub struct Report {
     pub unscoped_shapes: Vec<(String, u64)>,
     /// The same for every statement, scoped or not.
     pub all_shapes: Vec<(String, u64)>,
+    /// Every statement shape of each scope, or of the source line that last
+    /// took a connection when there was no scope.
+    pub step_shapes: Vec<(String, String, u64)>,
     /// Unscoped statements by the source line that last took a connection on
     /// the thread that ran them.
     pub unscoped_takers: Vec<(String, u64)>,
@@ -222,6 +226,7 @@ struct Run {
     measuring: AtomicBool,
     shapes: Mutex<BTreeMap<String, u64>>,
     all_shapes: Mutex<BTreeMap<String, u64>>,
+    step_shapes: Mutex<BTreeMap<(String, String), u64>>,
     takers: Mutex<BTreeMap<(&'static str, u32), u64>>,
     /// Raw stack captures, resolved to names only when the report is built.
     callers: Option<Mutex<Vec<(String, std::backtrace::Backtrace)>>>,
@@ -253,6 +258,7 @@ impl PilotRun {
             measuring: Default::default(),
             shapes: Default::default(),
             all_shapes: Default::default(),
+            step_shapes: Default::default(),
             takers: Default::default(),
             callers: std::env::var_os("CONNECT_SQL_CALLERS").map(|_| Default::default()),
         });
@@ -275,6 +281,7 @@ impl PilotRun {
         w.scopes.clear();
         self.0.shapes.lock().expect("pilot shapes").clear();
         self.0.all_shapes.lock().expect("pilot shapes").clear();
+        self.0.step_shapes.lock().expect("pilot shapes").clear();
         self.0.takers.lock().expect("pilot takers").clear();
         if let Some(callers) = &self.0.callers {
             callers.lock().expect("pilot callers").clear();
@@ -323,6 +330,15 @@ impl PilotRun {
                 top.truncate(80);
                 top
             },
+            step_shapes: {
+                let shapes = self.0.step_shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes
+                    .iter()
+                    .map(|((step, shape), n)| (step.clone(), shape.clone(), *n))
+                    .collect();
+                top.sort_by(|a, b| (&a.0, b.2).cmp(&(&b.0, a.2)));
+                top
+            },
             unscoped_takers: {
                 let takers = self.0.takers.lock().expect("pilot takers");
                 let mut top: Vec<_> = takers
@@ -366,6 +382,11 @@ pub fn snapshot() -> SqlCounts {
         let w = run.window.lock().expect("pilot window");
         run.sql.read().since(w.base)
     })
+}
+
+/// The same for the statements of the calling thread only.
+pub(crate) fn thread_snapshot() -> SqlCounts {
+    THREAD_SQL.get()
 }
 
 /// Preserve the first observation across retries and count later observations separately.
@@ -420,6 +441,7 @@ pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
         start: Instant::now(),
         initial_sql: THREAD_SQL.get(),
         previous: LOCAL.replace(Some(SqlCounts::default())),
+        outer: SCOPE.replace(Some(name)),
     };
     body()
 }
@@ -454,6 +476,7 @@ pub fn enter(name: &'static str) -> Option<ScopeGuard> {
         start: Instant::now(),
         initial_sql: THREAD_SQL.get(),
         previous: LOCAL.replace(Some(SqlCounts::default())),
+        outer: SCOPE.replace(Some(name)),
     }))
 }
 
@@ -463,10 +486,12 @@ struct NamedScope {
     start: Instant,
     initial_sql: SqlCounts,
     previous: Option<SqlCounts>,
+    outer: Option<&'static str>,
 }
 
 impl Drop for NamedScope {
     fn drop(&mut self) {
+        SCOPE.set(self.outer);
         let elapsed_us = u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let sql = LOCAL.replace(self.previous).expect("pilot scope");
         let mut w = self.run.window.lock().expect("pilot window");
@@ -496,8 +521,17 @@ pub(crate) fn observe(sql: &str) {
     let kind = Kind::from_sql(sql);
     run.sql.count(kind);
     if run.measuring.load(Ordering::Relaxed) {
+        let shape = shape(sql);
+        let step = match (SCOPE.get(), TAKER.get()) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(taker)) => format!("{}:{}", taker.file(), taker.line()),
+            _ => "unknown".to_owned(),
+        };
+        if let Ok(mut shapes) = run.step_shapes.lock() {
+            *shapes.entry((step, shape.clone())).or_default() += 1;
+        }
         if let Ok(mut shapes) = run.all_shapes.lock() {
-            *shapes.entry(shape(sql)).or_default() += 1;
+            *shapes.entry(shape).or_default() += 1;
         }
     }
     let mut thread_sql = THREAD_SQL.get();

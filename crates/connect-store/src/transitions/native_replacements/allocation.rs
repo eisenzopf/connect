@@ -512,7 +512,6 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
         self.record_replacement_allocation(attempt, None, Some(Self::peer_scopes(proof)))
-            .map(|_| ())
     }
     pub fn native_replacement_allocation_uncertain(
         &self,
@@ -527,12 +526,11 @@ impl Store {
         captured: &NativeReplacementAllocationUncertain,
     ) -> Result<()> {
         self.record_replacement_allocation(&captured.attempt, None, None)
-            .map(|_| ())
     }
     pub fn record_native_replacement_allocated(
         &self,
         receipt: &NativeReplacementAllocated,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let _sql = crate::sql_scope("replace.record_allocated");
         self.record_replacement_allocation(&receipt.attempt, Some(&receipt.observation), None)
     }
@@ -542,7 +540,7 @@ impl Store {
         &self,
         receipt: &NativeReplacementAllocated,
         proof: &PeerAuthorityGuard,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         self.record_replacement_allocation(
             &receipt.attempt,
             Some(&receipt.observation),
@@ -554,7 +552,7 @@ impl Store {
         attempt: &NativeReplacementAllocationAttempt,
         observation: Option<&str>,
         interval: Option<&Arc<crate::AuthorityGuardSet>>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.prepared;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
         if let Some(observation) = observation {
@@ -566,8 +564,8 @@ impl Store {
                 target: &attempt.target,
                 observation,
             };
-            if let Some(record) = self.try_record_positive_native_resource(capture, interval)? {
-                return Ok(record);
+            if self.try_record_positive_native_resource(capture, interval)? {
+                return Ok(());
             }
         }
         if let Some(held) = interval {
@@ -579,7 +577,7 @@ impl Store {
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.try_connection()?;
-                admission::mutation_row_scopes(&rows::by_record(&c, &prepared.record)?)
+                admission::mutation_row_scopes(&rows::unlisted(&c, &prepared.record)?)
             },
         )?;
         let mut c = self.try_connection()?;
@@ -591,10 +589,10 @@ impl Store {
         attempt: &NativeReplacementAllocationAttempt,
         observation: Option<&str>,
         held: &Arc<crate::AuthorityGuardSet>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.prepared;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
-        let needed = admission::mutation_row_scopes(&rows::by_record(c, &prepared.record)?)?;
+        let needed = admission::mutation_row_scopes(&rows::unlisted(c, &prepared.record)?)?;
         if !self.authority_covers(held, &needed) {
             return Err(Error::forbidden());
         }
@@ -602,7 +600,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &prepared.record)?;
+        let row = rows::unlisted(&tx, &prepared.record)?;
         admission::require_row(self, held, &row)?;
         let old: Option<Option<String>> = tx.query_row("SELECT s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='allocate' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![prepared.record,prepared.runtime,prepared.reservation,prepared.hash,attempt.attempt,attempt.effect,attempt.target],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         let old = old.ok_or_else(Error::forbidden)?;
@@ -611,7 +609,7 @@ impl Store {
                 if old != observation {
                     return Err(conflict());
                 }
-                return Ok(row.record);
+                return Ok(());
             }
             if !matches!(
                 row.record.state,
@@ -633,7 +631,7 @@ impl Store {
                 )
                 .map_err(|_| Error::storage())?;
             if recorded {
-                return Ok(row.record);
+                return Ok(());
             }
             tx.execute(
                 "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
@@ -648,9 +646,8 @@ impl Store {
             workers::invalidate(&tx, &prepared.record)?;
         }
         native_handoffs::touch(&tx, &prepared.record, self)?;
-        let result = rows::by_record(&tx, &prepared.record)?.record;
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
+        Ok(())
     }
 }
 

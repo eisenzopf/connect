@@ -60,7 +60,7 @@ fn record(
 ) -> connect_protocol::transitions::OperationRecord {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        match store.record_native_replacement_media_phase(capture) {
+        match store.recorded(store.record_native_replacement_media_phase(capture)) {
             Ok(record) => return record,
             Err(error) if error.code == "authority-busy" && Instant::now() < until => {
                 std::thread::yield_now()

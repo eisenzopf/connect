@@ -210,7 +210,10 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
     let allocated = Arc::new(attempt.allocated(expected).unwrap());
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&allocated, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&allocated, &proof),
+        )
         .unwrap();
     assert_eq!(
         record
@@ -251,7 +254,10 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
     drop(read);
     let record = f
         .store
-        .record_native_replacement_started_with_peer(&attempt.started(expected).unwrap(), &proof)
+        .recorded(f.store.record_native_replacement_started_with_peer(
+            &attempt.started(expected).unwrap(),
+            &proof,
+        ))
         .unwrap();
     assert_eq!(
         record
