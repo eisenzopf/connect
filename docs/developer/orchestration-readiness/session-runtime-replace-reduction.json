@@ -1,0 +1,111 @@
+{
+  "task": "RT-0",
+  "subject": "SQL statements per signed native-to-Firefox connection.replace after the read and polling cuts of December 10 and 11, 2026",
+  "platform": "Local Mac Studio, Darwin arm64; Firefox pinned as in session-runtime-replace-baseline.json; builds on D2-2019",
+  "entry": "connect-server gate6_replacement_video actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder with CONNECT_REPLACE_BASELINE=1",
+  "method": "Same trace as session-runtime-replace-baseline.json. 'to_completion' is the cumulative count at the SDK wait returning Completed; 'whole_run' includes everything until the run ends. Statement shapes strip literals; no values leave the trace callback.",
+  "runs": [
+    {
+      "build": "r056",
+      "source": "3a72a912",
+      "to_completion": "59,563 to 62,861 (3 runs)",
+      "note": "baseline, session-runtime-replace-baseline.json"
+    },
+    {
+      "build": "r058-r060",
+      "result": "not measured",
+      "note": "sampling runs failed; no counts recorded"
+    },
+    {
+      "build": "r061",
+      "to_completion": "about 60,000",
+      "note": "before the cuts"
+    },
+    {
+      "build": "r067",
+      "to_completion": "about 8,700 like for like",
+      "note": "run stopped before completion of the second replace; partial"
+    },
+    {
+      "build": "r068",
+      "source": "1fd07598 (cuts 4 and 5, SDK waits for news)",
+      "to_completion": [
+        3173,
+        3468
+      ],
+      "whole_run": [
+        4587,
+        4734
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r069",
+      "result": "not measured",
+      "note": "production server build was broken by cut 7; nothing measured"
+    },
+    {
+      "build": "r070",
+      "source": "cuts 6 to 8",
+      "to_completion": [
+        1376,
+        1297
+      ],
+      "whole_run": [
+        2068,
+        2176
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r071",
+      "source": "cut 9",
+      "to_completion": [
+        1302,
+        1269
+      ],
+      "whole_run": [
+        1898,
+        1880
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r072",
+      "source": "6c8abaea (cuts 9 and 10)",
+      "to_completion": [
+        1131,
+        1127
+      ],
+      "whole_run": [
+        1740,
+        1858
+      ],
+      "live_replaces_passed": "2 of 2"
+    }
+  ],
+  "breakdown_r072_run1": {
+    "largest_scopes": {
+      "conversation.get (11 client requests)": 151,
+      "canonical_replacement/diagnostics.rs:87": 146,
+      "original retirement": 126,
+      "replace.settle_cleanup": 94
+    },
+    "saves": "In r071 about 113 INSERT/UPDATE/DELETE plus 46 BEGIN/COMMIT up to completion, across 23 saving steps. Saves alone exceed the 100-statement target; reducing them changes what survives a crash mid-replace and awaits the owner's decision."
+  },
+  "tests": {
+    "store_suite_6c8abaea": "1,951 passed, 116 failed, 4 ignored with 6 threads; all 116 pass when rerun alone (load and authority-busy timing).",
+    "store_suite_cuts_6_to_8": "1,923 passed, 142 failed with 6 threads; 136 pass alone; 6 failed alone and needed test changes (read too soon after own setup writes, or assumed no remembered facts); all 6 pass on 6c8abaea.",
+    "connect_service_lib": "328 passed, 2 failed, 1 ignored; the same 2 known failures (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another). Unresolved.",
+    "connect_server_lib": "131 passed, 1 failed: cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin. SQLite reports 'Current installation owner is required for authority changes' from the established-change owner rule (route_changes.rs, Dec 1 and 2); identity insert through an administration handle has no owner. Not touched by these cuts; no pre-cut baseline run exists. Unresolved.",
+    "statement_budget": "commit/statement_budget.rs: Store part of one replace 296 statements (budget 320), plus two fact-retention tests.",
+    "browser_sdk": "browser_webrtc_bridge_news.test.mjs 3 of 3 and operation_watch.test.mjs 8 of 8 pass.",
+    "not_run": "Full G6-058 matrix (needs separate approval); the 10 live replace cases on the new code; end-to-end lost-notification test; observer_cache::cached_current_observer_needs_only_one_fresh_file_admission timing test still open; 14 stale gate6_canonical_operations tests not ported."
+  },
+  "caveats": [
+    "Counts are from one entry test; other families were not re-measured.",
+    "Two production-build breaks occurred during the work (cut 7 record steps; caught before r070) and are fixed.",
+    "Requirement statuses stay specified; independent review pending."
+  ],
+  "independent_review": "pending"
+}
