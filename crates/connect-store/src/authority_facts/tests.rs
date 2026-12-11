@@ -693,3 +693,29 @@ fn the_journal_is_counted_again_only_when_its_bound_no_longer_fits() {
     assert!(fits(start + 3) && asked.get() == 2);
     assert!(fits(start + 3) && asked.get() == 1);
 }
+
+#[test]
+fn a_schema_check_runs_again_only_after_the_schema_changes() {
+    let f = Fixture::new();
+    let runs = std::cell::Cell::new(0);
+    let check = |c: &Connection| {
+        super::schema_checked(c, "probe", || {
+            runs.set(runs.get() + 1);
+            true
+        })
+    };
+    let held = f.writer();
+    let c = f.store.connection_with_authority(&held).unwrap();
+    assert!(check(&c) && check(&c));
+    assert_eq!(runs.get(), 1, "a passed check is remembered");
+    c.execute_batch("CREATE TABLE IF NOT EXISTS schema_check_probe(n INTEGER)")
+        .unwrap();
+    drop(c);
+    drop(held);
+    let held = f.writer();
+    let c = f.store.connection_with_authority(&held).unwrap();
+    assert!(check(&c));
+    assert_eq!(runs.get(), 2, "a changed schema runs it again");
+    let failed = super::schema_checked(&c, "failing", || false);
+    assert!(!failed && !super::schema_checked(&c, "failing", || false));
+}

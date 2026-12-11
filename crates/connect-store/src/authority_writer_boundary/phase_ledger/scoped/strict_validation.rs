@@ -48,6 +48,15 @@ fn exists(c: &Connection, table: Table, key: &str) -> Result<Row> {
 /// typed tuple's column list was updated alongside a future schema migration.
 /// Check xinfo, including hidden/generated columns, against the closed tuple.
 fn complete_columns(c: &Connection, table: Table) -> Result<()> {
+    let checked =
+        crate::authority_facts::schema_checked(c, table.name(), || columns_match(c, table).is_ok());
+    if checked {
+        Ok(())
+    } else {
+        refuse()
+    }
+}
+fn columns_match(c: &Connection, table: Table) -> Result<()> {
     let actual = c
         .prepare_cached(&format!("PRAGMA table_xinfo(\"{}\")", table.name()))
         .map_err(|_| Error::storage())?

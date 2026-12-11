@@ -306,7 +306,11 @@ pub(crate) fn watch(connection: &mut Connection) {
 
 /// What each statement text touches. None: it could not be asked.
 #[derive(Default)]
-pub(crate) struct Known(Mutex<HashMap<Box<str>, Option<Arc<Access>>>>);
+pub(crate) struct Known(
+    Mutex<HashMap<Box<str>, Option<Arc<Access>>>>,
+    /// Schema checks that passed, forgotten with everything else here.
+    Mutex<std::collections::HashSet<Box<str>>>,
+);
 impl Known {
     fn access(&self, connection: &Connection, text: &str) -> Option<Arc<Access>> {
         if let Some(known) = self.0.lock().ok()?.get(text) {
@@ -338,6 +342,22 @@ impl Known {
         if let Ok(mut known) = self.0.lock() {
             known.clear();
         }
+        if let Ok(mut checked) = self.1.lock() {
+            checked.clear();
+        }
+    }
+    /// Run `check` unless it passed since the schema last changed here.
+    pub(crate) fn checked(&self, name: &str, check: impl FnOnce() -> bool) -> bool {
+        if self.1.lock().is_ok_and(|checked| checked.contains(name)) {
+            return true;
+        }
+        if !check() {
+            return false;
+        }
+        if let Ok(mut checked) = self.1.lock() {
+            checked.insert(name.into());
+        }
+        true
     }
 }
 

@@ -34,6 +34,31 @@ pub(crate) use outside::{version, Version};
 pub(crate) use pending::settle;
 pub(crate) use statements::{all, one, row};
 
+/// Run a check of the schema once per schema: a schema changed through this
+/// owner forgets it. Without an owner it always runs.
+pub(crate) fn schema_checked(
+    connection: &Connection,
+    name: &str,
+    check: impl FnOnce() -> bool,
+) -> bool {
+    let tag = connection as *const Connection as usize;
+    let owner = ACTIVE
+        .try_with(|active| {
+            let active = active.borrow();
+            active
+                .iter()
+                .rev()
+                .find(|e| e.connection == tag)
+                .map(|e| e.owner.clone())
+        })
+        .ok()
+        .flatten();
+    match owner {
+        Some(owner) => owner.facts().known().checked(name, check),
+        None => check(),
+    }
+}
+
 const CHANGE: &str = "connect_store_authority_fact_v1";
 const OPERATION: &str = "connect_store_operation_row_v1";
 const OPERATION_NAMES: &str = "connect_store_operation_names_v1";
