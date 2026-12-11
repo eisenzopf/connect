@@ -133,19 +133,14 @@ impl Store {
         let tx = snapshot
             .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
             .map_err(|_| Error::storage())?;
-        let mut q=tx.prepare("SELECT s.conversation_id,s.id,b.deadline_millis,s.state FROM sessions s LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.state IN ('accepted','ready','active') AND s.id>?1 ORDER BY s.id LIMIT 16").map_err(|_|Error::storage())?;
-        let rows = q
-            .query_map([after], |r| {
+        let rows = crate::authority_facts::all(&tx, "SELECT s.conversation_id,s.id,b.deadline_millis,s.state FROM sessions s LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id WHERE s.state IN ('accepted','ready','active') AND s.id>?1 ORDER BY s.id LIMIT 16", rusqlite::params![after], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<i64>>(2)?,
                     r.get::<_, String>(3)?,
                 ))
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::storage())?;
+            })?;
         let next = if rows.len() == 16 {
             rows.last()
                 .map(|(_, sid, _, _)| sid.clone())

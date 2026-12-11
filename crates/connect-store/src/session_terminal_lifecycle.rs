@@ -1,14 +1,19 @@
 //! Original terminal metadata with captured epochs and fresh delivery authority.
 use crate::{Actor, AuthorityMode, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
 use connect_protocol::{events::SessionEnded, membership::ContentKind, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 pub(crate) fn stored(
     c: &Connection,
     cid: &str,
     sid: &str,
 ) -> Result<(SessionEnded, Vec<(String, String, u64)>)> {
-    let raw: Option<String> = c.query_row("SELECT fact_json FROM session_terminal_facts WHERE conversation_id=?1 AND session_id=?2", params![cid,sid], |r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let raw: Option<String> = crate::authority_facts::row(
+        c,
+        "SELECT fact_json FROM session_terminal_facts WHERE conversation_id=?1 AND session_id=?2",
+        params![cid, sid],
+        |r| r.get(0),
+    )?;
     let fact =
         serde_json::from_str(&raw.ok_or_else(Error::forbidden)?).map_err(|_| Error::storage())?;
     let mut q=c.prepare("SELECT identity_id,participant_id,membership_epoch FROM session_terminal_audiences WHERE session_id=?1 ORDER BY participant_id,membership_epoch").map_err(|_|Error::storage())?;

@@ -91,7 +91,7 @@ fn require_confirmed_allocation(
 ) -> Result<()> {
     let a = &allocated.attempt;
     let prepared = &a.prepared;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-allocate' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)",params![prepared.record,a.attempt,a.effect,allocated.observation,a.target],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-allocate' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)", params![prepared.record,a.attempt,a.effect,allocated.observation,a.target], |r|r.get(0))?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -114,7 +114,7 @@ fn current_prepared_with_packet_context(
 ) -> Result<serde_json::Value> {
     local_owner(store, &receipt.owner, &receipt.runtime)?;
     receipt.selection.origin.require(store, c)?;
-    let saved: Option<(String,i64)> = c.query_row("SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+    let saved: Option<(String,i64)> = crate::authority_facts::row(c, "SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7", params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation], |r|Ok((r.get(0)?,r.get(1)?)))?;
     let (raw, expires) = saved.ok_or_else(Error::forbidden)?;
     if expires <= crate::now() {
         return Err(Error::forbidden());

@@ -300,7 +300,7 @@ pub(super) fn telephone_origin(
         return Err(Error::forbidden());
     }
     let s = phone.snapshot();
-    let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![s.connection_id,s.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![s.connection_id,s.generation], |r|r.get(0))?;
     if values
         .insert(
             s.runtime_connection_id.clone(),
@@ -352,7 +352,7 @@ pub(super) fn origins(
 ) -> Result<BTreeMap<String, Origin>> {
     let mut values = BTreeMap::new();
     for source in sources {
-        let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![source.connection_id(),source.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
         values.insert(
             source.runtime_connection_id().into(),
             Origin {

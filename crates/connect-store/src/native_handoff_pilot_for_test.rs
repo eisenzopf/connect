@@ -490,7 +490,7 @@ impl Drop for NamedScope {
     }
 }
 
-fn observe(sql: &str) {
+pub(crate) fn observe(sql: &str) {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else { return };
     let kind = Kind::from_sql(sql);
@@ -637,12 +637,14 @@ mod shape_tests {
     }
 }
 
-pub(crate) fn attach(mut connection: Connection, reader: bool) -> Result<Connection> {
+/// `authority_facts::footprint` reports each finished statement to `observe`.
+/// SQLite allows one observer, so this counts whole statements and not the
+/// bodies of the triggers they ran.
+pub(crate) fn attach(connection: Connection, reader: bool) -> Result<Connection> {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else {
         return Ok(connection);
     };
-    connection.trace(Some(observe));
     if reader { &run.readers } else { &run.writers }.fetch_add(1, Ordering::Relaxed);
     // Prove EACH original runtime handle actually invokes its installed hook. Never
     // manufacture database work for a connection opened during the measured move.

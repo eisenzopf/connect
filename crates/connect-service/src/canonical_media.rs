@@ -112,6 +112,8 @@ pub(crate) struct Policy {
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
     capacity: usize,
+    /// Wakes what would otherwise read current state on a timer.
+    commits: crate::store_commits::StoreCommits,
     /// RT-6 shadow projection of registered attachments into the Session owner.
     pub(crate) session_owner: std::sync::OnceLock<Weak<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
@@ -504,6 +506,9 @@ impl Connection {
     }
 }
 impl Policy {
+    pub(crate) fn commits(&self) -> crate::store_commits::CommitWaiter {
+        self.commits.waiter(&self.store)
+    }
     #[cfg(feature = "test-support")]
     pub(crate) fn private_audio_endpoints_for_test(&self) -> connect_protocol::Result<usize> {
         Ok(self.private_rtp.snapshot().len())
@@ -929,6 +934,7 @@ impl Policy {
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
             capacity,
+            commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),

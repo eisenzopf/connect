@@ -231,11 +231,12 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let installation_id: String = tx
-            .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-                r.get(0)
-            })
-            .map_err(|_| Error::storage())?;
+        let installation_id: String = crate::authority_facts::one(
+            &tx,
+            "SELECT id FROM installation WHERE singleton=1",
+            rusqlite::params![],
+            |r| r.get(0),
+        )?;
         let until = actor.expires_at.min(child.expires_at);
         if until <= crate::now() {
             return Err(Error::unauthorized());

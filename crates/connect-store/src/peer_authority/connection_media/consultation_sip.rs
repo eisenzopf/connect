@@ -432,7 +432,7 @@ pub(super) fn validate_revisions(
     plan: &serde_json::Value,
 ) -> Result<()> {
     for source in sources {
-        let current:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![source.connection_id(),source.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
         if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
             != Some(current)
         {

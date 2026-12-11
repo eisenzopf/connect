@@ -217,11 +217,12 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
     if digest(&challenge) != row.challenge_hash {
         return Err(Error::forbidden());
     }
-    let installation_id = c
-        .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let installation_id = crate::authority_facts::one(
+        c,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )?;
     Ok(EnrollmentOffer {
         profile: connect_protocol::enrollment::PROFILE.into(),
         enrollment_id: row.id.clone(),
@@ -325,11 +326,12 @@ fn current_credential(c: &Connection, row: &Row) -> Result<EnrollmentCredential>
     if !valid {
         return Err(Error::forbidden());
     }
-    let installation_id = c
-        .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let installation_id = crate::authority_facts::one(
+        c,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )?;
     Ok(EnrollmentCredential {
         enrollment_id: row.id.clone(),
         endpoint_id: row.endpoint.clone(),

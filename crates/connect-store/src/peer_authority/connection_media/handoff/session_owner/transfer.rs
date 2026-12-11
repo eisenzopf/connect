@@ -311,7 +311,7 @@ impl Store {
             keys.insert(Key::new("owner-connection", id, None));
             keys.insert(Key::new("owner-endpoint", &source.endpoint_id, None));
             scopes.extend(required);
-            let revision:u64=tx.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![id,source.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=crate::authority_facts::one(&tx, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![id,source.generation()], |r|r.get(0))?;
             if negotiated_revisions.is_some_and(|revisions| revisions.get(id) != Some(&revision)) {
                 return Err(Error::new(
                     "authority-busy",

@@ -666,6 +666,7 @@ impl Runtime {
     }
     async fn watch_replacement(self: &Arc<Self>, record: String, saved: Arc<PreparedReplacement>) {
         let diagnostic_started = tokio::time::Instant::now();
+        let mut commits = self.media.commits();
         loop {
             // A failed original allocation owns one immutable historical receipt.
             // Reobserve it even when its first settlement lost a SQL/cancel race;
@@ -1067,8 +1068,24 @@ impl Runtime {
                 return;
             }
             let _ = self.record_replacement(&saved).await;
+            let lifetime = saved
+                .allocated
+                .lock()
+                .ok()
+                .and_then(|a| a.clone())
+                .and_then(|a| a.physical.upgrade())
+                .map(|physical| physical.lifetime.clone());
+            let cancellation = saved.handle.cancellation();
             // No reader, role fence or Core control lease survives this scope.
-            tokio::select! {biased;_=self.stop.cancelled()=>{},_=tokio::time::sleep(Duration::from_millis(100))=>{}}
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>{},
+                _=cancellation.cancelled()=>{},
+                _=async { match &lifetime {
+                    Some(lifetime) => lifetime.cancelled().await,
+                    None => std::future::pending().await,
+                }}=>{},
+                _=commits.next(false)=>{},
+            }
         }
     }
 }

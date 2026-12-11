@@ -171,7 +171,7 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
         return Ok(false);
     }
     for (pid, epoch) in &route.audience {
-        let identity:Option<String>=c.query_row("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1",params![pid,route.cid,epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let identity:Option<String>=crate::authority_facts::row(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1", params![pid,route.cid,epoch], |r|r.get(0))?;
         // Removed recipients stop receiving; they do not prevent safe delivery to
         // remaining originals. A narrowed publisher ceiling does stop publishing.
         if let Some(identity) = identity {

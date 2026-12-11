@@ -268,9 +268,7 @@ fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved>
     let problem = problem
         .map(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    let mut st=c.prepare_cached("SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 ORDER BY id").map_err(|_|Error::storage())?;
-    let effects = st
-        .query_map([id], |r| {
+    let effects = crate::authority_facts::all(c, "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -281,10 +279,7 @@ fn load_row(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved>
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, u64>(7)?,
             ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?
+        })?
         .into_iter()
         .map(
             |(

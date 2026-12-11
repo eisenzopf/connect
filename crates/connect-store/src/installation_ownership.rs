@@ -221,8 +221,8 @@ impl InstallationOwnership {
     }
     /// Every writable handle of this runtime shares this owner, so a change
     /// committed through any of them reaches every registered component.
-    pub(crate) fn store_changed(&self, changes: &[StoreChange]) {
-        if changes.is_empty() {
+    pub(crate) fn store_changed(&self, changes: &[StoreChange], committed: bool) {
+        if changes.is_empty() && !committed {
             return;
         }
         let live: Vec<_> = match self.change_signals.lock() {
@@ -236,6 +236,9 @@ impl InstallationOwnership {
         for signal in live {
             for change in changes {
                 signal.changed(change);
+            }
+            if committed {
+                signal.committed();
             }
         }
     }

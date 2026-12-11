@@ -16,11 +16,15 @@ export function operationNotice(frame) {
  * the server does not announce. */
 export class OperationWatch {
     release;
+    wants;
     moved = false;
     pause = FIRST_MS;
     wake;
-    constructor(release) {
+    constructor(release, 
+    /** Leave out notices of states the caller does not wait for. */
+    wants = () => true) {
         this.release = release;
+        this.wants = wants;
     }
     notify() {
         this.moved = true;
@@ -64,14 +68,14 @@ export function until(next) {
 /** One client's watches, keyed by operation. */
 export class OperationWatches {
     watches = new Map();
-    watch(operationId) {
+    watch(operationId, wants) {
         const set = this.watches.get(operationId) ?? new Set();
         this.watches.set(operationId, set);
         const watch = new OperationWatch((ended) => {
             set.delete(ended);
             if (!set.size && this.watches.get(operationId) === set)
                 this.watches.delete(operationId);
-        });
+        }, wants);
         set.add(watch);
         return watch;
     }
@@ -81,7 +85,51 @@ export class OperationWatches {
         if (id === undefined)
             return false;
         for (const watch of this.watches.get(id) ?? [])
-            watch.notify();
+            if (watch.wants(frame.payload.state))
+                watch.notify();
         return true;
+    }
+}
+/** Follows one operation across connections. Call `follow` before each status
+ * read, so no change falls between that read and the next wait. */
+export class OperationNews {
+    connection;
+    operationId;
+    wants;
+    from;
+    watch;
+    constructor(connection, operationId, wants) {
+        this.connection = connection;
+        this.operationId = operationId;
+        this.wants = wants;
+    }
+    follow() {
+        const now = this.connection();
+        if (this.watch && now === this.from)
+            return;
+        this.watch?.close();
+        this.from = now;
+        // Without a connection nothing can arrive, and the timer is enough.
+        this.watch =
+            now?.watchOperation(this.operationId, this.wants) ??
+                new OperationWatch(() => { });
+    }
+    /** Returns early when the signal aborts; the caller checks its signal. */
+    async next(maximumMs, signal) {
+        const watch = this.watch;
+        if (!watch || signal?.aborted)
+            return;
+        const stop = () => watch.notify();
+        signal?.addEventListener("abort", stop, { once: true });
+        try {
+            await watch.next(maximumMs);
+        }
+        finally {
+            signal?.removeEventListener("abort", stop);
+        }
+    }
+    close() {
+        this.watch?.close();
+        this.watch = this.from = undefined;
     }
 }

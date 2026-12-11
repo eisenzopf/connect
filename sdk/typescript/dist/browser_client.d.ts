@@ -91,7 +91,7 @@ export declare class BrowserClient {
     private pump;
     /** Wait for the server's notice that an operation moved. Open it before the
      * first status read and close it when done; each notice means read again. */
-    watchOperation(operationId: string): OperationWatch;
+    watchOperation(operationId: string, wants?: (state: unknown) => boolean): OperationWatch;
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact
      * published physical media owner. It never settles a logical operation. */

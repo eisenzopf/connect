@@ -85,6 +85,7 @@ impl Fixture {
             store,
             readiness: Arc::default(),
             changed: Default::default(),
+            commits: Default::default(),
             runtime: Default::default(),
             wait_boundary: Some((reached.clone(), release.clone())),
             blocking_boundary: None,

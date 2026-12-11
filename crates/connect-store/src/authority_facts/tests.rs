@@ -190,15 +190,17 @@ fn concurrent_reads_never_return_a_state_older_than_a_finished_change() {
 }
 
 #[test]
-fn a_state_fact_lasts_until_any_commit_and_never_covers_an_open_write() {
+fn a_state_fact_lasts_until_a_commit_changes_it_and_never_covers_an_open_write() {
     let f = Fixture::new();
     let loads = Cell::new(0);
     let count = |c: &Connection| {
         read_state(c, "test-identities", &[], || {
             loads.set(loads.get() + 1);
-            c.query_row("SELECT count(*) FROM identities", [], |r| {
-                r.get::<_, i64>(0)
-            })
+            c.query_row(
+                "SELECT count(*) FROM identities WHERE revoked>=0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
             .map_err(|_| Error::storage())
         })
         .unwrap()
@@ -281,4 +283,250 @@ fn a_remembered_first_read_still_fixes_what_the_transaction_sees() {
     assert!(!row, "one transaction saw two states");
     drop(old);
     assert_eq!(f.revoked(&reader), (true, true));
+}
+
+/// How often the scopes were derived, with `during` run inside the first one.
+fn derivations(f: &Fixture, during: impl Fn()) -> usize {
+    let count = Cell::new(0);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
+    let held = f.store.stable_authority(&wait, || {
+        count.set(count.get() + 1);
+        let c = f.store.connection()?;
+        let tenant = tenant(&c, &f.identity)?;
+        drop(c);
+        if count.get() == 1 {
+            during();
+        }
+        tenant.ok_or_else(Error::forbidden)?;
+        let scope = crate::AuthorityScope::identity(&f.identity, crate::AuthorityMode::Read)?;
+        Ok(vec![scope])
+    });
+    assert!(held.is_ok() || count.get() == 2);
+    count.get()
+}
+
+#[test]
+fn an_admission_is_derived_again_only_when_something_could_have_changed() {
+    let f = Fixture::new();
+    // A new second or a test beside this one may cost a repeat, never always.
+    assert!((0..50).any(|_| derivations(&f, || ()) == 1));
+    for name in ["first", "second", "third"] {
+        assert_eq!(derivations(&f, used_process_state), 2);
+        let commit = || drop(f.store.create_identity(name).unwrap());
+        assert_eq!(derivations(&f, commit), 2);
+    }
+}
+
+#[test]
+fn a_revocation_during_admission_is_refused() {
+    let f = Fixture::new();
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
+    let first = Cell::new(true);
+    let held = f.store.stable_authority(&wait, || {
+        let found = tenant(&*f.store.connection()?, &f.identity)?;
+        if first.take() {
+            let writer = f.writer();
+            let c = f.store.connection_with_authority(&writer)?;
+            f.set_revoked(&c, true);
+        }
+        found.ok_or_else(Error::forbidden)?;
+        let scope = crate::AuthorityScope::identity(&f.identity, crate::AuthorityMode::Read)?;
+        Ok(vec![scope])
+    });
+    assert_eq!(held.err().map(|error| error.code), Some("forbidden".into()));
+}
+
+/// Loads counted while `act` commits between two reads of one state fact.
+/// Other tests in this process can clear every memory, so a fact that lasts
+/// may need a few tries to show it; one that must not last never does.
+fn loads_across(f: &Fixture, sql: &str, act: impl Fn(&Connection)) -> usize {
+    let mut fewest = usize::MAX;
+    for _ in 0..20 {
+        let loads = Cell::new(0);
+        let read = || {
+            let c = f.store.connection().unwrap();
+            read_state(&c, "outer", &[sql], || {
+                read_state(&c, "inner", &[sql], || {
+                    loads.set(loads.get() + 1);
+                    c.query_row(sql, [&f.identity], |r| r.get::<_, Option<String>>(0))
+                        .map_err(|_| Error::storage())
+                })
+            })
+            .unwrap();
+        };
+        read();
+        let held = f.writer();
+        let c = f.store.connection_with_authority(&held).unwrap();
+        act(&c);
+        drop(c);
+        drop(held);
+        loads.set(0);
+        read();
+        fewest = fewest.min(loads.get());
+    }
+    fewest
+}
+
+#[test]
+fn a_commit_drops_only_what_was_read_from_the_columns_it_changed() {
+    let f = Fixture::new();
+    let revoke = |c: &Connection| {
+        c.execute(
+            "UPDATE identities SET revoked=1-revoked WHERE id=?1",
+            [&f.identity],
+        )
+        .unwrap();
+    };
+    let revoked = "SELECT CAST(revoked AS TEXT) FROM identities WHERE id=?1";
+    let tenant = "SELECT tenant_id FROM identities WHERE id=?1";
+    assert_eq!(loads_across(&f, revoked, revoke), 1, "the column it read");
+    assert_eq!(loads_across(&f, tenant, revoke), 0, "another column");
+    let held = |c: &Connection| {
+        c.execute_batch("CREATE TABLE IF NOT EXISTS footprint_probe(n INTEGER); INSERT INTO footprint_probe VALUES(1)")
+            .unwrap();
+    };
+    assert_eq!(
+        loads_across(&f, tenant, held),
+        1,
+        "a changed schema drops everything"
+    );
+    let insert = |c: &Connection| {
+        c.execute("INSERT INTO footprint_probe VALUES(2)", [])
+            .unwrap();
+    };
+    assert_eq!(loads_across(&f, tenant, insert), 0, "another table");
+    let clock = "SELECT strftime('%s','now') FROM identities WHERE id=?1";
+    assert_eq!(
+        loads_across(&f, clock, insert),
+        1,
+        "a value that uses the clock"
+    );
+}
+
+#[test]
+fn an_outer_fact_is_dropped_with_the_remembered_one_it_used() {
+    let f = Fixture::new();
+    let revoked = || -> (bool, bool) {
+        let c = f.store.connection().unwrap();
+        let inner = || {
+            read_state(&c, "inner", &[], || {
+                c.query_row(
+                    "SELECT revoked FROM identities WHERE id=?1",
+                    [&f.identity],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| Error::storage())
+            })
+        };
+        // The outer load runs no statement of its own.
+        let first = inner().unwrap();
+        (first, read_state(&c, "outer", &[], inner).unwrap())
+    };
+    for step in 0..6 {
+        let value = step % 2 == 1;
+        {
+            let held = f.writer();
+            let c = f.store.connection_with_authority(&held).unwrap();
+            f.set_revoked(&c, value);
+        }
+        assert_eq!(revoked(), (value, value));
+        assert_eq!(revoked(), (value, value));
+    }
+}
+
+#[test]
+fn a_write_by_a_trigger_drops_what_was_read_from_its_table() {
+    let f = Fixture::new();
+    let c = f.store.connection().unwrap();
+    c.execute_batch(
+        "CREATE TABLE probe_a(n INTEGER); CREATE TABLE probe_b(n INTEGER);
+         CREATE TRIGGER probe AFTER INSERT ON probe_a BEGIN INSERT INTO probe_b VALUES(new.n); END;",
+    )
+    .unwrap();
+    drop(c);
+    let copied = || {
+        let c = f.store.connection().unwrap();
+        read_state(&c, "probe", &[], || {
+            c.query_row("SELECT count(*) FROM probe_b", [], |r| r.get::<_, i64>(0))
+                .map_err(|_| Error::storage())
+        })
+        .unwrap()
+    };
+    for n in 0..4 {
+        assert_eq!(copied(), n);
+        let c = f.store.connection().unwrap();
+        c.execute("INSERT INTO probe_a VALUES(?1)", [n]).unwrap();
+    }
+}
+
+#[test]
+fn a_transaction_that_wrote_keeps_using_only_what_it_did_not_change() {
+    let f = Fixture::new();
+    let query = |c: &Connection, sql: &str| -> i64 {
+        one(c, sql, rusqlite::params![f.identity], |r| r.get(0)).unwrap()
+    };
+    let revoked = "SELECT revoked FROM identities WHERE id=?1";
+    let exists = "SELECT count(*) FROM identities WHERE id=?1";
+    let mut remembered = false;
+    for _ in 0..20 {
+        {
+            let c = f.store.connection().unwrap();
+            assert_eq!((query(&c, revoked), query(&c, exists)), (0, 1));
+        }
+        let held = f.writer();
+        let mut c = f.store.connection_with_authority(&held).unwrap();
+        let tx = c.transaction().unwrap();
+        f.set_revoked(&tx, true);
+        assert_eq!(query(&tx, revoked), 1, "its own change");
+        let known = f.owner.facts().known();
+        remembered |= footprint::unit_so_far(known, &tx).is_some();
+        assert_eq!(query(&tx, exists), 1);
+        drop(tx);
+        assert_eq!(query(&c, revoked), 0, "rolled back");
+    }
+    assert!(remembered);
+}
+
+#[test]
+fn a_query_is_kept_for_its_place_text_and_parameters_and_never_for_the_time() {
+    let f = Fixture::new();
+    let c = f.store.connection().unwrap();
+    let echo = |value: &dyn rusqlite::ToSql| -> String {
+        one(
+            &c,
+            "SELECT typeof(?1)||':'||?1",
+            rusqlite::params![value],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(echo(&1_i64), "integer:1");
+        assert_eq!(echo(&"1"), "text:1");
+        assert_eq!(echo(&"i1"), "text:i1");
+    }
+    let calls = Cell::new(0);
+    for _ in 0..2 {
+        one(
+            &c,
+            "SELECT strftime('%s','now')",
+            rusqlite::params![],
+            |r| {
+                calls.set(calls.get() + 1);
+                r.get::<_, String>(0)
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(calls.get(), 2);
+    assert_eq!(
+        row(
+            &c,
+            "SELECT id FROM identities WHERE id='none'",
+            rusqlite::params![],
+            |r| { r.get::<_, String>(0) }
+        )
+        .unwrap(),
+        None
+    );
 }

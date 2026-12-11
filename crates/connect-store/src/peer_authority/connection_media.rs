@@ -677,6 +677,7 @@ fn facts_for_without_connection_dependency_in(
     let resolve = || resolve_facts(store, c, origin, purpose, own_unpublished_handoff);
     // A refresh seal is process state, which no remembered row can stand for.
     if origin.rtp_credential_projection.is_some() {
+        crate::authority_facts::used_process_state();
         return resolve();
     }
     // The origin is immutable. Its token names it, and is kept with the result

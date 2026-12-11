@@ -645,7 +645,7 @@ fn media_facts_with_packet_capture(
         &start.allocated,
         captured.map(|(context, _)| context),
     )?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)",params![prepared.record,start.attempt,start.effect,origin.started.observation,start.target],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)", params![prepared.record,start.attempt,start.effect,origin.started.observation,start.target], |r|r.get(0))?;
     if !exact {
         return Err(Error::forbidden());
     }

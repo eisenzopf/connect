@@ -78,15 +78,7 @@ pub(crate) fn resources(c: &Connection, actor: &Actor, r: &PrepareRequest) -> Re
         }
         return Ok(context.audience.into_iter().map(|(id, _, _)| id).collect());
     }
-    let mut statement=c.prepare("SELECT DISTINCT p.identity_id FROM resource_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE a.kind='session' AND a.id=?1 AND a.conversation_id=?2 ORDER BY p.identity_id LIMIT 257").map_err(|_|Error::storage())?;
-    let ids = statement
-        .query_map(
-            params![r.intent.session_id, r.intent.conversation_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<String>>>()
-        .map_err(|_| Error::storage())?;
+    let ids = crate::authority_facts::all(c, "SELECT DISTINCT p.identity_id FROM resource_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE a.kind='session' AND a.id=?1 AND a.conversation_id=?2 ORDER BY p.identity_id LIMIT 257", params![r.intent.session_id, r.intent.conversation_id], |row| row.get(0))?;
     if ids.is_empty() || ids.len() > 256 {
         return Err(Error::new(
             "capacity-exceeded",

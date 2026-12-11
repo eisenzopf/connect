@@ -158,15 +158,13 @@ fn pending_facts(
     if transport != origin.intent.endpoint_transport()?.as_str() {
         return Err(Error::forbidden());
     }
-    let revision = c
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1 AND closed=0",
-            [origin.conversation_id()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+    let revision = crate::authority_facts::row(
+        c,
+        "SELECT revision FROM conversations WHERE id=?1 AND closed=0",
+        rusqlite::params![origin.conversation_id()],
+        |r| r.get(0),
+    )?
+    .ok_or_else(Error::forbidden)?;
     scopes.extend(crate::authority_admission::conversation_scopes(
         c,
         origin.conversation_id(),

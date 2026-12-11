@@ -61,12 +61,9 @@ impl<'a> OperationSql<'a> {
             Err(error) => return Err(error),
         };
         // This indexed classification makes no authorization or recovery decision.
-        let original: bool = reader.prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM credentials k JOIN identities i ON i.id=k.identity_id
+        let original: bool = crate::authority_facts::one(&reader, "SELECT EXISTS(SELECT 1 FROM credentials k JOIN identities i ON i.id=k.identity_id
              JOIN operations o ON o.tenant_id=i.tenant_id AND o.owner_id=i.id
-             WHERE k.id=?1 AND o.operation_id=?2 AND o.ledger_version=1 AND o.command_type='session.handoff')"
-        ).and_then(|mut s| s.query_row(params![credential,operation], |r| r.get(0)))
-         .map_err(|_| Error::storage())?;
+             WHERE k.id=?1 AND o.operation_id=?2 AND o.ledger_version=1 AND o.command_type='session.handoff')", params![credential,operation], |r| r.get(0))?;
         if original {
             return Ok(reader);
         }

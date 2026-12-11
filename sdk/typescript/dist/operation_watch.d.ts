@@ -7,10 +7,14 @@ export declare function operationNotice(frame: Envelope): string | undefined;
  * the server does not announce. */
 export declare class OperationWatch {
     private readonly release;
+    /** Leave out notices of states the caller does not wait for. */
+    readonly wants: (state: unknown) => boolean;
     private moved;
     private pause;
     private wake?;
-    constructor(release: (watch: OperationWatch) => void);
+    constructor(release: (watch: OperationWatch) => void, 
+    /** Leave out notices of states the caller does not wait for. */
+    wants?: (state: unknown) => boolean);
     notify(): void;
     /** Whether a notice arrived since the last wait, for a caller that has
      * something else to check meanwhile. Ask before reading the status. */
@@ -23,7 +27,25 @@ export declare function until(next: number): number;
 /** One client's watches, keyed by operation. */
 export declare class OperationWatches {
     private readonly watches;
-    watch(operationId: string): OperationWatch;
+    watch(operationId: string, wants?: (state: unknown) => boolean): OperationWatch;
     /** True when the frame was a notice, even if nobody here waits for it. */
     accept(frame: Envelope): boolean;
+}
+/** What an operation's followers need from a connection. */
+export interface OperationNotices {
+    watchOperation(operationId: string, wants?: (state: unknown) => boolean): OperationWatch;
+}
+/** Follows one operation across connections. Call `follow` before each status
+ * read, so no change falls between that read and the next wait. */
+export declare class OperationNews {
+    private readonly connection;
+    private readonly operationId;
+    private readonly wants?;
+    private from?;
+    private watch?;
+    constructor(connection: () => OperationNotices | undefined, operationId: string, wants?: ((state: unknown) => boolean) | undefined);
+    follow(): void;
+    /** Returns early when the signal aborts; the caller checks its signal. */
+    next(maximumMs: number, signal?: AbortSignal): Promise<void>;
+    close(): void;
 }

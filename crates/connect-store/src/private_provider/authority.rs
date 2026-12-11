@@ -409,15 +409,10 @@ pub(super) fn mutation_scopes(c: &Connection, root: &str) -> Result<Vec<Authorit
         AuthorityScope::identity(&owner, AuthorityMode::Read)?,
         AuthorityScope::conversation(cid, AuthorityMode::Write)?,
     ];
-    let mut statement = c.prepare_cached(
-        "SELECT e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1"
-    ).map_err(|_| Error::storage())?;
-    for subject in statement
-        .query_map([root], |row| row.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
+    for subject in crate::authority_facts::all(c, "SELECT e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1", rusqlite::params![root], |row| row.get::<_, String>(0))?
     {
         scopes.push(AuthorityScope::identity(
-            &subject.map_err(|_| Error::storage())?,
+            &subject,
             AuthorityMode::Write,
         )?);
     }

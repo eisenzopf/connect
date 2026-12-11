@@ -232,13 +232,12 @@ pub(crate) fn apply(
     if revision(c, &request.conversation_id)? != request.expected_revision {
         return Err(conflict());
     }
-    let closed: bool = c
-        .query_row(
-            "SELECT closed FROM conversations WHERE id=?1",
-            [&request.conversation_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let closed: bool = crate::authority_facts::one(
+        c,
+        "SELECT closed FROM conversations WHERE id=?1",
+        rusqlite::params![&request.conversation_id],
+        |r| r.get(0),
+    )?;
     if closed
         && !matches!(
             request.change,

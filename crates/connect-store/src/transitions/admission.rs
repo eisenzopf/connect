@@ -218,14 +218,10 @@ pub(crate) fn transition_admission_scopes(
             // Transition replies project their stored operation sources, not a
             // current Conversation snapshot. Do not widen a retained proof to
             // unrelated members after the first receipt is created.
-            let mut members = c.prepare("SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id")
-                .map_err(|_| Error::storage())?;
-            for identity in members
-                .query_map([&row.record.record_id], |r| r.get::<_, String>(0))
-                .map_err(|_| Error::storage())?
+            for identity in crate::authority_facts::all(c, "SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&row.record.record_id], |r| r.get::<_, String>(0))?
             {
                 result.push(AuthorityScope::identity(
-                    &identity.map_err(|_| Error::storage())?,
+                    &identity,
                     AuthorityMode::Read,
                 )?);
             }

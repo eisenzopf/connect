@@ -59,10 +59,7 @@ impl NativeOfferMediaBinding {
         // The pending worker may finish only within its original deadline. Once
         // a real completion is committed, media follows current source authority
         // rather than extending or reusing the old negotiation lease.
-        let state: Option<String> = c.query_row(
-            "SELECT o.state FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers mapping ON mapping.connection_id=o.connection_id WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3 AND mapping.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5 AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.cancel_requested=0 AND o.expires_at=?8 AND ((o.state='preparing' AND e.state='submitting' AND o.lease_owner=?5 AND o.worker_runtime=?6 AND o.lease_expires_at=?8 AND ?9<?8) OR (o.state='completed' AND e.state='confirmed'))",
-            params![self.record,self.connection,self.generation,self.core_connection,self.attempt,self.runtime,self.effect,self.expires_at,crate::now()], |r|r.get(0),
-        ).optional().map_err(|_|Error::storage())?;
+        let state: Option<String> = crate::authority_facts::row(c, "SELECT o.state FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers mapping ON mapping.connection_id=o.connection_id WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3 AND mapping.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5 AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.cancel_requested=0 AND o.expires_at=?8 AND ((o.state='preparing' AND e.state='submitting' AND o.lease_owner=?5 AND o.worker_runtime=?6 AND o.lease_expires_at=?8 AND ?9<?8) OR (o.state='completed' AND e.state='confirmed'))", params![self.record,self.connection,self.generation,self.core_connection,self.attempt,self.runtime,self.effect,self.expires_at,crate::now()], |r|r.get(0))?;
         match state.as_deref() {
             Some("preparing") => Ok(Some(self.expires_at)),
             Some("completed") => Ok(None),
@@ -167,10 +164,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
         .session_id
         .as_deref()
         .ok_or_else(Error::storage)?;
-    let (pid,epoch,resources):(String,u64,String)=c.query_row(
-        "SELECT participant_id,membership_epoch,resources_json FROM native_offer_operations WHERE operation_record_id=?1 UNION ALL SELECT receipt.actor_participant_id,receipt.actor_membership_epoch,receipt.resources_json FROM native_offer_rejections n JOIN operation_control_receipts receipt ON receipt.operation_record_id=n.preparation_record_id WHERE n.operation_record_id=?1",
-        [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).map_err(|_|Error::storage())?;
+    let (pid,epoch,resources):(String,u64,String)=crate::authority_facts::one(c, "SELECT participant_id,membership_epoch,resources_json FROM native_offer_operations WHERE operation_record_id=?1 UNION ALL SELECT receipt.actor_participant_id,receipt.actor_membership_epoch,receipt.resources_json FROM native_offer_rejections n JOIN operation_control_receipts receipt ON receipt.operation_record_id=n.preparation_record_id WHERE n.operation_record_id=?1", rusqlite::params![&row.record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let member = crate::audience::member(c, &actor.identity_id, cid, true)?;
     if member.participant_id != pid || member.membership_epoch != epoch {
         return Err(Error::forbidden());

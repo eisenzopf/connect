@@ -158,17 +158,20 @@ impl Runtime {
         let store = self.media.store.clone();
         let stop = self.stop.clone();
         let runtime = Arc::downgrade(self);
+        let mut commits = self.media.commits();
         *worker=Some(tokio::runtime::Handle::try_current().map_err(|_|Error::storage())?.spawn(async move {
             let mut cursor=String::new();
             let mut cleanup=std::collections::BTreeSet::new();
-            let mut tick=tokio::time::interval(Duration::from_millis(100));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // A page, a failed step or an unfinished ending asks for another turn.
+            let mut again=true;
             loop {
-                tokio::select! {biased;_=stop.cancelled()=>return,_=tick.tick()=>{}}
+                tokio::select! {biased;_=stop.cancelled()=>return,_=commits.next(again)=>{}}
+                again=true;
                 let saved=store.clone();
                 let after=cursor.clone();
                 let Ok(Ok((next,ids)))=crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ReconnectScan, move ||saved.session_reconnect_page(&after)).await else {continue;};
                 cursor=next;
+                again=!cursor.is_empty();
                 let ids=ids.into_iter().chain(std::mem::take(&mut cleanup));
                 for (cid,sid) in ids {
                     if stop.is_cancelled() {return;}
@@ -176,13 +179,14 @@ impl Runtime {
                     let current_cid=cid.clone();
                     let current_sid=sid.clone();
                     let result=crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ReconnectReconcile, move ||saved.reconcile_session_reconnect(&current_cid,&current_sid)).await;
+                    again|=!matches!(result,Ok(Ok(_)));
                     if matches!(result,Ok(Ok(true))) {
                         let Some(runtime)=runtime.upgrade() else {return;};
                         if let Ok(mut audiences)=runtime.consultation_audiences.lock() {audiences.retain(|_,a|a.session!=sid);}
                         let id=rvoip_core::ids::SessionId::from_string(sid.clone());
                         if runtime.core.session(&id).is_some() {
                             let ended=tokio::select! {biased;_=stop.cancelled()=>return,result=tokio::time::timeout(Duration::from_secs(2),runtime.core.end_session(id,rvoip_core::adapter::EndReason::Normal))=>result};
-                            if !matches!(ended,Ok(Ok(()))) {cleanup.insert((cid,sid));}
+                            if !matches!(ended,Ok(Ok(()))) {cleanup.insert((cid,sid));again=true;}
                         }
                     }
                 }

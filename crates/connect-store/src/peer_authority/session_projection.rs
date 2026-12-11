@@ -79,7 +79,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        let present = tx.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,member.participant_id,member.membership_epoch], |r| r.get(0)).map_err(|_| Error::storage())?;
+        let present = crate::authority_facts::one(&tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,member.participant_id,member.membership_epoch], |r| r.get(0))?;
         crate::identity::actor_from_connection(&tx, credential)?;
         Ok(PeerSessionProjection {
             session,

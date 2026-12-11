@@ -140,3 +140,25 @@ the mutation and receipt together. Task internal wire receipts retain task/grant
 origin and are unavailable through generic core status. Full provider/voice/SIP
 effect integration, production canonical dispatch and Gate 6 acceptance remain
 open; see docs/developer/control-receipts.md for the qualified scope.
+
+## Operation notices
+
+The server may send the operation's owner an `operation.updated` frame that
+answers no request. It has no `in_reply_to`, and its payload holds only
+`operation_id`, `state` and `revision`. It is sent after the Store commits one
+of two things:
+
+- the operation reached `ready`, `committing`, `completed`, `failed` or
+  `cancelled`;
+- an original public video replacement recorded a pre-cut keyframe. `state` and
+  `revision` may then equal the previous notice, so a client must not discard a
+  notice because neither moved.
+
+A notice is a hint. It grants nothing, carries no result or problem, and proves
+no media effect. The client reads its signed, current-authorized `operation.get`
+to learn what happened. Only the owner's connected peers receive it. The server
+drops a notice rather than wait when its queue is full or a peer is slow, and
+does not send it again. Clients therefore keep their own slower status read as
+the recovery path, and never infer from silence that nothing changed. The
+TypeScript client waits 40 ms at first, doubling to one second, and returns to
+40 ms after each notice.

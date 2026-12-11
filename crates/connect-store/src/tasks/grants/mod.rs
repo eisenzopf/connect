@@ -112,10 +112,12 @@ impl Store {
     }
 }
 fn installation_id(c: &Connection) -> Result<String> {
-    c.query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-        r.get(0)
-    })
-    .map_err(|_| Error::storage())
+    crate::authority_facts::one(
+        c,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )
 }
 fn revalidate(
     c: &Connection,

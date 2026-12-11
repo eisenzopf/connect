@@ -22,7 +22,11 @@ export class OperationWatch {
     private moved = false;
     private pause = FIRST_MS;
     private wake?: () => void;
-    constructor(private readonly release: (watch: OperationWatch) => void) {}
+    constructor(
+        private readonly release: (watch: OperationWatch) => void,
+        /** Leave out notices of states the caller does not wait for. */
+        readonly wants: (state: unknown) => boolean = () => true,
+    ) {}
     notify(): void {
         this.moved = true;
         this.wake?.();
@@ -66,14 +70,17 @@ export function until(next: number): number {
 /** One client's watches, keyed by operation. */
 export class OperationWatches {
     private readonly watches = new Map<string, Set<OperationWatch>>();
-    watch(operationId: string): OperationWatch {
+    watch(
+        operationId: string,
+        wants?: (state: unknown) => boolean,
+    ): OperationWatch {
         const set = this.watches.get(operationId) ?? new Set<OperationWatch>();
         this.watches.set(operationId, set);
         const watch = new OperationWatch((ended) => {
             set.delete(ended);
             if (!set.size && this.watches.get(operationId) === set)
                 this.watches.delete(operationId);
-        });
+        }, wants);
         set.add(watch);
         return watch;
     }
@@ -81,7 +88,54 @@ export class OperationWatches {
     accept(frame: Envelope): boolean {
         const id = operationNotice(frame);
         if (id === undefined) return false;
-        for (const watch of this.watches.get(id) ?? []) watch.notify();
+        for (const watch of this.watches.get(id) ?? [])
+            if (watch.wants(frame.payload.state)) watch.notify();
         return true;
+    }
+}
+
+/** What an operation's followers need from a connection. */
+export interface OperationNotices {
+    watchOperation(
+        operationId: string,
+        wants?: (state: unknown) => boolean,
+    ): OperationWatch;
+}
+
+/** Follows one operation across connections. Call `follow` before each status
+ * read, so no change falls between that read and the next wait. */
+export class OperationNews {
+    private from?: OperationNotices;
+    private watch?: OperationWatch;
+    constructor(
+        private readonly connection: () => OperationNotices | undefined,
+        private readonly operationId: string,
+        private readonly wants?: (state: unknown) => boolean,
+    ) {}
+    follow(): void {
+        const now = this.connection();
+        if (this.watch && now === this.from) return;
+        this.watch?.close();
+        this.from = now;
+        // Without a connection nothing can arrive, and the timer is enough.
+        this.watch =
+            now?.watchOperation(this.operationId, this.wants) ??
+            new OperationWatch(() => {});
+    }
+    /** Returns early when the signal aborts; the caller checks its signal. */
+    async next(maximumMs: number, signal?: AbortSignal): Promise<void> {
+        const watch = this.watch;
+        if (!watch || signal?.aborted) return;
+        const stop = () => watch.notify();
+        signal?.addEventListener("abort", stop, { once: true });
+        try {
+            await watch.next(maximumMs);
+        } finally {
+            signal?.removeEventListener("abort", stop);
+        }
+    }
+    close(): void {
+        this.watch?.close();
+        this.watch = this.from = undefined;
     }
 }

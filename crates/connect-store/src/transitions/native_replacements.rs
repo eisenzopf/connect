@@ -1032,7 +1032,7 @@ fn recovery_disposition_at(
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
-    let (runtime,expires,started):(String,i64,bool)=c.query_row("SELECT n.runtime_epoch,n.expires_at,EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=n.operation_record_id AND s.started=1) FROM native_replacements n WHERE n.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+    let (runtime,expires,started):(String,i64,bool)=crate::authority_facts::one(c, "SELECT n.runtime_epoch,n.expires_at,EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=n.operation_record_id AND s.started=1) FROM native_replacements n WHERE n.operation_record_id=?1", rusqlite::params![&row.record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if row.record.expires_at.is_none_or(|t| t <= now)
         || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
     {

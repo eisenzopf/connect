@@ -35,6 +35,9 @@ pub enum StoreChange {
 /// Called under SQL custody: implementations must not block or reenter Store.
 pub trait StoreChangeSignal: Send + Sync {
     fn changed(&self, change: &StoreChange);
+    /// Something was committed, whatever it was. A command that changed no row
+    /// may announce itself too.
+    fn committed(&self) {}
 }
 
 #[derive(Default)]
@@ -116,7 +119,7 @@ impl crate::Store {
             let row = crate::transitions::operation_notice(&c, record)?;
             StoreChange::Operation(row)
         };
-        owner.store_changed(&[change]);
+        owner.store_changed(&[change], false);
         Ok(())
     }
 }

@@ -502,7 +502,7 @@ fn project(
     c: &Connection,
     record: &OperationRecord,
 ) -> Result<(Option<reservation::Intent>, Option<wire::Phase>)> {
-    let old:Option<(String,String,u64,String)>=c.query_row("SELECT v.intent_json,v.candidate_connection_id,v.target_generation,n.plan_json FROM native_replacement_public_video_reservations v JOIN native_replacements n ON n.operation_record_id=v.operation_record_id AND n.reservation_id=v.parent_reservation_id AND n.runtime_epoch=v.runtime_epoch AND n.plan_digest=v.plan_digest AND n.candidate_connection_id=v.candidate_connection_id AND n.candidate_runtime_id=v.candidate_runtime_id AND n.generation=v.target_generation AND n.expires_at=v.expires_at WHERE v.operation_record_id=?1",[&record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+    let old:Option<(String,String,u64,String)>=crate::authority_facts::row(c, "SELECT v.intent_json,v.candidate_connection_id,v.target_generation,n.plan_json FROM native_replacement_public_video_reservations v JOIN native_replacements n ON n.operation_record_id=v.operation_record_id AND n.reservation_id=v.parent_reservation_id AND n.runtime_epoch=v.runtime_epoch AND n.plan_digest=v.plan_digest AND n.candidate_connection_id=v.candidate_connection_id AND n.candidate_runtime_id=v.candidate_runtime_id AND n.generation=v.target_generation AND n.expires_at=v.expires_at WHERE v.operation_record_id=?1", rusqlite::params![&record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     let Some((raw, target, generation, plan)) = old else {
         return Ok((None, None));
     };
@@ -512,7 +512,12 @@ fn project(
     intent
         .validate_mapping(&a, &b)
         .map_err(|_| Error::storage())?;
-    let rows=c.prepare("SELECT phase_json,private_readiness_nonce FROM native_replacement_public_video_phases WHERE operation_record_id=?1 ORDER BY ordinal").map_err(|_|Error::storage())?.query_map([&record.record_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|_|Error::storage())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_|Error::storage())?;
+    let rows = crate::authority_facts::all(
+        c,
+        "SELECT phase_json,private_readiness_nonce FROM native_replacement_public_video_phases WHERE operation_record_id=?1 ORDER BY ordinal",
+        params![&record.record_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )?;
     if rows.len() > 5 {
         return Err(Error::storage());
     }

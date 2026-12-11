@@ -174,12 +174,7 @@ impl Store {
         if !self.authority_covers(guard, &scopes) {
             return Err(Error::forbidden());
         }
-        let mut st=tx.prepare("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129").map_err(|_|Error::storage())?;
-        let identities = st
-            .query_map([cid], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+        let identities = crate::authority_facts::all(&tx, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129", rusqlite::params![cid], |r| r.get::<_, String>(0))?;
         if identities.len() > 128 {
             return Err(Error::new(
                 "capacity-exceeded",

@@ -4,7 +4,7 @@ pub(crate) struct AuthorizedConversation {
     pub participants: Vec<String>,
     pub closed: bool,
 }
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 
 impl Store {
     /// Execute one currently authorized operation and atomically retain its receipt.
@@ -238,23 +238,14 @@ pub(crate) fn authorized_conversation(
     id: &str,
 ) -> Result<AuthorizedConversation> {
     crate::audience::member(c, &actor.identity_id, id, true)?;
-    let closed: Option<bool> = c
-        .query_row("SELECT closed FROM conversations WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let closed: Option<bool> = crate::authority_facts::row(
+        c,
+        "SELECT closed FROM conversations WHERE id=?1",
+        rusqlite::params![id],
+        |r| r.get(0),
+    )?;
     let closed = closed.ok_or_else(Error::forbidden)?;
-    let mut stmt = c
-        .prepare(
-            "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.identity_id",
-        )
-        .map_err(|_| Error::storage())?;
-    let participants = stmt
-        .query_map([id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    let participants = crate::authority_facts::all(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.identity_id", rusqlite::params![id], |r| r.get::<_, String>(0))?;
     if !participants.contains(&actor.identity_id) {
         return Err(Error::forbidden());
     }

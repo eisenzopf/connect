@@ -119,18 +119,15 @@ impl NativeReplacementOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        let mut members = c.prepare_cached("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1").map_err(|_| Error::storage())?;
-        for value in members
-            .query_map([&self.record], |r| {
+        for value in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&self.record], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, u64>(2)?,
                 ))
-            })
-            .map_err(|_| Error::storage())?
+            })?
         {
-            let (participant, identity, epoch) = value.map_err(|_| Error::storage())?;
+            let (participant, identity, epoch) = value;
             let current =
                 crate::audience::member(c, &identity, &self.request.conversation_id, true)?;
             if current.participant_id != participant
@@ -139,7 +136,7 @@ impl NativeReplacementOrigin {
             {
                 return Err(Error::forbidden());
             }
-            let present: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![self.request.session_id,participant,epoch], |r|r.get(0)).map_err(|_| Error::storage())?;
+            let present: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![self.request.session_id,participant,epoch], |r|r.get(0))?;
             if !present {
                 return Err(Error::forbidden());
             }
@@ -210,7 +207,7 @@ impl NativeReplacementOrigin {
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("connection.replace")?;
         if row.is_native_replacement() {
-            let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)",params![self.record,self.credential,self.runtime,self.digest,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)", params![self.record,self.credential,self.runtime,self.digest,crate::now()], |r|r.get(0))?;
             if !exact || row.state() != OperationState::Preparing {
                 return Err(Error::forbidden());
             }
@@ -323,6 +320,7 @@ impl Store {
         context(self, &c, origin)
     }
 }
+#[derive(Clone)]
 struct Source {
     participant: String,
     identity: String,
@@ -333,7 +331,7 @@ struct Source {
     role: String,
 }
 fn source(store: &Store, c: &Connection, request: &TransitionRequest, id: &str) -> Result<Source> {
-    c.prepare_cached("SELECT v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id,sp.role FROM connections v JOIN sessions s ON s.id=v.session_id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present' JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND s.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))").and_then(|mut statement| statement.query_row(params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:r.get(6)?}))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+    crate::authority_facts::row(c, "SELECT v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id,sp.role FROM connections v JOIN sessions s ON s.id=v.session_id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present' JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND s.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))", params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:r.get(6)?}))?.ok_or_else(Error::forbidden)
 }
 fn context(
     store: &Store,
@@ -372,10 +370,7 @@ fn context(
             "Endpoint replacement requires a distinct provisioned Endpoint",
         ));
     }
-    let target: Option<(u64,String,String,String,String,String,String,Option<String>,String)> = c.query_row(
-        "SELECT e.revision,e.device_id,d.kind,d.platform,e.transport,e.address,e.capabilities_json,e.secret_ref,e.route_owner_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified'",
-        params![endpoint,old.identity],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))
-    ).optional().map_err(|_|Error::storage())?;
+    let target: Option<(u64,String,String,String,String,String,String,Option<String>,String)> = crate::authority_facts::row(c, "SELECT e.revision,e.device_id,d.kind,d.platform,e.transport,e.address,e.capabilities_json,e.secret_ref,e.route_owner_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified'", params![endpoint,old.identity], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)))?;
     let (
         revision,
         device,
@@ -387,7 +382,7 @@ fn context(
         secret_ref,
         route_owner,
     ) = target.ok_or_else(Error::forbidden)?;
-    let frozen:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operation_endpoints WHERE operation_record_id=?1 AND endpoint_id=?2 AND revision=?3)",params![origin.record,endpoint,revision],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let frozen:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_endpoints WHERE operation_record_id=?1 AND endpoint_id=?2 AND revision=?3)", params![origin.record,endpoint,revision], |r|r.get(0))?;
     if !frozen {
         return Err(Error::forbidden());
     }

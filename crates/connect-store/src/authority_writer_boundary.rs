@@ -407,6 +407,7 @@ impl State {
         slot.active = true;
         slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
+        crate::authority_facts::footprint::unit_begins();
         Ok(Unit {
             state: self.clone(),
         })
@@ -485,6 +486,7 @@ impl Unit {
     /// The SQL mutex is still held. Complete or roll back SQL before dropping
     /// pinned Write guards and their publication-exclusion notices.
     pub(crate) fn finish(&self, store: &Store, connection: &Connection) {
+        let statements = crate::authority_facts::footprint::unit_ends();
         let clean = connection.is_autocommit()
             || (connection.execute_batch("ROLLBACK").is_ok() && connection.is_autocommit());
         if !clean {
@@ -492,7 +494,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens, changes, facts) =
+        let (proofs, phase, owner, established, owners, tokens, changes, mut facts) =
             if let Ok(mut slot) = self.state.slot.lock() {
                 slot.failed |= !clean
                     || slot.birth.is_some()
@@ -530,6 +532,17 @@ impl Unit {
                 )
             };
         // SQL has committed or rolled back, and nobody else can write yet.
+        let committed = facts.1.is_some();
+        if let (Some(change), Some(owner), Some(statements)) = (&mut facts.1, &owner, &statements) {
+            let known = owner.facts().known();
+            change.wrote(
+                clean
+                    .then(|| {
+                        crate::authority_facts::footprint::written(known, connection, statements)
+                    })
+                    .flatten(),
+            );
+        }
         drop(facts);
         if !tokens.is_empty() || !owners.is_empty() {
             let committed = clean
@@ -549,7 +562,7 @@ impl Unit {
             }
         }
         if let Some(owner) = &owner {
-            owner.store_changed(&changes);
+            owner.store_changed(&changes, committed);
         }
         drop(phase);
         drop(proofs);

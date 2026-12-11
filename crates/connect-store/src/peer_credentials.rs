@@ -41,9 +41,9 @@ impl Store {
         algorithm: &str,
     ) -> Result<PeerSigningKey> {
         let c = self.connection()?;
-        c.query_row("SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at FROM peer_signing_keys k JOIN credential_signing_keys b ON b.key_id=k.key_id JOIN credentials cr ON cr.id=b.credential_id AND cr.identity_id=k.identity_id JOIN identities i ON i.id=k.identity_id AND i.tenant_id=k.tenant_id JOIN devices d ON d.id=k.device_id AND d.identity_id=k.identity_id AND d.tenant_id=k.tenant_id CROSS JOIN installation n WHERE k.identity_id=?1 AND n.id=?2 AND n.singleton=1 AND k.key_id=?3 AND k.algorithm=?4 AND i.revoked=0 AND d.revoked=0 AND k.revoked=0 AND k.not_before<=?5 AND k.expires_at>?5 AND cr.revoked=0 AND cr.expires_at>?5 AND cr.issued_at>0 AND cr.issued_at<=?5 LIMIT 1",params![identity,installation,key_id,algorithm,now()],|r|Ok(PeerSigningKey {
+        crate::authority_facts::row(&c, "SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at FROM peer_signing_keys k JOIN credential_signing_keys b ON b.key_id=k.key_id JOIN credentials cr ON cr.id=b.credential_id AND cr.identity_id=k.identity_id JOIN identities i ON i.id=k.identity_id AND i.tenant_id=k.tenant_id JOIN devices d ON d.id=k.device_id AND d.identity_id=k.identity_id AND d.tenant_id=k.tenant_id CROSS JOIN installation n WHERE k.identity_id=?1 AND n.id=?2 AND n.singleton=1 AND k.key_id=?3 AND k.algorithm=?4 AND i.revoked=0 AND d.revoked=0 AND k.revoked=0 AND k.not_before<=?5 AND k.expires_at>?5 AND cr.revoked=0 AND cr.expires_at>?5 AND cr.issued_at>0 AND cr.issued_at<=?5 LIMIT 1", params![identity,installation,key_id,algorithm,now()], |r|Ok(PeerSigningKey {
             identity_id:r.get(0)?,device_id:r.get(1)?,algorithm:decode_algorithm(r.get(2)?)?,public_key:r.get(3)?,not_before:r.get(4)?,expires_at:r.get(5)?,
-        })).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+        }))?.ok_or_else(Error::forbidden)
     }
     /// Current issuer facts, never inferred from the time a token is validated.
     pub fn credential_metadata(&self, credential_id: &str) -> Result<CredentialMetadata> {

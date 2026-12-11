@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 mod authenticated_operations;
 mod authentication;
+mod store_commits;
 mod back_reference;
 mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
@@ -163,6 +164,7 @@ pub struct Service {
     pub(crate) record_references:
         std::sync::OnceLock<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
     changed: tokio::sync::Notify,
+    commits: store_commits::StoreCommits,
     runtime: connect_store::DiscoveryRuntime,
     #[cfg(test)]
     wait_boundary: Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>,
@@ -196,6 +198,7 @@ impl Service {
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
+            commits: Default::default(),
             readiness,
             #[cfg(test)]
             wait_boundary: None,
@@ -1527,6 +1530,7 @@ mod tests {
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
+            commits: Default::default(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),
             wait_boundary: Some((reached.clone(), release.clone())),
             blocking_boundary: None,

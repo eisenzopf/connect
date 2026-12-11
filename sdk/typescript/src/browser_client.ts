@@ -643,9 +643,12 @@ export class BrowserClient {
     }
     /** Wait for the server's notice that an operation moved. Open it before the
      * first status read and close it when done; each notice means read again. */
-    watchOperation(operationId: string): OperationWatch {
+    watchOperation(
+        operationId: string,
+        wants?: (state: unknown) => boolean,
+    ): OperationWatch {
         this.check();
-        return this.operations.watch(operationId);
+        return this.operations.watch(operationId, wants);
     }
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact

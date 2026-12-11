@@ -88,7 +88,7 @@ pub(crate) fn retained_ready(c: &Connection, id: &str, state: &str, store: &Stor
     if state != "ready" {
         return Ok(false);
     }
-    c.prepare_cached("SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id JOIN native_admission_sources o ON o.record_id=l.operation_record_id AND o.connection_id=v.id JOIN native_admission_sources n ON n.operation_record_id=o.record_id AND n.generation=v.generation AND n.attempt_runtime=l.runtime_epoch JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND l.retired=0 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed') OR EXISTS(SELECT 1 FROM connections v JOIN telephone_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.generation=v.generation JOIN connection_offers o ON o.connection_id=v.id AND o.runtime_connection_id=n.candidate_runtime_id JOIN operations r ON r.record_id=t.operation_record_id AND r.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL) OR EXISTS(SELECT 1 FROM connections v JOIN operations o ON o.connection_id=v.id JOIN initial_telephone_operations n ON n.operation_record_id=o.record_id JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.generation=1 AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND n.attempt_runtime=?2 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.runtime_connection_id=json_extract(a.observation_json,'$.runtime_connection_id') AND n.sip_call_id=json_extract(a.observation_json,'$.call_id') AND json_extract(a.connected_json,'$.connection_id')=v.id AND json_extract(a.connected_json,'$.generation')=1 AND json_extract(a.connected_json,'$.participant_id')=v.participant_id AND json_extract(a.connected_json,'$.membership_epoch')=v.membership_epoch AND json_extract(a.connected_json,'$.endpoint_id')=v.endpoint_id)").and_then(|mut statement| statement.query_row(params![id,store.runtime_epoch()], |r|r.get(0))).map_err(|_|Error::storage())
+    crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id JOIN native_admission_sources o ON o.record_id=l.operation_record_id AND o.connection_id=v.id JOIN native_admission_sources n ON n.operation_record_id=o.record_id AND n.generation=v.generation AND n.attempt_runtime=l.runtime_epoch JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND l.retired=0 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed') OR EXISTS(SELECT 1 FROM connections v JOIN telephone_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.generation=v.generation JOIN connection_offers o ON o.connection_id=v.id AND o.runtime_connection_id=n.candidate_runtime_id JOIN operations r ON r.record_id=t.operation_record_id AND r.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL) OR EXISTS(SELECT 1 FROM connections v JOIN operations o ON o.connection_id=v.id JOIN initial_telephone_operations n ON n.operation_record_id=o.record_id JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.generation=1 AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND n.attempt_runtime=?2 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.runtime_connection_id=json_extract(a.observation_json,'$.runtime_connection_id') AND n.sip_call_id=json_extract(a.observation_json,'$.call_id') AND json_extract(a.connected_json,'$.connection_id')=v.id AND json_extract(a.connected_json,'$.generation')=1 AND json_extract(a.connected_json,'$.participant_id')=v.participant_id AND json_extract(a.connected_json,'$.membership_epoch')=v.membership_epoch AND json_extract(a.connected_json,'$.endpoint_id')=v.endpoint_id)", params![id,store.runtime_epoch()], |r|r.get(0))
 }
 fn add_connection(
     c: &Connection,
@@ -99,7 +99,7 @@ fn add_connection(
     sources: &mut Sources,
     store: &Store,
 ) -> Result<String> {
-    let (pid,owner,epoch,gen,endpoint,state,runtime):(String,String,u64,u64,String,String,Option<String>)=c.query_row("SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM connections WHERE id=?1 AND session_id=?2",params![id,r.session_id],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let (pid,owner,epoch,gen,endpoint,state,runtime):(String,String,u64,u64,String,String,Option<String>)=crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?;
     let m = add_member(c, actor, &r.conversation_id, &pid, sources)?;
     let selected_candidate = candidate
         && matches!(&r.intent,TransitionIntent::Replace{candidate_connid:Some(selected),..} if selected==id);
@@ -148,14 +148,13 @@ pub(super) fn admission(
         ContentKind::Session,
         &r.session_id,
     )?;
-    let (revision,state,owner):(u64,String,String)=c.query_row("SELECT topology_revision,state,initiator_id FROM sessions WHERE id=?1 AND conversation_id=?2",params![r.session_id,r.conversation_id],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-    let closed: bool = c
-        .query_row(
-            "SELECT closed FROM conversations WHERE id=?1",
-            [&r.conversation_id],
-            |v| v.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let (revision,state,owner):(u64,String,String)=crate::authority_facts::row(c, "SELECT topology_revision,state,initiator_id FROM sessions WHERE id=?1 AND conversation_id=?2", params![r.session_id,r.conversation_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?)))?.ok_or_else(Error::forbidden)?;
+    let closed: bool = crate::authority_facts::one(
+        c,
+        "SELECT closed FROM conversations WHERE id=?1",
+        rusqlite::params![&r.conversation_id],
+        |v| v.get(0),
+    )?;
     if revision != r.expected_revision
         && revision != super::consultation_source::admission_revision(c, actor, r, store)?
     {
@@ -453,7 +452,7 @@ fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
         .as_deref()
         .ok_or_else(Error::storage)?;
     let own = crate::audience::member(c, &actor.identity_id, cid, true)?;
-    let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4)",params![row.record.record_id,own.participant_id,own.membership_epoch,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let original:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4)", params![row.record.record_id,own.participant_id,own.membership_epoch,actor.identity_id], |r|r.get(0))?;
     if !original {
         return Err(Error::forbidden());
     }
@@ -467,14 +466,12 @@ fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
             .as_deref()
             .ok_or_else(Error::storage)?,
     )?;
-    let mut st=c.prepare("SELECT m.identity_id,i.tenant_id FROM operation_members m JOIN identities i ON i.id=m.identity_id WHERE m.operation_record_id=?1").map_err(|_|Error::storage())?;
-    for value in st
-        .query_map([&row.record.record_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|_| Error::storage())?
-    {
-        let (id, t) = value.map_err(|_| Error::storage())?;
+    for (id, t) in crate::authority_facts::all(
+        c,
+        "SELECT m.identity_id,i.tenant_id FROM operation_members m JOIN identities i ON i.id=m.identity_id WHERE m.operation_record_id=?1",
+        params![&row.record.record_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )? {
         if t != row.tenant || !actor.permits_recipient(&id) {
             return Err(Error::forbidden());
         }
@@ -499,23 +496,20 @@ pub(super) fn execution(
     }
     let request = rows::request(row)?;
     let current = admission(c, actor, &request, store)?;
-    let mut st=c.prepare("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1").map_err(|_|Error::storage())?;
-    for value in st
-        .query_map([&row.record.record_id], |r| {
+    for value in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, u64>(2)?,
             ))
-        })
-        .map_err(|_| Error::storage())?
+        })?
     {
-        let (id, identity, epoch) = value.map_err(|_| Error::storage())?;
+        let (id, identity, epoch) = value;
         if current.members.get(&id) != Some(&(identity, epoch)) {
             return Err(Error::forbidden());
         }
     }
-    let mismatch:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operation_connections s JOIN connections v ON v.id=s.connection_id WHERE s.operation_record_id=?1 AND s.generation!=v.generation AND ?2=0 AND NOT EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=s.operation_record_id AND q.candidate_connection_id=s.connection_id AND json_extract(q.claim_json,'$.generation')=s.generation AND v.generation=s.generation+1)) OR EXISTS(SELECT 1 FROM operation_endpoints s JOIN endpoints e ON e.id=s.endpoint_id WHERE s.operation_record_id=?1 AND (s.revision!=e.revision OR e.verification_state!='verified'))",params![row.record.record_id,row.native_return],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let mismatch:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_connections s JOIN connections v ON v.id=s.connection_id WHERE s.operation_record_id=?1 AND s.generation!=v.generation AND ?2=0 AND NOT EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=s.operation_record_id AND q.candidate_connection_id=s.connection_id AND json_extract(q.claim_json,'$.generation')=s.generation AND v.generation=s.generation+1)) OR EXISTS(SELECT 1 FROM operation_endpoints s JOIN endpoints e ON e.id=s.endpoint_id WHERE s.operation_record_id=?1 AND (s.revision!=e.revision OR e.verification_state!='verified'))", params![row.record.record_id,row.native_return], |r|r.get(0))?;
     if mismatch {
         return Err(Error::forbidden());
     }
@@ -596,18 +590,15 @@ fn return_admission(
         session_incarnation: None,
     };
     let own = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true)?;
-    let mut st=c.prepare("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1").map_err(|_|Error::storage())?;
-    for row in st
-        .query_map([consultation_record_id], |v| {
+    for row in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![consultation_record_id], |v| {
             Ok((
                 v.get::<_, String>(0)?,
                 v.get::<_, String>(1)?,
                 v.get::<_, u64>(2)?,
             ))
-        })
-        .map_err(|_| Error::storage())?
+        })?
     {
-        let (pid, identity, epoch) = row.map_err(|_| Error::storage())?;
+        let (pid, identity, epoch) = row;
         if !actor.permits_recipient(&identity) {
             return Err(Error::forbidden());
         }

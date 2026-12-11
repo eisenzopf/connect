@@ -82,13 +82,10 @@ impl NativeConsultationOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        let mut statement=c.prepare("SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-        for identity in statement
-            .query_map([&self.record], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
+        for identity in crate::authority_facts::all(c, "SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&self.record], |r| r.get::<_, String>(0))?
         {
             scopes.push(crate::AuthorityScope::identity(
-                &identity.map_err(|_| Error::storage())?,
+                &identity,
                 crate::AuthorityMode::Read,
             )?);
         }

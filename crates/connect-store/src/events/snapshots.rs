@@ -61,7 +61,7 @@ pub(super) fn create_captured(
     epoch: u64,
     size: usize,
     store: &Store,
-    captured: (u64, Vec<SnapshotItem>, usize, i64),
+    captured: Captured,
 ) -> Result<SnapshotPage> {
     let (revision, items, bytes, watermark) = captured;
     let id = format!("snap_{}", uuid::Uuid::new_v4());
@@ -270,7 +270,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             Err(e) => return Err(e),
         },
         SnapshotItem::SessionParticipant(value) => {
-            let identity: Option<String> = c.query_row("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1",params![value.participant_id,cid,value.membership_epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+            let identity: Option<String> = crate::authority_facts::row(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1", params![value.participant_id,cid,value.membership_epoch], |r|r.get(0))?;
             actor.permits("session_get")
                 && identity.is_some_and(|id| actor.permits_recipient(&id))
                 && audience::visible(
@@ -293,7 +293,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             )? {
                 return Ok(false);
             }
-            let owner:Option<String>=c.query_row("SELECT p.identity_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.id=?1 AND v.session_id=?2 AND v.generation=?3",params![value.connection_id,value.session_id,value.generation],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+            let owner:Option<String>=crate::authority_facts::row(c, "SELECT p.identity_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.id=?1 AND v.session_id=?2 AND v.generation=?3", params![value.connection_id,value.session_id,value.generation], |r|r.get(0))?;
             actor.permits("session_get")
                 && owner.is_some_and(|id| actor.permits_recipient(&id))
                 && audience::visible(c, actor, cid, ContentKind::Session, &value.session_id)?
@@ -351,11 +351,19 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
 }
 
 /// Capture the exact topology under the current transaction and owned guard.
-pub(super) fn capture(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-) -> Result<(u64, Vec<SnapshotItem>, usize, i64)> {
+/// The same rows in the same second give the same topology, so it is kept until
+/// the next commit. The caller still checks this actor and its authority scopes.
+pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
+    let key = crate::authority_facts::actor_key(actor)?;
+    let second = crate::now().to_string();
+    let key = [key.as_str(), cid, second.as_str()];
+    let captured = crate::authority_facts::read_state(c, "topology", &key, || {
+        capture_rows(c, actor, cid).map(std::sync::Arc::new)
+    })?;
+    Ok(captured.as_ref().clone())
+}
+type Captured = (u64, Vec<SnapshotItem>, usize, i64);
+fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
     let (revision, closed, policy): (u64, bool, String) = c
@@ -446,8 +454,26 @@ pub(super) fn capture(
 /// Admission consumes their current authority footprint and source-byte budget
 /// without rendering a full topology or visiting Connection/Stream children. The actual snapshot
 /// uses this same traversal, then renders those children under its transaction.
-/// Nothing produced here is an authorization grant or a retained observation.
+/// Nothing produced here is an authorization grant. The rows are kept only
+/// until the next commit, within the snapshot byte budget.
 pub(super) fn visit_sources(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    mut visit: impl FnMut(SnapshotItem) -> Result<()>,
+) -> Result<()> {
+    let key = crate::authority_facts::actor_key(actor)?;
+    let second = crate::now().to_string();
+    let key = [key.as_str(), cid, second.as_str()];
+    let sources = crate::authority_facts::read_state(c, "topology-sources", &key, || {
+        let mut items = vec![];
+        let mut bytes = 0;
+        read_sources(c, actor, cid, |item| push(&mut items, &mut bytes, item))?;
+        Ok(std::sync::Arc::new(items))
+    })?;
+    sources.iter().cloned().try_for_each(&mut visit)
+}
+fn read_sources(
     c: &Connection,
     actor: &Actor,
     cid: &str,

@@ -103,24 +103,19 @@ fn current_scopes(
                 AuthorityMode::Read,
             )?);
         }
-        let mut members=c.prepare("SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-        for identity in members
-            .query_map([&current.record.record_id], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
+        for identity in crate::authority_facts::all(c, "SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&current.record.record_id], |r| r.get::<_, String>(0))?
         {
             sources.push(AuthorityScope::identity(
-                &identity.map_err(|_| Error::storage())?,
+                &identity,
                 AuthorityMode::Read,
             )?);
         }
-        let next: Option<(String,String)> = c
-            .query_row(
-                "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
-                [&current.record.record_id],
-                |r| Ok((r.get(0)?,r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
+        let next: Option<(String, String)> = crate::authority_facts::row(
+            c,
+            "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
+            rusqlite::params![&current.record.record_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if let Some((_, action)) = &next {
             if current.ledger || current.record.command_type != format!("operation.{action}") {
                 return Err(Error::forbidden());

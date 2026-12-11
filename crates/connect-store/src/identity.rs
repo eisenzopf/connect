@@ -275,10 +275,12 @@ impl Store {
             .optional()
             .map_err(|_| Error::storage())?;
         actor_from_connection(&tx, &id.ok_or_else(Error::unauthorized)?)?.require("admin")?;
-        tx.query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())
+        crate::authority_facts::one(
+            &tx,
+            "SELECT id FROM installation WHERE singleton=1",
+            rusqlite::params![],
+            |r| r.get(0),
+        )
     }
     pub fn revalidate(&self, credential_id: &str) -> Result<Actor> {
         let connection = self.connection()?;

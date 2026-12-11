@@ -3,9 +3,10 @@
 //! The installation lock excludes every other writing process, and each write
 //! here passes one SQL Unit. Two kinds of fact are kept. An authority fact
 //! (identity, credential, membership, audience) is dropped when a statement
-//! touches one of its tables. A state fact is dropped by any commit at all.
-//! Nothing of that kind is kept again until the Unit ends, so the first read
-//! after a revocation commits sees it. A fact is a row or a value derived from
+//! touches one of its tables. A state fact is dropped by a commit that changed
+//! a column it was read from, or by any commit when that cannot be said; see
+//! `footprint`. Nothing of that kind is used or kept between the commit and the
+//! end of its Unit, so the first read after a revocation commits sees it. A fact is a row or a value derived from
 //! rows, never a grant: expiry, scopes and file custody are still checked by
 //! every caller.
 use crate::installation_ownership::InstallationOwnership;
@@ -20,10 +21,17 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
+
+pub(crate) mod footprint;
+mod statements;
+pub(crate) use statements::{all, one, row};
 
 const CHANGE: &str = "connect_store_authority_fact_v1";
 const MAX_FACTS: usize = 8_192;
+/// A state fact is read again after this long, so unused ones do not pile up.
+const STATE_LIFE: Duration = Duration::from_secs(10);
 /// Every table a cached fact reads, and the columns whose update changes one.
 const TABLES: [(&str, &str); 16] = [
     ("identities", ""),
@@ -56,7 +64,7 @@ pub(crate) enum Kind {
 }
 
 #[derive(Default)]
-pub(crate) struct Facts(Mutex<Inner>);
+pub(crate) struct Facts(Mutex<Inner>, footprint::Known);
 #[derive(Default)]
 struct Inner {
     unowned: u64,
@@ -68,12 +76,33 @@ struct Rows {
     epoch: u64,
     /// Units changing these facts that have not ended. Nothing is kept then.
     changing: u64,
-    rows: HashMap<Key, Arc<dyn Any + Send + Sync>>,
+    rows: HashMap<Key, Fact>,
+}
+#[derive(Clone)]
+struct Fact {
+    value: Arc<dyn Any + Send + Sync>,
+    sources: footprint::Sources,
+    read: Instant,
 }
 impl Rows {
     fn clear(&mut self) {
         self.epoch += 1;
         self.rows.clear();
+    }
+    /// Move to the next epoch with the facts this change did not alter.
+    fn keep(&mut self, written: &footprint::Written) {
+        self.epoch += 1;
+        let mut known = HashMap::new();
+        self.rows.retain(|_, fact| {
+            fact.read.elapsed() < STATE_LIFE
+                && fact.sources.as_ref().is_some_and(|sources| {
+                    !sources.iter().any(|access| {
+                        *known
+                            .entry(Arc::as_ptr(access))
+                            .or_insert_with(|| written.alters(access))
+                    })
+                })
+        });
     }
     /// The epoch new reads belong to, or none while a change is in progress.
     fn current(&self) -> Option<u64> {
@@ -95,6 +124,9 @@ impl Inner {
     }
 }
 impl Facts {
+    pub(crate) fn known(&self) -> &footprint::Known {
+        &self.1
+    }
     fn current(&self, kind: Kind) -> Option<u64> {
         self.0.lock().ok()?.rows(kind).current()
     }
@@ -102,7 +134,11 @@ impl Facts {
 
 /// One SQL Unit's change, held from its first changed row (authority) or its
 /// COMMIT (state) until the Unit has ended.
-pub(crate) struct Change(Option<Arc<InstallationOwnership>>, Kind);
+pub(crate) struct Change(
+    Option<Arc<InstallationOwnership>>,
+    Kind,
+    Option<footprint::Written>,
+);
 impl Change {
     pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>, kind: Kind) -> Self {
         match &owner {
@@ -110,15 +146,22 @@ impl Change {
             Some(owner) => {
                 if let Ok(mut inner) = owner.facts().0.lock() {
                     let rows = inner.rows(kind);
+                    // Nothing is used until this ends, and then in a new epoch.
                     rows.changing += 1;
-                    rows.clear();
+                    if kind == Kind::Authority {
+                        rows.clear();
+                    }
                 }
             }
             None => {
                 UNOWNED.fetch_add(1, Ordering::AcqRel);
             }
         }
-        Self(owner, kind)
+        Self(owner, kind, None)
+    }
+    /// Without this, the end of the change drops every fact of its kind.
+    pub(crate) fn wrote(&mut self, written: Option<footprint::Written>) {
+        self.2 = written;
     }
 }
 impl Drop for Change {
@@ -128,7 +171,10 @@ impl Drop for Change {
                 if let Ok(mut inner) = owner.facts().0.lock() {
                     let rows = inner.rows(self.1);
                     rows.changing -= 1;
-                    rows.clear();
+                    match &self.2 {
+                        Some(written) if self.1 == Kind::State => rows.keep(written),
+                        _ => rows.clear(),
+                    }
                 }
             }
             None => {
@@ -161,6 +207,34 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// read may keep it.
 pub(crate) fn used_process_state() {
     PROCESS_STATE.set(PROCESS_STATE.get().wrapping_add(1));
+}
+
+/// What a derivation could see when it began: every commit so far, in this
+/// second. Take it before the derivation opens its connection.
+pub(crate) struct Seen {
+    owner: Arc<InstallationOwnership>,
+    epoch: u64,
+    second: i64,
+    process_state: u64,
+}
+impl Seen {
+    pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>) -> Option<Self> {
+        let owner = owner?;
+        let epoch = owner.facts().current(Kind::State)?;
+        Some(Self {
+            owner,
+            epoch,
+            second: crate::now(),
+            process_state: PROCESS_STATE.get(),
+        })
+    }
+    /// Deriving again now would read the same rows in the same second, and the
+    /// derivation used nothing else. This says nothing about file custody.
+    pub(crate) fn holds(&self) -> bool {
+        self.process_state == PROCESS_STATE.get()
+            && self.second == crate::now()
+            && self.owner.facts().current(Kind::State) == Some(self.epoch)
+    }
 }
 
 /// Facts may be used on this connection until the guard drops. Take it before
@@ -221,7 +295,7 @@ pub(crate) fn read<T: Clone + Send + Sync + 'static>(
 }
 
 /// The same for any value `load` derives from this Store's rows and `key`. It
-/// is valid only until the next commit. A value that depends on the clock must
+/// is valid until a commit changes what it was read from. A value that depends on the clock must
 /// have the second in its key. `used_process_state` keeps a value out of memory.
 pub(crate) fn read_state<T: Clone + Send + Sync + 'static>(
     connection: &Connection,
@@ -239,15 +313,31 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     key: &[&str],
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let Some((owner, epoch)) = usable(connection, kind) else {
+    let Some((owner, epoch, dirty)) = usable(connection, kind) else {
         return load();
     };
+    let known = owner.facts().known();
+    // This transaction has written: a fact still holds if none of those
+    // statements changed what it was read from. Nothing is kept from here.
+    let own = if dirty {
+        match footprint::unit_so_far(known, connection) {
+            Some(own) => Some(own),
+            None => return load(),
+        }
+    } else {
+        None
+    };
+    let unchanged = |fact: &Fact| match (&own, &fact.sources) {
+        (None, _) => true,
+        (Some(own), Some(sources)) => !sources.iter().any(|access| own.alters(access)),
+        (Some(_), None) => false,
+    };
     let key = (name, key.iter().map(|part| Box::from(*part)).collect());
-    let known = {
+    let remembered = {
         let mut inner = owner.facts().0.lock().map_err(|_| Error::storage())?;
         let rows = inner.rows(kind);
         if rows.current() == Some(epoch) {
-            rows.rows.get(&key).cloned()
+            rows.rows.get(&key).filter(|fact| unchanged(fact)).cloned()
         } else {
             None
         }
@@ -255,21 +345,25 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     // A deferred transaction starts at its first SQL read. Start it before a
     // remembered value is used in its place, or a commit between the two would
     // mix an old value with new rows.
-    let known = match known {
+    let remembered = match remembered {
         Some(value) if start_snapshot(connection)? => {
             (owner.facts().current(kind) == Some(epoch)).then_some(value)
         }
-        known => known,
+        remembered => remembered,
     };
-    if let Some(value) = known {
-        return value
+    if let Some(fact) = remembered {
+        footprint::used(&fact.sources);
+        return fact
+            .value
             .downcast_ref::<T>()
             .cloned()
             .ok_or_else(Error::storage);
     }
     let process_state = PROCESS_STATE.get();
+    let reading = footprint::Load::begin();
     let value = load()?;
-    if process_state != PROCESS_STATE.get() {
+    let sources = reading.finish(known, connection);
+    if dirty || process_state != PROCESS_STATE.get() {
         return Ok(value);
     }
     if let Ok(mut inner) = owner.facts().0.lock() {
@@ -278,7 +372,12 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
             if rows.rows.len() >= MAX_FACTS {
                 rows.rows.clear();
             }
-            rows.rows.insert(key, Arc::new(value.clone()));
+            let fact = Fact {
+                value: Arc::new(value.clone()),
+                sources,
+                read: Instant::now(),
+            };
+            rows.rows.insert(key, fact);
         }
     }
     Ok(value)
@@ -301,8 +400,9 @@ fn start_snapshot(connection: &Connection) -> Result<bool> {
     Ok(true)
 }
 
-/// The owner and epoch this connection may use, if what it sees is current.
-fn usable(connection: &Connection, kind: Kind) -> Option<(Arc<InstallationOwnership>, u64)> {
+/// The owner and epoch this connection may use, if what it sees is current, and
+/// whether its open transaction has changed state of its own since.
+fn usable(connection: &Connection, kind: Kind) -> Option<(Arc<InstallationOwnership>, u64, bool)> {
     let tag = connection as *const Connection as usize;
     ACTIVE
         .try_with(|active| {
@@ -310,14 +410,11 @@ fn usable(connection: &Connection, kind: Kind) -> Option<(Arc<InstallationOwners
             let entry = active.iter_mut().rev().find(|e| e.connection == tag)?;
             let current = entry.owner.facts().current(kind);
             let autocommit = connection.is_autocommit();
-            if kind == Kind::State {
-                let written = connection.total_changes();
-                if autocommit {
-                    entry.written = written;
-                } else if entry.written != written {
-                    return None;
-                }
+            let written = connection.total_changes();
+            if autocommit {
+                entry.written = written;
             }
+            let dirty = kind == Kind::State && entry.written != written;
             let epoch = match kind {
                 Kind::Authority => &mut entry.authority,
                 Kind::State => &mut entry.state,
@@ -327,7 +424,7 @@ fn usable(connection: &Connection, kind: Kind) -> Option<(Arc<InstallationOwners
                 *epoch = current;
             }
             let epoch = epoch.filter(|_| *epoch == current)?;
-            Some((entry.owner.clone(), epoch))
+            Some((entry.owner.clone(), epoch, dirty))
         })
         .ok()
         .flatten()

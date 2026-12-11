@@ -22,13 +22,12 @@ fn pending_snapshot(
     if !matches!(current.state.as_str(), "accepted" | "ready") {
         return Ok(None);
     }
-    let already: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_started_facts WHERE session_id=?1)",
-            [sid],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let already: bool = crate::authority_facts::one(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM session_started_facts WHERE session_id=?1)",
+        rusqlite::params![sid],
+        |r| r.get(0),
+    )?;
     if already {
         return Ok(None);
     }
