@@ -2,9 +2,9 @@
 use crate::{StoreCredentialBinding, StoreInvocationAuthority};
 use async_trait::async_trait;
 use connect_store::{
-    AuthorityWait, PeerAuthorityChangeSignal, PeerAuthorityGuard, PeerAuthorityRequest,
-    PeerCommand, PeerConversationCommand, PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
-    RuntimeRetirementSignal, Store,
+    AuthorityWait, PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConversationCommand,
+    PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, RuntimeRetirementSignal, Store,
+    StoreChange, StoreChangeSignal,
 };
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_uctp::v2::{
@@ -29,9 +29,11 @@ impl RuntimeRetirementSignal for RuntimeSignal {
 /// checks while authority keeps changing. An idle runtime does not check.
 const WATCH_SPACING: Duration = Duration::from_millis(100);
 struct ChangeSignal(Arc<tokio::sync::Notify>);
-impl PeerAuthorityChangeSignal for ChangeSignal {
-    fn changed(&self) {
-        self.0.notify_one();
+impl StoreChangeSignal for ChangeSignal {
+    fn changed(&self, change: &StoreChange) {
+        if *change == StoreChange::PeerAuthority {
+            self.0.notify_one();
+        }
     }
 }
 struct Watch {
@@ -87,7 +89,7 @@ pub struct StorePeerAuthority {
     id: String,
     stop: CancellationToken,
     _runtime_signal: Arc<dyn RuntimeRetirementSignal>,
-    _change_signal: Arc<dyn PeerAuthorityChangeSignal>,
+    _change_signal: Arc<dyn StoreChangeSignal>,
     registry: Arc<Registry>,
     record_references: Option<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
 }
@@ -128,12 +130,11 @@ impl StorePeerAuthority {
         let setup_store = store.clone();
         let setup_signal = signal.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
-        let change_signal: Arc<dyn PeerAuthorityChangeSignal> =
-            Arc::new(ChangeSignal(wake.clone()));
+        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal(wake.clone()));
         let setup_changes = change_signal.clone();
         tokio::task::spawn_blocking(move || {
             setup_store.register_runtime_retirement(&setup_signal)?;
-            setup_store.register_peer_authority_changes(&setup_changes)
+            setup_store.register_store_changes(&setup_changes)
         })
         .await
         .map_err(|_| DispatchError::Authority)?

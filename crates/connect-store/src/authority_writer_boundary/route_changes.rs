@@ -111,11 +111,15 @@ impl State {
         if slot.birth.is_some() || slot.phase_ledger.is_some() || slot.history.is_some() {
             return true;
         }
+        let slot = &mut *slot;
+        slot.pending_changes.commit(&mut slot.committed_changes);
         let changes = std::mem::take(&mut slot.established_changes);
         if changes.is_empty() {
             return false;
         }
-        slot.peer_binding_changed |= changes.iter().any(established::Key::peer_binding);
+        if changes.iter().any(established::Key::peer_binding) {
+            store_changes::push(&mut slot.committed_changes, StoreChange::PeerAuthority);
+        }
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };

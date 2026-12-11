@@ -27,6 +27,9 @@ mod session_owner_commit;
 pub(crate) use session_owner_changes::install_session_owner_triggers;
 pub(crate) mod schema;
 mod sip_route_changes;
+mod store_changes;
+pub(crate) use store_changes::install_store_change_triggers;
+pub use store_changes::{OperationStateChange, StoreChange, StoreChangeSignal};
 
 pub(crate) const FUNCTION: &str = "connect_store_writer_guard_v1";
 pub(crate) const MESSAGE_BIRTH_FUNCTION: &str = "connect_store_message_birth_v1";
@@ -64,9 +67,10 @@ struct Slot {
     owner: Option<Arc<InstallationOwnership>>,
     established_changes: BTreeSet<established::Key>,
     established_insert_changes: BTreeSet<established::Key>,
-    /// A commit in this Unit changed peer binding facts. Kept across a later
-    /// rollback in the same Unit: a spurious wake is harmless, a lost one not.
-    peer_binding_changed: bool,
+    pending_changes: store_changes::Pending,
+    /// Changes a commit in this Unit made. Kept across a later rollback in the
+    /// same Unit: a spurious wake is harmless, a lost one not.
+    committed_changes: Vec<StoreChange>,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -158,6 +162,7 @@ impl State {
         self.register_history_retention(connection)?;
         self.register_established_changes(connection)?;
         self.register_owner_receipts(connection)?;
+        self.register_store_changes(connection)?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
@@ -169,6 +174,7 @@ impl State {
                 slot.history = None;
                 slot.established_changes.clear();
                 slot.established_insert_changes.clear();
+                slot.pending_changes.clear();
                 slot.phase_ledger.take()
             } else {
                 if let Some(registry) = state.registry.upgrade() {
@@ -469,7 +475,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens, peer_changed) =
+        let (proofs, phase, owner, established, owners, tokens, changes) =
             if let Ok(mut slot) = self.state.slot.lock() {
                 slot.failed |= !clean
                     || slot.birth.is_some()
@@ -491,7 +497,7 @@ impl Unit {
                     established,
                     std::mem::take(&mut slot.owner_suspended),
                     std::mem::take(&mut slot.owner_tokens),
-                    std::mem::take(&mut slot.peer_binding_changed),
+                    std::mem::take(&mut slot.committed_changes),
                 )
             } else {
                 (
@@ -501,7 +507,7 @@ impl Unit {
                     Vec::new(),
                     Vec::new(),
                     Default::default(),
-                    false,
+                    Vec::new(),
                 )
             };
         if !tokens.is_empty() || !owners.is_empty() {
@@ -521,8 +527,8 @@ impl Unit {
                 route.epoch.revoke();
             }
         }
-        if let Some(owner) = owner.as_ref().filter(|_| peer_changed) {
-            owner.peer_authority_changed();
+        if let Some(owner) = &owner {
+            owner.store_changed(&changes);
         }
         drop(phase);
         drop(proofs);

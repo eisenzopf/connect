@@ -42,6 +42,7 @@ type NativeCache = std::collections::BTreeMap<ConnectionId, NativeConnection>;
 pub(super) struct Shared {
     pub(super) authority_expires: chrono::DateTime<chrono::Utc>,
     pub(super) invitations: Arc<super::invitations::Inbox>,
+    pub(super) operations: Arc<super::operation_hints::Hints>,
     requests: mpsc::Sender<Command>,
     stop: CancellationToken,
     pub(super) closed: Arc<AtomicBool>,
@@ -173,6 +174,8 @@ impl Shared {
         let owned_media = media.clone();
         let invitations = Arc::new(super::invitations::Inbox::default());
         let owned_invitations = invitations.clone();
+        let operations = Arc::new(super::operation_hints::Hints::default());
+        let owned_operations = operations.clone();
         let data = Arc::new(data::Inbox::default());
         let owned_data = data.clone();
         let (requests, mut receiver) = mpsc::channel::<Command>(REQUEST_CAPACITY);
@@ -243,6 +246,7 @@ impl Shared {
                         }
                         match video_epochs::frame(&owned_native,&owned_media,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         if owned_invitations.frame(&frame) {continue;}
+                        if owned_operations.frame(&frame) {continue;}
                         match events.frame(&mut peer,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         match owned_data.frame(&owned_native,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         let reconciliation=tokio::select! {biased;_=stopping.cancelled()=>break ErrorKind::Cancelled,result=reconciliations.frame(&mut peer,&owned_native,&owned_media,&frame)=>result};
@@ -447,6 +451,7 @@ impl Shared {
         Ok(Arc::new(Self {
             authority_expires,
             invitations,
+            operations,
             requests,
             stop,
             closed,

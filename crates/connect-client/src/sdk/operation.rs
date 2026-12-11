@@ -529,6 +529,14 @@ impl<T> Operation<T> {
             .validate()
             .map_err(|error| self.wait_error(error.kind))?;
         let deadline = tokio::time::Instant::now() + options.timeout;
+        let hints = self
+            .client
+            .shared
+            .operations
+            .wait(self.reference.key.operation_id.as_str(), ready);
+        // The server says when the state moves. These reads only cover a lost
+        // notification, so they back off.
+        let mut recheck = Duration::from_millis(125);
         loop {
             if options.signal.is_cancelled() {
                 return Err(self.wait_error(ErrorKind::Cancelled));
@@ -575,7 +583,8 @@ impl<T> Operation<T> {
                     _ => {} // Unknown/interrupted remain observations, never a new command.
                 },
             }
-            tokio::select! {biased;_=options.signal.cancelled()=>return Err(self.wait_error(ErrorKind::Cancelled)),_=tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_millis(125)).min(deadline))=>{}}
+            tokio::select! {biased;_=options.signal.cancelled()=>return Err(self.wait_error(ErrorKind::Cancelled)),_=hints.changed.notified()=>{},_=tokio::time::sleep_until((tokio::time::Instant::now()+recheck).min(deadline))=>{}}
+            recheck = (recheck * 2).min(Duration::from_secs(2));
         }
     }
     fn wait_error(&self, kind: ErrorKind) -> Error {

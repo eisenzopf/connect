@@ -246,6 +246,7 @@ mod tests {
             shared: Arc::new(Shared {
                 authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
                 invitations: Default::default(),
+                operations: Default::default(),
                 data: Default::default(),
                 requests,
                 stop: CancellationToken::new(),

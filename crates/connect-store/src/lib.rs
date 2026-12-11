@@ -35,7 +35,7 @@ mod media_authorization;
 #[cfg(feature = "test-support")]
 pub mod native_handoff_pilot_for_test;
 pub use installation_ownership::{
-    InstallationOwnership, PeerAuthorityChangeSignal, ProviderWorkerOwnership, RuntimeRetirementSignal,
+    InstallationOwnership, ProviderWorkerOwnership, RuntimeRetirementSignal,
 };
 pub use media_authorization::OwnedWatcher as MediaAuthorizationWatcher;
 mod media_end;
@@ -219,6 +219,7 @@ use std::{
 };
 
 pub use authority_writer_boundary::history_retention::RuntimeHistoryCursor;
+pub use authority_writer_boundary::{OperationStateChange, StoreChange, StoreChangeSignal};
 pub use connection_control::sip_consultation::SipConsultationReservation;
 pub use identity::{Actor, IssuedCredential, Scope};
 pub use recovery::{Snapshot, SnapshotBlob};
@@ -900,6 +901,7 @@ impl Store {
         // TEMP triggers belong to the SQLite connection. Enroll every writable Store
         // handle before exposing it, including handles opened before any Session is live.
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
+        authority_writer_boundary::install_store_change_triggers(&connection)?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),

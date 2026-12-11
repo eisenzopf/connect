@@ -1,6 +1,6 @@
 //! Exclusive installation ownership, shared only by handles of one local runtime.
 //! Kernel file ownership, never a persisted epoch or a stale lockfile, is proof.
-use crate::{authority_fences, Store};
+use crate::{authority_fences, Store, StoreChange, StoreChangeSignal};
 use connect_protocol::{Error, Result};
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
@@ -19,12 +19,6 @@ type Fingerprint = (u64, u64, u32);
 /// Negative lifetime hint only. Implementations must not block or reenter Store.
 pub trait RuntimeRetirementSignal: Send + Sync {
     fn retire(&self);
-}
-/// Wake hint after a committed change to peer identity, credential, key, device,
-/// delegation or enrollment facts. It carries no facts and grants nothing.
-/// Called under SQL custody: implementations must not block or reenter Store.
-pub trait PeerAuthorityChangeSignal: Send + Sync {
-    fn changed(&self);
 }
 fn fingerprint(path: &Path) -> Result<Fingerprint> {
     let meta = fs::symlink_metadata(path).map_err(|_| Error::storage())?;
@@ -85,7 +79,7 @@ pub struct InstallationOwnership {
     epoch: String,
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
-    peer_authority_signals: Mutex<Vec<Weak<dyn PeerAuthorityChangeSignal>>>,
+    change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
 }
@@ -174,7 +168,7 @@ impl InstallationOwnership {
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
-            peer_authority_signals: Mutex::new(vec![]),
+            change_signals: Mutex::new(vec![]),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
         });
@@ -225,8 +219,11 @@ impl InstallationOwnership {
     }
     /// Every writable handle of this runtime shares this owner, so a change
     /// committed through any of them reaches every registered component.
-    pub(crate) fn peer_authority_changed(&self) {
-        let live: Vec<_> = match self.peer_authority_signals.lock() {
+    pub(crate) fn store_changed(&self, changes: &[StoreChange]) {
+        if changes.is_empty() {
+            return;
+        }
+        let live: Vec<_> = match self.change_signals.lock() {
             Ok(signals) => signals.iter().filter_map(Weak::upgrade).collect(),
             Err(poisoned) => poisoned
                 .into_inner()
@@ -235,7 +232,9 @@ impl InstallationOwnership {
                 .collect(),
         };
         for signal in live {
-            signal.changed();
+            for change in changes {
+                signal.changed(change);
+            }
         }
     }
     /// Nonblocking predicate for already admitted transport custody.
@@ -683,20 +682,14 @@ impl Store {
         Ok(())
     }
     /// Register one bounded wake hint, never an authorization grant.
-    pub fn register_peer_authority_changes(
-        &self,
-        signal: &Arc<dyn PeerAuthorityChangeSignal>,
-    ) -> Result<()> {
+    pub fn register_store_changes(&self, signal: &Arc<dyn StoreChangeSignal>) -> Result<()> {
         let owner = self.require_runtime_owner()?;
-        let mut signals = owner
-            .peer_authority_signals
-            .lock()
-            .map_err(|_| Error::storage())?;
+        let mut signals = owner.change_signals.lock().map_err(|_| Error::storage())?;
         signals.retain(|s| s.strong_count() > 0);
         if signals.len() >= 64 {
             return Err(Error::new(
                 "capacity-exceeded",
-                "Peer authority change component capacity exceeded",
+                "Store change component capacity exceeded",
             ));
         }
         signals.push(Arc::downgrade(signal));
