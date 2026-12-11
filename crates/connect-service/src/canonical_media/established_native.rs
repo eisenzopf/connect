@@ -1335,7 +1335,7 @@ impl Policy {
         id: &ConnectionId,
     ) -> ControlResult<Option<Arc<Connection>>> {
         let replacements = self.replacement_targets.snapshot().map_err(denied)?;
-        let Some(target) = replacements.get(id).and_then(Weak::upgrade) else {
+        let Some(target) = replacements.get(id).and_then(crate::back_reference::BackRef::upgrade) else {
             return Ok(None);
         };
         Ok(target

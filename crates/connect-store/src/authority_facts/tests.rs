@@ -246,3 +246,30 @@ fn a_value_that_used_process_state_is_never_kept() {
     }
     assert_eq!(loads.get(), 2);
 }
+
+#[test]
+fn a_remembered_first_read_still_fixes_what_the_transaction_sees() {
+    let f = Fixture::new();
+    f.revoked(&f.store.connection().unwrap());
+    let mut reader = f.store.snapshot_reader.take(None).unwrap();
+    let _interval = Interval::begin(&reader, Some(&f.owner)).unwrap();
+    let old = reader.transaction().unwrap();
+    assert_eq!(f.revoked(&old), (false, false), "from memory");
+
+    let held = f.writer();
+    let c = f.store.connection_with_authority(&held).unwrap();
+    f.set_revoked(&c, true);
+    drop(c);
+
+    // Rows read after that commit belong to the same older state.
+    let row: bool = old
+        .query_row(
+            "SELECT revoked FROM identities WHERE id=?1",
+            [&f.identity],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!row, "one transaction saw two states");
+    drop(old);
+    assert_eq!(f.revoked(&reader), (true, true));
+}

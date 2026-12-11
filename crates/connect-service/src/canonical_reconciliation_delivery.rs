@@ -19,7 +19,7 @@ pub(crate) struct Listener {
     origin: Arc<NativeRequestOrigin>,
     entry: Arc<Connection>,
     physical: CancellationToken,
-    queue: Weak<Queue>,
+    queue: crate::back_reference::BackRef<Queue>,
 }
 impl Listener {
     fn current(&self) -> bool {
@@ -294,7 +294,7 @@ impl Runtime {
             entry,
             origin,
             physical: physical.lifetime.clone(),
-            queue: Arc::downgrade(&physical.reconciliations),
+            queue: Arc::downgrade(&physical.reconciliations).into(),
         });
         let mut state = physical
             .reconciliations

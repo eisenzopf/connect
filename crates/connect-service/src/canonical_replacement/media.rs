@@ -32,7 +32,7 @@ pub(crate) struct TargetPolicy {
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
     pub plan: NativeOfferPlan,
-    pub root: Weak<PreparedReplacement>,
+    pub root: crate::back_reference::BackRef<PreparedReplacement>,
     pub activation: OnceLock<Arc<Activation>>,
     pub(crate) public_continuation:
         OnceLock<Arc<crate::canonical_media::public_continuation::Continuation>>,

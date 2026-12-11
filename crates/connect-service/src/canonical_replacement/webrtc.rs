@@ -84,7 +84,7 @@ impl ReplacementLifecycle {
     }
 }
 pub(super) struct Source {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     pub(super) policy: Arc<TargetPolicy>,
     origin: Arc<NativeReplacementStartOrigin>,
     offer: ReplacementOffer,
@@ -830,7 +830,7 @@ impl Runtime {
             principal: a.principal().clone(),
             profile,
             plan,
-            root: Arc::downgrade(&root),
+            root: Arc::downgrade(&root).into(),
             activation: OnceLock::new(),
             public_continuation: OnceLock::new(),
             origin: OnceLock::new(),
@@ -851,7 +851,7 @@ impl Runtime {
         // Immutable attribution was validated and committed with the original
         // begin. No primary-SQL retry extends this signed mutation interval.
         let source = Arc::new(Source {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             policy: policy.clone(),
             origin,
             offer: ReplacementOffer {

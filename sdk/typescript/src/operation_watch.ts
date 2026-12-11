@@ -27,6 +27,13 @@ export class OperationWatch {
         this.moved = true;
         this.wake?.();
     }
+    /** Whether a notice arrived since the last wait, for a caller that has
+     * something else to check meanwhile. Ask before reading the status. */
+    take(): boolean {
+        const moved = this.moved;
+        this.moved = false;
+        return moved;
+    }
     async next(maximumMs: number): Promise<void> {
         if (!this.moved) {
             const wait = Math.max(0, Math.min(this.pause, maximumMs));

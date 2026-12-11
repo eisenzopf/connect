@@ -33,7 +33,7 @@ export interface WebRtcPreparedPublicVideo {
 }
 export interface WebRtcPreCutPublicVideo extends WebRtcPreparedPublicVideo {
     assertPreCutCurrent():void;
-    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>):Promise<Readonly<WebRtcBridgeReadyMarker>>;
+    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,announced:()=>boolean):Promise<Readonly<WebRtcBridgeReadyMarker>>;
     postCut(witness:Readonly<WebRtcReceiverPostCut>):Promise<WebRtcPreparedPublicVideo>;
 }
 interface PreCutAttempt {peer:WeakRef<RTCPeerConnection>;roles:WeakRef<WebRtcReceiveRoles>;signal:WeakRef<AbortSignal>;budget:BrowserDeadline;promise:Promise<WebRtcPreCutPublicVideo>;}
@@ -258,25 +258,28 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
         try{await this.attach(false);return this;}catch(error){const task=this.trackTask,cleanup=this.release();if(task)void task(cleanup,true).catch(()=>{});else void cleanup.catch(()=>{});throw error;}
     }
     assertPreCutCurrent():void {if(!this.preCut||!this.picture)throw changed();this.check();}
-    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>):Promise<Readonly<WebRtcBridgeReadyMarker>> {
+    bridgeReady(feeding:Readonly<WebRtcBridgeFeeding>,readKeyframes:()=>Promise<readonly number[]|undefined>,announced:()=>boolean):Promise<Readonly<WebRtcBridgeReadyMarker>> {
         if(this.bridgePromise)return this.bridgePromise;
         let resolve!:(v:Readonly<WebRtcBridgeReadyMarker>)=>void,reject!:(e:unknown)=>void;
         const promise=new Promise<Readonly<WebRtcBridgeReadyMarker>>((yes,no)=>{resolve=yes;reject=no;});this.bridgePromise=promise;
         void(async()=>{
             if(!this.preCut||!this.owner?.acceptsBridgeFeeding(feeding))throw changed();
-            // The decoder is checked locally every 20 ms. The server is asked again
-            // only while its receipts still lack the decoded picture, and then on
-            // every fourth check at most: 80 ms bounds the delay to the cut.
-            let retained:readonly number[]|undefined,checks=0,pause=2;
+            // The decoder is checked locally every 20 ms. The server announces each
+            // keyframe it records, and is asked again only then. The growing count,
+            // up to a second, covers a lost notice.
+            let retained:readonly number[]|undefined,checks=0,pause=4;
             const match=()=>retained&&this.preCutRtp.find(value=>retained!.includes(value.rtpTimestamp));
             for(;;){
                 this.check();if(Date.now()>=feeding.bridge_readiness.expires_at*1000)throw new ConnectError("timeout","Original B bridge challenge expired");
                 // Only the SAME verified original status reader supplies these
                 // complete-keyframe writer receipts. No counters or first delta
                 // callback may stand in for an exact authenticated coordinate.
-                if(!match()&&--checks<=0){
-                    retained=await this.run(readKeyframes);this.check();
-                    checks=pause;pause=Math.min(4,pause*2);
+                if(!match()){
+                    const news=announced();
+                    if(--checks<=0||news){
+                        retained=await this.run(readKeyframes);this.check();
+                        pause=news?4:Math.min(50,pause*2);checks=pause;
+                    }
                 }
                 const decoded=match();
                 if (!decoded) {

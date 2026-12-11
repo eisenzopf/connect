@@ -105,6 +105,22 @@ impl State {
     }
 }
 
+impl crate::Store {
+    /// Announce progress that a client waits for and no row records, such as a
+    /// keyframe its decoder can be matched with. Like every hint it grants and
+    /// says nothing: the owner reads the operation under its own authority.
+    pub fn announce_operation_progress(&self, record: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let change = {
+            let c = self.connection()?;
+            let row = crate::transitions::operation_notice(&c, record)?;
+            StoreChange::Operation(row)
+        };
+        owner.store_changed(&[change]);
+        Ok(())
+    }
+}
+
 /// TEMP triggers are connection-local, so every writable handle installs them.
 pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
     // A signed video phase is written once and never changed. The client reads it

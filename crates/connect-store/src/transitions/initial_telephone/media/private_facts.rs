@@ -424,6 +424,7 @@ pub(super) fn remember(
     origin: Arc<InitialTelephoneMediaOrigin>,
 ) -> Result<()> {
     facts(store, c, &origin)?;
+    crate::authority_facts::used_process_state();
     let mut origins = store
         .private_initial_telephone_origins
         .lock()

@@ -78,7 +78,7 @@ pub(crate) use final_resources::{
 pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
 
 pub(crate) struct Connection {
-    domain: Weak<Policy>,
+    domain: crate::back_reference::BackRef<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
@@ -107,7 +107,7 @@ pub(crate) struct Policy {
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     replacement_targets:
-        Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
+        Published<BTreeMap<ConnectionId, crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
@@ -896,7 +896,7 @@ impl Policy {
         }
         targets.insert(
             target.pending.binding().connection().clone(),
-            Arc::downgrade(target),
+            Arc::downgrade(target).into(),
         );
         Ok(())
     }
@@ -909,7 +909,7 @@ impl Policy {
             .snapshot()
             .map_err(denied)?
             .get(id)
-            .and_then(Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
             // Dispatch state only; the ordinary path still takes fresh Store
             // and actual resource admission. This flag never grants media.
             .filter(|target| {
@@ -989,7 +989,7 @@ impl Policy {
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
-            domain: Arc::downgrade(self),
+            domain: Arc::downgrade(self).into(),
             origin,
             principal,
             profile,
@@ -1154,7 +1154,7 @@ impl Policy {
             .map_err(metadata_contention)?;
         let adopting = targets
             .get(id)
-            .and_then(Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
             .is_some_and(|target| {
                 target.root.upgrade().is_some_and(|root| {
                     adoption_pending(

@@ -44,6 +44,7 @@ pub(crate) fn enqueue(
     if targets.is_empty() {
         return Ok(None);
     }
+    crate::authority_facts::used_process_state();
     if !store
         .session_codec_coordinator
         .load(std::sync::atomic::Ordering::Acquire)

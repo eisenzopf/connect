@@ -247,7 +247,7 @@ impl Policy {
             return Err(StreamControlError::Authority);
         }
         let next = Arc::new(Connection {
-            domain: Arc::downgrade(self),
+            domain: Arc::downgrade(self).into(),
             origin,
             principal,
             profile: old.profile.clone(),

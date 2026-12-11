@@ -47,7 +47,7 @@ impl Policy {
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
             .values()
-            .filter_map(Weak::upgrade)
+            .filter_map(crate::back_reference::BackRef::upgrade)
             .find(|target| target.pending.intent().operation_id == record)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         let continuation = target
@@ -85,7 +85,7 @@ impl Policy {
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
             .values()
-            .filter_map(Weak::upgrade)
+            .filter_map(crate::back_reference::BackRef::upgrade)
             .find(|target| target.pending.intent().operation_id == record)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         let root = target

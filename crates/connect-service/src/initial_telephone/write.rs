@@ -7,7 +7,7 @@ use rvoip_sip_dialog::transaction::egress::{
 use std::sync::{Arc, OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 pub(crate) struct InviteAuthority {
-    pub runtime: Weak<crate::canonical_runtime::Runtime>,
+    pub runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     pub signal: OnceLock<Arc<InitialTelephoneSignaling>>,
     pub media: OnceLock<Arc<InitialTelephoneMediaOrigin>>,
     pub cancel: CancellationToken,

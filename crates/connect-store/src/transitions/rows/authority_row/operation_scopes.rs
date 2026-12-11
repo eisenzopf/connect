@@ -21,6 +21,49 @@ pub(in crate::transitions) fn operation_source_scopes(
     let row = rows::find_for_authority(c, &tenant, &actor.identity_id, target)?
         .ok_or_else(Error::forbidden)?;
     let row = &row.0;
+    let actor_key = crate::authority_facts::actor_key(actor)?;
+    let claim_key = serde_json::to_string(&(
+        &claim.action,
+        &claim.conversation_id,
+        &claim.session_id,
+        &claim.connection_id,
+    ))
+    .map_err(|_| Error::storage())?;
+    let second = crate::now().to_string();
+    let key = [
+        row.record.record_id.as_str(),
+        &actor_key,
+        &claim_key,
+        &second,
+    ];
+    let mut sources = crate::authority_facts::read_state(c, "operation-scopes", &key, || {
+        current_scopes(c, actor, claim, row)
+    })?;
+    if let Some(store) = recover {
+        if matches!(&claim.action, OperationAction::Get { .. }) {
+            if row.telephone_commit_attempt
+                && crate::transitions::native_replacements::recovery_disposition(c, row, store)?
+                    .is_some()
+            {
+                let (_, _, recovery) =
+                    store.native_replacement_bookkeeping_scopes(c, &row.record.record_id)?;
+                sources.extend(recovery);
+                return AuthorityScope::merged(&sources);
+            }
+            if let Some(recovery) = admission::native_recovery_scopes(c, row, store)? {
+                sources.extend(recovery);
+                return AuthorityScope::merged(&sources);
+            }
+        }
+    }
+    Ok(sources)
+}
+fn current_scopes(
+    c: &Connection,
+    actor: &Actor,
+    claim: &PeerOperationClaim,
+    row: &Saved,
+) -> Result<Vec<AuthorityScope>> {
     for (asserted, actual) in [
         (&claim.conversation_id, &row.record.conversation_id),
         (&claim.session_id, &row.record.session_id),
@@ -98,20 +141,5 @@ pub(in crate::transitions) fn operation_source_scopes(
     // Validate current typed provenance only after the bounded decision walk;
     // authority::read follows those links recursively.
     authority::read(c, actor, row)?;
-    if let Some(store) = recover {
-        if matches!(&claim.action, OperationAction::Get { .. }) {
-            if row.telephone_commit_attempt
-                && crate::transitions::native_replacements::recovery_disposition(c, row, store)?.is_some()
-            {
-                let (_, _, recovery) = store.native_replacement_bookkeeping_scopes(c, &row.record.record_id)?;
-                sources.extend(recovery);
-                return AuthorityScope::merged(&sources);
-            }
-            if let Some(recovery) = admission::native_recovery_scopes(c, row, store)? {
-                sources.extend(recovery);
-                return AuthorityScope::merged(&sources);
-            }
-        }
-    }
     Ok(sources)
 }

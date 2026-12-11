@@ -25,7 +25,7 @@ pub(crate) struct Listener {
     registration: Arc<NativeCapabilityRegistration>,
     entry: Arc<Connection>,
     physical: CancellationToken,
-    queue: Weak<Queue>,
+    queue: crate::back_reference::BackRef<Queue>,
 }
 struct Source {
     declaration: Arc<NativeCapabilityDeclaration>,
@@ -270,7 +270,7 @@ impl Runtime {
             registration,
             entry,
             physical: physical.lifetime.clone(),
-            queue: Arc::downgrade(&physical.capabilities),
+            queue: Arc::downgrade(&physical.capabilities).into(),
         });
         let mut state = physical
             .capabilities

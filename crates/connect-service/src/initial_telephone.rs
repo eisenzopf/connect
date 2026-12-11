@@ -38,7 +38,7 @@ struct State {
     private: BTreeMap<String, tokio::sync::watch::Receiver<private_candidate::Outcome>>,
 }
 pub(crate) struct Host {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     adapter: Arc<SipAdapter>,
     profiles: Vec<Profile>,
     gateways: Arc<connect_store::InitialTelephoneGateways>,
@@ -128,7 +128,7 @@ impl Service {
                 .collect(),
         )?;
         let host = Arc::new(Host {
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             adapter,
             profiles,
             gateways,
@@ -253,7 +253,7 @@ impl SessionInitializer for Initializer {
 }
 #[derive(Clone)]
 struct Runner {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     adapter: Arc<SipAdapter>,
 }
 impl Runner {
@@ -362,7 +362,7 @@ impl Runner {
         .await?;
         let sid = SessionId::from_string(origin.source().session_id.clone());
         let writer = Arc::new(write::InviteAuthority {
-            runtime: Arc::downgrade(&runtime),
+            runtime: Arc::downgrade(&runtime).into(),
             signal: OnceLock::new(),
             media: OnceLock::new(),
             cancel: cancel.clone(),
@@ -413,7 +413,7 @@ impl Runner {
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
             self_ref: weak.clone(),
-            runtime: Arc::downgrade(&runtime),
+            runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),
             target,
             cancel: cancel.clone(),

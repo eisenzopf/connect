@@ -223,6 +223,7 @@ impl Store {
     }
 }
 fn registration(store: &Store) -> Result<Arc<InitialTelephoneGateways>> {
+    crate::authority_facts::used_process_state();
     let value = store
         .initial_telephone_gateways
         .lock()

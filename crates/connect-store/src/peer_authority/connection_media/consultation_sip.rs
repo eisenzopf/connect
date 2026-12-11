@@ -174,6 +174,7 @@ impl Store {
     ) -> Result<(Vec<AuthorityScope>, i64)> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        crate::authority_facts::used_process_state();
         let origin = if matches!(snapshot, SipSnapshot::PrivateInitialSip { .. }) {
             let cached = self
                 .private_initial_telephone_origins

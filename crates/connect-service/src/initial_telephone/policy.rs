@@ -107,7 +107,7 @@ fn member(
 pub(crate) struct Leg {
     pub _packet_observers: connect_store::PacketObserverScope,
     pub self_ref: Weak<Leg>,
-    pub runtime: Weak<Runtime>,
+    pub runtime: crate::back_reference::BackRef<Runtime>,
     pub signal: Arc<InitialTelephoneSignaling>,
     pub target: Target,
     pub cancel: CancellationToken,

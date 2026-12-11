@@ -1,0 +1,71 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/media/core_video/receiver_release.rs b/crates/webrtc/rvoip-webrtc/src/media/core_video/receiver_release.rs
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video/receiver_release.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video/receiver_release.rs
+@@ -34,10 +34,10 @@
+ impl PreCutKeyframes {
+     // The existing writer timeline is the sole writer. Status consumers
+     // take immutable snapshots without acquiring a packet-path mutex.
+-    fn retain(&self, frame: ReceiverReleaseFrame) {
++    fn retain(&self, frame: ReceiverReleaseFrame) -> bool {
+         let current = self.0.load_full();
+         if current.iter().any(|old| old.timestamp == frame.timestamp) {
+-            return;
++            return false;
+         }
+         let mut next = current.as_ref().clone();
+         if next.len() == PRE_CUT_HISTORY {
+@@ -46,6 +46,7 @@
+         }
+         next.push(Arc::new(frame));
+         self.0.store(Arc::new(next));
++        true
+     }
+ 
+     fn timestamps(&self) -> Option<Vec<u32>> {
+@@ -73,6 +74,7 @@
+     cut: OnceLock<Arc<FrozenOldVideoFrontier>>,
+     first: OnceLock<ReceiverReleaseFrame>,
+     pre_cut_keyframes: PreCutKeyframes,
++    recorded: tokio::sync::Notify,
+ }
+ impl ReceiverReleaseObservation {
+     pub(super) fn new(
+@@ -91,6 +93,7 @@
+             cut: OnceLock::new(),
+             first: OnceLock::new(),
+             pre_cut_keyframes: PreCutKeyframes::default(),
++            recorded: tokio::sync::Notify::new(),
+         }
+     }
+ 
+@@ -135,6 +138,13 @@
+         self.pre_cut_keyframes.timestamps()
+     }
+ 
++    /// Returns once another whole keyframe, or the first frame after the cut, has
++    /// been recorded. One recorded while nobody waited ends the next wait at once.
++    /// For a single waiter; the writer never waits for it.
++    pub async fn recorded(&self) {
++        self.recorded.notified().await;
++    }
++
+     pub fn first_complete(&self) -> Option<&ReceiverReleaseFrame> {
+         if self.cancel.is_cancelled() {
+             return None;
+@@ -239,10 +249,13 @@
+                 point,
+                 timestamp: output.timestamp,
+             };
+-            if before_cut {
+-                observer.pre_cut_keyframes.retain(frame);
++            let recorded = if before_cut {
++                observer.pre_cut_keyframes.retain(frame)
+             } else {
+-                let _ = observer.first.set(frame);
++                observer.first.set(frame).is_ok()
++            };
++            if recorded {
++                observer.recorded.notify_one();
+             }
+         } else {
+             self.partial = Some(Partial {

@@ -419,7 +419,7 @@ impl Runtime {
             principal: a.principal().clone(),
             profile,
             plan,
-            root: Arc::downgrade(&saved),
+            root: Arc::downgrade(&saved).into(),
             activation: OnceLock::new(),
             public_continuation: OnceLock::new(),
             origin: OnceLock::new(),

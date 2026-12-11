@@ -63,7 +63,11 @@ impl NativeReplacementOrigin {
         store: &Store,
         c: &Connection,
     ) -> Result<NativeReplacementContext> {
-        context(store, c, self)
+        let row = rows::for_authority(c, &self.record)?;
+        if row.digest() != self.digest || row.request()? != self.request {
+            return Err(Error::forbidden());
+        }
+        self.remembered(store, c, "replacement-context", || context(store, c, self))
     }
     /// Fresh authority for an already-started original movement. This does not
     /// repeat whole-preflight: successful Core publication legitimately retires
@@ -169,12 +173,42 @@ impl NativeReplacementOrigin {
         {
             return Err(Error::forbidden());
         }
-        let actor = actor_from_connection(c, &self.credential)?;
-        actor.require("connection.replace")?;
         let row = rows::for_authority(c, &self.record)?;
         if row.digest() != self.digest || row.request()? != self.request {
             return Err(Error::forbidden());
         }
+        self.remembered(store, c, "replacement-original", || {
+            self.require_rows(store, c, &row)
+        })
+    }
+    /// For values that follow from this original, the Store's rows and the
+    /// second. The caller has matched the row to the whole original request.
+    fn remembered<T: Clone + Send + Sync + 'static>(
+        &self,
+        store: &Store,
+        c: &Connection,
+        name: &'static str,
+        load: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let second = crate::now().to_string();
+        let key = [
+            self.record.as_str(),
+            &self.credential,
+            &self.digest,
+            &self.runtime,
+            &store.transition_runtime,
+            &second,
+        ];
+        crate::authority_facts::read_state(c, name, &key, load)
+    }
+    fn require_rows(
+        &self,
+        store: &Store,
+        c: &Connection,
+        row: &rows::AuthoritySaved,
+    ) -> Result<Actor> {
+        let actor = actor_from_connection(c, &self.credential)?;
+        actor.require("connection.replace")?;
         if row.is_native_replacement() {
             let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)",params![self.record,self.credential,self.runtime,self.digest,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !exact || row.state() != OperationState::Preparing {

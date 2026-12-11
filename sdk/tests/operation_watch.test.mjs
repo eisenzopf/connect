@@ -27,3 +27,10 @@ test('replies, journal hints and full records are left to their owners',()=>{
 test('a passed replay time never causes a busy loop',()=>{
  assert.equal(until(performance.now()-1),Infinity);assert.ok(until(performance.now()+50)>0);
 });
+test('a caller busy with something else takes a notice once',async()=>{
+ const all=new OperationWatches(),watch=all.watch('move');
+ assert.equal(watch.take(),false);
+ all.accept(notice('move'));all.accept(notice('move'));
+ assert.equal(watch.take(),true);assert.equal(watch.take(),false);
+ assert.ok(await took(watch.next(1000))>=35);         // already taken
+});

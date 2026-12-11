@@ -9,7 +9,7 @@ use std::sync::{OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct InviteAuthority {
-    pub runtime: Weak<Runtime>,
+    pub runtime: crate::back_reference::BackRef<Runtime>,
     pub attempt: OnceLock<Arc<TelephoneReplacementAttempt>>,
     pub established: OnceLock<Arc<connect_store::TelephoneMediaOrigin>>,
     pub initial_from: OnceLock<String>,

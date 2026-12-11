@@ -12,6 +12,9 @@ export declare class OperationWatch {
     private wake?;
     constructor(release: (watch: OperationWatch) => void);
     notify(): void;
+    /** Whether a notice arrived since the last wait, for a caller that has
+     * something else to check meanwhile. Ask before reading the status. */
+    take(): boolean;
     next(maximumMs: number): Promise<void>;
     close(): void;
 }

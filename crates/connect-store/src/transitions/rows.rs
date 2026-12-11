@@ -62,15 +62,16 @@ fn cached_row<T>(
     c.prepare_cached(sql)?.query_row(params, read)
 }
 fn find_record(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<String>> {
-    let record: Option<String> = cached_row(
-        c,
-        "SELECT record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
-        params![tenant, owner, id],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| Error::storage())?;
-    Ok(record)
+    crate::authority_facts::read_state(c, "operation-record", &[tenant, owner, id], || {
+        cached_row(
+            c,
+            "SELECT record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
+            params![tenant, owner, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::storage())
+    })
 }
 pub(super) fn find(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<Saved>> {
     find_record(c, tenant, owner, id)?
@@ -95,6 +96,21 @@ pub(super) fn by_record(c: &Connection, id: &str) -> Result<Saved> {
 /// rendering. The opaque wrapper cannot be returned as a public operation view.
 pub(super) fn for_authority(c: &Connection, id: &str) -> Result<AuthoritySaved> {
     load(c, id, false).map(AuthoritySaved::new)
+}
+
+/// Routing facts of one operation, for a notice about its progress.
+pub(crate) fn operation_notice(c: &Connection, id: &str) -> Result<crate::OperationStateChange> {
+    let row = load(c, id, false)?;
+    let state = serde_json::to_value(row.record.state).map_err(|_| Error::storage())?;
+    Ok(crate::OperationStateChange {
+        owner_id: row.owner,
+        operation_id: row.record.operation_id,
+        state: state.as_str().ok_or_else(Error::storage)?.into(),
+        revision: row.record.revision,
+        conversation_id: row.record.conversation_id,
+        session_id: row.record.session_id,
+        progress: true,
+    })
 }
 
 /// One statement reads the operation and every marker of its kind, so both come

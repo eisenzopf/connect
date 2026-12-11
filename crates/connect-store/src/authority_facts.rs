@@ -252,6 +252,15 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
             None
         }
     };
+    // A deferred transaction starts at its first SQL read. Start it before a
+    // remembered value is used in its place, or a commit between the two would
+    // mix an old value with new rows.
+    let known = match known {
+        Some(value) if start_snapshot(connection)? => {
+            (owner.facts().current(kind) == Some(epoch)).then_some(value)
+        }
+        known => known,
+    };
     if let Some(value) = known {
         return value
             .downcast_ref::<T>()
@@ -273,6 +282,23 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
         }
     }
     Ok(value)
+}
+
+/// Whether an open transaction had read nothing yet and now has its snapshot.
+fn start_snapshot(connection: &Connection) -> Result<bool> {
+    if connection.is_autocommit()
+        || connection
+            .transaction_state(None)
+            .map_err(|_| Error::storage())?
+            != rusqlite::TransactionState::None
+    {
+        return Ok(false);
+    }
+    connection
+        .prepare_cached("SELECT 1 FROM sqlite_schema LIMIT 1")
+        .and_then(|mut statement| statement.query_row([], |_| Ok(())))
+        .map_err(|_| Error::storage())?;
+    Ok(true)
 }
 
 /// The owner and epoch this connection may use, if what it sees is current.
@@ -340,6 +366,17 @@ pub(crate) fn install_triggers(connection: &Connection) -> Result<()> {
         }
     }
     connection.execute_batch(&sql).map_err(|_| Error::storage())
+}
+
+/// Names everything an authorization check reads from this actor.
+pub(crate) fn actor_key(actor: &crate::Actor) -> Result<String> {
+    serde_json::to_string(&(
+        &actor.credential_id,
+        &actor.identity_id,
+        &actor.scope,
+        actor.expires_at,
+    ))
+    .map_err(|_| Error::storage())
 }
 
 /// The tenant of an identity that is not revoked.

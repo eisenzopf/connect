@@ -380,7 +380,23 @@ pub(super) fn freeze(c: &Connection, record: &str, sources: &Sources) -> Result<
     }
     Ok(())
 }
+/// A check that passed stays passed until any commit or the next second.
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
+    let actor_key = crate::authority_facts::actor_key(actor)?;
+    // The caller's row may predate the last commit, so its own version counts.
+    let version = format!(
+        "{}/{}/{}/{}/{:?}/{}",
+        row.record.revision,
+        row.generation,
+        row.tombstoned,
+        row.record.cancel_requested,
+        row.record.state,
+        crate::now(),
+    );
+    let key = [row.record.record_id.as_str(), &actor_key, &version];
+    crate::authority_facts::read_state(c, "operation-read", &key, || check_read(c, actor, row))
+}
+fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     if actor.identity_id != row.owner || tenant(c, actor)? != row.tenant {
         return Err(Error::forbidden());
     }

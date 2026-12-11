@@ -687,6 +687,7 @@ fn facts_for_without_connection_dependency_in(
     let key = [
         address.as_str(),
         epoch.as_str(),
+        store.runtime_epoch(),
         origin.offer_record_id(),
         purpose.name(),
         own_unpublished_handoff.unwrap_or_default(),
