@@ -91,8 +91,9 @@ pub(super) fn create_captured(
     };
     // This invocation owns the frozen entry. Its first page must not depend
     // on a later cache lookup: another lawful capture may already evict it.
-    // The shared renderer retains every current visibility and binding check.
-    let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached);
+    // Every item was admitted by `capture` in this same transaction, so a second
+    // visibility walk would read the same rows again. Binding checks remain.
+    let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached, true);
     {
         let mut cache = store
             .events
@@ -165,6 +166,7 @@ pub(super) fn page(
         size,
         store,
         entry,
+        false,
     )
 }
 
@@ -181,6 +183,7 @@ fn render_page(
     size: usize,
     store: &Store,
     entry: &Cached,
+    just_captured: bool,
 ) -> Result<SnapshotPage> {
     if entry.identity != actor.identity_id
         || entry.credential != actor.credential_id
@@ -209,7 +212,7 @@ fn render_page(
     let mut index = start;
     while index < entry.items.len() {
         let item = &entry.items[index];
-        if !visible(c, actor, cid, item)? {
+        if !just_captured && !visible(c, actor, cid, item)? {
             index += 1;
             continue;
         }
@@ -234,7 +237,10 @@ fn render_page(
         }
     }
     // Skip newly hidden items before deciding pagination. Do not reveal their count.
-    while index < entry.items.len() && !visible(c, actor, cid, &entry.items[index])? {
+    while !just_captured
+        && index < entry.items.len()
+        && !visible(c, actor, cid, &entry.items[index])?
+    {
         index += 1;
     }
     if index < entry.items.len() {

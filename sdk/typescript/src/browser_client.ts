@@ -8,6 +8,7 @@ import {
     WebSocketControl,
     type BrowserControlTransport,
 } from "./browser_control_transport.js";
+import { OperationWatches, type OperationWatch } from "./operation_watch.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson, type JsonObject } from "./uctp_json.js";
 import {
@@ -193,6 +194,7 @@ export class BrowserClient {
     private readonly pending = new Map<string, Pending>();
     private readonly abandonedReplies = new Map<string, { until: number; cid?: string; sid?: string; connid?: string }>();
     private readonly seen = new Map<string, number>();
+    private readonly operations = new OperationWatches();
     private events: Envelope[] = [];
     private eventBytes = 0;
     private readonly listeners = new Set<(event: Envelope) => void>();
@@ -575,6 +577,7 @@ export class BrowserClient {
                         "Server replay or replay window exhausted",
                     );
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+                if (this.operations.accept(frame)) continue;
                 if (frame.type === "handoff.published") {
                     // A receipt belongs to one authenticated target and has its
                     // own retry budget. Media and ordinary control do not wait
@@ -637,6 +640,12 @@ export class BrowserClient {
                 }
             }
         }
+    }
+    /** Wait for the server's notice that an operation moved. Open it before the
+     * first status read and close it when done; each notice means read again. */
+    watchOperation(operationId: string): OperationWatch {
+        this.check();
+        return this.operations.watch(operationId);
     }
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact

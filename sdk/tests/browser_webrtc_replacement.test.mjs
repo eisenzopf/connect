@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {BrowserWebRtcReplacement} from '../typescript/dist/browser_webrtc_replacement.js';
@@ -14,7 +15,7 @@ const result=()=>({activation_state:'ready',connection_id:'target',replaces:'sou
 function fixture({loseReady=false,terminal='completed',changeResult,beforeReady,pendingState='preparing',pendingPrepared=true,statusFailure}={}) {
  let revision=0,committed=false,attempts=0,commits=0;const requests=[];
  const record=(connection,state,{receipt=true,prepared=true}={})=>envelope('operation.updated',{operation_id:'move',record_id:'record',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:prepared,...(state==='completed'&&receipt?{result:changeResult?.(result())??result()}: {})},{cid:'room',sid:'session',connid:connection});
- const client={controlTransport:'websocket',deviceId:'device',closed:false,requestReplacementContinuation(...args){return this.request(...args);},async request(type,body,sentScope){
+ const client={controlTransport:'websocket',deviceId:'device',closed:false,watchOperation(){return new OperationWatch(()=>{});},requestReplacementContinuation(...args){return this.request(...args);},async request(type,body,sentScope){
   const request={type,body:structuredClone(body),scope:structuredClone(sentScope)};requests.push(request);
   if(type==='operation.get'){
    if(attempts){const failure=statusFailure?.();if(failure)throw failure;}

@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ function fixture({video=true,beforeReady,status='completed',changed,expire=false
  const audio={connectionId:'target',streamId:'audio',generation:1,ssrc:7},vi={connectionId:'target',streamId:'receive',generation:1,ssrc:8};
  let current={audio,video:video?{identity:vi,epoch:'signed-epoch'}:undefined},calls=[],attempts=0,committed=false,revision=0;
  const readiness={stream_revision:3,streams},result={activation_state:'ready',connection_id:'target',replaces:'source',endpoint_id:'endpoint',device_id:'device',generation:2,retained_connection_ids:['retained'],admitted_connection_ids:['target'],retired_connection_ids:['source'],readiness,physical_readiness:readiness,native_activation:nativeBoundary(root,parameters.substrate_setup.streams,2,3)};
- const client={closed:false,async requestReplacementContinuation(type,payload,sentScope){calls.push({type,payload:structuredClone(payload),scope:{...sentScope}});
+ const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},async requestReplacementContinuation(type,payload,sentScope){calls.push({type,payload:structuredClone(payload),scope:{...sentScope}});
   if(type==='connection.offer'){attempts++;const error=beforeReady?.(attempts,{owner,setCommitted(){committed=true;}});if(error)throw error;committed=true;}
   const state=committed?status:'preparing';return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:true,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
  }};

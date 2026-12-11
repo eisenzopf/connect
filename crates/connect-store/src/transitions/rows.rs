@@ -96,8 +96,59 @@ pub(super) fn for_authority(c: &Connection, id: &str) -> Result<AuthoritySaved> 
     load(c, id, false).map(AuthoritySaved::new)
 }
 
+/// One statement reads the operation and every marker of its kind, so both come
+/// from the same state of the database and a status read costs one lookup.
+const ROW: &str = "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,expected_revision,state,revision,expires_at,created_at,updated_at,cancel_requested,result_json,problem_json,worker_cleanup,
+        EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM session_codec_batches n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id))),
+        EXISTS(SELECT 1 FROM initial_telephone_operations WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM session_codec_batches WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM received_dtmf_sources WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_offer_operations WHERE operation_record_id=?1) OR EXISTS(SELECT 1 FROM native_offer_rejections WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM operation_control_receipts WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_replacements WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM native_replacements n JOIN telephone_replacement_commits t ON t.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1)
+    FROM operations WHERE record_id=?1";
+struct Kinds {
+    native_decision: bool,
+    initial_telephone: bool,
+    native_provider: bool,
+    native_consultation: bool,
+    native_return: bool,
+    native_handoff: bool,
+    session_codecs: bool,
+    received_dtmf: bool,
+    native_stream: bool,
+    native: bool,
+    control: bool,
+    native_replacement: bool,
+    telephone_commit_attempt: bool,
+}
+impl Kinds {
+    fn read(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            native_decision: r.get(first)?,
+            initial_telephone: r.get(first + 1)?,
+            native_provider: r.get(first + 2)?,
+            native_consultation: r.get(first + 3)?,
+            native_return: r.get(first + 4)?,
+            native_handoff: r.get(first + 5)?,
+            session_codecs: r.get(first + 6)?,
+            received_dtmf: r.get(first + 7)?,
+            native_stream: r.get(first + 8)?,
+            native: r.get(first + 9)?,
+            control: r.get(first + 10)?,
+            native_replacement: r.get(first + 11)?,
+            telephone_commit_attempt: r.get(first + 12)?,
+        })
+    }
+}
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    let row=cached_row(c, "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,expected_revision,state,revision,expires_at,created_at,updated_at,cancel_requested,result_json,problem_json FROM operations WHERE record_id=?1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?,r.get::<_,u64>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<i64>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?,r.get::<_,Option<String>>(12)?,r.get::<_,Option<String>>(13)?,r.get::<_,Option<String>>(14)?,r.get::<_,Option<u64>>(15)?,r.get::<_,String>(16)?,r.get::<_,u64>(17)?,r.get::<_,Option<i64>>(18)?,r.get::<_,i64>(19)?,r.get::<_,i64>(20)?,r.get::<_,bool>(21)?,r.get::<_,Option<String>>(22)?,r.get::<_,Option<String>>(23)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let row=cached_row(c, ROW,[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?,r.get::<_,bool>(5)?,r.get::<_,u64>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<i64>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?,r.get::<_,Option<String>>(12)?,r.get::<_,Option<String>>(13)?,r.get::<_,Option<String>>(14)?,r.get::<_,Option<u64>>(15)?,r.get::<_,String>(16)?,r.get::<_,u64>(17)?,r.get::<_,Option<i64>>(18)?,r.get::<_,i64>(19)?,r.get::<_,i64>(20)?,r.get::<_,bool>(21)?,r.get::<_,Option<String>>(22)?,r.get::<_,Option<String>>(23)?,r.get::<_,bool>(24)?,Kinds::read(r,25)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let (
         tenant,
         owner,
@@ -123,6 +174,8 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         cancel_requested,
         result,
         problem,
+        cleanup,
+        kinds,
     ) = row;
     // Expose only the original selector's stable record identity. The private
     // engine plan stays in the journal and never becomes a client authority.
@@ -201,23 +254,21 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
             },
         )
         .collect::<Result<Vec<_>>>()?;
-    let (cleanup,unsupported_handoff_model) = if command_type == "session.handoff" {
-        cached_row(c, "SELECT o.worker_cleanup,b.digest,b.data_json FROM operations o
-            LEFT JOIN operation_observations b ON b.source='native-session-owner-admission'
-              AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id WHERE o.record_id=?1",
-            [id], |r| {
-                let hash: Option<String> = r.get(1)?;
-                let data: Option<String> = r.get(2)?;
-                let unsupported = match (hash,data) {
-                    (None,None) => false, // Original admitted on the SQL lane.
-                    (Some(hash),Some(data)) => handoff_model::incarnation(&hash,&data).is_none(),
-                    _ => true,
-                };
-                Ok((r.get(0)?,unsupported))
-            })
+    let unsupported_handoff_model = if command_type == "session.handoff" {
+        let model: Option<(String, String)> = cached_row(
+            c,
+            "SELECT digest,data_json FROM operation_observations
+             WHERE source='native-session-owner-admission' AND source_event_id=?1 AND operation_record_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| Error::storage())?;
+        // No model: the original was admitted on the SQL lane.
+        model.is_some_and(|(hash, data)| handoff_model::incarnation(&hash, &data).is_none())
     } else {
-        cached_row(c, "SELECT worker_cleanup FROM operations WHERE record_id=?1", [id], |r| Ok((r.get(0)?,false)))
-    }.map_err(|_| Error::storage())?;
+        false
+    };
     let (causal_event_ids, events_omitted) = if render_causal_page {
         let mut events = c.prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
             .map_err(|_| Error::storage())?;
@@ -233,14 +284,6 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
     } else {
         (Vec::new(), 0)
     };
-    let (native_replacement, telephone_commit_attempt) = cached_row(
-        c,
-        "SELECT count(n.operation_record_id)>0, count(t.operation_record_id)>0
-         FROM native_replacements n LEFT JOIN telephone_replacement_commits t
-           ON t.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).map_err(|_| Error::storage())?;
     Ok(Saved {
         record: OperationRecord {
             operation_id,
@@ -268,20 +311,20 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         digest,
         intent,
         ledger,
-        native_decision: cached_row(c, "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM session_codec_batches n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))", [id], |r|r.get(0)).map_err(|_|Error::storage())?,
-        initial_telephone:cached_row(c, "SELECT EXISTS(SELECT 1 FROM initial_telephone_operations WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        native_provider:cached_row(c, "SELECT EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        native_consultation:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        native_return:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        native_replacement,
+        native_decision: kinds.native_decision,
+        initial_telephone: kinds.initial_telephone,
+        native_provider: kinds.native_provider,
+        native_consultation: kinds.native_consultation,
+        native_return: kinds.native_return,
+        native_replacement: kinds.native_replacement,
         unsupported_handoff_model,
-        telephone_commit_attempt,
-        native_handoff:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        session_codecs: cached_row(c, "SELECT EXISTS(SELECT 1 FROM session_codec_batches WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        received_dtmf: cached_row(c, "SELECT EXISTS(SELECT 1 FROM received_dtmf_sources WHERE operation_record_id=?1)", [id], |r|r.get(0)).map_err(|_|Error::storage())?,
-        native_stream: cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=?1)", [id], |r|r.get(0)).map_err(|_|Error::storage())?,
-        native: cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_offer_operations WHERE operation_record_id=?1) OR EXISTS(SELECT 1 FROM native_offer_rejections WHERE operation_record_id=?1)", [id], |r|r.get(0)).map_err(|_|Error::storage())?,
-        control: cached_row(c, "SELECT EXISTS(SELECT 1 FROM operation_control_receipts WHERE operation_record_id=?1)", [id], |r|r.get(0)).map_err(|_|Error::storage())?,
+        telephone_commit_attempt: kinds.telephone_commit_attempt,
+        native_handoff: kinds.native_handoff,
+        session_codecs: kinds.session_codecs,
+        received_dtmf: kinds.received_dtmf,
+        native_stream: kinds.native_stream,
+        native: kinds.native,
+        control: kinds.control,
         tombstoned,
         generation,
         worker,

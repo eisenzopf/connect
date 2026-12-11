@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -93,7 +94,7 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
  class Control{
   closed=false;events=new Set();lifetimes=new Set();writes=[];count=0;result=undefined;
   constructor(){this.datagrams={maxDatagramSize:1200,readable:new ReadableStream({start:c=>this.incoming=c}),writable:new WritableStream({write:b=>this.writes.push(b.slice())})};}
-  onEvent(f){this.events.add(f);return()=>this.events.delete(f);}onClose(f){this.lifetimes.add(f);return()=>this.lifetimes.delete(f);}
+  onEvent(f){this.events.add(f);return()=>this.events.delete(f);}watchOperation(){return new OperationWatch(()=>{});}onClose(f){this.lifetimes.add(f);return()=>this.lifetimes.delete(f);}
   emit(v){for(const f of this.events)f(v);}close(){if(this.closed)return;this.closed=true;for(const f of [...this.lifetimes])f();}
   begin(type,payload,scope){const id='wire'+ ++this.count;
    if(type==='connection.offer'){

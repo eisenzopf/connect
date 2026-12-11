@@ -1690,26 +1690,32 @@ export class BrowserMediaPeer {
         }
     }
     async completed(cid, operation, until, signal) {
-        for (;;) {
-            const state = await this.client.operationStatus(cid, operation, {
-                timeoutMs: Math.max(1, until - performance.now()),
-                signal,
-            });
-            if (state.state === "completed")
-                return state;
-            if (["failed", "cancelled"].includes(String(state.state))) {
-                const problem = jsonObject(state.problem) ? state.problem : {};
-                throw new ConnectError("refused", "Media operation " +
-                    operation +
-                    " did not complete: " +
-                    String(problem.code ?? state.state) +
-                    (typeof problem.message === "string"
-                        ? ": " + problem.message
-                        : ""));
+        const moved = this.client.watchOperation(operation);
+        try {
+            for (;;) {
+                const state = await this.client.operationStatus(cid, operation, {
+                    timeoutMs: Math.max(1, until - performance.now()),
+                    signal,
+                });
+                if (state.state === "completed")
+                    return state;
+                if (["failed", "cancelled"].includes(String(state.state))) {
+                    const problem = jsonObject(state.problem) ? state.problem : {};
+                    throw new ConnectError("refused", "Media operation " +
+                        operation +
+                        " did not complete: " +
+                        String(problem.code ?? state.state) +
+                        (typeof problem.message === "string"
+                            ? ": " + problem.message
+                            : ""));
+                }
+                if (performance.now() >= until)
+                    throw new ConnectError("timeout", "Media operation remains uncertain");
+                await moved.next(until - performance.now());
             }
-            if (performance.now() >= until)
-                throw new ConnectError("timeout", "Media operation remains uncertain");
-            await new Promise((r) => setTimeout(r, 20));
+        }
+        finally {
+            moved.close();
         }
     }
     async replacementStatus(root, options) {

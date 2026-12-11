@@ -6,6 +6,7 @@ import { replacementFrame, replacementReceipt, replacementRoot, } from "./browse
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { until } from "./operation_watch.js";
 import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
 import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 const protocol = (message) => new ConnectError("protocol", message);
@@ -70,6 +71,10 @@ export class BrowserWebRtcReplacement {
     }
     get savedReadiness() {
         return this.readyOffer ? copy(this.readyOffer) : undefined;
+    }
+    /** Notices that this original operation moved; they grant nothing. */
+    watch() {
+        return this.client.watchOperation(this.root.operationId);
     }
     observe(value) {
         if (Number(value.revision) < this.observedRevision)
@@ -464,7 +469,8 @@ export class BrowserWebRtcReplacement {
             // Leave time in the original budget for authoritative recovery.
             timeoutMs: Math.min(1000, Math.max(1, Math.floor(budget.remaining() / 2))),
         });
-        const delay = () => budget.run(() => new Promise((resolve) => setTimeout(resolve, Math.min(20, budget.remaining()))), options.signal);
+        const moved = this.watch();
+        const delay = () => budget.run(() => moved.next(Math.max(1, Math.min(replayNeeded ? until(nextReplayAt) : Infinity, budget.remaining()))), options.signal);
         const sendReady = async () => {
             if (options.signal?.aborted)
                 throw new ConnectError("cancelled", "Original replacement wait cancelled");
@@ -487,46 +493,51 @@ export class BrowserWebRtcReplacement {
                         Math.min(1000, 50 * 2 ** (attempts - 1));
             }
         };
-        await sendReady();
-        for (;;) {
-            let value;
-            try {
-                value = await this.status(ioOptions());
+        try {
+            await sendReady();
+            for (;;) {
+                let value;
+                try {
+                    value = await this.status(ioOptions());
+                }
+                catch (error) {
+                    if (options.signal?.aborted ||
+                        this.client.closed ||
+                        !recoverableReadinessFailure(error))
+                        throw error;
+                    await delay();
+                    continue;
+                }
+                if (value.state === "completed") {
+                    return this.completedReceipt(value);
+                }
+                if (["failed", "cancelled"].includes(String(value.state))) {
+                    this.refused = true;
+                    throw new ConnectError("refused", "Original WebRTC replacement did not complete");
+                }
+                if (![
+                    "accepted",
+                    "preparing",
+                    "ready",
+                    "committing",
+                    "unknown",
+                    "interrupted",
+                ].includes(String(value.state)))
+                    throw protocol("Invalid original WebRTC replacement state");
+                if (replayNeeded &&
+                    attempts < 8 &&
+                    performance.now() >= nextReplayAt &&
+                    value.state === "preparing" &&
+                    value.native_replacement_prepared === true) {
+                    await sendReady();
+                }
+                else {
+                    await delay();
+                }
             }
-            catch (error) {
-                if (options.signal?.aborted ||
-                    this.client.closed ||
-                    !recoverableReadinessFailure(error))
-                    throw error;
-                await delay();
-                continue;
-            }
-            if (value.state === "completed") {
-                return this.completedReceipt(value);
-            }
-            if (["failed", "cancelled"].includes(String(value.state))) {
-                this.refused = true;
-                throw new ConnectError("refused", "Original WebRTC replacement did not complete");
-            }
-            if (![
-                "accepted",
-                "preparing",
-                "ready",
-                "committing",
-                "unknown",
-                "interrupted",
-            ].includes(String(value.state)))
-                throw protocol("Invalid original WebRTC replacement state");
-            if (replayNeeded &&
-                attempts < 8 &&
-                performance.now() >= nextReplayAt &&
-                value.state === "preparing" &&
-                value.native_replacement_prepared === true) {
-                await sendReady();
-            }
-            else {
-                await delay();
-            }
+        }
+        finally {
+            moved.close();
         }
     }
 }

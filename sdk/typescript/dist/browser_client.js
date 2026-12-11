@@ -4,6 +4,7 @@ import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebTransportControl, WebSocketControl, } from "./browser_control_transport.js";
+import { OperationWatches } from "./operation_watch.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
 import { signEnvelope, validateSigningIdentity, verifyEnvelope, } from "./uctp_signing.js";
@@ -148,6 +149,7 @@ export class BrowserClient {
     pending = new Map();
     abandonedReplies = new Map();
     seen = new Map();
+    operations = new OperationWatches();
     events = [];
     eventBytes = 0;
     listeners = new Set();
@@ -448,6 +450,8 @@ export class BrowserClient {
                 if (this.seen.has(frame.id) || this.seen.size >= 4096)
                     throw new ConnectError("protocol", "Server replay or replay window exhausted");
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+                if (this.operations.accept(frame))
+                    continue;
                 if (frame.type === "handoff.published") {
                     // A receipt belongs to one authenticated target and has its
                     // own retry budget. Media and ordinary control do not wait
@@ -510,6 +514,12 @@ export class BrowserClient {
                 }
             }
         }
+    }
+    /** Wait for the server's notice that an operation moved. Open it before the
+     * first status read and close it when done; each notice means read again. */
+    watchOperation(operationId) {
+        this.check();
+        return this.operations.watch(operationId);
     }
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact

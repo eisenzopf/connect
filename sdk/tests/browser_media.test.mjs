@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -29,6 +30,7 @@ class Control {
   }
   async send(type,payload,scope){this.sent.push({type,payload,scope});this.confirm();}
   async request(type,payload,scope){this.sent.push({type,payload,scope});return[envelope('ack',{},scope)];}
+  watchOperation(){return new OperationWatch(()=>{});}
   async operationStatus(cid,op){return{operation_id:op,state:this.mode==='failure'?'failed':'completed'};}
 }
 const input={conversationId:'room',sessionId:'session',connectionId:'connection',operationId:'offer',data:[{id:'data',protocol:'binary'}]};

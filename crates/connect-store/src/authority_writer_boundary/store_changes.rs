@@ -19,6 +19,8 @@ pub struct OperationStateChange {
     pub revision: u64,
     pub conversation_id: Option<String>,
     pub session_id: Option<String>,
+    /// A step a client waits for inside one state, such as a video phase.
+    pub progress: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,21 +75,25 @@ impl State {
         })
         .map_err(|_| Error::storage())?;
         let state = self.clone();
-        db.create_scalar_function(OPERATION, 6, FunctionFlags::SQLITE_UTF8, move |row| {
-            let change = OperationStateChange {
+        db.create_scalar_function(OPERATION, 7, FunctionFlags::SQLITE_UTF8, move |row| {
+            let mut change = OperationStateChange {
                 owner_id: row.get(0)?,
                 operation_id: row.get(1)?,
                 state: row.get(2)?,
                 revision: row.get(3)?,
                 conversation_id: row.get(4)?,
                 session_id: row.get(5)?,
+                progress: row.get(6)?,
             };
             if let Ok(mut slot) = state.slot.lock() {
                 let pending = &mut slot.pending_changes.operations;
                 // Several statements may move one operation in a transaction.
                 // Only its last state is worth announcing.
                 pending.retain(|old| {
-                    old.owner_id != change.owner_id || old.operation_id != change.operation_id
+                    let other =
+                        old.owner_id != change.owner_id || old.operation_id != change.operation_id;
+                    change.progress |= !other && old.progress;
+                    other
                 });
                 if pending.len() < MAX_OPERATIONS {
                     pending.push(change);
@@ -101,11 +107,28 @@ impl State {
 
 /// TEMP triggers are connection-local, so every writable handle installs them.
 pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
+    // A signed video phase is written once and never changed. The client reads it
+    // through the operation, whose own state stays `preparing` throughout.
+    let phases = [
+        "native_replacement_public_video_phases",
+        "native_replacement_public_video_bridge",
+        "native_replacement_public_video_terminals",
+    ]
+    .map(|table| {
+        format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_{table}
+             AFTER INSERT ON main.{table}
+             BEGIN SELECT {OPERATION}(owner_id,operation_id,state,revision,conversation_id,
+                 session_id,1) FROM main.operations WHERE record_id=NEW.operation_record_id; END;"
+        )
+    })
+    .concat();
     db.execute_batch(&format!(
-        "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_operation_state
+        "{phases}
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_change_operation_state
          AFTER UPDATE OF state,revision ON main.operations WHEN OLD.state IS NOT NEW.state
          BEGIN SELECT {OPERATION}(NEW.owner_id,NEW.operation_id,NEW.state,NEW.revision,
-             NEW.conversation_id,NEW.session_id); END;
+             NEW.conversation_id,NEW.session_id,0); END;
          CREATE TEMP TRIGGER IF NOT EXISTS connect_change_session_lifecycle
          AFTER INSERT ON main.session_lifecycle_hints
          BEGIN SELECT {LIFECYCLE}(); END;"
@@ -125,6 +148,9 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE operations(record_id TEXT PRIMARY KEY,owner_id,operation_id,state,revision,conversation_id,session_id);
              CREATE TABLE session_lifecycle_hints(sequence INTEGER PRIMARY KEY,kind);
+             CREATE TABLE native_replacement_public_video_phases(operation_record_id);
+             CREATE TABLE native_replacement_public_video_bridge(operation_record_id);
+             CREATE TABLE native_replacement_public_video_terminals(operation_record_id);
              INSERT INTO operations VALUES('r','me','op','accepted',1,'c','s');",
         )
         .unwrap();
@@ -158,8 +184,21 @@ mod tests {
                     revision: 3,
                     conversation_id: Some("c".into()),
                     session_id: Some("s".into()),
+                    progress: false,
                 }),
             ]
         );
+
+        // A phase is announced as progress, even when the state also moved.
+        db.execute_batch(
+            "BEGIN; INSERT INTO native_replacement_public_video_phases VALUES('r');
+             UPDATE operations SET state='ready',revision=4; COMMIT;",
+        )
+        .unwrap();
+        let changes = taken();
+        let [StoreChange::Operation(change)] = &changes[..] else {
+            panic!("one announcement: {changes:?}")
+        };
+        assert!(change.progress && change.state == "ready" && change.revision == 4);
     }
 }

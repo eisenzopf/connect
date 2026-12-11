@@ -294,6 +294,11 @@ class OriginalVideoObservation {
         void (async () => {
             if (!this.preCut || !this.owner?.acceptsBridgeFeeding(feeding))
                 throw changed();
+            // The decoder is checked locally every 20 ms. The server is asked again
+            // only while its receipts still lack the decoded picture, and then on
+            // every fourth check at most: 80 ms bounds the delay to the cut.
+            let retained, checks = 0, pause = 2;
+            const match = () => retained && this.preCutRtp.find(value => retained.includes(value.rtpTimestamp));
             for (;;) {
                 this.check();
                 if (Date.now() >= feeding.bridge_readiness.expires_at * 1000)
@@ -301,9 +306,13 @@ class OriginalVideoObservation {
                 // Only the SAME verified original status reader supplies these
                 // complete-keyframe writer receipts. No counters or first delta
                 // callback may stand in for an exact authenticated coordinate.
-                const retained = await this.run(readKeyframes);
-                this.check();
-                const decoded = retained && this.preCutRtp.find(value => retained.includes(value.rtpTimestamp));
+                if (!match() && --checks <= 0) {
+                    retained = await this.run(readKeyframes);
+                    this.check();
+                    checks = pause;
+                    pause = Math.min(4, pause * 2);
+                }
+                const decoded = match();
                 if (!decoded) {
                     await this.run(() => new Promise(yes => setTimeout(yes, Math.min(20, this.budget.remaining()))));
                     continue;

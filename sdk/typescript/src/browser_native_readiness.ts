@@ -15,6 +15,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Envelope, type Scope } from "./uctp_wire.js";
+import { until as remaining } from "./operation_watch.js";
 import {
     replacementFrame,
     replacementReceipt,
@@ -521,6 +522,20 @@ export class BrowserNativeReadiness {
             );
             check();
         };
+        // The decoder's own readiness is local; only the status waits for news.
+        const news = async () => {
+            check();
+            await moved.next(
+                Math.max(
+                    1,
+                    Math.min(
+                        replay ? remaining(next) : Infinity,
+                        until - performance.now(),
+                    ),
+                ),
+            );
+            check();
+        };
         const options = () => ({
             signal,
             timeoutMs: Math.max(
@@ -586,6 +601,7 @@ export class BrowserNativeReadiness {
                     Math.min(1000, 50 * 2 ** (attempts - 1));
             }
         };
+        const moved = client.watchOperation(this.root.operationId);
         try {
             while (!this.freeze(check())) await pause();
             await send();
@@ -612,7 +628,7 @@ export class BrowserNativeReadiness {
                 } catch (error) {
                     if (signal?.aborted || client.closed || !transient(error))
                         throw error;
-                    await pause();
+                    await news();
                     continue;
                 }
                 if (status.state === "completed") {
@@ -687,11 +703,12 @@ export class BrowserNativeReadiness {
                     status.native_replacement_prepared === true
                 )
                     await send();
-                else await pause();
+                else await news();
             }
         } catch (error) {
             throw definitive ?? error;
         } finally {
+            moved.close();
             this.logTerminal(
                 until,
                 observedCurrent,

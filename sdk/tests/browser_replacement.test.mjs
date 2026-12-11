@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
@@ -26,7 +27,7 @@ async function fixture(run,{mode,generation=2,callbacks={},outerSequenceOffset=0
  let releaseReady,markReady;const readyGate=new Promise(resolve=>releaseReady=resolve),readyRequested=new Promise(resolve=>markReady=resolve);
  const status=()=>({record_id:'record',operation_id:'original-move',command_type:'connection.replace',expected_revision:7,state:complete?(mode==='cancelled'?'cancelled':'completed'):'preparing',revision:complete?8:3,native_replacement_prepared:mode!=='not-prepared',
   ...(complete&&mode!=='cancelled'?{result:{activation_state:mode==='stopped'?'stopped':'ready',connection_id:'replacement_record',replaces:'old',endpoint_id:'endpoint',device_id:'device',generation:mode==='receipt-generation'?generation+1:generation,retained_connection_ids:['remote'],admitted_connection_ids:['replacement_record'],retired_connection_ids:['old'],readiness:{stream_revision:6,streams:['audio','camera','incoming-camera']},physical_readiness:{stream_revision:6,streams:['audio','camera','incoming-camera']},native_activation:nativeBoundary(root(),parameters.substrate_setup.streams,generation,6,floors)}}:{})});
- const client={closed:false,controlTransport:'webtransport',deviceId:'device',
+ const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},controlTransport:'webtransport',deviceId:'device',
   datagrams:{maxDatagramSize:1200,readable:new ReadableStream({start(c){reader=c;}}),writable:new WritableStream()},
   onEvent:fn=>{events.add(fn);return()=>events.delete(fn);},onClose:fn=>{lifetimes.add(fn);return()=>lifetimes.delete(fn);},
   close(){if(this.closed)return;this.closed=true;for(const fn of [...lifetimes])fn(Error('closed'));},

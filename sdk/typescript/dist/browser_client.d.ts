@@ -1,3 +1,4 @@
+import { type OperationWatch } from "./operation_watch.js";
 import { ConnectError } from "./errors.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type ServerTrust, type SigningIdentity } from "./uctp_signing.js";
@@ -54,6 +55,7 @@ export declare class BrowserClient {
     private readonly pending;
     private readonly abandonedReplies;
     private readonly seen;
+    private readonly operations;
     private events;
     private eventBytes;
     private readonly listeners;
@@ -87,6 +89,9 @@ export declare class BrowserClient {
     private check;
     private bound;
     private pump;
+    /** Wait for the server's notice that an operation moved. Open it before the
+     * first status read and close it when done; each notice means read again. */
+    watchOperation(operationId: string): OperationWatch;
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact
      * published physical media owner. It never settles a logical operation. */

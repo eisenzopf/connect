@@ -86,13 +86,14 @@ impl connect_store::StoreChangeSignal for Changes {
     fn changed(&self, change: &connect_store::StoreChange) {
         match change {
             connect_store::StoreChange::SessionLifecycle => self.facts.notify_one(),
-            // Only states a client can be waiting for. A full queue drops the
+            // Only steps a client can be waiting for. A full queue drops the
             // hint; the client's own slower status read still finds the state.
             connect_store::StoreChange::Operation(change)
-                if matches!(
-                    change.state.as_str(),
-                    "ready" | "committing" | "completed" | "failed" | "cancelled"
-                ) =>
+                if change.progress
+                    || matches!(
+                        change.state.as_str(),
+                        "ready" | "committing" | "completed" | "failed" | "cancelled"
+                    ) =>
             {
                 let _ = self.operations.try_send(change.clone());
             }
