@@ -1879,7 +1879,9 @@ impl NativeReplacementMediaOrigin {
         {
             return Err(Error::forbidden());
         }
-        let confirmed:u32=c.query_row("SELECT count(*) FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.started=1 AND s.observation_json IS NOT NULL",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let confirmed = store
+            .replacement_setup
+            .confirmed_media(&p.record, &["attach", "activate", "readiness"]);
         if confirmed != 3 {
             return Err(Error::forbidden());
         }

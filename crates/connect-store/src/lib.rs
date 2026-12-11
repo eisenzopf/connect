@@ -231,7 +231,7 @@ pub use tasks::{
     TaskObservationBinding, VapiSessionContext,
 };
 pub(crate) mod native_stream_projection;
-pub const SCHEMA_VERSION: u32 = 136;
+pub const SCHEMA_VERSION: u32 = 137;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
@@ -264,6 +264,7 @@ pub struct Store {
     recover_foreign_runtime: bool,
     connectors: connector_registry::Registry,
     private_provider_cache: private_provider::Cache,
+    replacement_setup: transitions::native_replacements::setup_memory::SetupMemory,
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
@@ -769,6 +770,10 @@ impl Store {
             "../migrations/136_retired_telephone_replacement_lineage.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/137_replacement_setup_in_memory.sql"
+        ))
+        .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -919,6 +924,7 @@ impl Store {
             recover_foreign_runtime: maintenance,
             connectors: Default::default(),
             private_provider_cache: Default::default(),
+            replacement_setup: Default::default(),
             record_context_projector: Default::default(),
             session_codec_coordinator: Default::default(),
             session_ready_origins: Default::default(),

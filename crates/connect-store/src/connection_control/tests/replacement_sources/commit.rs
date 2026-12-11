@@ -783,7 +783,8 @@ fn replacement_known_commit_capture_survives_cancel_revocation_and_failed_metada
             .unwrap();
     assert!(record.cancel_requested);
     assert_eq!(record.state, OperationState::Unknown);
-    assert_eq!(record.effects.len(), 7);
+    // The three media steps are held in memory (decision D4), not effects.
+    assert_eq!(record.effects.len(), 4);
     assert!(record
         .effects
         .iter()

@@ -80,7 +80,7 @@ impl Receipt<'_> {
         Ok(())
     }
 
-    fn compensations(&self, c: &Connection) -> Result<Vec<Compensation>> {
+    fn compensations(&self, _: &Connection) -> Result<Vec<Compensation>> {
         let allocation = self.allocation();
         let p = &allocation.prepared;
         let mut effects = vec![
@@ -104,27 +104,7 @@ impl Receipt<'_> {
                 provider: "native-replacement-start".into(),
                 mark_unknown: false,
             });
-            let mut query = c
-                .prepare(
-                    "SELECT attempt_id,effect_id,phase FROM native_replacement_media_steps
-                 WHERE operation_record_id=?1 AND started=1",
-                )
-                .map_err(|_| Error::storage())?;
-            let steps = query
-                .query_map([&p.record], |row| {
-                    let attempt: String = row.get(0)?;
-                    let phase: String = row.get(2)?;
-                    Ok(Compensation {
-                        id: format!("nrc_{attempt}"),
-                        original: row.get(1)?,
-                        provider: format!("native-replacement-{phase}"),
-                        mark_unknown: true,
-                    })
-                })
-                .map_err(|_| Error::storage())?;
-            for step in steps {
-                effects.push(step.map_err(|_| Error::storage())?);
-            }
+            // Media steps were held in memory: nothing durable to compensate.
         }
         Ok(effects)
     }

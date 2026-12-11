@@ -61,6 +61,7 @@ macro_rules! redacted {($($name:ident),*)=>{$(impl std::fmt::Debug for $name {fn
 pub(super) mod candidate;
 pub use candidate::{NativeReplacementCandidate, NativeReplacementCandidateRetirement};
 mod allocation;
+pub(crate) mod setup_memory;
 mod public_video;
 pub(super) use public_video::project_operation_status;
 pub use public_video::{

@@ -688,6 +688,8 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         assert_eq!(f.count("journal"), journal);
         captures.push(capture);
     }
+    // Setup steps are held in memory (decision D4); the backup check uses the
+    // durable start step instead.
     let backup = f._dir.path().join("private-media-steps.sqlite3");
     let before = f.store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
@@ -697,16 +699,16 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
     // trigger on the copy so inspection can detect an actual content change.
     // Never install a permissive authority UDF or alter the live Store.
     let original_triggers: Vec<String> = copy.prepare(
-        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('native_replacement_media_immutable','connect_writer_native_replacement_media_steps_update') ORDER BY name"
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('native_replacement_step_immutable','connect_writer_native_replacement_steps_update') ORDER BY name"
     ).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(original_triggers.len(), 2);
-    assert!(copy.execute_batch("UPDATE native_replacement_media_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='attach'").is_err());
-    copy.execute_batch("DROP TRIGGER native_replacement_media_immutable; DROP TRIGGER connect_writer_native_replacement_media_steps_update; UPDATE native_replacement_media_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='attach'").unwrap();
+    assert!(copy.execute_batch("UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='start'").is_err());
+    copy.execute_batch("DROP TRIGGER native_replacement_step_immutable; DROP TRIGGER connect_writer_native_replacement_steps_update; UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='start'").unwrap();
     for sql in &original_triggers {
         copy.execute_batch(sql).unwrap();
     }
     let restored_triggers: Vec<String> = copy.prepare(
-        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('native_replacement_media_immutable','connect_writer_native_replacement_media_steps_update') ORDER BY name"
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('native_replacement_step_immutable','connect_writer_native_replacement_steps_update') ORDER BY name"
     ).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(restored_triggers, original_triggers);
     assert_ne!(
@@ -724,7 +726,9 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         .record_native_replacement_started_candidate_stopped(&started, &gone)
         .unwrap();
     assert_eq!(result.state, OperationState::Cancelled);
-    assert_eq!(result.effects.len(), 12);
+    // Prepare, allocate and start, each with its compensation; the media steps
+    // were held in memory (decision D4).
+    assert_eq!(result.effects.len(), 6);
     assert!(result
         .effects
         .iter()
@@ -774,14 +778,16 @@ fn uncertain_private_attach_does_not_reexecute_and_exact_native_retirement_settl
         )
         .unwrap();
     assert_eq!(stopped.state, OperationState::Failed);
-    assert_eq!(stopped.effects.len(), 8);
+    // The uncertain attach was held in memory: prepare, allocate and start,
+    // each with its compensation, and no unknown effect.
+    assert_eq!(stopped.effects.len(), 6);
     assert_eq!(
         stopped
             .effects
             .iter()
             .filter(|e| e.state == EffectState::Unknown)
             .count(),
-        1
+        0
     );
     assert!(stopped.result.is_none());
     assert_eq!(f.count("connections"), 2);

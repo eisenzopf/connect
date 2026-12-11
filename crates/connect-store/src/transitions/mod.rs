@@ -21,7 +21,7 @@ pub(crate) mod handoff_model;
 mod handoff_source;
 mod handoff_status;
 pub(crate) use handoff_status::OperationSql;
-mod native_replacements;
+pub(crate) mod native_replacements;
 pub(crate) use native_replacements::preserves_joined_presence as native_replacement_preserves_joined_presence;
 mod replacement_source;
 pub use native_replacements::{

@@ -232,13 +232,14 @@ impl NativeReplacementAudienceCapture {
         let candidate:String=c.query_row("SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",[&self.record],|r|r.get(0)).map_err(|_|Error::storage())?;
         self.record_in(c, store, effect, Some(&candidate))
     }
-    fn record_in(
-        &self,
-        c: &Connection,
-        store: &Store,
-        effect: &str,
-        exact_candidate: Option<&str>,
-    ) -> Result<()> {
+    /// A candidate-only activation's capture, kept in memory until the commit.
+    pub(super) fn activation_capture(&self, c: &Connection, store: &Store) -> Result<String> {
+        if self.candidate_only.is_none() || self.phase != "activate" {
+            return Err(Error::forbidden());
+        }
+        self.body(c, store)
+    }
+    fn body(&self, c: &Connection, store: &Store) -> Result<String> {
         if self.runtime != store.runtime_epoch() {
             return Err(Error::forbidden());
         }
@@ -268,6 +269,16 @@ impl NativeReplacementAudienceCapture {
                 "Audience revision capture exceeds its bound",
             ));
         }
+        Ok(body)
+    }
+    fn record_in(
+        &self,
+        c: &Connection,
+        store: &Store,
+        effect: &str,
+        exact_candidate: Option<&str>,
+    ) -> Result<()> {
+        let body = self.body(c, store)?;
         c.execute("INSERT INTO native_replacement_audiences(operation_record_id,phase,effect_id,runtime_epoch,capture_json) VALUES(?1,?2,?3,?4,?5)",params![self.record,self.phase,effect,self.runtime,body]).map_err(|_|Error::storage())?;
         if self.is_candidate_only() {
             // The only changed target is still dormant. This receipt changes no
@@ -321,12 +332,14 @@ pub(super) fn sip_cut_origin(
     phone: &crate::SipCutPeer,
     values: &mut BTreeMap<String, Origin>,
 ) -> Result<()> {
-    let revision: u64 = c.query_row(
-        "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections
+    let revision: u64 = c
+        .query_row(
+            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections
          WHERE id=?1 AND generation=?2 AND state IN ('ready','active')",
-        params![phone.connection_id(), phone.generation()],
-        |row| row.get(0),
-    ).map_err(|_| Error::storage())?;
+            params![phone.connection_id(), phone.generation()],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::storage())?;
     let value = Origin {
         connection: phone.connection_id().to_owned(),
         generation: phone.generation(),
@@ -345,6 +358,7 @@ pub(super) fn sip_cut_origin(
     Ok(())
 }
 pub(super) fn origins(
+    store: &Store,
     c: &Connection,
     sources: &[Arc<crate::NativeMediaOrigin>],
     target: &PeerConnectionProjection,
@@ -362,7 +376,12 @@ pub(super) fn origins(
             },
         );
     }
-    let captured:Option<String>=crate::authority_facts::row(c, "SELECT /*rows of operation ?1*/ capture_json FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='activate'", params![record], |r|r.get(0))?;
+    // A candidate-only activation's capture is held in memory until the
+    // commit; a general activation's was written when it happened.
+    let captured = match store.replacement_setup.activation_audience(record) {
+        Some((_, capture)) => Some(capture),
+        None => crate::authority_facts::row(c, "SELECT /*rows of operation ?1*/ capture_json FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='activate'", params![record], |r|r.get(0))?,
+    };
     let revision = if let Some(captured) = captured {
         serde_json::from_str::<serde_json::Value>(&captured).map_err(|_| Error::storage())?
             ["sources"][&target.runtime_connection_id][3]

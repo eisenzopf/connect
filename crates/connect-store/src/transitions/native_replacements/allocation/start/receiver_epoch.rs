@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) fn require_current(
+    store: &Store,
     c: &Connection,
     origin: &NativeReplacementMediaOrigin,
     saved: &serde_json::Value,
@@ -34,10 +35,10 @@ pub(super) fn require_current(
         .as_str()
         .ok_or_else(Error::storage)?;
     let generation = saved["generation"].as_u64().ok_or_else(Error::storage)?;
-    let confirmed: u64 = c.query_row(
-        "SELECT count(*) FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase IN ('attach','activate') AND s.started=1 AND s.observation_json IS NOT NULL AND s.observation_json=e.observation_json AND e.provider='native-replacement-'||s.phase AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND json_extract(s.observation_json,'$.candidate')=?2 AND json_extract(s.observation_json,'$.generation')=?3 AND json_extract(s.observation_json,'$.phase')=s.phase AND json_extract(s.observation_json,'$.attached')=1 AND json_extract(s.observation_json,'$.private')=1 AND json_extract(s.observation_json,'$.activated_muted')=(s.phase='activate') AND json_extract(s.observation_json,'$.media_ready')=0",
-        params![prepared.record,candidate,generation], |row| row.get(0),
-    ).map_err(|_| Error::storage())?;
+    let _ = (candidate, generation);
+    let confirmed = store
+        .replacement_setup
+        .confirmed_media(&prepared.record, &["attach", "activate"]);
     if confirmed != 2 {
         return Err(Error::new(
             "not-ready",

@@ -330,9 +330,15 @@ fn original_attach_journal_writer_is_released_before_fresh_complete_read_and_old
         "forbidden"
     );
     let sql = store.connection().unwrap();
-    let before: (i64, String, String) = sql.query_row(
-        "SELECT count(*),min(attempt_id),min(effect_id) FROM native_replacement_media_steps WHERE phase='attach'",
-        [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let record: String = sql
+        .query_row(
+            "SELECT operation_record_id FROM native_replacements",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // Setup is held in memory (decision D4).
+    let before = store.replacement_setup.begun_media(&record, "attach");
     assert_eq!(before.0, 1);
     assert!(
         crate::now() < cutoff,
@@ -346,12 +352,8 @@ fn original_attach_journal_writer_is_released_before_fresh_complete_read_and_old
     store
         .record_native_replacement_media_phase(&attempt.uncertain())
         .unwrap();
-    let sql = store.connection().unwrap();
-    let after: (i64, String, String) = sql.query_row(
-        "SELECT count(*),min(attempt_id),min(effect_id) FROM native_replacement_media_steps WHERE phase='attach'",
-        [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let after = store.replacement_setup.begun_media(&record, "attach");
     assert_eq!(before, after);
-    drop(sql);
     drop(source_admitted(&source));
     drop(source);
     watcher.shutdown().unwrap();
@@ -378,12 +380,26 @@ fn cancellation_between_original_attach_reservation_and_fresh_read_refuses_witho
         .store
         .try_native_replacement_scene_read(&origin, &sources)
         .is_err());
-    let before = f.count("native_replacement_media_steps");
+    let record: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT operation_record_id FROM native_replacements",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // Setup is held in memory (decision D4).
+    let before = f.store.replacement_setup.begun_media(&record, "attach").0;
     f.store
         .record_native_replacement_media_phase(&attempt.uncertain())
         .unwrap();
     assert_eq!(before, 1);
-    assert_eq!(f.count("native_replacement_media_steps"), before);
+    assert_eq!(
+        f.store.replacement_setup.begun_media(&record, "attach").0,
+        before
+    );
     assert!(f
         .store
         .try_native_replacement_scene_read(&origin, &sources)

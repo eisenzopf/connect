@@ -594,7 +594,7 @@ impl Store {
             |c| {
                 let (member, saved, scopes, expires) = media_facts(self, c, origin)?;
                 if receiver_epoch {
-                    receiver_epoch::require_current(c, origin, &saved)?;
+                    receiver_epoch::require_current(self, c, origin, &saved)?;
                 }
                 Ok(((member, saved), scopes, expires))
             },
@@ -962,7 +962,7 @@ impl Store {
                     .last()
                     .ok_or_else(Error::forbidden)?,
             )?;
-            let mut audience_sources = audience::origins(c, sources, &target, &prepared.record)?;
+            let mut audience_sources = audience::origins(self, c, sources, &target, &prepared.record)?;
             let mut telephone_pairs = std::collections::BTreeMap::new();
             if let Some(phone) = source.source().telephone() {
                 audience::telephone_origin(c, phone, &mut audience_sources)?;
