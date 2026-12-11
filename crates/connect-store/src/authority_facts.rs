@@ -36,6 +36,7 @@ pub(crate) use statements::{all, one, row};
 
 const CHANGE: &str = "connect_store_authority_fact_v1";
 const OPERATION: &str = "connect_store_operation_row_v1";
+const OPERATION_NAMES: &str = "connect_store_operation_names_v1";
 const MAX_FACTS: usize = 8_192;
 /// A state fact is read again after this long, so unused ones do not pile up.
 const STATE_LIFE: Duration = Duration::from_secs(10);
@@ -110,16 +111,12 @@ impl Rows {
     /// Move to the next epoch with the facts this change did not alter.
     fn keep(&mut self, written: &footprint::Written) {
         self.epoch += 1;
-        let mut known = HashMap::new();
         self.rows.retain(|_, fact| {
             fact.read.elapsed() < STATE_LIFE
-                && fact.sources.as_ref().is_some_and(|sources| {
-                    !sources.iter().any(|access| {
-                        *known
-                            .entry(Arc::as_ptr(access))
-                            .or_insert_with(|| written.alters(access))
-                    })
-                })
+                && fact
+                    .sources
+                    .as_ref()
+                    .is_some_and(|sources| !sources.iter().any(|source| written.alters(source)))
         });
     }
     /// The epoch new reads belong to, or none while a change is in progress.
@@ -147,6 +144,14 @@ impl Facts {
     }
     fn current(&self, kind: Kind) -> Option<u64> {
         self.0.lock().ok()?.rows(kind).current()
+    }
+    /// Forget every remembered fact, so the next read runs its SQL.
+    #[cfg(test)]
+    pub(crate) fn forget_for_test(&self) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.authority.clear();
+            inner.state.clear();
+        }
     }
     /// Commits so far, or none while one is in progress.
     fn commits(&self) -> Option<u64> {
@@ -325,7 +330,7 @@ pub(crate) fn read<T: Clone + Send + Sync + 'static>(
     key: &[&str],
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    read_kind(connection, Kind::Authority, name, key, load)
+    read_kind(connection, Kind::Authority, name, key, None, load)
 }
 
 /// The same for any value `load` derives from this Store's rows and `key`. It
@@ -337,7 +342,7 @@ pub(crate) fn read_state<T: Clone + Send + Sync + 'static>(
     key: &[&str],
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    read_kind(connection, Kind::State, name, key, load)
+    read_kind(connection, Kind::State, name, key, None, load)
 }
 
 fn read_kind<T: Clone + Send + Sync + 'static>(
@@ -345,6 +350,7 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     kind: Kind,
     name: &'static str,
     key: &[&str],
+    operations: Option<Arc<[Box<str>]>>,
     load: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let Some((owner, epoch, dirty)) = usable(connection, kind) else {
@@ -363,7 +369,7 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     };
     let unchanged = |fact: &Fact| match (&own, &fact.sources) {
         (None, _) => true,
-        (Some(own), Some(sources)) => !sources.iter().any(|access| own.alters(access)),
+        (Some(own), Some(sources)) => !sources.iter().any(|source| own.alters(source)),
         (Some(_), None) => false,
     };
     let key = (name, key.iter().map(|part| Box::from(*part)).collect());
@@ -401,7 +407,7 @@ fn read_kind<T: Clone + Send + Sync + 'static>(
     let (point, changes) = (footprint::clock(), connection.total_changes());
     let reading = footprint::Load::begin();
     let value = load()?;
-    let sources = reading.finish(known, connection);
+    let sources = reading.finish(known, connection, operations);
     if process_state != PROCESS_STATE.get() {
         return Ok(value);
     }
@@ -539,6 +545,20 @@ pub(crate) fn register(
                 }
             })
         })
+        .and_then(|()| {
+            let flags = FunctionFlags::SQLITE_UTF8;
+            connection.create_scalar_function(OPERATION_NAMES, -1, flags, |context| {
+                // Only text can equal the name of an operation.
+                let names = (0..context.len())
+                    .filter_map(|index| context.get_raw(index).as_str().ok())
+                    .map(Box::from);
+                if footprint::operation_row(names) {
+                    Ok(1_i64)
+                } else {
+                    Err(rusqlite::Error::InvalidQuery)
+                }
+            })
+        })
         .map_err(|_| Error::storage())
 }
 
@@ -558,6 +578,7 @@ pub(crate) fn install_triggers(connection: &Connection) -> Result<()> {
         }
     }
     operation_triggers(&mut sql);
+    operation_name_triggers(&mut sql);
     connection.execute_batch(&sql).map_err(|_| Error::storage())
 }
 
@@ -604,6 +625,36 @@ fn operation_triggers(sql: &mut String) {
                 parent("NEW")
             ),
         );
+    }
+}
+
+/// Report the operation of each changed row, before and after the change.
+fn operation_name_triggers(sql: &mut String) {
+    for table in footprint::OPERATION_ROWS {
+        let names = |row: &str| match table {
+            "operations" => format!("{row}.record_id,{row}.operation_id"),
+            // What the events of an operation are found by.
+            "journal" => format!(
+                "{row}.operation_record_id,json_extract({row}.data_json,'$.decision_record_id'),
+                 json_extract({row}.data_json,'$.operation_id')"
+            ),
+            // Also found by the ID of its operation.
+            "operation_control_receipts" => format!(
+                "{row}.operation_record_id,(SELECT o.operation_id FROM main.operations o
+                 WHERE o.record_id={row}.operation_record_id)"
+            ),
+            _ => format!("{row}.operation_record_id"),
+        };
+        for (event, names) in [
+            ("insert", names("NEW")),
+            ("update", format!("{},{}", names("OLD"), names("NEW"))),
+            ("delete", names("OLD")),
+        ] {
+            sql.push_str(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS connect_operation_names_{table}_{event}
+                 AFTER {event} ON main.{table} BEGIN SELECT {OPERATION_NAMES}({names}); END;\n"
+            ));
+        }
     }
 }
 

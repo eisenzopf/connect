@@ -3,6 +3,7 @@
 //! conversation fence. Semantic phase builders validate immutable receipts and
 //! current authorization before constructing this complete immutable plan.
 use super::*;
+use encoding::typed;
 use rusqlite::types::Value;
 use std::collections::BTreeMap;
 mod retirement;
@@ -276,14 +277,6 @@ impl Row {
             .collect()
     }
 }
-/// The same typed SQL encoding is used for bound values and trigger OLD/NEW.
-/// TEXT is compared byte-for-byte, including JSON whitespace/key order. The
-/// concatenation strips only SQLite's JSON subtype, never parses TEXT as JSON.
-fn typed(value: &str) -> String {
-    format!(
-        "json_array(typeof({value}),CASE typeof({value}) WHEN 'text' THEN {value}||'' WHEN 'blob' THEN hex({value}) ELSE {value} END)"
-    )
-}
 pub(crate) fn trigger_tuple(table: Table, alias: &str) -> String {
     format!(
         "json_array({})",
@@ -296,17 +289,7 @@ pub(crate) fn trigger_tuple(table: Table, alias: &str) -> String {
     )
 }
 fn row_tuple(c: &Connection, row: &Row) -> Result<String> {
-    let sql = format!(
-        "SELECT json_array({})",
-        (1..=row.values.len())
-            .map(|i| typed(&format!("?{i}")))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    c.prepare_cached(&sql)
-        .map_err(|_| Error::storage())?
-        .query_row(rusqlite::params_from_iter(row.values.iter()), |r| r.get(0))
-        .map_err(|_| Error::storage())
+    encoding::row(c, &row.values)
 }
 pub(crate) fn row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Result<Option<Row>> {
     if keys.len() != table.keys().len() {
@@ -364,11 +347,7 @@ impl Transition {
         }
         let old_tuple = old.map(|r| row_tuple(c, r)).transpose()?;
         let new_tuple = row_tuple(c, new)?;
-        let tuple = c
-            .prepare_cached("SELECT json_array(json(?1),json(?2))")
-            .map_err(|_| Error::storage())?
-            .query_row(rusqlite::params![old_tuple, new_tuple], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
+        let tuple = encoding::change(old_tuple.as_deref(), &new_tuple);
         Ok(Self {
             table: new.table,
             action: if old.is_some() { "update" } else { "insert" },

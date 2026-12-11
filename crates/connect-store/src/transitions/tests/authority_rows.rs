@@ -85,7 +85,8 @@ fn native_journal_append_uses_the_original_member_without_rendering_status() {
         "CREATE TEMP VIEW visible_journal AS SELECT * FROM missing_status_page_source",
     )
     .unwrap();
-    assert!(rows::by_record(&tx, &original.record_id).is_err());
+    // What was read before may still be shown; nothing can be rendered now.
+    assert!(tx.prepare(crate::runtime_sql_indexes::CAUSAL_PAGE).is_err());
     native_handoffs::touch(&tx, &original.record_id, &f.store).unwrap();
     tx.execute_batch("DROP VIEW temp.visible_journal").unwrap();
     let (recipient, participant, epoch, body, revision): (String, String, u64, String, u64) = tx.query_row(

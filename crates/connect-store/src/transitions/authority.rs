@@ -452,7 +452,7 @@ fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
         .as_deref()
         .ok_or_else(Error::storage)?;
     let own = crate::audience::member(c, &actor.identity_id, cid, true)?;
-    let original:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4)", params![row.record.record_id,own.participant_id,own.membership_epoch,actor.identity_id], |r|r.get(0))?;
+    let original:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4)", params![row.record.record_id,own.participant_id,own.membership_epoch,actor.identity_id], |r|r.get(0))?;
     if !original {
         return Err(Error::forbidden());
     }
@@ -468,7 +468,7 @@ fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     )?;
     for (id, t) in crate::authority_facts::all(
         c,
-        "SELECT m.identity_id,i.tenant_id FROM operation_members m JOIN identities i ON i.id=m.identity_id WHERE m.operation_record_id=?1",
+        "SELECT /*rows of operation ?1*/ m.identity_id,i.tenant_id FROM operation_members m JOIN identities i ON i.id=m.identity_id WHERE m.operation_record_id=?1",
         params![&row.record.record_id],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     )? {
@@ -496,7 +496,7 @@ pub(super) fn execution(
     }
     let request = rows::request(row)?;
     let current = admission(c, actor, &request, store)?;
-    for value in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| {
+    for value in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -509,7 +509,7 @@ pub(super) fn execution(
             return Err(Error::forbidden());
         }
     }
-    let mismatch:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_connections s JOIN connections v ON v.id=s.connection_id WHERE s.operation_record_id=?1 AND s.generation!=v.generation AND ?2=0 AND NOT EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=s.operation_record_id AND q.candidate_connection_id=s.connection_id AND json_extract(q.claim_json,'$.generation')=s.generation AND v.generation=s.generation+1)) OR EXISTS(SELECT 1 FROM operation_endpoints s JOIN endpoints e ON e.id=s.endpoint_id WHERE s.operation_record_id=?1 AND (s.revision!=e.revision OR e.verification_state!='verified'))", params![row.record.record_id,row.native_return], |r|r.get(0))?;
+    let mismatch:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operation_connections s JOIN connections v ON v.id=s.connection_id WHERE s.operation_record_id=?1 AND s.generation!=v.generation AND ?2=0 AND NOT EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=s.operation_record_id AND q.candidate_connection_id=s.connection_id AND json_extract(q.claim_json,'$.generation')=s.generation AND v.generation=s.generation+1)) OR EXISTS(SELECT 1 FROM operation_endpoints s JOIN endpoints e ON e.id=s.endpoint_id WHERE s.operation_record_id=?1 AND (s.revision!=e.revision OR e.verification_state!='verified'))", params![row.record.record_id,row.native_return], |r|r.get(0))?;
     if mismatch {
         return Err(Error::forbidden());
     }
@@ -590,7 +590,7 @@ fn return_admission(
         session_incarnation: None,
     };
     let own = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true)?;
-    for row in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![consultation_record_id], |v| {
+    for row in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![consultation_record_id], |v| {
             Ok((
                 v.get::<_, String>(0)?,
                 v.get::<_, String>(1)?,

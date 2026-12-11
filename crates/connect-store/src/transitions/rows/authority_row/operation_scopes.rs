@@ -103,7 +103,7 @@ fn current_scopes(
                 AuthorityMode::Read,
             )?);
         }
-        for identity in crate::authority_facts::all(c, "SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&current.record.record_id], |r| r.get::<_, String>(0))?
+        for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&current.record.record_id], |r| r.get::<_, String>(0))?
         {
             sources.push(AuthorityScope::identity(
                 &identity,
@@ -112,7 +112,7 @@ fn current_scopes(
         }
         let next: Option<(String, String)> = crate::authority_facts::row(
             c,
-            "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
+            "SELECT /*rows of operation ?1*/ target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
             rusqlite::params![&current.record.record_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;

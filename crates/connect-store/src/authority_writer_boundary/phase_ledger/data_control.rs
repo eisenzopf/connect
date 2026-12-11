@@ -1,5 +1,6 @@
 //! Exact captured Data-only control metadata, never media or wire authority.
 use super::*;
+use encoding::typed;
 use rusqlite::types::Value;
 use std::collections::BTreeMap;
 
@@ -70,9 +71,6 @@ impl Table {
             Self::Snapshots => "connection_id",
         }
     }
-}
-fn typed(v: &str) -> String {
-    format!("json_array(typeof({v}),CASE typeof({v}) WHEN 'text' THEN {v}||'' WHEN 'blob' THEN hex({v}) ELSE {v} END)")
 }
 pub(crate) fn trigger_tuple(table: Table, alias: &str) -> String {
     format!(
@@ -156,17 +154,7 @@ impl Row {
         Ok(())
     }
     fn tuple(&self, c: &Connection) -> Result<String> {
-        let sql = format!(
-            "SELECT json_array({})",
-            (1..=self.values.len())
-                .map(|i| typed(&format!("?{i}")))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        c.prepare_cached(&sql)
-            .map_err(|_| Error::storage())?
-            .query_row(rusqlite::params_from_iter(self.values.iter()), |r| r.get(0))
-            .map_err(|_| Error::storage())
+        encoding::row(c, &self.values)
     }
 }
 pub(crate) struct Change {
@@ -194,11 +182,7 @@ impl Change {
     }
     fn from_rows(c: &Connection, old: Option<&Row>, new: &Row, journal: bool) -> Result<Self> {
         let before = old.map(|row| row.tuple(c)).transpose()?;
-        let tuple = c
-            .prepare_cached("SELECT json_array(json(?1),json(?2))")
-            .map_err(|_| Error::storage())?
-            .query_row(rusqlite::params![before, new.tuple(c)?], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
+        let tuple = encoding::change(before.as_deref(), &new.tuple(c)?);
         Ok(Self {
             table: new.table,
             old: old.cloned(),

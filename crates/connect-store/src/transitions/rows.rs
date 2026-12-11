@@ -62,16 +62,12 @@ fn cached_row<T>(
     c.prepare_cached(sql)?.query_row(params, read)
 }
 fn find_record(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<String>> {
-    crate::authority_facts::read_state(c, "operation-record", &[tenant, owner, id], || {
-        cached_row(
-            c,
-            "SELECT record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
-            params![tenant, owner, id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())
-    })
+    crate::authority_facts::row(
+        c,
+        "SELECT /*rows of operation ?3*/ record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
+        params![tenant, owner, id],
+        |r| r.get(0),
+    )
 }
 pub(super) fn find(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<Saved>> {
     find_record(c, tenant, owner, id)?
@@ -120,8 +116,8 @@ pub(crate) fn operation_notice(c: &Connection, id: &str) -> Result<crate::Operat
 
 /// One statement reads the operation and every marker of its kind, so both come
 /// from the same state of the database and a status read costs one lookup.
-const ROW: &str = "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,expected_revision,state,revision,expires_at,created_at,updated_at,cancel_requested,result_json,problem_json,worker_cleanup,
-        EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM session_codec_batches n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id))),
+const ROW: &str = "SELECT /*rows of operation ?1*/ tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,expected_revision,state,revision,expires_at,created_at,updated_at,cancel_requested,result_json,problem_json,worker_cleanup,
+        EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM initial_telephone_operations WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1),
@@ -135,6 +131,10 @@ const ROW: &str = "SELECT tenant_id,owner_id,digest,intent_json,ledger_version,t
         EXISTS(SELECT 1 FROM native_replacements WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_replacements n JOIN telephone_replacement_commits t ON t.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1)
     FROM operations WHERE record_id=?1";
+/// Whether a decision is about one of these. It uses rows of that other
+/// operation too, so few facts depend on it.
+const NATIVE_DECISION: &str = "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM session_codec_batches n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))";
+#[derive(Clone)]
 struct Kinds {
     native_decision: bool,
     initial_telephone: bool,
@@ -153,6 +153,7 @@ struct Kinds {
 impl Kinds {
     fn read(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
         Ok(Self {
+            // So far only that it is a decision.
             native_decision: r.get(first)?,
             initial_telephone: r.get(first + 1)?,
             native_provider: r.get(first + 2)?,
@@ -183,21 +184,18 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
 }
 /// The newest events that mention the operation, and how many older ones do.
 fn causal_page(c: &Connection, key: [&str; 3]) -> Result<(Vec<String>, u64)> {
-    let mut events = c
-        .prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
-        .map_err(|_| Error::storage())?;
-    let mut ids = Vec::new();
-    let mut total = 0u64;
-    let mut rows = events.query(key).map_err(|_| Error::storage())?;
-    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-        ids.push(row.get(0).map_err(|_| Error::storage())?);
-        total = row.get(1).map_err(|_| Error::storage())?;
-    }
-    let omitted = total.saturating_sub(ids.len() as u64);
-    Ok((ids, omitted))
+    let events = crate::authority_facts::all(
+        c,
+        crate::runtime_sql_indexes::CAUSAL_PAGE,
+        params![key[0], key[1], key[2]],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+    )?;
+    let total = events.last().map_or(0, |(_, total)| *total);
+    let omitted = total.saturating_sub(events.len() as u64);
+    Ok((events.into_iter().map(|(id, _)| id).collect(), omitted))
 }
 fn load_row(c: &Connection, id: &str) -> Result<Saved> {
-    let row = cached_row(c, ROW, [id], |r| {
+    let row = crate::authority_facts::row(c, ROW, params![id], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -226,9 +224,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
             r.get::<_, bool>(24)?,
             Kinds::read(r, 25)?,
         ))
-    })
-    .optional()
-    .map_err(|_| Error::storage())?
+    })?
     .ok_or_else(Error::forbidden)?;
     let (
         tenant,
@@ -256,8 +252,12 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
         result,
         problem,
         cleanup,
-        kinds,
+        mut kinds,
     ) = row;
+    if kinds.native_decision {
+        kinds.native_decision =
+            crate::authority_facts::one(c, NATIVE_DECISION, params![id], |r| r.get(0))?;
+    }
     // Expose only the original selector's stable record identity. The private
     // engine plan stays in the journal and never becomes a client authority.
     let subscription_record_id = if command_type == "stream.reconcile" {
@@ -291,7 +291,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
     let problem = problem
         .map(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    let effects = crate::authority_facts::all(c, "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
+    let effects = crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -331,15 +331,13 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
         )
         .collect::<Result<Vec<_>>>()?;
     let unsupported_handoff_model = if command_type == "session.handoff" {
-        let model: Option<(String, String)> = cached_row(
+        let model: Option<(String, String)> = crate::authority_facts::row(
             c,
-            "SELECT digest,data_json FROM operation_observations
+            "SELECT /*rows of operation ?1*/ digest,data_json FROM operation_observations
              WHERE source='native-session-owner-admission' AND source_event_id=?1 AND operation_record_id=?1",
-            [id],
+            params![id],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+        )?;
         // No model: the original was admitted on the SQL lane.
         model.is_some_and(|(hash, data)| handoff_model::incarnation(&hash, &data).is_none())
     } else {
@@ -445,7 +443,7 @@ pub(super) fn change(
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {
     let (owner, cid, sid, operation, revision, command, state) = cached_row(
         c,
-        "SELECT owner_id, conversation_id, session_id, operation_id, revision, command_type, state
+        "SELECT /*rows of operation ?1*/ owner_id, conversation_id, session_id, operation_id, revision, command_type, state
          FROM operations WHERE record_id=?1",
         [record],
         |r| {

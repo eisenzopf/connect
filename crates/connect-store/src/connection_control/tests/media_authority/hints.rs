@@ -4,6 +4,8 @@ use super::*;
 fn native_observation_hints_do_not_admit_media_and_current_mutation_invalidates_them() {
     let f = Fixture::new();
     let origin = f.origin(0, "hint-source");
+    // What is read right after a write is read once more; see `outside`.
+    std::thread::sleep(Duration::from_millis(30));
     assert!(f
         .store
         .try_native_session_role_hint(&origin)
@@ -68,6 +70,8 @@ fn native_observation_hints_cannot_extend_actual_original_source_expiry() {
         .native_media_origin_with_peer(&f.keys[0], &proof, &lease)
         .unwrap();
     drop(proof);
+    // What is read right after a write is read once more; see `outside`.
+    std::thread::sleep(Duration::from_millis(30));
     drop(f.store.try_native_media_read(&origin, None).unwrap());
     assert!(f.store.try_native_connection_current(&origin).unwrap());
     assert!(f

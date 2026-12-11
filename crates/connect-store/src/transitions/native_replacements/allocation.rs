@@ -91,7 +91,7 @@ fn require_confirmed_allocation(
 ) -> Result<()> {
     let a = &allocated.attempt;
     let prepared = &a.prepared;
-    let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-allocate' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)", params![prepared.record,a.attempt,a.effect,allocated.observation,a.target], |r|r.get(0))?;
+    let exact:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-allocate' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)", params![prepared.record,a.attempt,a.effect,allocated.observation,a.target], |r|r.get(0))?;
     if !exact {
         return Err(Error::forbidden());
     }

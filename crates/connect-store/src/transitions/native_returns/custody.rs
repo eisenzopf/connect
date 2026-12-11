@@ -196,7 +196,7 @@ impl Store {
         ];
         // The persistent operations trigger also guards an enrollment subject
         // conditionally dependent on either operation actually changed here.
-        for subject in crate::authority_facts::all(c, "SELECT e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1 OR (?3 AND o.record_id=?2)", params![record, parent, include_parent], |r| {
+        for subject in crate::authority_facts::all(c, "SELECT /*rows of operation ?1 ?2*/ e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1 OR (?3 AND o.record_id=?2)", params![record, parent, include_parent], |r| {
                 r.get::<_, String>(0)
             })?
         {

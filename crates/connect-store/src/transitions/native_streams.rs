@@ -87,7 +87,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
         "stream.reconcile" => "stream.subscribe",
         other => other,
     })?;
-    let (pid, epoch, resources): (String, u64, String) = crate::authority_facts::one(c, "SELECT participant_id,membership_epoch,resources_json FROM native_stream_operations WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let (pid, epoch, resources): (String, u64, String) = crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ participant_id,membership_epoch,resources_json FROM native_stream_operations WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let cid = row
         .record
         .conversation_id

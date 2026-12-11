@@ -7,7 +7,7 @@ use rusqlite::{
     types::{ToSqlOutput, Value, ValueRef},
     Connection, OptionalExtension, Row, ToSql,
 };
-use std::panic::Location;
+use std::{panic::Location, sync::Arc};
 
 /// `query_row(..).optional()`.
 #[track_caller]
@@ -68,7 +68,34 @@ fn remembered<T: Clone + Send + Sync + 'static>(
         key.push(text(param)?);
     }
     let key: Vec<&str> = key.iter().map(String::as_str).collect();
-    super::read_state(connection, caller.file(), &key, load)
+    let operations = operations(sql, params);
+    super::read_kind(
+        connection,
+        super::Kind::State,
+        caller.file(),
+        &key,
+        operations,
+        load,
+    )
+}
+
+/// The operations that a marked query says it uses rows of. Without all of
+/// them it counts as unmarked.
+fn operations(sql: &str, params: &[&dyn ToSql]) -> Option<Arc<[Box<str>]>> {
+    let (_, marked) = sql.split_once(super::footprint::OWN)?;
+    let (names, _) = marked.split_once("*/")?;
+    let named = |name: &str| {
+        let index: usize = name.strip_prefix('?')?.parse().ok()?;
+        match params.get(index.checked_sub(1)?)?.to_sql().ok()? {
+            ToSqlOutput::Borrowed(ValueRef::Text(value)) => {
+                Some(Box::from(std::str::from_utf8(value).ok()?))
+            }
+            ToSqlOutput::Owned(Value::Text(value)) => Some(value.into()),
+            _ => None,
+        }
+    };
+    let names = names.split_whitespace().map(named);
+    names.collect::<Option<Vec<_>>>().map(Into::into)
 }
 
 /// A parameter as the key names it: values that SQLite tells apart differ.

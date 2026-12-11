@@ -49,7 +49,7 @@ fn exists(c: &Connection, table: Table, key: &str) -> Result<Row> {
 /// Check xinfo, including hidden/generated columns, against the closed tuple.
 fn complete_columns(c: &Connection, table: Table) -> Result<()> {
     let actual = c
-        .prepare(&format!("PRAGMA table_xinfo(\"{}\")", table.name()))
+        .prepare_cached(&format!("PRAGMA table_xinfo(\"{}\")", table.name()))
         .map_err(|_| Error::storage())?
         .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(6)?)))
         .map_err(|_| Error::storage())?

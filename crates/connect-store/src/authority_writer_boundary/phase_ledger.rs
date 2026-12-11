@@ -3,6 +3,7 @@ use super::*;
 use rusqlite::OptionalExtension;
 pub(crate) mod commit;
 pub(crate) mod data_control;
+mod encoding;
 mod intent;
 mod not_submitted;
 mod public_video;

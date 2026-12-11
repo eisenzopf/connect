@@ -28,6 +28,42 @@ const REPLACEMENT_ROWS: [&str; 4] = [
     "native_replacement_media_steps",
 ];
 
+/// A query that says this uses, from `OPERATION_ROWS`, only rows of the
+/// operations that the parameters listed after it name, by record or by
+/// operation ID. It ends with `*/`.
+pub(super) const OWN: &str = "/*rows of operation ";
+/// Tables whose every changed row is reported with its operation.
+pub(super) const OPERATION_ROWS: [&str; 27] = [
+    "operations",
+    "journal",
+    "operation_connections",
+    "operation_control_receipts",
+    "operation_decisions",
+    "operation_effects",
+    "operation_endpoints",
+    "operation_members",
+    "operation_observations",
+    "initial_telephone_operations",
+    "native_connection_lifetimes",
+    "native_consultation_attempts",
+    "native_consultation_returns",
+    "native_handoffs",
+    "native_offer_operations",
+    "native_offer_rejections",
+    "native_replacement_audiences",
+    "native_replacement_lifetimes",
+    "native_replacement_media_steps",
+    "native_replacement_public_video_terminals",
+    "native_replacement_steps",
+    "native_replacements",
+    "native_stream_operations",
+    "private_provider_contexts",
+    "received_dtmf_sources",
+    "session_codec_batches",
+    "telephone_replacement_commits",
+];
+const MAX_REPORTS: usize = 1_024;
+
 #[derive(Default, Debug)]
 pub(crate) struct Access {
     reads: BTreeSet<(Box<str>, Box<str>)>,
@@ -42,6 +78,8 @@ pub(crate) struct Access {
     seen: bool,
     /// The text carries `SETTLED`.
     settled: bool,
+    /// The text carries `OWN`.
+    own: bool,
     /// Replaces rows on conflict, which no trigger reports.
     replaces: bool,
 }
@@ -111,35 +149,79 @@ pub(crate) struct Written {
     /// Every changed row of `REPLACEMENT_ROWS` belongs to a replacement that
     /// had not completed before or after.
     unfinished: bool,
+    /// Every changed row of `OPERATION_ROWS` belongs to one of these.
+    operations: Option<HashSet<Box<str>>>,
 }
 impl Written {
     pub(super) fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.updates.is_empty()
     }
-    /// Whether this change can alter what `access` read.
-    pub(super) fn alters(&self, access: &Access) -> bool {
+    /// Whether this change can alter what the statement read.
+    pub(super) fn alters(&self, source: &Source) -> bool {
+        match self.reach(&source.access) {
+            Reach::Nothing => false,
+            Reach::Any => true,
+            Reach::Operations => match (&source.operations, &self.operations) {
+                (Some(read), Some(changed)) => read.iter().any(|one| changed.contains(one)),
+                _ => true,
+            },
+        }
+    }
+    fn reach(&self, access: &Access) -> Reach {
         let unchanged = |read: &(Box<str>, Box<str>)| {
             self.unfinished
                 && access.settled
                 && REPLACEMENT_ROWS.contains(&&*read.0)
                 && &*read.1 != "connection_id"
         };
-        access.reads.iter().any(|read| {
-            (self.rows.contains(&read.0) && !unchanged(&(read.0.clone(), "".into())))
+        let mut reach = Reach::Nothing;
+        for read in &access.reads {
+            // SQLite counts an inserted row here without saying so.
+            if &*read.0 == "sqlite_sequence" && !self.rows.is_empty() {
+                return Reach::Any;
+            }
+            if (self.rows.contains(&read.0) && !unchanged(&(read.0.clone(), "".into())))
                 || (self.updates.contains(read) && !unchanged(read))
-        })
+            {
+                if !OPERATION_ROWS.contains(&&*read.0) {
+                    return Reach::Any;
+                }
+                reach = Reach::Operations;
+            }
+        }
+        reach
+    }
+}
+/// What a change touched of what a statement reads.
+enum Reach {
+    Nothing,
+    /// Only rows of `OPERATION_ROWS`.
+    Operations,
+    Any,
+}
+
+/// One statement behind a remembered value.
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    access: Arc<Access>,
+    /// The operations whose rows it uses, where its text says so.
+    operations: Option<Arc<[Box<str>]>>,
+}
+impl Source {
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.access, &other.access) && self.operations == other.operations
     }
 }
 
 /// Each text and when it last finished, in statements of this thread.
 pub(crate) type Texts = HashMap<Box<str>, u64>;
 /// What a remembered value was read from. None: any commit may change it.
-pub(super) type Sources = Option<Arc<[Arc<Access>]>>;
+pub(super) type Sources = Option<Arc<[Source]>>;
 
 #[derive(Default)]
 struct Reading {
     texts: Texts,
-    remembered: Vec<Arc<[Arc<Access>]>>,
+    remembered: Vec<Arc<[Source]>>,
     unknown: bool,
 }
 
@@ -158,6 +240,11 @@ struct Thread {
     /// `REPLACEMENT_ROWS`, last changed.
     unfinished: u64,
     other: u64,
+    /// The operation of each changed row in `OPERATION_ROWS`, when the last
+    /// one was reported, and when reports were last thrown away.
+    operations: Vec<(u64, Box<str>)>,
+    reported: u64,
+    discarded: u64,
 }
 thread_local! {
     static THREAD: RefCell<Thread> = RefCell::new(Thread::default());
@@ -234,6 +321,7 @@ impl Known {
             access.rows.extend(tables.collect::<Vec<_>>());
         }
         access.settled = text.contains(SETTLED);
+        access.own = text.contains(OWN);
         access.replaces = {
             let text = text.to_ascii_lowercase();
             text.contains("or replace") || text.trim_start().starts_with("replace")
@@ -263,10 +351,16 @@ impl Load {
         std::mem::take(&mut self.0).then(|| with(|thread| thread.loads.pop()).flatten())?
     }
     /// What the load read. An enclosing load has read the same.
-    pub(super) fn finish(mut self, known: &Known, connection: &Connection) -> Sources {
+    /// `operations` are those its marked statements use rows of.
+    pub(super) fn finish(
+        mut self,
+        known: &Known,
+        connection: &Connection,
+        operations: Option<Arc<[Box<str>]>>,
+    ) -> Sources {
         let sources = self
             .take()
-            .and_then(|reading| sources(reading, known, connection));
+            .and_then(|reading| sources(reading, known, connection, operations));
         used(&sources);
         sources
     }
@@ -279,14 +373,19 @@ impl Drop for Load {
         }
     }
 }
-fn sources(reading: Reading, known: &Known, connection: &Connection) -> Sources {
+fn sources(
+    reading: Reading,
+    known: &Known,
+    connection: &Connection,
+    operations: Option<Arc<[Box<str>]>>,
+) -> Sources {
     if reading.unknown {
         return None;
     }
-    let mut result: Vec<Arc<Access>> = Vec::new();
-    for access in reading.remembered.iter().flat_map(|one| one.iter()) {
-        if !result.iter().any(|old| Arc::ptr_eq(old, access)) {
-            result.push(access.clone());
+    let mut result: Vec<Source> = Vec::new();
+    for source in reading.remembered.iter().flat_map(|one| one.iter()) {
+        if !result.iter().any(|old| old.same(source)) {
+            result.push(source.clone());
         }
     }
     for text in reading.texts.into_keys() {
@@ -295,8 +394,12 @@ fn sources(reading: Reading, known: &Known, connection: &Connection) -> Sources 
             super::used_process_state();
             return None;
         }
-        if !result.iter().any(|old| Arc::ptr_eq(old, &access)) {
-            result.push(access);
+        let source = Source {
+            operations: access.own.then(|| operations.clone()).flatten(),
+            access,
+        };
+        if !result.iter().any(|old| old.same(&source)) {
+            result.push(source);
         }
     }
     Some(result.into())
@@ -317,6 +420,8 @@ pub(crate) fn unit_begins() {
     with(|thread| {
         if thread.units == 0 {
             thread.unit_began = thread.clock;
+            thread.operations.clear();
+            thread.discarded = thread.clock;
         }
         thread.units += 1;
     });
@@ -342,6 +447,25 @@ pub(super) fn operation_changed(unfinished: bool) -> bool {
             &mut thread.other
         };
         *last = thread.clock + 1;
+    })
+    .is_some()
+}
+/// The same for `OPERATION_ROWS`, with every name of the row's operation.
+pub(super) fn operation_row(names: impl Iterator<Item = Box<str>>) -> bool {
+    with(|thread| {
+        let now = thread.clock + 1;
+        thread.reported = now;
+        for name in names {
+            let known = |last: &(u64, Box<str>)| last.0 == now && last.1 == name;
+            if thread.operations.iter().rev().take(4).any(known) {
+                continue;
+            }
+            if thread.operations.len() >= MAX_REPORTS {
+                thread.operations.clear();
+                thread.discarded = now;
+            }
+            thread.operations.push((now, name));
+        }
     })
     .is_some()
 }
@@ -407,6 +531,11 @@ fn written_since(
     let mut written = Written {
         // Nothing reported is no proof: the triggers may be missing.
         unfinished: with(|thread| thread.unfinished > point && thread.other <= point)?,
+        operations: with(|thread| {
+            let complete = thread.reported > point && thread.discarded <= point;
+            let after = thread.operations.iter().filter(|one| one.0 > point);
+            complete.then(|| after.map(|one| one.1.clone()).collect())
+        })?,
         ..Default::default()
     };
     for text in texts.keys() {
@@ -416,7 +545,10 @@ fn written_since(
             known.forget();
             return None;
         };
-        written.unfinished &= !access.replaces;
+        if access.replaces {
+            written.unfinished = false;
+            written.operations = None;
+        }
         written.rows.extend(access.rows.iter().cloned());
         written.updates.extend(access.updates.iter().cloned());
     }

@@ -924,7 +924,7 @@ impl Store {
                         // current_prepared checked this exact original reservation
                         // in the SAME SQL capture. Its existing persisted expiry,
                         // not a new relative window, also bounds the returned IO.
-                        let reservation_expiry: i64 = crate::authority_facts::one(c, "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3", params![prepared.record, prepared.runtime, prepared.reservation], |row| row.get(0))?;
+                        let reservation_expiry: i64 = crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3", params![prepared.record, prepared.runtime, prepared.reservation], |row| row.get(0))?;
                         Ok((
                             (context.clone(), member, saved, facts),
                             AuthorityScope::merged(&scopes)?,

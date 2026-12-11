@@ -17,6 +17,8 @@ fn origins() -> (Fixture, Vec<Arc<crate::NativeMediaOrigin>>) {
     let origins = (0..3)
         .map(|index| consultation_reads::ready(&f, index))
         .collect();
+    // What is read right after a write is read once more; see `outside`.
+    std::thread::sleep(std::time::Duration::from_millis(30));
     (f, origins)
 }
 fn occupy_except(
@@ -123,6 +125,8 @@ fn native_media_positive_memo_rederives_at_original_expiry_without_renewing_hits
             params![f.keys[0], base + 3],
         )
         .unwrap();
+    // What is read right after a write is read once more; see `outside`.
+    std::thread::sleep(std::time::Duration::from_millis(30));
     let read = f.store.try_native_media_read(&origins[0], None).unwrap();
     assert_eq!(read.expires_at(), base + 3);
     drop(read);

@@ -362,7 +362,7 @@ pub(super) fn origins(
             },
         );
     }
-    let captured:Option<String>=crate::authority_facts::row(c, "SELECT capture_json FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='activate'", params![record], |r|r.get(0))?;
+    let captured:Option<String>=crate::authority_facts::row(c, "SELECT /*rows of operation ?1*/ capture_json FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='activate'", params![record], |r|r.get(0))?;
     let revision = if let Some(captured) = captured {
         serde_json::from_str::<serde_json::Value>(&captured).map_err(|_| Error::storage())?
             ["sources"][&target.runtime_connection_id][3]

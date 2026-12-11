@@ -35,7 +35,7 @@ pub(super) fn get(known: &footprint::Known, connection: &Connection, key: &Key) 
         return None;
     }
     let sources = fact.sources.as_ref()?;
-    (!sources.iter().any(|access| written.alters(access))).then_some(fact)
+    (!sources.iter().any(|source| written.alters(source))).then_some(fact)
 }
 
 /// `point` and `changes` as they were before the fact was read.
@@ -92,7 +92,7 @@ pub(crate) fn settle(
                 return None;
             }
             let sources = entry.fact.sources.as_ref()?;
-            (!sources.iter().any(|access| written.alters(access))).then_some((key, entry.fact))
+            (!sources.iter().any(|source| written.alters(source))).then_some((key, entry.fact))
         })
         .collect()
 }

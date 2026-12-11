@@ -119,7 +119,7 @@ impl NativeReplacementOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        for value in crate::authority_facts::all(c, "SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&self.record], |r| {
+        for value in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&self.record], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -207,7 +207,7 @@ impl NativeReplacementOrigin {
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("connection.replace")?;
         if row.is_native_replacement() {
-            let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)", params![self.record,self.credential,self.runtime,self.digest,crate::now()], |r|r.get(0))?;
+            let exact:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)", params![self.record,self.credential,self.runtime,self.digest,crate::now()], |r|r.get(0))?;
             if !exact || row.state() != OperationState::Preparing {
                 return Err(Error::forbidden());
             }
@@ -382,7 +382,7 @@ fn context(
         secret_ref,
         route_owner,
     ) = target.ok_or_else(Error::forbidden)?;
-    let frozen:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM operation_endpoints WHERE operation_record_id=?1 AND endpoint_id=?2 AND revision=?3)", params![origin.record,endpoint,revision], |r|r.get(0))?;
+    let frozen:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operation_endpoints WHERE operation_record_id=?1 AND endpoint_id=?2 AND revision=?3)", params![origin.record,endpoint,revision], |r|r.get(0))?;
     if !frozen {
         return Err(Error::forbidden());
     }
