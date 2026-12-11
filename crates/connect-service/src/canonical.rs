@@ -428,112 +428,8 @@ impl CanonicalHandler {
     }
 }
 
-#[async_trait]
-impl AuthenticatedHandler for CanonicalHandler {
-    fn supports_publication_receipts(&self) -> bool {
-        self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
-    }
-    fn supports_receiver_overlap(&self) -> bool {
-        self.supports_publication_receipts()
-    }
-    async fn admit_peer(
-        &self,
-        credential: &rvoip_auth_core::bearer::ValidatedBearer,
-        device: &rvoip_uctp::v2::payloads::Device,
-        envelope: &Envelope,
-        held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
-    ) -> Result<(), DispatchError> {
-        if !held.current() {
-            return Err(DispatchError::Authority);
-        }
-        let authority = held
-            .authority::<crate::StoreInvocationAuthority>()
-            .ok_or(DispatchError::Authority)?;
-        let proof = authority
-            .peer_guard()
-            .filter(|p| p.current())
-            .ok_or(DispatchError::Authority)?;
-        if credential.token_id.as_deref() != Some(authority.binding().credential_id())
-            || credential.principal.subject != proof.key.identity_id
-            || device.id.as_str() != proof.key.device_id
-        {
-            return Err(DispatchError::Authority);
-        }
-        crate::canonical_enrollment::admit(
-            self.service.store.clone(),
-            self.physical.as_ref(),
-            authority,
-        )
-        .await
-        .map_err(|_| DispatchError::Authority)?;
-        if let Some(physical) = &self.physical {
-            let capabilities = envelope.original()["payload"].get("capabilities");
-            physical.negotiated_receipts.admit(
-                envelope.kind(),
-                capabilities.is_some(),
-                capabilities
-                    .and_then(|c| c["handoff_profiles"].as_array())
-                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/receiver-overlap/2")),
-                self.supports_publication_receipts(),
-            )?;
-        }
-        Ok(())
-    }
-    async fn next_delivery(
-        &self,
-    ) -> Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError> {
-        let subscription = async {
-            match &self.subscriptions {
-                Some(subscriptions) => subscriptions.next(&self.service).await,
-                None => std::future::pending().await,
-            }
-        };
-        let lifecycle = async {
-            match &self.physical {
-                Some(physical) => physical.lifecycle.next_delivery().await,
-                None => std::future::pending().await,
-            }
-        };
-        let capabilities = async {
-            match (&self.physical, self.service.canonical_runtime.get()) {
-                (Some(physical), Some(runtime)) => physical.capabilities.next(runtime).await,
-                _ => std::future::pending().await,
-            }
-        };
-        let reconciliations = async {
-            match (&self.physical, self.service.canonical_runtime.get()) {
-                (Some(physical), Some(runtime)) => physical.reconciliations.next(runtime).await,
-                _ => std::future::pending().await,
-            }
-        };
-        let dtmf = async {
-            match &self.physical {
-                Some(physical) => physical.dtmf.next_delivery().await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! { result=subscription=>result, result=lifecycle=>result, result=capabilities=>result, result=reconciliations=>result, result=dtmf=>result }
-    }
-    async fn next_receiver_video_release(
-        &self,
-    ) -> Result<rvoip_uctp::v2::auth_dispatch::ReceiverVideoDelivery, DispatchError> {
-        match (&self.physical, self.service.canonical_runtime.get()) {
-            (Some(physical), Some(runtime))
-                if physical.binding.transport() == rvoip_core::Transport::WebSocket =>
-            {
-                physical
-                    .video_releases
-                    .next(&physical.lifetime, &runtime.stop)
-                    .await
-            }
-            _ => std::future::pending().await,
-        }
-    }
-
-    async fn handle(&self, authorized: AuthorizedEnvelope) -> Result<Envelope, DispatchError> {
-        self.handle_replies(authorized).await?.into_one()
-    }
-    async fn handle_replies(
+impl CanonicalHandler {
+    async fn handle_replies_body(
         &self,
         authorized: AuthorizedEnvelope,
     ) -> Result<HandlerReplies, DispatchError> {
@@ -813,6 +709,136 @@ impl AuthenticatedHandler for CanonicalHandler {
             );
         }
         HandlerReplies::new(frames)
+    }
+}
+impl CanonicalHandler {
+    async fn admit_peer_body(
+        &self,
+        credential: &rvoip_auth_core::bearer::ValidatedBearer,
+        device: &rvoip_uctp::v2::payloads::Device,
+        envelope: &Envelope,
+        held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
+    ) -> Result<(), DispatchError> {
+        if !held.current() {
+            return Err(DispatchError::Authority);
+        }
+        let authority = held
+            .authority::<crate::StoreInvocationAuthority>()
+            .ok_or(DispatchError::Authority)?;
+        let proof = authority
+            .peer_guard()
+            .filter(|p| p.current())
+            .ok_or(DispatchError::Authority)?;
+        if credential.token_id.as_deref() != Some(authority.binding().credential_id())
+            || credential.principal.subject != proof.key.identity_id
+            || device.id.as_str() != proof.key.device_id
+        {
+            return Err(DispatchError::Authority);
+        }
+        crate::canonical_enrollment::admit(
+            self.service.store.clone(),
+            self.physical.as_ref(),
+            authority,
+        )
+        .await
+        .map_err(|_| DispatchError::Authority)?;
+        if let Some(physical) = &self.physical {
+            let capabilities = envelope.original()["payload"].get("capabilities");
+            physical.negotiated_receipts.admit(
+                envelope.kind(),
+                capabilities.is_some(),
+                capabilities
+                    .and_then(|c| c["handoff_profiles"].as_array())
+                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/receiver-overlap/2")),
+                self.supports_publication_receipts(),
+            )?;
+        }
+        Ok(())
+    }
+}
+impl CanonicalHandler {
+    async fn next_delivery_body(
+        &self,
+    ) -> Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError> {
+        let subscription = async {
+            match &self.subscriptions {
+                Some(subscriptions) => subscriptions.next(&self.service).await,
+                None => std::future::pending().await,
+            }
+        };
+        let lifecycle = async {
+            match &self.physical {
+                Some(physical) => physical.lifecycle.next_delivery().await,
+                None => std::future::pending().await,
+            }
+        };
+        let capabilities = async {
+            match (&self.physical, self.service.canonical_runtime.get()) {
+                (Some(physical), Some(runtime)) => physical.capabilities.next(runtime).await,
+                _ => std::future::pending().await,
+            }
+        };
+        let reconciliations = async {
+            match (&self.physical, self.service.canonical_runtime.get()) {
+                (Some(physical), Some(runtime)) => physical.reconciliations.next(runtime).await,
+                _ => std::future::pending().await,
+            }
+        };
+        let dtmf = async {
+            match &self.physical {
+                Some(physical) => physical.dtmf.next_delivery().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! { result=subscription=>result, result=lifecycle=>result, result=capabilities=>result, result=reconciliations=>result, result=dtmf=>result }
+    }
+}
+#[async_trait]
+impl AuthenticatedHandler for CanonicalHandler {
+    fn supports_publication_receipts(&self) -> bool {
+        self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
+    }
+    fn supports_receiver_overlap(&self) -> bool {
+        self.supports_publication_receipts()
+    }
+    async fn admit_peer(
+        &self,
+        credential: &rvoip_auth_core::bearer::ValidatedBearer,
+        device: &rvoip_uctp::v2::payloads::Device,
+        envelope: &Envelope,
+        held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
+    ) -> Result<(), DispatchError> {
+        self.admit_peer_body(credential, device, envelope, held).await
+    }
+    async fn next_delivery(
+        &self,
+    ) -> Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError> {
+        self.next_delivery_body().await
+    }
+    async fn next_receiver_video_release(
+        &self,
+    ) -> Result<rvoip_uctp::v2::auth_dispatch::ReceiverVideoDelivery, DispatchError> {
+        match (&self.physical, self.service.canonical_runtime.get()) {
+            (Some(physical), Some(runtime))
+                if physical.binding.transport() == rvoip_core::Transport::WebSocket =>
+            {
+                physical
+                    .video_releases
+                    .next(&physical.lifetime, &runtime.stop)
+                    .await
+            }
+            _ => std::future::pending().await,
+        }
+    }
+
+    async fn handle(&self, authorized: AuthorizedEnvelope) -> Result<Envelope, DispatchError> {
+        self.handle_replies(authorized).await?.into_one()
+    }
+    async fn handle_replies(
+        &self,
+        authorized: AuthorizedEnvelope,
+    ) -> Result<HandlerReplies, DispatchError> {
+        self.handle_replies_body(authorized).await
     }
 }
 

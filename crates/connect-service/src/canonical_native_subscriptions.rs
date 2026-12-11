@@ -119,9 +119,8 @@ impl Runtime {
             .map_err(crate::canonical_native::registration_error)
     }
 }
-#[async_trait]
-impl NativeSubscriptionPolicy for Policy {
-    async fn reconcile(
+impl Policy {
+    async fn reconcile_body(
         &self,
         scope: &NativeRequestScope,
         plan: &NativeSubscriptionPlan,
@@ -203,7 +202,9 @@ impl NativeSubscriptionPolicy for Policy {
             lease: canonical_media::reconciliation::lease(grant),
         })
     }
-    async fn observe(
+}
+impl Policy {
+    async fn observe_body(
         &self,
         scope: &NativeRequestScope,
         operation: &str,
@@ -330,6 +331,27 @@ impl NativeSubscriptionPolicy for Policy {
             }
         });
         Err(DispatchError::SubmissionUnknown)
+    }
+}
+#[async_trait]
+impl NativeSubscriptionPolicy for Policy {
+    async fn reconcile(
+        &self,
+        scope: &NativeRequestScope,
+        plan: &NativeSubscriptionPlan,
+        pending: Option<&str>,
+    ) -> Result<NativeSubscriptionAuthority, DispatchError> {
+        self.reconcile_body(scope, plan, pending).await
+    }
+    async fn observe(
+        &self,
+        scope: &NativeRequestScope,
+        operation: &str,
+        result: &Result<NativeSubscriptionOutcome, NativeOfferError>,
+        held: Option<&AuthorityLease>,
+        no_effect: Option<&NativeSubscriptionNoEffect>,
+    ) -> Result<(), DispatchError> {
+        self.observe_body(scope, operation, result, held, no_effect).await
     }
 }
 #[async_trait]

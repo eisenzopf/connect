@@ -16,9 +16,8 @@ pub(crate) struct InviteAuthority {
 fn denied() -> rvoip_sip_transport::Error {
     rvoip_sip_transport::Error::InvalidState("initial telephone write authority refused".into())
 }
-#[async_trait::async_trait]
-impl ClientRequestWriteAuthority for InviteAuthority {
-    async fn write(
+impl InviteAuthority {
+    async fn write_body(
         &self,
         scope: &ClientRequestWriteScope<'_>,
         mut io: ClientRequestWriteFuture<'_>,
@@ -87,5 +86,15 @@ impl ClientRequestWriteAuthority for InviteAuthority {
             _=tokio::time::sleep_until(until)=>Err(denied()),
             result=std::future::poll_fn(|cx|if read.current(){io.as_mut().poll(cx)}else{std::task::Poll::Ready(Err(denied()))})=>result,
         }
+    }
+}
+#[async_trait::async_trait]
+impl ClientRequestWriteAuthority for InviteAuthority {
+    async fn write(
+        &self,
+        scope: &ClientRequestWriteScope<'_>,
+        io: ClientRequestWriteFuture<'_>,
+    ) -> rvoip_sip_transport::Result<rvoip_sip_transport::TransportRoute> {
+        self.write_body(scope, io).await
     }
 }

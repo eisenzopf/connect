@@ -5,26 +5,27 @@
 //! loop again for every async function that touches any member, because it
 //! cannot reuse a thread-safety answer reached inside a loop. `BackRef`
 //! proves it once, where the reference is made, and ends the walk there.
+//!
+//! The same walk is repeated inside every `#[async_trait]` method that names a
+//! thread-safe bound on one of these types, because the macro adds lifetime
+//! bounds that keep the compiler from using its remembered answer. Those
+//! methods therefore only call a plain `<name>_body` method.
 use std::{
     any::Any,
-    marker::PhantomData,
     sync::{Arc, Weak},
 };
 
 pub(crate) struct BackRef<T> {
     owner: Weak<dyn Any + Send + Sync>,
-    // `fn() -> T`: names the owner without claiming to contain one.
-    kind: PhantomData<fn() -> T>,
-}
-
-impl<T: Any + Send + Sync> BackRef<T> {
-    /// The owner, or `None` once it has been dropped.
-    pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
-        self.owner.upgrade()?.downcast().ok()
-    }
+    // Kept as a function so that no caller has to prove anything about `T`.
+    typed: fn(Arc<dyn Any + Send + Sync>) -> Option<Arc<T>>,
 }
 
 impl<T> BackRef<T> {
+    /// The owner, or `None` once it has been dropped.
+    pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
+        (self.typed)(self.owner.upgrade()?)
+    }
     /// How many owners are left; only for retention and diagnostics.
     pub(crate) fn strong_count(&self) -> usize {
         self.owner.strong_count()
@@ -35,7 +36,7 @@ impl<T: Any + Send + Sync> From<Weak<T>> for BackRef<T> {
     fn from(owner: Weak<T>) -> Self {
         Self {
             owner,
-            kind: PhantomData,
+            typed: |owner| owner.downcast().ok(),
         }
     }
 }
@@ -44,7 +45,7 @@ impl<T> Clone for BackRef<T> {
     fn clone(&self) -> Self {
         Self {
             owner: self.owner.clone(),
-            kind: PhantomData,
+            typed: self.typed,
         }
     }
 }

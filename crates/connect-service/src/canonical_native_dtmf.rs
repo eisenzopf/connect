@@ -736,9 +736,8 @@ struct Policy {
     flight: Arc<Flight>,
     touched: Arc<AtomicBool>,
 }
-#[async_trait::async_trait]
-impl DtmfRoutePolicy for Policy {
-    async fn acquire_native(
+impl Policy {
+    async fn acquire_native_body(
         &self,
         route: &DtmfRouteScope<'_>,
         native: &DtmfNativeWriteScope<'_>,
@@ -995,5 +994,15 @@ impl DtmfRoutePolicy for Policy {
             .with_fence(fence.clone())?
             .with_fence(Arc::new(Touch(self.touched.clone())));
         }
+    }
+}
+#[async_trait::async_trait]
+impl DtmfRoutePolicy for Policy {
+    async fn acquire_native(
+        &self,
+        route: &DtmfRouteScope<'_>,
+        native: &DtmfNativeWriteScope<'_>,
+    ) -> std::result::Result<DtmfWriteLease, DtmfWriteError> {
+        self.acquire_native_body(route, native).await
     }
 }

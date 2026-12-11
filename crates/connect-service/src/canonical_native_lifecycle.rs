@@ -151,9 +151,8 @@ impl Runtime {
             .map_err(|_| connect_protocol::Error::forbidden())
     }
 }
-#[async_trait]
-impl NativeLifecyclePolicy for Policy {
-    async fn authorize(
+impl Policy {
+    async fn authorize_body(
         &self,
         scope: &NativeLifecycleScope,
         event: &NativeLifecycleEvent,
@@ -195,6 +194,16 @@ impl NativeLifecyclePolicy for Policy {
             }
         };
         self.authorize_read(scope, event, read, None, None)
+    }
+}
+#[async_trait]
+impl NativeLifecyclePolicy for Policy {
+    async fn authorize(
+        &self,
+        scope: &NativeLifecycleScope,
+        event: &NativeLifecycleEvent,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.authorize_body(scope, event).await
     }
 }
 impl Policy {

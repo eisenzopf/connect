@@ -1304,15 +1304,8 @@ impl Service {
         .map_err(|_| Error::storage())?
     }
 }
-#[async_trait]
-impl ApplicationHandler for Service {
-    fn profile(&self) -> &'static str {
-        PROFILE
-    }
-    fn required_scope(&self) -> &'static str {
-        REQUIRED_SCOPE
-    }
-    async fn handle(
+impl Service {
+    async fn handle_body(
         &self,
         context: ApplicationContext,
         envelope: UctpEnvelope,
@@ -1383,6 +1376,22 @@ impl ApplicationHandler for Service {
         );
         response.cid = envelope.cid;
         Ok(response)
+    }
+}
+#[async_trait]
+impl ApplicationHandler for Service {
+    fn profile(&self) -> &'static str {
+        PROFILE
+    }
+    fn required_scope(&self) -> &'static str {
+        REQUIRED_SCOPE
+    }
+    async fn handle(
+        &self,
+        context: ApplicationContext,
+        envelope: UctpEnvelope,
+    ) -> std::result::Result<UctpEnvelope, ApplicationError> {
+        self.handle_body(context, envelope).await
     }
     async fn replay(
         &self,

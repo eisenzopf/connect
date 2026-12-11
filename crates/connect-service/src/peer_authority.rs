@@ -624,25 +624,8 @@ impl Drop for StorePeerAuthority {
         self.stop.cancel();
     }
 }
-#[async_trait]
-impl PeerAuthority for StorePeerAuthority {
-    fn assurance_requirement(
-        &self,
-        _c: &ValidatedBearer,
-        _d: &Device,
-        _i: &Identifier,
-        e: &Envelope,
-    ) -> Result<Option<rvoip_uctp::v2::auth_peer::AssuranceRequirement>, DispatchError> {
-        if e.scope(Scope::Reply).is_some() && !crate::canonical_sessions::correlated_cancel(e) {
-            return Ok(None);
-        }
-        let requirement = self.assurance.requirement(e);
-        if requirement.is_some() && e.scope(Scope::Operation).is_none() {
-            return Err(DispatchError::ScopeDenied);
-        }
-        Ok(requirement)
-    }
-    async fn step_up(
+impl StorePeerAuthority {
+    async fn step_up_body(
         &self,
         old: &ValidatedBearer,
         next: &ValidatedBearer,
@@ -683,7 +666,9 @@ impl PeerAuthority for StorePeerAuthority {
         self.admit(vec![old.clone(), next.clone()], d, i, response)
             .await
     }
-    async fn step_up_media(
+}
+impl StorePeerAuthority {
+    async fn step_up_media_body(
         &self,
         transition: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
         d: &Device,
@@ -699,7 +684,9 @@ impl PeerAuthority for StorePeerAuthority {
         self.admit(vec![transition.next().clone()], d, i, blocked)
             .await
     }
-    async fn identity(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
+}
+impl StorePeerAuthority {
+    async fn identity_body(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
         if self.stop.is_cancelled() {
             return Err(DispatchError::Authority);
         }
@@ -717,16 +704,9 @@ impl PeerAuthority for StorePeerAuthority {
         .await
         .map_err(|_| DispatchError::Authority)?
     }
-    async fn acquire(
-        &self,
-        c: &ValidatedBearer,
-        d: &Device,
-        i: &Identifier,
-        e: &Envelope,
-    ) -> Result<AuthorityLease, DispatchError> {
-        self.admit(vec![c.clone()], d, i, e).await
-    }
-    async fn refresh(
+}
+impl StorePeerAuthority {
+    async fn refresh_body(
         &self,
         old: &ValidatedBearer,
         next: &ValidatedBearer,
@@ -736,12 +716,95 @@ impl PeerAuthority for StorePeerAuthority {
     ) -> Result<AuthorityLease, DispatchError> {
         self.admit(vec![old.clone(), next.clone()], d, i, e).await
     }
-    async fn refresh_media(
+}
+impl StorePeerAuthority {
+    async fn refresh_media_body(
         &self,
         refresh: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
         held: AuthorityLease,
     ) -> Result<AuthorityLease, DispatchError> {
         credential_refresh::refresh(self, refresh, held).await
+    }
+}
+impl StorePeerAuthority {
+    async fn acquire_body(
+        &self,
+        c: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        e: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.admit(vec![c.clone()], d, i, e).await
+    }
+}
+#[async_trait]
+impl PeerAuthority for StorePeerAuthority {
+    fn assurance_requirement(
+        &self,
+        _c: &ValidatedBearer,
+        _d: &Device,
+        _i: &Identifier,
+        e: &Envelope,
+    ) -> Result<Option<rvoip_uctp::v2::auth_peer::AssuranceRequirement>, DispatchError> {
+        if e.scope(Scope::Reply).is_some() && !crate::canonical_sessions::correlated_cancel(e) {
+            return Ok(None);
+        }
+        let requirement = self.assurance.requirement(e);
+        if requirement.is_some() && e.scope(Scope::Operation).is_none() {
+            return Err(DispatchError::ScopeDenied);
+        }
+        Ok(requirement)
+    }
+    async fn step_up(
+        &self,
+        old: &ValidatedBearer,
+        next: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        requirement: &rvoip_uctp::v2::auth_peer::AssuranceRequirement,
+        blocked: &Envelope,
+        response: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.step_up_body(old, next, d, i, requirement, blocked, response).await
+    }
+    async fn step_up_media(
+        &self,
+        transition: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
+        d: &Device,
+        i: &Identifier,
+        blocked: &Envelope,
+        held: AuthorityLease,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.step_up_media_body(transition, d, i, blocked, held).await
+    }
+    async fn identity(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
+        self.identity_body(c, d).await
+    }
+    async fn acquire(
+        &self,
+        c: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        e: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.acquire_body(c, d, i, e).await
+    }
+    async fn refresh(
+        &self,
+        old: &ValidatedBearer,
+        next: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        e: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.refresh_body(old, next, d, i, e).await
+    }
+    async fn refresh_media(
+        &self,
+        refresh: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
+        held: AuthorityLease,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.refresh_media_body(refresh, held).await
     }
     fn negotiation_answer(
         &self,
@@ -929,9 +992,8 @@ struct Bound {
     device: Device,
     identity: Identifier,
 }
-#[async_trait]
-impl rvoip_uctp::v2::auth_dispatch::CurrentAuthority for Bound {
-    async fn acquire(
+impl Bound {
+    async fn acquire_body(
         &self,
         p: &rvoip_core::AuthenticatedPrincipal,
         e: &Envelope,
@@ -947,6 +1009,16 @@ impl rvoip_uctp::v2::auth_dispatch::CurrentAuthority for Bound {
         self.policy
             .acquire(&self.credential, &self.device, &self.identity, e)
             .await
+    }
+}
+#[async_trait]
+impl rvoip_uctp::v2::auth_dispatch::CurrentAuthority for Bound {
+    async fn acquire(
+        &self,
+        p: &rvoip_core::AuthenticatedPrincipal,
+        e: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.acquire_body(p, e).await
     }
 }
 

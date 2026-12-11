@@ -194,9 +194,8 @@ impl Policy {
         }
     }
 }
-#[async_trait::async_trait]
-impl DtmfRoutePolicy for Policy {
-    async fn acquire(
+impl Policy {
+    async fn acquire_body(
         &self,
         route: &DtmfRouteScope<'_>,
         packet: &DtmfWriteScope<'_>,
@@ -207,6 +206,16 @@ impl DtmfRoutePolicy for Policy {
             return Err(DtmfWriteError::Refused);
         }
         Policy::acquire(self, route, DtmfMethod::Rfc4733).await
+    }
+}
+#[async_trait::async_trait]
+impl DtmfRoutePolicy for Policy {
+    async fn acquire(
+        &self,
+        route: &DtmfRouteScope<'_>,
+        packet: &DtmfWriteScope<'_>,
+    ) -> WriteResult<DtmfWriteLease> {
+        self.acquire_body(route, packet).await
     }
     async fn acquire_info(
         &self,

@@ -378,9 +378,8 @@ fn matches(
         )
         && matches!(view.connection.state.as_str(), "ready" | "active")
 }
-#[async_trait::async_trait]
-impl NativeCapabilityWritePolicy for Policy {
-    async fn acquire(
+impl Policy {
+    async fn acquire_body(
         &self,
         declaration: &NativeCapabilityDeclaration,
         listener: &NativeCapabilityRegistration,
@@ -429,5 +428,15 @@ impl NativeCapabilityWritePolicy for Policy {
             Instant::now() + remaining.min(Duration::from_secs(1)),
             move || current.current() && !physical.is_cancelled() && !stop.is_cancelled(),
         ))
+    }
+}
+#[async_trait::async_trait]
+impl NativeCapabilityWritePolicy for Policy {
+    async fn acquire(
+        &self,
+        declaration: &NativeCapabilityDeclaration,
+        listener: &NativeCapabilityRegistration,
+    ) -> std::result::Result<AuthorityLease, DispatchError> {
+        self.acquire_body(declaration, listener).await
     }
 }

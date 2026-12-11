@@ -33,9 +33,8 @@ struct Policy {
     domain: Arc<()>,
     attempt: Arc<Slot<NativeStreamLease>>,
 }
-#[async_trait]
-impl NativeSessionCodecPolicy for Policy {
-    async fn authorize_codec(
+impl Policy {
+    async fn authorize_codec_body(
         &self,
         scope: &NativeRequestScope,
         plan: &NativeSessionCodecPlan,
@@ -96,7 +95,9 @@ impl NativeSessionCodecPolicy for Policy {
         )
         .await
     }
-    async fn authorize_codec_activation(
+}
+impl Policy {
+    async fn authorize_codec_activation_body(
         &self,
         original: &rvoip_uctp::v2::native_session_codecs::NativeSessionCodecActivation,
     ) -> Result<AuthorityLease, DispatchError> {
@@ -116,6 +117,23 @@ impl NativeSessionCodecPolicy for Policy {
             },
         )
         .await
+    }
+}
+#[async_trait]
+impl NativeSessionCodecPolicy for Policy {
+    async fn authorize_codec(
+        &self,
+        scope: &NativeRequestScope,
+        plan: &NativeSessionCodecPlan,
+        operation: &str,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.authorize_codec_body(scope, plan, operation).await
+    }
+    async fn authorize_codec_activation(
+        &self,
+        original: &rvoip_uctp::v2::native_session_codecs::NativeSessionCodecActivation,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.authorize_codec_activation_body(original).await
     }
 }
 async fn retry_original_codec_current<T>(

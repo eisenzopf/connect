@@ -2,40 +2,8 @@
 //! actual invitation IO. No historical grant is retained in the route origin.
 use super::*;
 use rvoip_uctp::v2::reachability::{RouteAuthority, RouteOrigin};
-#[async_trait]
-impl RouteAuthority for StorePeerAuthority {
-    fn origin(
-        &self,
-        c: &ValidatedBearer,
-        d: &Device,
-        i: &Identifier,
-        held: &AuthorityLease,
-    ) -> Result<RouteOrigin, DispatchError> {
-        let authority = held
-            .authority::<StoreInvocationAuthority>()
-            .ok_or(DispatchError::Authority)?;
-        let grant = authority
-            .guard::<Arc<Grant>>()
-            .ok_or(DispatchError::Authority)?;
-        if grant.policy != self.id
-            || !grant.proof.current()
-            || self.stop.is_cancelled()
-            || !authority.binding().matches(&c.principal)
-            || c.token_id.as_deref() != Some(authority.binding().credential_id())
-            || c.issued_at != grant.credential.issued_at
-            || grant.request.device != device(d)
-            || i.as_str() != c.principal.subject
-        {
-            return Err(DispatchError::Authority);
-        }
-        let mut request = grant.request.clone();
-        request.credentials = vec![authority.binding().credential_id().into()];
-        request.command = PeerCommand::Binding;
-        // The transport separately retains the exact existing AuthorityLifetime,
-        // including its key/credential retirement watch. This is metadata only.
-        Ok(RouteOrigin::new(self.stop.child_token(), request))
-    }
-    async fn delivery(
+impl StorePeerAuthority {
+    async fn delivery_body(
         &self,
         c: &ValidatedBearer,
         d: &Device,
@@ -368,5 +336,49 @@ impl RouteAuthority for StorePeerAuthority {
         })
         .await
         .map_err(|_| DispatchError::Authority)?
+    }
+}
+#[async_trait]
+impl RouteAuthority for StorePeerAuthority {
+    fn origin(
+        &self,
+        c: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        held: &AuthorityLease,
+    ) -> Result<RouteOrigin, DispatchError> {
+        let authority = held
+            .authority::<StoreInvocationAuthority>()
+            .ok_or(DispatchError::Authority)?;
+        let grant = authority
+            .guard::<Arc<Grant>>()
+            .ok_or(DispatchError::Authority)?;
+        if grant.policy != self.id
+            || !grant.proof.current()
+            || self.stop.is_cancelled()
+            || !authority.binding().matches(&c.principal)
+            || c.token_id.as_deref() != Some(authority.binding().credential_id())
+            || c.issued_at != grant.credential.issued_at
+            || grant.request.device != device(d)
+            || i.as_str() != c.principal.subject
+        {
+            return Err(DispatchError::Authority);
+        }
+        let mut request = grant.request.clone();
+        request.credentials = vec![authority.binding().credential_id().into()];
+        request.command = PeerCommand::Binding;
+        // The transport separately retains the exact existing AuthorityLifetime,
+        // including its key/credential retirement watch. This is metadata only.
+        Ok(RouteOrigin::new(self.stop.child_token(), request))
+    }
+    async fn delivery(
+        &self,
+        c: &ValidatedBearer,
+        d: &Device,
+        i: &Identifier,
+        origin: &RouteOrigin,
+        e: &Envelope,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.delivery_body(c, d, i, origin, e).await
     }
 }

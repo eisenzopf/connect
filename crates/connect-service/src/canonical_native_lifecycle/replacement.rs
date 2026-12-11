@@ -43,12 +43,8 @@ fn domain_error(error: connect_protocol::Error) -> DispatchError {
         _ => DispatchError::Authority,
     }
 }
-#[async_trait]
-impl NativeLifecyclePolicy for ReplacementPolicy {
-    fn receiver_epochs_only(&self) -> bool {
-        self.state.phase.load(Ordering::Acquire) == PREPARATION
-    }
-    async fn authorize(
+impl ReplacementPolicy {
+    async fn authorize_body(
         &self,
         scope: &NativeLifecycleScope,
         event: &NativeLifecycleEvent,
@@ -143,6 +139,19 @@ impl NativeLifecyclePolicy for ReplacementPolicy {
                     && !stop.is_cancelled()
             },
         ))
+    }
+}
+#[async_trait]
+impl NativeLifecyclePolicy for ReplacementPolicy {
+    fn receiver_epochs_only(&self) -> bool {
+        self.state.phase.load(Ordering::Acquire) == PREPARATION
+    }
+    async fn authorize(
+        &self,
+        scope: &NativeLifecycleScope,
+        event: &NativeLifecycleEvent,
+    ) -> Result<AuthorityLease, DispatchError> {
+        self.authorize_body(scope, event).await
     }
 }
 impl Runtime {

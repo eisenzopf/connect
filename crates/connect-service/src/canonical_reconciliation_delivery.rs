@@ -320,9 +320,8 @@ struct Policy {
     record: String,
     payload: serde_json::Value,
 }
-#[async_trait::async_trait]
-impl rvoip_uctp::v2::native_journal_delivery::NativeJournalWritePolicy for Policy {
-    async fn acquire(
+impl Policy {
+    async fn acquire_body(
         &self,
         origin: &NativeRequestOrigin,
         payload: &serde_json::Value,
@@ -394,5 +393,15 @@ impl rvoip_uctp::v2::native_journal_delivery::NativeJournalWritePolicy for Polic
             Instant::now() + remaining.min(Duration::from_secs(1)),
             move || current.current() && listener.current() && !stop.is_cancelled(),
         ))
+    }
+}
+#[async_trait::async_trait]
+impl rvoip_uctp::v2::native_journal_delivery::NativeJournalWritePolicy for Policy {
+    async fn acquire(
+        &self,
+        origin: &NativeRequestOrigin,
+        payload: &serde_json::Value,
+    ) -> std::result::Result<AuthorityLease, DispatchError> {
+        self.acquire_body(origin, payload).await
     }
 }
