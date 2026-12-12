@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 11, 2026, 21:30 UTC",
-commit:"6c8abaea",
+updated:"December 12, 2026, 23:50 UTC",
+commit:"f3caf222",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"A signed connection.replace now costs about 1,130 SQL statements to completion, down from about 60,000 (r072, 2 of 2 live runs pass). The browser SDK waits for news instead of polling, and the Store keeps facts a commit did not change. Saves alone are about 160 statements, so reaching the 100-statement target needs fewer durable steps per replace, which awaits the owner\u2019s decision.",
+summary:"Direction changed on December 12 (D6): build each command\u2019s new in-memory path beside the old one, switch, then delete the old code, tables, triggers and table-reading tests together. A live connection.replace runs 740\u2013758 statements (r083, 2 of 2 pass), not yet under the plan\u2019s 100; a warm offer takes 5.5 ms in release after the statement cache fix. An independent validator found overstated claims, listed under Open issues.",
 
-figs:[["0 / 14","workstreams done"],["8","in progress"],["~1,130","SQL per replace (was ~60,000)"],["2 / 2","r072 live runs pass"]],
-now:["Cut the remaining reads (conversation refresh, old-connection retirement, cleanup) and, if approved, keep mid-replace steps in memory so a replace saves only at accept, cut and finish."],
+figs:[["0 / 14","workstreams done"],["740\u2013758","SQL per replace live (r083)"],["5.5 ms","warm offer, release"],["2 / 2","r083 live runs pass"]],
+now:["Fix 44 server regressions in the phase 2 work; write behaviour tests per command through the public interfaces (cloud threads); SIP/telephone and assistants helpers moving to build beside, switch, delete; fix the validator\u2019s findings."],
 ws:[
 ["RT-0", "Baseline counters", "prog", "From about 60,000 statements (r056) to about 1,130 per replace on r072 (6c8abaea), 2 of 2 live runs pass; the Store part is 296 with a budget test at 320 (session-runtime-replace-reduction.json).", "Below 100 needs fewer saves per replace; then owner turns, lock waits and first decoded media."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -109,6 +109,8 @@ ws:[
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
+"Validator (Dec 12), accepted: journal append is one statement at the top level, but its insert check still runs 2\u20134 lookups in its WHEN clause that the counter does not see (7a8348d overstated it); the trigger-inclusive replace budget is u64::MAX and cannot fail; a replace still writes allocate/start/commit step and effect rows (D4 not finished); the authority fact cache keeps live state in SQLite behind TEMP-trigger invalidation; phase 2 put the owner inside the Store against D1 and shadowed offers against D2, so it is reference material, not merged; 2 ms and 5 ms poll loops remain in service DTMF, capability and reconciliation delivery and native lifecycle.",
+"Phase 2 (local, not on PR 6): 44 connect-server gate6_canonical_runtime tests regressed in two read-site commits; being fixed. 73 canonical_native_connections failures and two flaky public_assistant tests also fail at base.",
 "Unresolved: connect-server cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin fails: identity setup through an administration handle is refused by the established-change owner rule (Dec 1 and 2). Not changed by the SQL cuts; no earlier baseline run exists.",
 "Store suite with 6 threads: 116 of 2,071 fail under load and all pass when run alone (authority-busy and timing). Not counted as passes in parallel.",
 "Pre-existing on main 8acf9593: production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer (authority-busy) and production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit (prepared-after-cancel stays Accepted) fail with and without the migration. Unresolved.",
@@ -124,6 +126,11 @@ issues:[
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 12", "D6: build beside, switch, delete per command. Independent structure review: about 820 triggers, SQL in 286 of 371 Store files, about 400 test files read tables directly (structure-assessment.md)."],
+["Dec 12", "Statement cache 32\u2192256 and waits that wake on release (f3caf222): warm offer 13.7\u21925.5 ms release; r083 740 and 758 statements, 2 of 2 pass; full store lib 2057/20, all 20 pass alone."],
+["Dec 12", "Journal append funnelled through one INSERT (f77e4017, 7a8348d0; see validator note) and external_effects (provider voice, initial SIP); r081 753/711, r082 800/714, all pass."],
+["Dec 12", "Writer-guard WHEN folding measured with VM steps and wall time: no gain (slightly slower), reverted. Profile: before the cache fix 75% of offer CPU was sqlite3_prepare."],
+["Dec 12", "Commit step held in memory until the switch-over (24d3ad93): r080 712 and 728 statements, 2 of 2 pass."],
 ["Dec 11", "Cuts 6 to 10 (3d954589, 6c8abaea): facts survive commits that changed only other operations\u2019 rows; ledger rows formatted in Rust. r070 1,297\u20131,376, r071 1,269\u20131,302, r072 1,127\u20131,131 statements per replace; 2 of 2 live runs pass each time. Store 1,951 passed in parallel and the other 116 alone; service 328 with the same 2 known failures; server 131 with 1 unresolved (see issues)."],
 ["Dec 11", "Cuts 4 and 5 and SDK news waits (1fd07598): r068 3,173\u20133,468 statements per replace, 2 of 2 live runs pass."],
 ["Dec 10", "RT-7 first slice: owner follows native handoffs and gates their Begin (05551679); tenant fix 43a9f73a. RT-0 breakdown: the replace\u2019s own Store calls are about 11,500 statements, status polling about 8,700; about 70,000 more are not yet attributed."],
