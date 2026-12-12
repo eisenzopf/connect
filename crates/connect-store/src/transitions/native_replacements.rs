@@ -61,6 +61,9 @@ macro_rules! redacted {($($name:ident),*)=>{$(impl std::fmt::Debug for $name {fn
 pub(super) mod candidate;
 pub use candidate::{NativeReplacementCandidate, NativeReplacementCandidateRetirement};
 mod allocation;
+pub(crate) mod setup_memory;
+pub(crate) mod setup_steps;
+use setup_steps::setup_step;
 mod public_video;
 pub(super) use public_video::project_operation_status;
 pub use public_video::{
@@ -287,10 +290,12 @@ impl Store {
         record: &str,
     ) -> Result<Vec<crate::AuthorityScope>> {
         let (cid, owner, mutation) = self.native_replacement_bookkeeping_scopes(c, record)?;
-        let enrolled: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1)",
-            [record], |row| row.get(0),
-        ).map_err(|_| Error::storage())?;
+        let enrolled: bool = crate::authority_facts::one(
+            c,
+            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1)",
+            rusqlite::params![record],
+            |row| row.get(0),
+        )?;
         let request = rows::for_authority(c, record)?.request()?;
         let TransitionIntent::Replace {
             retained_connid, ..
@@ -348,15 +353,15 @@ impl Store {
         // matching enrollment can depend on this exact operation even though
         // its subject is not a member of this Conversation. Usually empty for
         // replacement, but never silently omit a present dependent subject.
-        let mut query = c.prepare_cached(
-            "SELECT e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1"
-        ).map_err(|_| Error::storage())?;
-        let subjects = query
-            .query_map([record], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?;
+        let subjects = crate::authority_facts::all(
+            c,
+            "SELECT /*rows of operation ?1*/ e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1",
+            rusqlite::params![record],
+            |r| r.get::<_, String>(0),
+        )?;
         for subject in subjects {
             scopes.push(crate::AuthorityScope::identity(
-                &subject.map_err(|_| Error::storage())?,
+                &subject,
                 crate::AuthorityMode::Write,
             )?);
         }
@@ -880,6 +885,7 @@ impl Store {
         &self,
         receipt: &NativeReplacementPrepared,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_prepared");
         local_owner(self, &receipt.owner, &receipt.runtime)?;
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         {
@@ -1031,7 +1037,7 @@ fn recovery_disposition_at(
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
-    let (runtime,expires,started):(String,i64,bool)=c.query_row("SELECT n.runtime_epoch,n.expires_at,EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=n.operation_record_id AND s.started=1) FROM native_replacements n WHERE n.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+    let (runtime,expires,started):(String,i64,bool)=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ n.runtime_epoch,n.expires_at,EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=n.operation_record_id AND s.started=1) FROM native_replacements n WHERE n.operation_record_id=?1", rusqlite::params![&row.record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if row.record.expires_at.is_none_or(|t| t <= now)
         || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
     {
@@ -1176,7 +1182,11 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &receipt.record)?;
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        // A begun allocation or start is held in memory until the switch-over.
+        let advanced = ["allocate", "start"]
+            .iter()
+            .any(|phase| self.replacement_setup.step(&receipt.record, phase).is_some());
+        let exact:bool=!advanced && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::new(
                 "reconciliation-required",

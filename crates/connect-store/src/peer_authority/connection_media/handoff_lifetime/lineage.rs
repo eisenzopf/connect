@@ -37,21 +37,21 @@ pub(super) fn predecessors(
     id: &str,
     generation: u64,
 ) -> Result<Vec<String>> {
+    // Only committed replacements are read, so the owner keeps each answer
+    // until a row it read changes.
     let sql = format!(
-        "SELECT parent.id, parent_life.generation {SETTLED_REPLACEMENTS}
+        "SELECT /*completed replacements only*/ parent.id, parent_life.generation {SETTLED_REPLACEMENTS}
          AND child.id=?2 AND n.generation=?3"
     );
-    let mut query = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
     let mut connections = vec![id.to_owned()];
     let mut generation = generation;
     while generation > 1 {
-        let previous = query
-            .query_row(
-                params![store.runtime_epoch(), connections.last(), generation],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
+        let previous = crate::authority_facts::row(
+            c,
+            &sql,
+            params![store.runtime_epoch(), connections.last(), generation],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+        )?;
         let Some((previous, previous_generation)) = previous else {
             break;
         };
@@ -67,48 +67,76 @@ pub(super) fn latest_slot(
     mut slot: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let sql = format!(
-        "SELECT child.id, child_offer.runtime_connection_id, n.generation, n.credential_id,
+        "SELECT /*completed replacements only*/ child.id, child_offer.runtime_connection_id, n.generation, n.credential_id,
                 n.key_id, k.algorithm, k.public_key, n.device_id, d.kind, d.platform,
                 n.endpoint_id, n.source_expires_at
          {SETTLED_REPLACEMENTS}
          AND parent.id=?2 AND parent_offer.runtime_connection_id=?3 AND parent_life.generation=?4
          LIMIT 2"
     );
-    let mut query = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    type Next = (
+        String,
+        String,
+        u64,
+        String,
+        String,
+        String,
+        Vec<u8>,
+        String,
+        String,
+        String,
+        String,
+        i64,
+    );
     loop {
-        let mut rows = query
-            .query(params![
+        let found: Vec<Next> = crate::authority_facts::all(
+            c,
+            &sql,
+            params![
                 store.runtime_epoch(),
                 slot["connection_id"].as_str().ok_or_else(Error::storage)?,
                 slot["runtime_connection_id"]
                     .as_str()
                     .ok_or_else(Error::storage)?,
                 slot["generation"].as_u64().ok_or_else(Error::storage)?,
-            ])
-            .map_err(|_| Error::storage())?;
-        let Some(row) = rows.next().map_err(|_| Error::storage())? else {
-            return Ok(slot);
+            ],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                ))
+            },
+        )?;
+        let next = match found.as_slice() {
+            [] => return Ok(slot),
+            [next] => next.clone(),
+            _ => return Err(Error::forbidden()),
         };
-        let read = |i| row.get::<_, String>(i).map_err(|_| Error::storage());
-        let public_key: Vec<u8> = row.get(6).map_err(|_| Error::storage())?;
         slot = serde_json::json!({
-            "connection_id": read(0)?,
-            "runtime_connection_id": read(1)?,
+            "connection_id": next.0,
+            "runtime_connection_id": next.1,
             "participant_id": slot["participant_id"],
             "membership_epoch": slot["membership_epoch"],
-            "generation": row.get::<_, u64>(2).map_err(|_| Error::storage())?,
-            "credential_id": read(3)?,
-            "key_id": read(4)?,
-            "key_algorithm": read(5)?,
-            "public_key_sha256": hex::encode(Sha256::digest(&public_key)),
-            "device_id": read(7)?,
-            "device_kind": read(8)?,
-            "device_platform": read(9)?,
-            "endpoint_id": read(10)?,
-            "physical_expires_at": row.get::<_, i64>(11).map_err(|_| Error::storage())?,
+            "generation": next.2,
+            "credential_id": next.3,
+            "key_id": next.4,
+            "key_algorithm": next.5,
+            "public_key_sha256": hex::encode(Sha256::digest(&next.6)),
+            "device_id": next.7,
+            "device_kind": next.8,
+            "device_platform": next.9,
+            "endpoint_id": next.10,
+            "physical_expires_at": next.11,
         });
-        if rows.next().map_err(|_| Error::storage())?.is_some() {
-            return Err(Error::forbidden());
-        }
     }
 }

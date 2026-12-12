@@ -6,7 +6,8 @@ fn transaction_diagnostics_separate_begin_body_commit_and_unchanged_replay() {
     let m = fixture(true);
     let capture = super::activation_barrier::captured(&m);
     let initial = capture.projection_diagnostics();
-    assert_eq!(initial["capture"]["transaction"]["committed"], 1);
+    // Capture confirms the held commit in memory: no SQL transaction.
+    assert_eq!(initial["capture"]["transaction"]["committed"], 0);
     assert_eq!(initial["activation"]["transaction"]["committed"], 0);
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
     let effects = m.f.count("operation_effects");
@@ -18,7 +19,7 @@ fn transaction_diagnostics_separate_begin_body_commit_and_unchanged_replay() {
         .unwrap();
     let recorded = capture.projection_diagnostics()["capture"].clone();
     assert_eq!(recorded, initial["capture"], "read-only historical replay must leave every capture transaction/admission diagnostic unchanged");
-    assert_eq!(recorded["transaction"]["committed"], 1);
+    assert_eq!(recorded["transaction"]["committed"], 0);
     assert_eq!(recorded["transaction"]["unchanged"], 0);
     assert_eq!(m.f.count("operation_effects"), effects);
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
@@ -117,7 +118,8 @@ fn transaction_diagnostics_separate_begin_body_commit_and_unchanged_replay() {
         .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
         .unwrap();
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), complete);
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     let metrics = capture.projection_diagnostics();
     assert_eq!(metrics["capture"], recorded);
     assert_eq!(metrics["activation"]["attempts"], 5);

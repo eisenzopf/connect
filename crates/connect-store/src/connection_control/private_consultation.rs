@@ -15,7 +15,10 @@ pub(crate) enum Purpose {
 }
 impl Purpose {
     pub(crate) fn media(self) -> bool {
-        matches!(self, Self::Media | Self::CurrentMedia | Self::InstalledMedia)
+        matches!(
+            self,
+            Self::Media | Self::CurrentMedia | Self::InstalledMedia
+        )
     }
 }
 
@@ -171,7 +174,7 @@ impl Store {
             &serde_json::to_value(&intent).map_err(|_| Error::storage())?,
         )?;
         let audience = serde_json::to_string(&audience).map_err(|_| Error::storage())?;
-        let old: Option<(String,String,String,String,String,String,String,String)> = tx.query_row("SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1",[&intent.connection_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_|Error::storage())?;
+        let old: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(&tx, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
         let expected = (
             origin.record.clone(),
             origin.credential.clone(),
@@ -240,7 +243,7 @@ pub(crate) fn context(
     intent: &OfferIntent,
     endpoint: Option<&str>,
 ) -> Result<Option<Context>> {
-    let stored: Option<(String,String,String,String,String,String,String,String)> = c.query_row("SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1",[&intent.connection_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_|Error::storage())?;
+    let stored: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(c, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let Some((record, credential, digest, runtime, saved_endpoint, offer, audience, _primary)) =
         stored
     else {
@@ -388,12 +391,16 @@ pub(crate) fn registered_current(
         } else {
             active::validate_for(store, c, record, &selected, &audience_json, purpose)?
         };
-        if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia | Purpose::InstalledMedia) {
+        if matches!(
+            purpose,
+            Purpose::Signal | Purpose::CurrentMedia | Purpose::InstalledMedia
+        ) {
             active::require_provider(store, c, record, &selected, &audience_json, &mut physical)?;
         }
         scopes.extend(physical.scopes);
         expires_at = expires_at.min(physical.expires_at);
     } else if kind == "sip" {
+        crate::authority_facts::used_process_state();
         let original = store
             .private_initial_telephone_origins
             .lock()
@@ -407,7 +414,9 @@ pub(crate) fn registered_current(
         let (physical, binding, expiry) =
             store.initial_telephone_audience_facts_for(c, &original, purpose)?;
         let expiry = if purpose == Purpose::InstalledMedia {
-            binding["physical_expires_at"].as_i64().ok_or_else(Error::forbidden)?
+            binding["physical_expires_at"]
+                .as_i64()
+                .ok_or_else(Error::forbidden)?
         } else {
             expiry
         };
@@ -427,14 +436,12 @@ pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result
     if !super::handoff_preparation::visible(c, actor, connection)? {
         return Ok(false);
     }
-    let audience: Option<String> = c
-        .query_row(
-            "SELECT audience_json FROM consultation_candidate_bindings WHERE connection_id=?1",
-            [connection],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let audience: Option<String> = crate::authority_facts::row(
+        c,
+        "SELECT audience_json FROM consultation_candidate_bindings WHERE connection_id=?1",
+        rusqlite::params![connection],
+        |r| r.get(0),
+    )?;
     let Some(audience) = audience else {
         return Ok(true);
     };
@@ -535,7 +542,7 @@ impl Store {
         if !registered {
             return Ok(false);
         }
-        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.generation=?2 AND m.runtime_connection_id=?3 AND v.observed_runtime_id=?4)",params![candidate.connection_id(),candidate.generation(),candidate.runtime_connection_id(),self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let valid:bool=crate::authority_facts::one(&c, "SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.generation=?2 AND m.runtime_connection_id=?3 AND v.observed_runtime_id=?4)", params![candidate.connection_id(),candidate.generation(),candidate.runtime_connection_id(),self.runtime_epoch()], |r|r.get(0))?;
         if !valid {
             return Err(Error::forbidden());
         }

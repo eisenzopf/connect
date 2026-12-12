@@ -13,14 +13,14 @@ pub(super) struct PublicationProgress {
 }
 
 pub(crate) struct Continuation {
-    root: Weak<crate::canonical_replacement::PreparedReplacement>,
+    root: crate::back_reference::BackRef<crate::canonical_replacement::PreparedReplacement>,
     pub(super) metadata: Arc<connect_store::NativeReplacementActivation>,
     pub(super) entry: Arc<Connection>,
     pub(super) publication: Arc<PublicationProgress>,
 }
 impl Continuation {
     pub(super) fn new(
-        root: Weak<crate::canonical_replacement::PreparedReplacement>,
+        root: crate::back_reference::BackRef<crate::canonical_replacement::PreparedReplacement>,
         metadata: Arc<connect_store::NativeReplacementActivation>,
         entry: Arc<Connection>,
     ) -> Arc<Self> {

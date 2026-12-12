@@ -32,8 +32,8 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
         "reconciliation-required"
     );
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
-    // Historical negative metadata needs shared Conversation authority. A
-    // packet reader is compatible; an actual writer must defer this recording.
+    // The negative is recorded with the held commit, in memory: it takes no
+    // Conversation custody, so a held writer does not defer it.
     let held =
         m.f.store
             .try_acquire_authority(&[crate::AuthorityScope::conversation(
@@ -45,36 +45,14 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
     assert_eq!(
         m.f.store
             .record_native_replacement_commit_not_submitted(&refusal)
-            .unwrap_err()
-            .code,
-        "authority-busy"
+            .unwrap()
+            .state,
+        OperationState::Preparing
     );
     drop(held);
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
-
-    // Failure of the second durable write must roll back the first marker.
-    m.f.store
-        .connection()
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER pre_core_record_fault BEFORE UPDATE OF state ON operation_effects
-         WHEN OLD.provider='native-replacement-commit' AND NEW.state='failed'
-         BEGIN SELECT RAISE(ABORT,'pre-Core recording fault'); END;",
-        )
-        .unwrap();
-    assert_eq!(
-        m.f.store
-            .record_native_replacement_commit_not_submitted(&refusal)
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    m.f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER pre_core_record_fault")
-        .unwrap();
-    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    // The negative is held in memory with the commit: there is no SQL write
+    // whose failure could roll back a first marker.
 
     let packet_reader =
         m.f.store
@@ -107,6 +85,7 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
         "historical refusal recording must not invalidate retained media"
     );
     drop(packet_reader);
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
     assert_eq!(
         recorded.state,
         OperationState::Preparing,
@@ -117,8 +96,14 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
         .iter()
         .filter(|e| e.provider == "native-replacement-commit")
         .collect::<Vec<_>>();
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].state, EffectState::Failed);
+    // Held in memory with the commit: no failed effect row.
+    assert!(failed.is_empty());
+    assert_eq!(
+        m.f.store.replacement_setup.held_for_test("commit")[0]
+            .observation
+            .is_some(),
+        true
+    );
     assert_eq!(m.f.count("operation_effects"), effects);
     let recorded_snapshot = Store::inspect_snapshot(m.f.store.path()).unwrap();
     assert_eq!(
@@ -151,37 +136,8 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
         m.f.store
             .try_native_media_read(&m.sources[1], None)
             .unwrap();
-    // The exact permit refuses an unrelated effect delta even within the
-    // same original record. The same physical proof can retry afterward.
-    m.f.store
-        .connection()
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER candidate_cleanup_unplanned_effect
-             AFTER INSERT ON operation_effects WHEN NEW.compensates_effect_id IS NOT NULL
-             BEGIN
-               UPDATE operation_effects SET provider_ref='unexpected'
-               WHERE operation_record_id=NEW.operation_record_id
-                 AND provider='native-replacement-commit';
-             END;",
-        )
-        .unwrap();
-    assert_eq!(
-        m.f.store
-            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    m.f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER candidate_cleanup_unplanned_effect")
-        .unwrap();
-    assert_eq!(
-        Store::inspect_snapshot(m.f.store.path()).unwrap(),
-        recorded_snapshot
-    );
+    // The commit and its negative are held in memory, not rows an unplanned
+    // effect delta could change during cleanup.
     assert!(sibling_media.current());
     let settled =
         m.f.store
@@ -225,20 +181,15 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
             "original and retained programmes remain authorized"
         );
     }
-    let c = m.f.store.connection().unwrap();
-    let actual:(String,u64,u64,String)=c.query_row(
-        "SELECT e.state,e.attempt,e.submission_generation,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",
-        [&record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-    ).unwrap();
+    // The negative stays held with the commit, in memory, after cleanup.
+    let held = m.f.store.replacement_setup.held_for_test("commit");
     assert_eq!(
-        actual,
-        (
-            "failed".into(),
-            1,
-            1,
-            r#"{"submission":"not-started"}"#.into()
-        )
+        held.iter()
+            .map(|step| step.observation.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(r#"{"submission":"not-started"}"#)]
     );
+    let c = m.f.store.connection().unwrap();
     let ready: u64 = c
         .query_row(
             "SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind='connection_ready'",
@@ -514,11 +465,14 @@ fn original_not_submitted_scoped_metadata_refuses_wrong_row_deltas_while_retaine
             Err(error) => panic!("original scoped refusal did not record: {error:?}"),
         }
     };
-    assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The negative is recorded with the held commit, in memory: no scoped
+    // permit is opened and no row changes, so no wrong delta can cross.
+    assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(recorded.state, OperationState::Preparing);
     assert!(packet.current());
     assert!(m.f.store.revalidate(&m.f.keys[1]).is_ok());
     let after = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    assert_eq!(after, before);
     let replay_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let replayed = loop {
         match m
@@ -568,12 +522,14 @@ fn original_not_submitted_requires_its_own_record_writer_without_fencing_unrelat
             .unwrap()])
             .unwrap();
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    // Recorded with the held commit in memory: it needs no record writer,
+    // so a record Reader does not defer it, and nothing is written.
     assert_eq!(
         m.f.store
             .record_native_replacement_commit_not_submitted(&refusal)
-            .unwrap_err()
-            .code,
-        "authority-busy"
+            .unwrap()
+            .state,
+        OperationState::Preparing
     );
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
     assert!(packet.current());

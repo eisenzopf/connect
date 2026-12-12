@@ -158,6 +158,7 @@ impl Drop for NativeReplayCustody {
                     plan: root.plan.clone(),
                     recorded: AtomicBool::new(root.recorded.load(Ordering::Acquire)),
                     failed_allocation: root.failed_allocation.clone(),
+                    owner_shadow: Default::default(),
                     original_cleanup_facts: root.original_cleanup_facts.clone(),
                     public_discard: root.public_discard.clone(),
                     public_video: root.public_video.clone(),
@@ -443,6 +444,11 @@ impl Runtime {
             operation = %root.origin.request().operation_id, ?phase,
             code = ?result.as_ref().err().map(|error| error.code.as_str()), "Replacement phase recording returned");
         result?;
+        if phase == Step::Readiness {
+            if let Some(shadow) = root.owner_shadow.get() {
+                shadow.ready();
+            }
+        }
         Ok(())
     }
     async fn muted_activation_read<'a>(
@@ -833,6 +839,7 @@ impl Runtime {
             store_call(move || store.try_prepare_replacement_preparation(&snapshot))
         })
         .await?;
+        self.follow_in_session_owner(root);
         started
             .policy
             .preparation_snapshot

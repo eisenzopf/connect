@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use connect_store::{
     AuthorityWait, PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConversationCommand,
     PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, RuntimeRetirementSignal, Store,
+    StoreChange, StoreChangeSignal,
 };
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_uctp::v2::{
@@ -24,6 +25,17 @@ impl RuntimeRetirementSignal for RuntimeSignal {
         self.0.cancel();
     }
 }
+/// Retry spacing after an unreadable check, and the minimum gap between two
+/// checks while authority keeps changing. An idle runtime does not check.
+const WATCH_SPACING: Duration = Duration::from_millis(100);
+struct ChangeSignal(Arc<tokio::sync::Notify>);
+impl StoreChangeSignal for ChangeSignal {
+    fn changed(&self, change: &StoreChange) {
+        if *change == StoreChange::PeerAuthority {
+            self.0.notify_one();
+        }
+    }
+}
 struct Watch {
     credential: ValidatedBearer,
     request: PeerAuthorityRequest,
@@ -33,6 +45,14 @@ struct Registry {
     watches: Mutex<Vec<Weak<Watch>>>,
     capacity: usize,
     command_timings: Arc<std::sync::atomic::AtomicUsize>,
+    wake: Arc<tokio::sync::Notify>,
+    checks: Arc<std::sync::atomic::AtomicU64>,
+}
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // The waiting observer holds only a Weak reference; let it finish.
+        self.wake.notify_one();
+    }
 }
 pub(crate) struct Grant {
     policy: String,
@@ -63,12 +83,13 @@ pub(crate) use webrtc::{
 /// Explicit composition only. Unsupported commands receive only Identity/key
 /// proof for a bounded rejection, never a resource grant or stock Core fallback.
 pub struct StorePeerAuthority {
-    runtime: Weak<crate::canonical_runtime::Runtime>,
+    runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     assurance: Arc<crate::canonical_assurance::Policy>,
     store: Arc<Store>,
     id: String,
     stop: CancellationToken,
     _runtime_signal: Arc<dyn RuntimeRetirementSignal>,
+    _change_signal: Arc<dyn StoreChangeSignal>,
     registry: Arc<Registry>,
     record_references: Option<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
 }
@@ -108,10 +129,16 @@ impl StorePeerAuthority {
         let signal: Arc<dyn RuntimeRetirementSignal> = Arc::new(RuntimeSignal(stop.clone()));
         let setup_store = store.clone();
         let setup_signal = signal.clone();
-        tokio::task::spawn_blocking(move || setup_store.register_runtime_retirement(&setup_signal))
-            .await
-            .map_err(|_| DispatchError::Authority)?
-            .map_err(|_| DispatchError::Authority)?;
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal(wake.clone()));
+        let setup_changes = change_signal.clone();
+        tokio::task::spawn_blocking(move || {
+            setup_store.register_runtime_retirement(&setup_signal)?;
+            setup_store.register_store_changes(&setup_changes)
+        })
+        .await
+        .map_err(|_| DispatchError::Authority)?
+        .map_err(|_| DispatchError::Authority)?;
         if stop.is_cancelled() {
             return Err(DispatchError::Authority);
         }
@@ -119,14 +146,32 @@ impl StorePeerAuthority {
             watches: Mutex::new(vec![]),
             capacity,
             command_timings: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            wake: wake.clone(),
+            checks: Default::default(),
         });
         let weak = Arc::downgrade(&registry);
         let shutdown = stop.clone();
         let observed_store = store.clone();
         let command_timings = registry.command_timings.clone();
+        let checks = registry.checks.clone();
+        // Wait for a committed authority change or a new binding. Expiry is the
+        // lifetime's own deadline and runtime loss its own signal, so neither
+        // needs a periodic Store read.
         tokio::spawn(async move {
+            let mut last: Option<tokio::time::Instant> = None;
+            let mut deferred = false;
             loop {
-                tokio::select! {biased; _=shutdown.cancelled()=>break,_=tokio::time::sleep(Duration::from_millis(100))=>{}}
+                tokio::select! {biased;
+                    _=shutdown.cancelled()=>break,
+                    _=wake.notified()=>{},
+                    _=tokio::time::sleep(WATCH_SPACING), if deferred=>{},
+                }
+                if let Some(last) = last {
+                    tokio::select! {biased;
+                        _=shutdown.cancelled()=>break,
+                        _=tokio::time::sleep_until(last + WATCH_SPACING)=>{},
+                    }
+                }
                 let Some(registry) = weak.upgrade() else {
                     break;
                 };
@@ -142,35 +187,53 @@ impl StorePeerAuthority {
                 };
                 drop(registry);
                 if watches.is_empty() {
+                    deferred = false;
                     continue;
                 }
                 let store = observed_store.clone();
                 let command_timings = command_timings.clone();
+                let checks = checks.clone();
                 let check = tokio::task::spawn_blocking(move || {
+                    let mut deferred = false;
                     for watch in watches {
+                        checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        #[cfg(feature = "test-support")]
+                        let _sql =
+                            connect_store::native_handoff_pilot_for_test::enter("peer_watch_check");
                         let current =
                             StoreCredentialBinding::from_validated(&store, &watch.credential)
                                 .and_then(|_| store.check_peer_authority(&watch.request));
-                        lifetime::observe(&watch.signal, current, &command_timings);
+                        deferred |= lifetime::observe(&watch.signal, current, &command_timings);
                     }
+                    deferred
                 })
                 .await;
-                if check.is_err() {
+                last = Some(tokio::time::Instant::now());
+                let Ok(unread) = check else {
                     shutdown.cancel();
                     break;
-                }
+                };
+                deferred = unread;
             }
         });
         Ok(Arc::new(Self {
-            runtime,
+            runtime: runtime.into(),
             assurance,
             store,
             id: uuid::Uuid::new_v4().to_string(),
             stop,
             _runtime_signal: signal,
+            _change_signal: change_signal,
             registry,
             record_references,
         }))
+    }
+    /// How many binding lifetimes have been re-read from the Store.
+    #[doc(hidden)]
+    pub fn lifetime_checks(&self) -> u64 {
+        self.registry
+            .checks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
     fn request(
         &self,
@@ -458,6 +521,9 @@ impl StorePeerAuthority {
                 span
             });
             let _read_entered = read_span.as_ref().map(tracing::Span::enter);
+            // Test-only SQL accounting, named by the closed static wire kind.
+            #[cfg(feature = "test-support")]
+            let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
             let mut proof = store
                 .admit_peer_authority(&request, &wait)
                 .map_err(|error| {
@@ -558,6 +624,131 @@ impl Drop for StorePeerAuthority {
         self.stop.cancel();
     }
 }
+impl StorePeerAuthority {
+    fn step_up_body<'a>(
+        &'a self,
+        old: &'a ValidatedBearer,
+        next: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        requirement: &'a rvoip_uctp::v2::auth_peer::AssuranceRequirement,
+        blocked: &'a Envelope,
+        response: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            if !matches!(response.payload(), Payload::IdentityStepUpResponse(_))
+                || response.scope(Scope::Reply).is_none()
+                || [
+                    Scope::Conversation,
+                    Scope::Session,
+                    Scope::Connection,
+                    Scope::Operation,
+                ]
+                .iter()
+                .any(|scope| response.scope(*scope) != blocked.scope(*scope))
+                || response
+                    .expected_revision()
+                    .is_some_and(|revision| Some(revision) != blocked.expected_revision())
+                || self.assurance.requirement(blocked).as_ref() != Some(requirement)
+                || !self.assurance.permits(blocked, &next.principal)
+            {
+                return Err(DispatchError::Authority);
+            }
+            // Validate both enrolled credentials without projecting the successor
+            // as the old native source. The original command gets its own current
+            // grant after the exact physical credential transition.
+            if let PeerCommand::NativeStream(intent) =
+                self.request(&[old, next], d, blocked)?.command
+            {
+                if intent.command != connect_protocol::native_streams::Command::Dtmf
+                    && !next.principal.has_scope("connection.offer")
+                {
+                    return Err(DispatchError::ScopeDenied);
+                }
+            }
+            self.admit(vec![old.clone(), next.clone()], d, i, response)
+                .await
+        })
+    }
+}
+impl StorePeerAuthority {
+    fn step_up_media_body<'a>(
+        &'a self,
+        transition: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
+        d: &'a Device,
+        i: &'a Identifier,
+        blocked: &'a Envelope,
+        held: AuthorityLease,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let media = credential_refresh::refresh(self, transition.clone(), held).await?;
+            // Do not nest new readers behind a queued writer while retaining the
+            // larger transition union. New media already requires the observed
+            // successor's current authority, independently of this pending command.
+            drop(media);
+            self.admit(vec![transition.next().clone()], d, i, blocked)
+                .await
+        })
+    }
+}
+impl StorePeerAuthority {
+    fn identity_body<'a>(
+        &'a self,
+        c: &'a ValidatedBearer,
+        d: &'a Device,
+    ) -> crate::back_reference::Work<'a, Result<Identifier, DispatchError>> {
+        Box::pin(async move {
+            if self.stop.is_cancelled() {
+                return Err(DispatchError::Authority);
+            }
+            let store = self.store.clone();
+            let c = c.clone();
+            let d = device(d);
+            tokio::task::spawn_blocking(move || {
+                let binding = StoreCredentialBinding::from_validated(&store, &c)
+                    .map_err(|_| DispatchError::Authority)?;
+                store
+                    .inspect_peer_device(binding.credential_id(), &d)
+                    .map_err(|_| DispatchError::Authority)?;
+                Identifier::try_from(c.principal.subject).map_err(DispatchError::from)
+            })
+            .await
+            .map_err(|_| DispatchError::Authority)?
+        })
+    }
+}
+impl StorePeerAuthority {
+    fn refresh_body<'a>(
+        &'a self,
+        old: &'a ValidatedBearer,
+        next: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { self.admit(vec![old.clone(), next.clone()], d, i, e).await })
+    }
+}
+impl StorePeerAuthority {
+    fn refresh_media_body<'a>(
+        &'a self,
+        refresh: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
+        held: AuthorityLease,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { credential_refresh::refresh(self, refresh, held).await })
+    }
+}
+impl StorePeerAuthority {
+    fn acquire_body<'a>(
+        &'a self,
+        c: &'a ValidatedBearer,
+        d: &'a Device,
+        i: &'a Identifier,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move { self.admit(vec![c.clone()], d, i, e).await })
+    }
+}
 #[async_trait]
 impl PeerAuthority for StorePeerAuthority {
     fn assurance_requirement(
@@ -586,35 +777,7 @@ impl PeerAuthority for StorePeerAuthority {
         blocked: &Envelope,
         response: &Envelope,
     ) -> Result<AuthorityLease, DispatchError> {
-        if !matches!(response.payload(), Payload::IdentityStepUpResponse(_))
-            || response.scope(Scope::Reply).is_none()
-            || [
-                Scope::Conversation,
-                Scope::Session,
-                Scope::Connection,
-                Scope::Operation,
-            ]
-            .iter()
-            .any(|scope| response.scope(*scope) != blocked.scope(*scope))
-            || response
-                .expected_revision()
-                .is_some_and(|revision| Some(revision) != blocked.expected_revision())
-            || self.assurance.requirement(blocked).as_ref() != Some(requirement)
-            || !self.assurance.permits(blocked, &next.principal)
-        {
-            return Err(DispatchError::Authority);
-        }
-        // Validate both enrolled credentials without projecting the successor
-        // as the old native source. The original command gets its own current
-        // grant after the exact physical credential transition.
-        if let PeerCommand::NativeStream(intent) = self.request(&[old, next], d, blocked)?.command {
-            if intent.command != connect_protocol::native_streams::Command::Dtmf
-                && !next.principal.has_scope("connection.offer")
-            {
-                return Err(DispatchError::ScopeDenied);
-            }
-        }
-        self.admit(vec![old.clone(), next.clone()], d, i, response)
+        self.step_up_body(old, next, d, i, requirement, blocked, response)
             .await
     }
     async fn step_up_media(
@@ -625,31 +788,11 @@ impl PeerAuthority for StorePeerAuthority {
         blocked: &Envelope,
         held: AuthorityLease,
     ) -> Result<AuthorityLease, DispatchError> {
-        let media = credential_refresh::refresh(self, transition.clone(), held).await?;
-        // Do not nest new readers behind a queued writer while retaining the
-        // larger transition union. New media already requires the observed
-        // successor's current authority, independently of this pending command.
-        drop(media);
-        self.admit(vec![transition.next().clone()], d, i, blocked)
+        self.step_up_media_body(transition, d, i, blocked, held)
             .await
     }
     async fn identity(&self, c: &ValidatedBearer, d: &Device) -> Result<Identifier, DispatchError> {
-        if self.stop.is_cancelled() {
-            return Err(DispatchError::Authority);
-        }
-        let store = self.store.clone();
-        let c = c.clone();
-        let d = device(d);
-        tokio::task::spawn_blocking(move || {
-            let binding = StoreCredentialBinding::from_validated(&store, &c)
-                .map_err(|_| DispatchError::Authority)?;
-            store
-                .inspect_peer_device(binding.credential_id(), &d)
-                .map_err(|_| DispatchError::Authority)?;
-            Identifier::try_from(c.principal.subject).map_err(DispatchError::from)
-        })
-        .await
-        .map_err(|_| DispatchError::Authority)?
+        self.identity_body(c, d).await
     }
     async fn acquire(
         &self,
@@ -658,7 +801,7 @@ impl PeerAuthority for StorePeerAuthority {
         i: &Identifier,
         e: &Envelope,
     ) -> Result<AuthorityLease, DispatchError> {
-        self.admit(vec![c.clone()], d, i, e).await
+        self.acquire_body(c, d, i, e).await
     }
     async fn refresh(
         &self,
@@ -668,14 +811,14 @@ impl PeerAuthority for StorePeerAuthority {
         i: &Identifier,
         e: &Envelope,
     ) -> Result<AuthorityLease, DispatchError> {
-        self.admit(vec![old.clone(), next.clone()], d, i, e).await
+        self.refresh_body(old, next, d, i, e).await
     }
     async fn refresh_media(
         &self,
         refresh: Arc<rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh>,
         held: AuthorityLease,
     ) -> Result<AuthorityLease, DispatchError> {
-        credential_refresh::refresh(self, refresh, held).await
+        self.refresh_media_body(refresh, held).await
     }
     fn negotiation_answer(
         &self,
@@ -811,6 +954,8 @@ impl PeerAuthority for StorePeerAuthority {
         }
         records.push(Arc::downgrade(&watch));
         drop(records);
+        // Cover a change committed before this binding was being watched.
+        self.registry.wake.notify_one();
         // The union lease protects refresh verification and delivery under both
         // credentials. The new binding's lifetime belongs to its own current
         // credential and key, so it does not inherit the predecessor's expiry.
@@ -861,6 +1006,27 @@ struct Bound {
     device: Device,
     identity: Identifier,
 }
+impl Bound {
+    fn acquire_body<'a>(
+        &'a self,
+        p: &'a rvoip_core::AuthenticatedPrincipal,
+        e: &'a Envelope,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let original = &self.credential.principal;
+            if !p.has_same_owner(original)
+                || p.scopes != original.scopes
+                || p.expires_at != original.expires_at
+                || p.method != original.method
+            {
+                return Err(DispatchError::Authority);
+            }
+            self.policy
+                .acquire(&self.credential, &self.device, &self.identity, e)
+                .await
+        })
+    }
+}
 #[async_trait]
 impl rvoip_uctp::v2::auth_dispatch::CurrentAuthority for Bound {
     async fn acquire(
@@ -868,17 +1034,7 @@ impl rvoip_uctp::v2::auth_dispatch::CurrentAuthority for Bound {
         p: &rvoip_core::AuthenticatedPrincipal,
         e: &Envelope,
     ) -> Result<AuthorityLease, DispatchError> {
-        let original = &self.credential.principal;
-        if !p.has_same_owner(original)
-            || p.scopes != original.scopes
-            || p.expires_at != original.expires_at
-            || p.method != original.method
-        {
-            return Err(DispatchError::Authority);
-        }
-        self.policy
-            .acquire(&self.credential, &self.device, &self.identity, e)
-            .await
+        self.acquire_body(p, e).await
     }
 }
 

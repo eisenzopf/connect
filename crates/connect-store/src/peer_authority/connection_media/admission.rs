@@ -48,7 +48,7 @@ impl NativeMediaAdmission {
         else {
             return Err(Error::forbidden());
         };
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=r.candidate_connection_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND r.candidate_connection_id=?5 AND m.runtime_connection_id=?6 AND n.generation=?7 AND o.state='completed' AND s.started=1 AND s.observation_json IS NOT NULL AND s.attempt_id=n.attempt_id AND s.effect_id=n.effect_id)",params![record,attempt,effect,runtime,connection,core,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=r.candidate_connection_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND r.candidate_connection_id=?5 AND m.runtime_connection_id=?6 AND n.generation=?7 AND o.state='completed' AND s.started=1 AND s.observation_json IS NOT NULL AND s.attempt_id=n.attempt_id AND s.effect_id=n.effect_id)", params![record,attempt,effect,runtime,connection,core,generation], |r|r.get(0))?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -150,6 +150,7 @@ impl Store {
         origin: &NativeMediaOrigin,
         absent: &dyn crate::NativeOfferRuntimeObservation,
     ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.settle_cleanup");
         let NativeMediaAdmission::Replacement { runtime, .. } = &origin.attempt else {
             return Err(Error::forbidden());
         };

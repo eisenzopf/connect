@@ -32,6 +32,8 @@ thread_local! {
     // temporarily replace this slot. No thread-local guard may cross an await.
     static THREAD_SQL: Cell<SqlCounts> = Cell::new(SqlCounts::default());
     static LOCAL: Cell<Option<SqlCounts>> = const { Cell::new(None) };
+    static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static TAKER: Cell<Option<&'static std::panic::Location<'static>>> = const { Cell::new(None) };
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +166,8 @@ pub struct ScopeCount {
     pub sql: SqlCounts,
     /// All synchronous statement executions on this worker during this scope.
     pub inclusive_sql: SqlCounts,
+    /// When each of the first 64 calls started, in ms from the window start.
+    pub started_ms: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -187,6 +191,20 @@ pub struct Report {
     pub unscoped: SqlCounts,
     pub marks: BTreeMap<&'static str, Mark>,
     pub scopes: BTreeMap<&'static str, ScopeCount>,
+    /// The most frequent unscoped statement shapes in the measured window.
+    /// Literals are replaced by `?` inside the callback; no value is kept.
+    pub unscoped_shapes: Vec<(String, u64)>,
+    /// The same for every statement, scoped or not.
+    pub all_shapes: Vec<(String, u64)>,
+    /// Every statement shape of each scope, or of the source line that last
+    /// took a connection when there was no scope.
+    pub step_shapes: Vec<(String, String, u64)>,
+    /// Unscoped statements by the source line that last took a connection on
+    /// the thread that ran them.
+    pub unscoped_takers: Vec<(String, u64)>,
+    /// With CONNECT_SQL_CALLERS set: sampled Connect call paths (function
+    /// names only) per unscoped shape, one capture every 256 statements.
+    pub unscoped_callers: Vec<(String, String, u64)>,
 }
 
 struct Window {
@@ -206,6 +224,12 @@ struct Run {
     writers: AtomicU64,
     read_canaries: AtomicU64,
     measuring: AtomicBool,
+    shapes: Mutex<BTreeMap<String, u64>>,
+    all_shapes: Mutex<BTreeMap<String, u64>>,
+    step_shapes: Mutex<BTreeMap<(String, String), u64>>,
+    takers: Mutex<BTreeMap<(&'static str, u32), u64>>,
+    /// Raw stack captures, resolved to names only when the report is built.
+    callers: Option<Mutex<Vec<(String, std::backtrace::Backtrace)>>>,
 }
 
 pub struct PilotRun(Arc<Run>);
@@ -232,6 +256,11 @@ impl PilotRun {
             writers: Default::default(),
             read_canaries: Default::default(),
             measuring: Default::default(),
+            shapes: Default::default(),
+            all_shapes: Default::default(),
+            step_shapes: Default::default(),
+            takers: Default::default(),
+            callers: std::env::var_os("CONNECT_SQL_CALLERS").map(|_| Default::default()),
         });
         ACTIVE.store(Some(run.clone()));
         Self(run)
@@ -250,6 +279,13 @@ impl PilotRun {
         w.unscoped_base = self.0.unscoped.read();
         w.marks.clear();
         w.scopes.clear();
+        self.0.shapes.lock().expect("pilot shapes").clear();
+        self.0.all_shapes.lock().expect("pilot shapes").clear();
+        self.0.step_shapes.lock().expect("pilot shapes").clear();
+        self.0.takers.lock().expect("pilot takers").clear();
+        if let Some(callers) = &self.0.callers {
+            callers.lock().expect("pilot callers").clear();
+        }
     }
 
     pub fn start_instant(&self) -> Instant {
@@ -280,6 +316,55 @@ impl PilotRun {
             unscoped: self.0.unscoped.read().since(w.unscoped_base),
             marks: w.marks.clone(),
             scopes: w.scopes.clone(),
+            unscoped_shapes: {
+                let shapes = self.0.shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(40);
+                top
+            },
+            all_shapes: {
+                let shapes = self.0.all_shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(80);
+                top
+            },
+            step_shapes: {
+                let shapes = self.0.step_shapes.lock().expect("pilot shapes");
+                let mut top: Vec<_> = shapes
+                    .iter()
+                    .map(|((step, shape), n)| (step.clone(), shape.clone(), *n))
+                    .collect();
+                top.sort_by(|a, b| (&a.0, b.2).cmp(&(&b.0, a.2)));
+                top
+            },
+            unscoped_takers: {
+                let takers = self.0.takers.lock().expect("pilot takers");
+                let mut top: Vec<_> = takers
+                    .iter()
+                    .map(|((file, line), n)| (format!("{file}:{line}"), *n))
+                    .collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1));
+                top.truncate(60);
+                top
+            },
+            unscoped_callers: self.0.callers.as_ref().map_or_else(Vec::new, |callers| {
+                let callers = callers.lock().expect("pilot callers");
+                let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
+                for (shape, trace) in callers.iter() {
+                    *counts
+                        .entry((shape.clone(), call_path(&trace.to_string())))
+                        .or_default() += 256;
+                }
+                let mut top: Vec<_> = counts
+                    .into_iter()
+                    .map(|((shape, path), n)| (shape, path, n))
+                    .collect();
+                top.sort_by(|a, b| b.2.cmp(&a.2));
+                top.truncate(60);
+                top
+            }),
         }
     }
 }
@@ -297,6 +382,11 @@ pub fn snapshot() -> SqlCounts {
         let w = run.window.lock().expect("pilot window");
         run.sql.read().since(w.base)
     })
+}
+
+/// The same for the statements of the calling thread only.
+pub(crate) fn thread_snapshot() -> SqlCounts {
+    THREAD_SQL.get()
 }
 
 /// Preserve the first observation across retries and count later observations separately.
@@ -351,8 +441,43 @@ pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
         start: Instant::now(),
         initial_sql: THREAD_SQL.get(),
         previous: LOCAL.replace(Some(SqlCounts::default())),
+        outer: SCOPE.replace(Some(name)),
     };
     body()
+}
+
+/// Remember which source line took a connection on this thread.
+pub(crate) fn taken_by(caller: &'static std::panic::Location<'static>) {
+    TAKER.set(Some(caller));
+}
+
+/// A stable scope name for a source line.
+pub fn line_scope(caller: &'static std::panic::Location<'static>) -> &'static str {
+    static NAMES: Mutex<BTreeMap<(&'static str, u32), &'static str>> = Mutex::new(BTreeMap::new());
+    let mut names = NAMES.lock().expect("pilot names");
+    names
+        .entry((caller.file(), caller.line()))
+        .or_insert_with(|| {
+            let file = caller.file().rsplit("/src/").next().unwrap_or_default();
+            Box::leak(format!("{file}:{}", caller.line()).into_boxed_str())
+        })
+}
+
+/// Guard form of [`scope`] for a whole method body: statements run while the
+/// guard lives are attributed to `name`. Inactive outside a pilot run.
+#[must_use]
+pub struct ScopeGuard(#[allow(dead_code)] NamedScope);
+
+pub fn enter(name: &'static str) -> Option<ScopeGuard> {
+    let run = ACTIVE.load_full()?;
+    Some(ScopeGuard(NamedScope {
+        run,
+        name,
+        start: Instant::now(),
+        initial_sql: THREAD_SQL.get(),
+        previous: LOCAL.replace(Some(SqlCounts::default())),
+        outer: SCOPE.replace(Some(name)),
+    }))
 }
 
 struct NamedScope {
@@ -361,10 +486,12 @@ struct NamedScope {
     start: Instant,
     initial_sql: SqlCounts,
     previous: Option<SqlCounts>,
+    outer: Option<&'static str>,
 }
 
 impl Drop for NamedScope {
     fn drop(&mut self) {
+        SCOPE.set(self.outer);
         let elapsed_us = u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let sql = LOCAL.replace(self.previous).expect("pilot scope");
         let mut w = self.run.window.lock().expect("pilot window");
@@ -373,8 +500,13 @@ impl Drop for NamedScope {
             // named interval. Its actual statements remain in the process-wide total.
             return;
         }
+        let epoch = w.epoch;
         let count = w.scopes.entry(self.name).or_default();
         count.calls += 1;
+        if count.started_ms.len() < 64 {
+            let at = self.start.saturating_duration_since(epoch).as_millis();
+            count.started_ms.push(u64::try_from(at).unwrap_or(u64::MAX));
+        }
         count.unwound += u64::from(std::thread::panicking());
         count.elapsed_us = count.elapsed_us.saturating_add(elapsed_us);
         count.sql = count.sql.combine(sql, u64::saturating_add);
@@ -383,11 +515,25 @@ impl Drop for NamedScope {
     }
 }
 
-fn observe(sql: &str) {
+pub(crate) fn observe(sql: &str) {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else { return };
     let kind = Kind::from_sql(sql);
     run.sql.count(kind);
+    if run.measuring.load(Ordering::Relaxed) {
+        let shape = shape(sql);
+        let step = match (SCOPE.get(), TAKER.get()) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(taker)) => format!("{}:{}", taker.file(), taker.line()),
+            _ => "unknown".to_owned(),
+        };
+        if let Ok(mut shapes) = run.step_shapes.lock() {
+            *shapes.entry((step, shape.clone())).or_default() += 1;
+        }
+        if let Ok(mut shapes) = run.all_shapes.lock() {
+            *shapes.entry(shape).or_default() += 1;
+        }
+    }
     let mut thread_sql = THREAD_SQL.get();
     thread_sql.count(kind);
     THREAD_SQL.set(thread_sql);
@@ -396,15 +542,143 @@ fn observe(sql: &str) {
         LOCAL.set(Some(count));
     } else {
         run.unscoped.count(kind);
+        if run.measuring.load(Ordering::Relaxed) {
+            if let (Some(taker), Ok(mut takers)) = (TAKER.get(), run.takers.lock()) {
+                *takers.entry((taker.file(), taker.line())).or_default() += 1;
+            }
+            let shape = shape(sql);
+            let seen = run.shapes.lock().ok().map(|mut shapes| {
+                let n = shapes.entry(shape.clone()).or_default();
+                *n += 1;
+                *n
+            });
+            if let (Some(callers), Some(seen)) = (&run.callers, seen) {
+                if seen % 256 == 1 {
+                    let trace = std::backtrace::Backtrace::force_capture();
+                    if let Ok(mut callers) = callers.lock() {
+                        if callers.len() < 4096 {
+                            callers.push((shape, trace));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-pub(crate) fn attach(mut connection: Connection, reader: bool) -> Result<Connection> {
+/// Connect function names on the current stack, innermost first, without the
+/// trace machinery itself. Names only: no arguments, values or SQL.
+fn call_path(trace: &str) -> String {
+    let mut path: Vec<String> = Vec::new();
+    for line in trace.lines() {
+        let Some((_, name)) = line.trim_start().split_once(": ") else {
+            continue;
+        };
+        if !(name.starts_with("connect_store::") || name.starts_with("connect_service::"))
+            || name.contains("native_handoff_pilot_for_test")
+        {
+            continue;
+        }
+        // Drop the symbol hash suffix (`::h` and 16 hex digits) only.
+        let name = match name.rsplit_once("::h") {
+            Some((head, hash))
+                if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                head
+            }
+            _ => name,
+        };
+        // Generic closures carry long type lists; keep the item path.
+        let name = name.split("::<").next().unwrap_or(name);
+        if path.last().map(String::as_str) != Some(name) {
+            path.push(name.to_owned());
+        }
+        if path.len() == 16 {
+            break;
+        }
+    }
+    path.join(" < ")
+}
+
+/// Statement shape without values: quoted strings, blobs and numbers become
+/// `?`, whitespace collapses, and the text is cut to 200 characters.
+fn shape(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len().min(256));
+    let mut chars = sql.chars().peekable();
+    let mut space = false;
+    while let Some(c) = chars.next() {
+        if out.len() >= 200 {
+            break;
+        }
+        match c {
+            '\'' => {
+                // A quoted literal, with '' escapes; a blob's X prefix is dropped.
+                if out.ends_with('X') || out.ends_with('x') {
+                    out.pop();
+                }
+                while let Some(n) = chars.next() {
+                    if n == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push('?');
+                space = false;
+            }
+            c if c.is_ascii_digit()
+                && !out
+                    .chars()
+                    .last()
+                    .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_') =>
+            {
+                while chars
+                    .peek()
+                    .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '.')
+                {
+                    chars.next();
+                }
+                out.push('?');
+                space = false;
+            }
+            c if c.is_whitespace() => {
+                if !space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = true;
+            }
+            c => {
+                out.push(c);
+                space = false;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod shape_tests {
+    #[test]
+    fn values_never_survive_the_shape() {
+        assert_eq!(
+            super::shape(
+                "SELECT a FROM t WHERE id='secret''s' AND n=42 AND b=X'0aff'\n  AND c2=1.5"
+            ),
+            "SELECT a FROM t WHERE id=? AND n=? AND b=? AND c2=?"
+        );
+    }
+}
+
+/// `authority_facts::footprint` reports each finished statement to `observe`.
+/// SQLite allows one observer, so this counts whole statements and not the
+/// bodies of the triggers they ran.
+pub(crate) fn attach(connection: Connection, reader: bool) -> Result<Connection> {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else {
         return Ok(connection);
     };
-    connection.trace(Some(observe));
     if reader { &run.readers } else { &run.writers }.fetch_add(1, Ordering::Relaxed);
     // Prove EACH original runtime handle actually invokes its installed hook. Never
     // manufacture database work for a connection opened during the measured move.
@@ -488,7 +762,9 @@ mod tests {
         scope("outer_reservation", || {
             scope("nested_journal", || {
                 let reader = store.snapshot_reader.take(None).unwrap();
-                reader.query_row("SELECT 8", [], |r| r.get::<_, i64>(0)).unwrap();
+                reader
+                    .query_row("SELECT 8", [], |r| r.get::<_, i64>(0))
+                    .unwrap();
             });
         });
         let counts = pilot.report();

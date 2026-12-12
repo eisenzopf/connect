@@ -1,4 +1,5 @@
 use super::*;
+use crate::external_effects::{self, Outcome};
 pub(super) fn encoded<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|_| Error::storage())
 }
@@ -20,7 +21,7 @@ fn provider_effect_scopes(
     )?])
 }
 fn recovery_effect_scopes(c: &Connection) -> Result<Vec<AuthorityScope>> {
-    let mut statement = c.prepare("SELECT DISTINCT o.conversation_id FROM provider_session_voice p JOIN operations o ON o.record_id=p.invitation_record_id WHERE p.create_started=1 AND p.closed_at IS NULL AND (EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=p.create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=p.end_effect_id AND e.state='submitting'))").map_err(|_| Error::storage())?;
+    let mut statement = c.prepare("SELECT DISTINCT o.conversation_id FROM provider_session_voice p JOIN operations o ON o.record_id=p.invitation_record_id WHERE p.create_started=1 AND p.closed_at IS NULL AND (EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.end_effect_id AND e.state='submitting'))").map_err(|_| Error::storage())?;
     let rows = statement
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(|_| Error::storage())?;
@@ -67,13 +68,13 @@ pub(super) fn normalized(raw: &str) -> Option<VoiceState> {
         _ => return None,
     })
 }
-fn effect_state(c: &Connection, id: &str, state: &str, provider: Option<&str>) -> Result<()> {
-    c.execute(
-        "UPDATE operation_effects SET state=?2,provider_ref=COALESCE(provider_ref,?3) WHERE id=?1",
-        params![id, state, provider],
-    )
-    .map_err(|_| Error::storage())?;
+fn effect_state(c: &Connection, id: &str, state: Outcome, provider: Option<&str>) -> Result<()> {
+    external_effects::settle(c, id, state, provider, None)?;
     Ok(())
+}
+/// Effects of one operation across local and external effect rows.
+fn effect_counts(c: &Connection, record: &str) -> Result<(u64, u64)> {
+    c.query_row("SELECT COALESCE(SUM(compensates_effect_id IS NULL),0),COUNT(*) FROM (SELECT compensates_effect_id FROM operation_effects WHERE operation_record_id=?1 UNION ALL SELECT compensates_effect_id FROM external_operation_effects WHERE operation_record_id=?1)",[record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())
 }
 pub(super) fn touch(c: &Connection, id: &str, store: &Store) -> Result<()> {
     let raw: String = c
@@ -102,10 +103,23 @@ pub(super) fn touch(c: &Connection, id: &str, store: &Store) -> Result<()> {
         )
         .map_err(|_| Error::storage())?;
     let data = serde_json::json!({"source_kind":"session","source_id":source.request.session_id,"resource_kind":"provider_call","resource_id":id,"operation_id":source.request.operation_id,"provider_call":load_view(c,id)?});
-    for member in &source.audience {
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json) VALUES(?1,?2,?3,'provider_voice',?4,?5,?6)",params![uuid::Uuid::new_v4().to_string(),member.identity_id,source.request.conversation_id,source.invitation_record_id,revision,data.to_string()]).map_err(|_|Error::storage())?;
-    }
-    Ok(())
+    let data = data.to_string();
+    let rows: Vec<_> = source
+        .audience
+        .iter()
+        .map(|member| crate::journal_append::JournalRow {
+            operation_record_id: Some(&source.invitation_record_id),
+            resource_revision: Some(revision),
+            data_json: Some(data.clone()),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                &member.identity_id,
+                &source.request.conversation_id,
+                "provider_voice",
+            )
+        })
+        .collect();
+    crate::journal_append::append_all(c, &rows)
 }
 impl ProviderSessionVoiceDispatch {
     pub fn action(&self) -> ProviderSessionVoiceAction {
@@ -352,7 +366,7 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        let (started,end_started,create_effect,provider_id,control_url,closed):(bool,bool,Option<String>,Option<String>,Option<String>,Option<i64>)=tx.query_row("SELECT create_started,end_started,create_effect_id,provider_id,control_url,closed_at FROM provider_session_voice WHERE id=?1",[&origin.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|Error::storage())?;
+        let (started,end_started,_create_effect,provider_id,control_url,closed):(bool,bool,Option<String>,Option<String>,Option<String>,Option<i64>)=tx.query_row("SELECT create_started,end_started,create_effect_id,provider_id,control_url,closed_at FROM provider_session_voice WHERE id=?1",[&origin.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|Error::storage())?;
         if closed.is_some() {
             return Ok(None);
         }
@@ -364,7 +378,7 @@ impl Store {
                     return Ok(None);
                 }
                 expires = expires.min(origin.current(self, &tx)?);
-                let (normal,total):(u64,u64)=tx.query_row("SELECT COALESCE(SUM(compensates_effect_id IS NULL),0),COUNT(*) FROM operation_effects WHERE operation_record_id=?1",[&origin.source.invitation_record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+                let (normal, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
                 if normal >= 32 || total >= 64 {
                     return Err(Error::new(
                         "capacity-exceeded",
@@ -372,7 +386,16 @@ impl Store {
                     ));
                 }
                 let effect = format!("pvcreate_{}", origin.id);
-                tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,?3,?4,'none','submitting',1,1)",params![effect,origin.source.invitation_record_id,origin.policy.provider,origin.id]).map_err(|_|Error::storage())?;
+                external_effects::begin(
+                    &tx,
+                    &external_effects::Effect {
+                        id: &effect,
+                        operation_record_id: &origin.source.invitation_record_id,
+                        provider: &origin.policy.provider,
+                        idempotency_key: &origin.id,
+                        provider_ref: None,
+                    },
+                )?;
                 tx.execute("UPDATE provider_session_voice SET create_started=1,create_effect_id=?2,attempt_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
                 touch(&tx, &origin.id, self)?;
             }
@@ -385,7 +408,7 @@ impl Store {
                 }
             }
             ProviderSessionVoiceAction::Reconcile => {
-                let eligible: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice p JOIN operation_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.create_started=1 AND p.provider_id IS NULL AND p.quarantine_json IS NULL AND e.state='unknown')",[&origin.id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let eligible: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice p JOIN external_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.create_started=1 AND p.provider_id IS NULL AND p.quarantine_json IS NULL AND e.state='unknown')",[&origin.id],|r|r.get(0)).map_err(|_|Error::storage())?;
                 if !eligible {
                     return Err(Error::new(
                         "reconciliation-required",
@@ -406,13 +429,7 @@ impl Store {
                         "Unknown provider creation cannot be blindly ended",
                     ));
                 }
-                let total: u64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
-                        [&origin.source.invitation_record_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
+                let (_, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
                 if total >= 64 {
                     return Err(Error::new(
                         "capacity-exceeded",
@@ -420,7 +437,17 @@ impl Store {
                     ));
                 }
                 let effect = format!("pvend_{}", origin.id);
-                tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id,provider_ref) VALUES(?1,?2,?3,'cleanup_'||?4,'none','submitting',1,1,?5,?6)",params![effect,origin.source.invitation_record_id,origin.policy.provider,origin.id,create_effect,provider_id]).map_err(|_|Error::storage())?;
+                let key = format!("cleanup_{}", origin.id);
+                external_effects::begin(
+                    &tx,
+                    &external_effects::Effect {
+                        id: &effect,
+                        operation_record_id: &origin.source.invitation_record_id,
+                        provider: &origin.policy.provider,
+                        idempotency_key: &key,
+                        provider_ref: provider_id.as_deref(),
+                    },
+                )?;
                 tx.execute("UPDATE provider_session_voice SET end_started=1,end_effect_id=?2,end_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
                 touch(&tx, &origin.id, self)?;
             }
@@ -600,7 +627,7 @@ impl Store {
                 )
                 .map_err(|_| Error::storage())?;
             }
-            effect_state(&tx, &create_effect, "unknown", None)?;
+            effect_state(&tx, &create_effect, Outcome::Unknown, None)?;
             tx.execute("UPDATE provider_session_voice SET projection_json=?2,quarantine_json=?3,quarantined_at=?4,observed_at=?4 WHERE id=?1",params![origin.id,encoded(&p)?,raw,crate::now()]).map_err(|_|Error::storage())?;
             touch(&tx, &origin.id, self)?;
             tx.commit().map_err(|_| Error::storage())?;
@@ -631,7 +658,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
             if captured.action == ProviderSessionVoiceAction::End {
                 if let Some(end) = &end_effect {
-                    effect_state(&tx, end, "unknown", captured.provider_id.as_deref())?;
+                    effect_state(&tx, end, Outcome::Unknown, captured.provider_id.as_deref())?;
                     touch(&tx, &origin.id, self)?;
                 }
             }
@@ -644,14 +671,14 @@ impl Store {
             && captured.observation.state == State::Voice(VoiceState::Failed)
             && captured.provider_id.is_none()
         {
-            Some("failed")
+            Some(Outcome::Failed)
         } else if creating
             && captured.observation.state == State::Voice(VoiceState::Uncertain)
             && captured.provider_id.is_none()
         {
-            Some("unknown")
+            Some(Outcome::Unknown)
         } else if captured.provider_id.is_some() {
-            Some("confirmed")
+            Some(Outcome::Confirmed)
         } else {
             None
         };
@@ -660,14 +687,31 @@ impl Store {
         }
         if terminal && end_effect.is_none() && captured.provider_id.is_some() {
             let end = format!("pvend_{}", origin.id);
-            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id,provider_ref) VALUES(?1,?2,?3,'cleanup_'||?4,'status-query','confirmed',1,1,?5,?6)",params![end,origin.invitation_record_id(),origin.policy.provider,origin.id,create_effect,captured.provider_id]).map_err(|_|Error::storage())?;
+            let key = format!("cleanup_{}", origin.id);
+            external_effects::record(
+                &tx,
+                &external_effects::Effect {
+                    id: &end,
+                    operation_record_id: origin.invitation_record_id(),
+                    provider: &origin.policy.provider,
+                    idempotency_key: &key,
+                    provider_ref: captured.provider_id.as_deref(),
+                },
+                Outcome::Confirmed,
+                Some(external_effects::OBSERVED),
+            )?;
             tx.execute("UPDATE provider_session_voice SET provider_id=COALESCE(provider_id,?2),end_started=1,end_effect_id=?3,end_runtime=?4 WHERE id=?1",params![origin.id,captured.provider_id,end,origin.runtime]).map_err(|_|Error::storage())?;
         }
         if let Some(end) = &end_effect {
             if terminal {
-                effect_state(&tx, end, "confirmed", captured.provider_id.as_deref())?;
+                effect_state(
+                    &tx,
+                    end,
+                    Outcome::Confirmed,
+                    captured.provider_id.as_deref(),
+                )?;
             } else if captured.action == ProviderSessionVoiceAction::End {
-                effect_state(&tx, end, "unknown", captured.provider_id.as_deref())?;
+                effect_state(&tx, end, Outcome::Unknown, captured.provider_id.as_deref())?;
             }
         }
         tx.execute("UPDATE provider_session_voice SET projection_json=?2,provider_id=COALESCE(provider_id,?3),control_url=COALESCE(?4,control_url),ended_reason=COALESCE(?5,ended_reason),observed_at=?6,closed_at=CASE WHEN ?7 THEN COALESCE(closed_at,?6) ELSE closed_at END WHERE id=?1",params![origin.id,encoded(&p)?,captured.provider_id,captured.control_url,captured.ended_reason,crate::now(),terminal]).map_err(|_|Error::storage())?;
@@ -703,7 +747,7 @@ impl Store {
         if !self.authority_covers(&writer, &recovery_effect_scopes(&tx)?) {
             return Err(Error::forbidden());
         }
-        let mut q=tx.prepare("SELECT id,invitation_record_id,create_effect_id,end_effect_id FROM provider_session_voice WHERE create_started=1 AND closed_at IS NULL AND (EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=end_effect_id AND e.state='submitting'))").map_err(|_|Error::storage())?;
+        let mut q=tx.prepare("SELECT id,invitation_record_id,create_effect_id,end_effect_id FROM provider_session_voice WHERE create_started=1 AND closed_at IS NULL AND (EXISTS(SELECT 1 FROM external_effects e WHERE e.id=create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM external_effects e WHERE e.id=end_effect_id AND e.state='submitting'))").map_err(|_|Error::storage())?;
         let rows = q
             .query_map([], |r| {
                 Ok((
@@ -727,7 +771,11 @@ impl Store {
                 verification: Verification::Reconciliation,
             };
             p.apply(event, true).map_err(|_| Error::storage())?;
-            tx.execute("UPDATE operation_effects SET state='unknown' WHERE (id=?1 OR id=?2) AND state='submitting'",params![create,end]).map_err(|_|Error::storage())?;
+            // Never retried: an interrupted create or end becomes unknown.
+            external_effects::mark_unknown(&tx, create)?;
+            if let Some(end) = end {
+                external_effects::mark_unknown(&tx, end)?;
+            }
             tx.execute(
                 "UPDATE provider_session_voice SET projection_json=?2,observed_at=?3 WHERE id=?1",
                 params![id, encoded(&p)?, crate::now()],

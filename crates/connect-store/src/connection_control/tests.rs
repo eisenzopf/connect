@@ -289,6 +289,22 @@ impl Fixture {
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
     }
+    /// Setup steps of `phase` held in memory (decision D4).
+    fn held(
+        &self,
+        phase: &str,
+    ) -> Vec<crate::transitions::native_replacements::setup_memory::Step> {
+        self.store.replacement_setup.held_for_test(phase)
+    }
+    /// Setup steps written or held: the durable rows plus the steps the
+    /// switch-over will write.
+    fn setup_steps(&self) -> u64 {
+        self.count("native_replacement_steps")
+            + ["allocate", "start"]
+                .iter()
+                .map(|phase| self.held(phase).len() as u64)
+                .sum::<u64>()
+    }
 }
 #[test]
 fn six_durable_slots_for_four_members_replay_one_offer_and_stable_core_mapping_without_readiness() {

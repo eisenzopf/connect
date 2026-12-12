@@ -31,7 +31,8 @@ impl Fixture {
         .unwrap();
         // Even an erroneously broad hint cannot expand the accepted audience.
         for recipient in &self.ids[..2] {
-            c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,message_id) VALUES(?1,?2,?3,'message',?4)",params![uuid::Uuid::new_v4().to_string(),recipient,self.cid,id]).unwrap();
+            crate::conversations::insert_event(&c, recipient, &self.cid, "message", Some(id))
+                .unwrap();
         }
     }
 }
@@ -594,7 +595,15 @@ fn compound_source_events_respect_each_peer_audience_and_each_credential_ceiling
                 .unwrap();
         }
         let c = f.writer();
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,message_id,artifact_json) VALUES('compound',?1,?2,'message',?3,?4)",params![f.ids[0],f.cid,message,serde_json::to_string(&artifact).unwrap()]).unwrap();
+        crate::journal_append::append(
+            &c,
+            crate::journal_append::JournalRow {
+                message_id: Some(&message),
+                artifact_json: Some(serde_json::to_string(&artifact).unwrap()),
+                ..crate::journal_append::JournalRow::new("compound", &f.ids[0], &f.cid, "message")
+            },
+        )
+        .unwrap();
         let sequence = c.last_insert_rowid() as u64;
         drop(c);
         if owner == 0 {

@@ -256,7 +256,7 @@ impl Store {
              JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id
              JOIN operations o ON o.record_id=i.operation_record_id
              JOIN connections n ON n.id=o.connection_id
-             JOIN operation_effects e ON e.id=i.effect_id AND e.operation_record_id=o.record_id
+             JOIN external_effects e ON e.id=i.effect_id AND e.operation_record_id=o.record_id
              WHERE a.operation_record_id=?1 AND n.id=?2 AND n.generation=1 AND n.observed_runtime_id=?3
                AND n.state IN ('ready','active') AND n.readiness_json IS NOT NULL
                AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL
@@ -378,7 +378,22 @@ impl Store {
             });
         }
         tx.execute("INSERT INTO initial_telephone_answers(operation_record_id,observation_json,codec,observed_at) VALUES(?1,?2,?3,?4)",params![origin.record,capture.observation,capture.codec,crate::now()]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operation_effects SET state='confirmed',observation_json=?2 WHERE id=(SELECT effect_id FROM initial_telephone_operations WHERE operation_record_id=?1) AND state IN ('submitting','unknown')",params![origin.record,capture.observation]).map_err(|_|Error::storage())?;
+        let effect: Option<String> = tx
+            .query_row(
+                "SELECT effect_id FROM initial_telephone_operations WHERE operation_record_id=?1",
+                [&origin.record],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        if let Some(effect) = &effect {
+            crate::external_effects::settle_pending(
+                &tx,
+                effect,
+                crate::external_effects::Outcome::Confirmed,
+                None,
+                Some(&capture.observation),
+            )?;
+        }
         if origin.source.is_private_candidate() && !private {
             // Preserve the actual answer, but this public own-acceptance path
             // cannot publish private presence or manufacture a media grant.
@@ -1008,13 +1023,29 @@ fn emit_connection(
             "Initial telephone journal capacity exhausted",
         ));
     }
-    for recipient in recipients {
+    let mut rows = Vec::new();
+    for recipient in &recipients {
         let mut data = json!({"source_kind":"session","source_id":s.session_id,"session_id":s.session_id,"connection_id":original.connection,"participant_id":s.target.participant_id,"identity_id":s.target.identity_id,"connection":value});
-        if recipient == s.caller.identity_id {
+        if *recipient == s.caller.identity_id {
             data["operation_id"] = json!(original.operation);
         }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,s.conversation_id,kind,original.record,value.revision,data.to_string(),json!({"kind":"connect-sip-runtime","correlation_id":original.connection}).to_string()]).map_err(|_|Error::storage())?;
+        rows.push(crate::journal_append::JournalRow {
+            operation_record_id: Some(&original.record),
+            resource_revision: Some(value.revision),
+            data_json: Some(data.to_string()),
+            source_json: Some(
+                json!({"kind":"connect-sip-runtime","correlation_id":original.connection})
+                    .to_string(),
+            ),
+            ..crate::journal_append::JournalRow::new(
+                format!("evt_{}", uuid::Uuid::new_v4().simple()),
+                recipient,
+                &s.conversation_id,
+                kind,
+            )
+        });
     }
+    crate::journal_append::append_all(c, &rows)?;
     Ok(())
 }
 pub struct InitialTelephoneNativeRead {
@@ -1221,14 +1252,22 @@ impl Store {
             .map_err(|_| Error::storage())?;
         // Local absence settles resource custody, not the historical result of
         // an uncertain remote submission. Preserve that outcome separately.
-        tx.execute(
-            "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-            [&effect],
-        )
-        .map_err(|_| Error::storage())?;
+        crate::external_effects::mark_unknown(&tx, &effect)?;
+        // The cleanup compensates the original INVITE through its derived id.
         let cleanup = format!("{}-cleanup", original.record);
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,provider_ref,observation_json,compensates_effect_id) VALUES(?1,?2,'sip-initial',?1,'none','confirmed',1,1,?3,?4,?5) ON CONFLICT(id) DO NOTHING",params![cleanup,original.record,signal.sip_call_id(),details.to_string(),effect]).map_err(|_|Error::storage())?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND provider='sip-initial' AND state='confirmed' AND provider_ref=?3 AND observation_json=?4 AND compensates_effect_id=?5)",params![cleanup,original.record,signal.sip_call_id(),details.to_string(),effect],|r|r.get(0)).map_err(|_|Error::storage())?;
+        crate::external_effects::record(
+            &tx,
+            &crate::external_effects::Effect {
+                id: &cleanup,
+                operation_record_id: &original.record,
+                provider: "sip-initial",
+                idempotency_key: &cleanup,
+                provider_ref: Some(signal.sip_call_id()),
+            },
+            crate::external_effects::Outcome::Confirmed,
+            Some(&details.to_string()),
+        )?;
+        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM external_operation_effects WHERE id=?1 AND operation_record_id=?2 AND provider='sip-initial' AND state='confirmed' AND provider_ref=?3 AND observation_json=?4 AND compensates_effect_id=?5)",params![cleanup,original.record,signal.sip_call_id(),details.to_string(),effect],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(conflict());
         }

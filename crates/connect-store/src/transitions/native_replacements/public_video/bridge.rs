@@ -116,7 +116,7 @@ pub(super) fn reserve_in(
             }
         }
         (Some(requested), None) => {
-            before_offer(c, &r.original)?;
+            before_offer(store, c, &r.original)?;
             insert(
                 store,
                 c,
@@ -174,9 +174,7 @@ pub(in crate::transitions::native_replacements) fn project(
     c: &Connection,
     record: &OperationRecord,
 ) -> Result<Option<bridge::Snapshot>> {
-    let mut statement=c.prepare("SELECT phase,ordinal,private_readiness_nonce,created_at,phase_json FROM native_replacement_public_video_bridge WHERE operation_record_id=?1 ORDER BY ordinal").map_err(|_|Error::storage())?;
-    let rows = statement
-        .query_map([&record.record_id], |r| {
+    let rows = crate::authority_facts::all(c, "SELECT phase,ordinal,private_readiness_nonce,created_at,phase_json FROM native_replacement_public_video_bridge WHERE operation_record_id=?1 ORDER BY ordinal", rusqlite::params![&record.record_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, u64>(1)?,
@@ -184,10 +182,7 @@ pub(in crate::transitions::native_replacements) fn project(
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
             ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+        })?;
     if rows.is_empty() {
         return Ok(None);
     }

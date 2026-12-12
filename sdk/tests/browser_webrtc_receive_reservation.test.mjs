@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {WebRtcReceiveReservationIntentOwner, originalWebRtcReceiveIntent} from '../typescript/dist/browser_webrtc_receive_reservation.js';
@@ -104,7 +105,7 @@ async function constructedRoles(run){
  class Worker{constructor(){workers.push(this);}terminate(){this.terminated=true;}}
  const values={RTCPeerConnection:Peer,RTCRtpSender:{getCapabilities:kind=>({codecs:[{mimeType:kind==='audio'?'audio/opus':'video/VP8',clockRate:kind==='audio'?48000:90000,channels:kind==='audio'?2:0}]})},Worker,RTCRtpScriptTransform:class{}};
  for(const[name,value]of Object.entries(values)){saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
- const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){listeners.add(fn);return()=>listeners.delete(fn);},onEvent(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
+ const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},controlTransport:'websocket',deviceId:'device',onClose(fn){listeners.add(fn);return()=>listeners.delete(fn);},onEvent(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
  const original={recordId:'record',operationId:'move',conversationId:'room',sessionId:'session',sourceConnectionId:'old',retainedConnectionId:'retained',targetConnectionId:'target',endpointId:'endpoint',deviceId:'device'};
  const input={conversationId:'room',sessionId:'session',connectionId:'target',operationId:'move',audio:'audio',video:'camera-a',receiveVideo:'public-b'};
  const make=()=>{const owner=new WebRtcReceiveReservationIntentOwner(scope()),intent=owner.observe(wire(),scope());return{owner,intent};};

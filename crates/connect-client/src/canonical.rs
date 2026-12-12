@@ -770,6 +770,16 @@ impl CanonicalClient {
         result
     }
     fn queue_event(&mut self, frame: Envelope) -> Result<()> {
+        // A bare notice that an operation moved only saves a status read. Nobody
+        // owes it a reader, so it must never fill the bounded event queue.
+        let payload = &frame.original()["payload"];
+        if frame.kind() == "operation.updated"
+            && frame.scope(Scope::Reply).is_none()
+            && payload["journal_hint"].is_null()
+            && payload["record_id"].is_null()
+        {
+            return Ok(());
+        }
         let size = encoded_size(&frame)?;
         if self.events.len() >= MAX_BATCH_FRAMES
             || self.event_bytes.saturating_add(size) > MAX_BATCH_BYTES

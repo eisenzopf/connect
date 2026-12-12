@@ -125,7 +125,16 @@ impl Store {
         }
         let (core, call_id) = allocation(&tx, &attempt)?.ok_or_else(Error::forbidden)?;
         let effect = format!("teffect_{}", uuid::Uuid::new_v4().simple());
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,provider_ref) VALUES(?1,?2,'sip-initial',?2,'none','submitting',1,1,?3)",params![effect,attempt.origin.record,call_id]).map_err(|_|Error::storage())?;
+        crate::external_effects::begin(
+            &tx,
+            &crate::external_effects::Effect {
+                id: &effect,
+                operation_record_id: &attempt.origin.record,
+                provider: "sip-initial",
+                idempotency_key: &attempt.origin.record,
+                provider_ref: Some(&call_id),
+            },
+        )?;
         tx.execute("UPDATE initial_telephone_operations SET signaling_started=1,effect_id=?2 WHERE operation_record_id=?1 AND signaling_started=0",params![attempt.origin.record,effect]).map_err(|_|Error::storage())?;
         super::super::effects::touch(&tx, &attempt.origin.record, self)?;
         tx.commit().map_err(|_| Error::storage())?;
@@ -223,11 +232,9 @@ fn settle_abandoned(c: &Connection, row: &rows::Saved, store: &Store, cancel: bo
         OperationState::Failed
     };
     if started {
-        c.execute(
-            "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-            [effect],
-        )
-        .map_err(|_| Error::storage())?;
+        if let Some(effect) = &effect {
+            crate::external_effects::mark_unknown(c, effect)?;
+        }
         c.execute("UPDATE connections SET state='unknown',revision=revision+1,readiness_json=NULL WHERE id=?1 AND state NOT IN ('retired','failed')",[&row.record.connection_id]).map_err(|_|Error::storage())?;
     } else {
         c.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1 WHERE id=?1 AND state='preparing'",[&row.record.connection_id]).map_err(|_|Error::storage())?;

@@ -144,7 +144,7 @@ fn data_recipients(
         let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",params![intent.conversation_id,pid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         let identity = identity.ok_or_else(Error::forbidden)?;
         let member = crate::audience::member(c, &identity, &intent.conversation_id, true)?;
-        let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![intent.session_id,member.participant_id,member.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let present:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![intent.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
         if !present
             || member.participant_id != pid
             || !actor.permits_recipient(&identity)

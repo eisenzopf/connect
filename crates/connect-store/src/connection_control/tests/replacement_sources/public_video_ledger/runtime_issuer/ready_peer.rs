@@ -121,10 +121,12 @@ fn public_request(m: &ReadyFixture) -> crate::PeerAuthorityRequest {
     request
 }
 fn readiness_rows(m: &ReadyFixture) -> u64 {
-    m.scene.f.store.try_connection().unwrap().query_row(
-        "SELECT count(*) FROM native_replacement_media_steps WHERE operation_record_id=?1 AND phase='readiness' AND started=1",
-        [m.scene.reservation.operation_record_id()], |row| row.get(0),
-    ).unwrap()
+    // Setup is held in memory (decision D4), so readiness is counted there.
+    m.scene
+        .f
+        .store
+        .replacement_setup
+        .confirmed_media(m.scene.reservation.operation_record_id(), &["readiness"]) as u64
 }
 #[test]
 fn signed_bridge_ready_admission_holds_only_the_original_metadata_record_read() {
@@ -746,7 +748,8 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
         Store::inspect_snapshot(m.scene.f.store.path()).unwrap(),
         before
     );
-    assert_eq!(readiness_rows(&m), 1);
+    // The switch-over released the held setup; replay never recreates it.
+    assert_eq!(readiness_rows(&m), 0);
     assert_eq!(m.scene.f.count("native_replacement_public_video_phases"), 4);
     assert_eq!(
         snapshot(&m.scene.f, &m.scene.key, &m.scene.command),
@@ -760,7 +763,12 @@ mod not_submitted;
 #[test]
 fn receipt_ready_matches_the_original_allocation_only_for_the_verified_signed_track() {
     let m = ready_fixture();
-    issue(&m.scene.f, &m.scene.reservation, &m.scene.command, Stage::CutBoundPostF);
+    issue(
+        &m.scene.f,
+        &m.scene.reservation,
+        &m.scene.command,
+        Stage::CutBoundPostF,
+    );
     let track = json!({
         "stream_id":"public-b", "stream_revision":2, "stream_generation":3,
         "physical_receiver_incarnation":"target-receiver", "codec_binding_id":"vp8.96.2",
@@ -770,24 +778,63 @@ fn receipt_ready_matches_the_original_allocation_only_for_the_verified_signed_tr
     for (confirmed, change_original, expect_allowed) in [
         (Some(track.clone()), false, true),
         (None, false, false),
-        (Some({let mut v=track.clone();v["physical_receiver_incarnation"]=json!("other");v}), false, false),
+        (
+            Some({
+                let mut v = track.clone();
+                v["physical_receiver_incarnation"] = json!("other");
+                v
+            }),
+            false,
+            false,
+        ),
         (Some(track.clone()), true, false),
     ] {
         let mut request = public_request(&m);
-        let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else { panic!() };
-        intent.offer["handoff_receipt_track"]=track.clone();
+        let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else {
+            panic!()
+        };
+        intent.offer["handoff_receipt_track"] = track.clone();
         if change_original {
-            intent.offer["streams_offered"][0]["direction"]=json!("recvonly");
+            intent.offer["streams_offered"][0]["direction"] = json!("recvonly");
         }
-        let proof=m.scene.f.admit(&request);
-        let fresh=m.scene.f.store.native_replacement_public_video_ready_read_with_peer(
-            &m.started, &request.credentials[0], &proof, confirmed.as_ref());
-        assert_eq!(fresh.is_ok(),expect_allowed,"fresh {:?}",fresh.as_ref().err().map(|e| &e.code));
+        let proof = m.scene.f.admit(&request);
+        let fresh = m
+            .scene
+            .f
+            .store
+            .native_replacement_public_video_ready_read_with_peer(
+                &m.started,
+                &request.credentials[0],
+                &proof,
+                confirmed.as_ref(),
+            );
+        assert_eq!(
+            fresh.is_ok(),
+            expect_allowed,
+            "fresh {:?}",
+            fresh.as_ref().err().map(|e| &e.code)
+        );
         drop(fresh);
-        let replay=m.scene.f.store.replay_native_replacement_public_video_ready_with_peer(
-            &m.started, &request.credentials[0], &proof, confirmed.as_ref());
-        assert_eq!(replay.is_ok(),expect_allowed,"replay {:?}",replay.as_ref().err().map(|e| &e.code));
+        let replay = m
+            .scene
+            .f
+            .store
+            .replay_native_replacement_public_video_ready_with_peer(
+                &m.started,
+                &request.credentials[0],
+                &proof,
+                confirmed.as_ref(),
+            );
+        assert_eq!(
+            replay.is_ok(),
+            expect_allowed,
+            "replay {:?}",
+            replay.as_ref().err().map(|e| &e.code)
+        );
         drop(proof);
-        assert_eq!(Store::inspect_snapshot(m.scene.f.store.path()).unwrap(),initial);
+        assert_eq!(
+            Store::inspect_snapshot(m.scene.f.store.path()).unwrap(),
+            initial
+        );
     }
 }

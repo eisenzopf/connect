@@ -1,0 +1,225 @@
+{
+  "task": "RT-0",
+  "subject": "SQL statements per signed native-to-Firefox connection.replace after the read and polling cuts of December 10 and 11, 2026",
+  "platform": "Local Mac Studio, Darwin arm64; Firefox pinned as in session-runtime-replace-baseline.json; builds on D2-2019",
+  "entry": "connect-server gate6_replacement_video actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder with CONNECT_REPLACE_BASELINE=1",
+  "method": "Same trace as session-runtime-replace-baseline.json. 'to_completion' is the cumulative count at the SDK wait returning Completed; 'whole_run' includes everything until the run ends. Statement shapes strip literals; no values leave the trace callback.",
+  "runs": [
+    {
+      "build": "r056",
+      "source": "3a72a912",
+      "to_completion": "59,563 to 62,861 (3 runs)",
+      "note": "baseline, session-runtime-replace-baseline.json"
+    },
+    {
+      "build": "r058-r060",
+      "result": "not measured",
+      "note": "sampling runs failed; no counts recorded"
+    },
+    {
+      "build": "r061",
+      "to_completion": "about 60,000",
+      "note": "before the cuts"
+    },
+    {
+      "build": "r067",
+      "to_completion": "about 8,700 like for like",
+      "note": "run stopped before completion of the second replace; partial"
+    },
+    {
+      "build": "r068",
+      "source": "1fd07598 (cuts 4 and 5, SDK waits for news)",
+      "to_completion": [
+        3173,
+        3468
+      ],
+      "whole_run": [
+        4587,
+        4734
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r069",
+      "result": "not measured",
+      "note": "production server build was broken by cut 7; nothing measured"
+    },
+    {
+      "build": "r070",
+      "source": "cuts 6 to 8",
+      "to_completion": [
+        1376,
+        1297
+      ],
+      "whole_run": [
+        2068,
+        2176
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r071",
+      "source": "cut 9",
+      "to_completion": [
+        1302,
+        1269
+      ],
+      "whole_run": [
+        1898,
+        1880
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r072",
+      "source": "6c8abaea (cuts 9 and 10)",
+      "to_completion": [
+        1131,
+        1127
+      ],
+      "whole_run": [
+        1740,
+        1858
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r073",
+      "source": "cc23c08b (cut 11, column check once per schema)",
+      "to_completion": [
+        1107,
+        1079
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r074",
+      "source": "a3f2828c (D4b: media steps in memory)",
+      "to_completion": [
+        970,
+        998
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r075",
+      "source": "fb291fcd (installation id once, ledger key encoding, lineage cached)",
+      "to_completion": [
+        921,
+        885
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r076",
+      "source": "47c77b2d (watcher skips replay of a recorded commit)",
+      "to_completion": [
+        907,
+        966
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r077",
+      "source": "48852822 (D4b: allocation and start in memory, written once at the switch-over)",
+      "to_completion": [
+        859,
+        852
+      ],
+      "live_replaces_passed": "2 of 2",
+      "whole_run": [
+        1331,
+        1432
+      ]
+    },
+    {
+      "build": "r078",
+      "source": "commit path small cuts: column checks once per schema in write transactions; remembered credential, delegation, endpoint, connection and route-liveness reads during the cut",
+      "to_completion": [
+        813,
+        828
+      ],
+      "live_replaces_passed": "2 of 2",
+      "physical_cut": [
+        16,
+        16
+      ]
+    },
+    {
+      "build": "r079",
+      "source": "row snapshots remembered within each write transaction (forgotten on any write by the same connection)",
+      "to_completion": [
+        816,
+        809
+      ],
+      "live_replaces_passed": "2 of 2",
+      "projection_transaction": [
+        98,
+        98
+      ]
+    },
+    {
+      "build": "r080",
+      "source": "phase 1: commit step held in memory; admission and capture write nothing; the switch-over writes allocate/start/commit rows once in final state, completes the operation in one update and runs the fresh permission check; a lost commit result writes the operation unknown",
+      "to_completion": [
+        712,
+        728
+      ],
+      "live_replaces_passed": "2 of 2",
+      "admission": "0 in window (was 45)",
+      "capture": "0 (was 34)",
+      "projection_transaction": [
+        107,
+        107
+      ],
+      "tests": "replacement_sources 391 passed / 67 failed at 4 threads, all 70 unique failures pass alone; scoped 20/6 likewise; phase_ledger 4/0; assertion changes listed with reasons in the helper's review file"
+    },
+    {
+      "build": "r081",
+      "source": "journal append funnelled through one INSERT (self-UPDATE triggers replaced by an insert check refusing missing or wrong bindings/revisions; 21 -> 6 traced statements per append) and the new external_effects table (assistant-provider voice and initial SIP effects; begin and settle one statement each, integrity enforced by its single writer)",
+      "to_completion": [
+        753,
+        711
+      ],
+      "live_replaces_passed": "2 of 2",
+      "tests": "merged store groups (journal, external_effect, statement_budget, replacement_sources::commit, authority_writer_boundary, provider_sessions): 292 passed / 22 failed at 4 threads; all 22 pass alone. Helper full-suite comparisons: no alone-failure that passes on base",
+      "note": "replace count within run-to-run spread of r080 (712/728); the journal and effects cuts mainly reduce per-append and per-effect cost elsewhere"
+    },
+    {
+      "build": "r082",
+      "source": "journal append is one traced statement: append-order, writer-guard and operation-name triggers removed; AUTOINCREMENT orders rows, the single Rust append reports operation names, and the remaining insert check carries the writer guard as WHEN-clause function calls (indexed lookups inside that one statement)",
+      "to_completion": [
+        800,
+        714
+      ],
+      "live_replaces_passed": "2 of 2",
+      "tests": "merged store groups: 234 passed / 21 failed at 4 threads; all 21 pass alone. Helper: journal 45/45, authority_writer_boundary 34/34, journal_append 6/6; full lib 64 failures under load all pass alone",
+      "note": "live window spread is wide (unscoped background work 279-355); per-append cost 21 -> 1 traced statement"
+    }
+  ],
+  "breakdown_r072_run1": {
+    "largest_scopes": {
+      "conversation.get (11 client requests)": 151,
+      "canonical_replacement/diagnostics.rs:87": 146,
+      "original retirement": 126,
+      "replace.settle_cleanup": 94
+    },
+    "saves": "In r071 about 113 INSERT/UPDATE/DELETE plus 46 BEGIN/COMMIT up to completion, across 23 saving steps. Saves alone exceed the 100-statement target; reducing them changes what survives a crash mid-replace and awaits the owner's decision."
+  },
+  "tests": {
+    "store_suite_6c8abaea": "1,951 passed, 116 failed, 4 ignored with 6 threads; all 116 pass when rerun alone (load and authority-busy timing).",
+    "store_suite_cuts_6_to_8": "1,923 passed, 142 failed with 6 threads; 136 pass alone; 6 failed alone and needed test changes (read too soon after own setup writes, or assumed no remembered facts); all 6 pass on 6c8abaea.",
+    "connect_service_lib": "328 passed, 2 failed, 1 ignored; the same 2 known failures (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another). Unresolved.",
+    "connect_server_lib": "131 passed, 1 failed: cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin. SQLite reports 'Current installation owner is required for authority changes' from the established-change owner rule (route_changes.rs, Dec 1 and 2); identity insert through an administration handle has no owner. Not touched by these cuts; no pre-cut baseline run exists. Unresolved.",
+    "statement_budget": "commit/statement_budget.rs: Store part of one replace 296 statements (budget 320), plus two fact-retention tests.",
+    "browser_sdk": "browser_webrtc_bridge_news.test.mjs 3 of 3 and operation_watch.test.mjs 8 of 8 pass.",
+    "not_run": "Full G6-058 matrix (needs separate approval); the 10 live replace cases on the new code; end-to-end lost-notification test; observer_cache::cached_current_observer_needs_only_one_fresh_file_admission timing test still open; 14 stale gate6_canonical_operations tests not ported."
+  },
+  "caveats": [
+    "Counts are from one entry test; other families were not re-measured.",
+    "Two production-build breaks occurred during the work (cut 7 record steps; caught before r070) and are fixed.",
+    "Requirement statuses stay specified; independent review pending.",
+    "r077 Store replacement group: 541 tests pass when run alone; 123 failed only under six-way parallel load and each passed alone (98 under the same load at r074). Recorded as load-sensitive, not as passes of the parallel run."
+  ],
+  "independent_review": "pending"
+}

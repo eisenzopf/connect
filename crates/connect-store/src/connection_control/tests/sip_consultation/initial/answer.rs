@@ -138,7 +138,7 @@ fn private_answer_withdrawal_preserves_actual_fact_without_acceptance_or_ready_p
         assert_eq!(f.count("initial_telephone_answers"), 1);
         assert_eq!(f.count("initial_telephone_private_acceptances"), 0);
         let c = f.store.connection().unwrap();
-        let fact:(bool,String,String)=c.query_row("SELECT a.accepted,a.codec,e.state FROM initial_telephone_answers a JOIN initial_telephone_operations n ON n.operation_record_id=a.operation_record_id JOIN operation_effects e ON e.id=n.effect_id WHERE a.operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        let fact:(bool,String,String)=c.query_row("SELECT a.accepted,a.codec,e.state FROM initial_telephone_answers a JOIN initial_telephone_operations n ON n.operation_record_id=a.operation_record_id JOIN external_effects e ON e.id=n.effect_id WHERE a.operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(
             fact,
             (false, "g.711-mu".into(), "confirmed".into()),

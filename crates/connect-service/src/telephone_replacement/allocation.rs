@@ -184,7 +184,7 @@ impl Runtime {
             return allocation_stage("joined-current", Err(Error::forbidden()));
         }
         let writer = Arc::new(write::InviteAuthority {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             attempt: OnceLock::new(),
             established: OnceLock::new(),
             initial_from: OnceLock::new(),

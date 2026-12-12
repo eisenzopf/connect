@@ -103,6 +103,7 @@ impl crate::Store {
         tx.commit().map_err(|_| Error::storage())
     }
     pub(crate) fn connector(&self, name: &str) -> Result<Descriptor> {
+        crate::authority_facts::used_process_state();
         self.connectors
             .0
             .read()

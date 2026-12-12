@@ -46,7 +46,10 @@ impl SnapshotReader {
         }
         Ok(Self(readers))
     }
+    #[cfg_attr(feature = "test-support", track_caller)]
     pub(crate) fn take(&self, wait: Option<&AuthorityWait>) -> Result<MutexGuard<'_, Connection>> {
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         loop {
             if let Some(wait) = wait {
                 wait.check()?;

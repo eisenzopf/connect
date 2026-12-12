@@ -214,7 +214,16 @@ pub(super) fn pending_current(
     else {
         return Ok(false);
     };
-    let pending: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE o.record_id=?1 AND s.attempt_id=?2 AND s.effect_id=?3 AND r.runtime_epoch=?4 AND r.candidate_connection_id=?5 AND r.candidate_runtime_id=?6 AND s.started=1 AND s.observation_json IS NOT NULL AND json_extract(s.observation_json,'$.movement.generation')=?7 AND o.state IN ('preparing','unknown') AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))", params![record,attempt,effect,runtime,connection,core,generation], |r|r.get(0)).map_err(|_|Error::storage())?;
+    // A commit held in memory is read from its lock-free view, never a lock.
+    let pending: bool = if let Some(step) = store.replacement_setup.commit_view(record) {
+        !step.unknown
+            && step.attempt == *attempt
+            && step.effect == *effect
+            && step.movement().is_some_and(|(_, moved)| moved == *generation)
+            && c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.record_id=?1 AND r.runtime_epoch=?2 AND r.candidate_connection_id=?3 AND r.candidate_runtime_id=?4 AND o.state IN ('preparing','unknown') AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))", params![record,runtime,connection,core], |r|r.get(0)).map_err(|_|Error::storage())?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE o.record_id=?1 AND s.attempt_id=?2 AND s.effect_id=?3 AND r.runtime_epoch=?4 AND r.candidate_connection_id=?5 AND r.candidate_runtime_id=?6 AND s.started=1 AND s.observation_json IS NOT NULL AND json_extract(s.observation_json,'$.movement.generation')=?7 AND o.state IN ('preparing','unknown') AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))", params![record,attempt,effect,runtime,connection,core,generation], |r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !pending {
         return Ok(false);
     }

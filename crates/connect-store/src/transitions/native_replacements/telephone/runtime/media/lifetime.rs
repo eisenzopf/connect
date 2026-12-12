@@ -761,12 +761,14 @@ fn emit(
     recipients: &[String],
 ) -> Result<()> {
     let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
+    let mut rows = Vec::new();
     for recipient in recipients {
         let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":identity,"connection":value});
         if recipient == &row.owner {
             data["operation_id"] = serde_json::json!(row.record.operation_id);
         }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,row.record.conversation_id,if value.state=="retired" {"connection_retired"}else{"connection_ready"},row.record.record_id,value.revision,data.to_string(),serde_json::json!({"kind":"connect-sip-runtime","correlation_id":value.connection_id}).to_string()]).map_err(|_|Error::storage())?;
+        rows.push(crate::journal_append::JournalRow { operation_record_id: Some(&row.record.record_id), resource_revision: Some(value.revision), data_json: Some(data.to_string()), source_json: Some(serde_json::json!({"kind":"connect-sip-runtime","correlation_id":value.connection_id}).to_string()), ..crate::journal_append::JournalRow::new(format!("evt_{}",uuid::Uuid::new_v4().simple()), recipient, row.record.conversation_id.as_deref().ok_or_else(Error::storage)?, if value.state=="retired" {"connection_retired"}else{"connection_ready"}) });
     }
+    crate::journal_append::append_all(c, &rows)?;
     Ok(())
 }

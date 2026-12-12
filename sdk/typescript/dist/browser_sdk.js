@@ -1,5 +1,6 @@
 import { createBrowserRaw, } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
+import { OperationNews } from "./operation_watch.js";
 import { WebRtcReceiveReservationIntentOwner } from "./browser_webrtc_receive_reservation.js";
 import { preserveRenderRetirement, } from "./browser_render_retirement.js";
 import { handoffIntent, moveIntent, movementCompletion, } from "./browser_sdk_movements.js";
@@ -416,23 +417,9 @@ class Budget {
             throw new BrowserSdkError("deadline", "read-only");
         return { timeoutMs: left, signal: this.signal };
     }
-    async delay() {
-        const wait = Math.min(50, this.options().timeoutMs);
-        await new Promise((resolve, reject) => {
-            const done = () => {
-                clearTimeout(timer);
-                this.signal?.removeEventListener("abort", abort);
-                resolve();
-            }, abort = () => {
-                clearTimeout(timer);
-                this.signal?.removeEventListener("abort", abort);
-                reject(new BrowserSdkError("cancelled", "read-only"));
-            };
-            const timer = setTimeout(done, wait);
-            this.signal?.addEventListener("abort", abort, { once: true });
-            if (this.signal?.aborted)
-                abort();
-        });
+    /** Until the operation moves, the signal aborts or this budget ends. */
+    async news(moved) {
+        await moved.next(this.options().timeoutMs, this.signal);
     }
 }
 function mutationRemainder(budget, key) {
@@ -754,6 +741,20 @@ function current(client) {
         invalid();
     return s;
 }
+function news(client, key, wants) {
+    const s = current(client);
+    return new OperationNews(() => {
+        try {
+            const peer = s.owner.client;
+            return peer.closed ? undefined : peer;
+        }
+        catch {
+            // Reconnecting. The status read itself decides what that means.
+            return undefined;
+        }
+    }, key.operationId, wants);
+}
+const settled = (state) => ["completed", "failed", "cancelled"].includes(String(state));
 const operationRetirements = new WeakMap();
 // Only the original authenticated operation observation populates this map.
 // A caller-created snapshot/options object cannot select the additional MID.
@@ -862,30 +863,42 @@ export class BrowserOperation {
         return (await this.observation(options)).snapshot;
     }
     async wait(options) {
-        const budget = new Budget(options);
-        for (;;) {
-            const o = await this.observation(budget.options());
-            if (o.snapshot.state === "completed") {
-                if (o.result === undefined)
-                    throw new BrowserSdkError("receipt-unavailable", "recorded", this.reference);
-                const value = descriptor(this.kind).decode(o.result, this.client, this.reference);
-                budget.options();
-                return Object.freeze({ snapshot: o.snapshot, value });
+        const budget = new Budget(options), moved = news(this.client, this.reference, settled);
+        try {
+            for (;;) {
+                moved.follow();
+                const o = await this.observation(budget.options());
+                if (o.snapshot.state === "completed") {
+                    if (o.result === undefined)
+                        throw new BrowserSdkError("receipt-unavailable", "recorded", this.reference);
+                    const value = descriptor(this.kind).decode(o.result, this.client, this.reference);
+                    budget.options();
+                    return Object.freeze({ snapshot: o.snapshot, value });
+                }
+                if (["failed", "cancelled"].includes(o.snapshot.state))
+                    throw new BrowserSdkError("application", "recorded", this.reference);
+                await budget.news(moved);
             }
-            if (["failed", "cancelled"].includes(o.snapshot.state))
-                throw new BrowserSdkError("application", "recorded", this.reference);
-            await budget.delay();
+        }
+        finally {
+            moved.close();
         }
     }
     async waitUntilReady(options) {
-        const budget = new Budget(options);
-        for (;;) {
-            const s = await this.status(budget.options());
-            if (["ready", "committing", "completed"].includes(s.state))
-                return s;
-            if (["failed", "cancelled"].includes(s.state))
-                throw new BrowserSdkError("application", "recorded", this.reference);
-            await budget.delay();
+        const budget = new Budget(options), moved = news(this.client, this.reference, (state) => settled(state) || state === "ready" || state === "committing");
+        try {
+            for (;;) {
+                moved.follow();
+                const s = await this.status(budget.options());
+                if (["ready", "committing", "completed"].includes(s.state))
+                    return s;
+                if (["failed", "cancelled"].includes(s.state))
+                    throw new BrowserSdkError("application", "recorded", this.reference);
+                await budget.news(moved);
+            }
+        }
+        finally {
+            moved.close();
         }
     }
     async returnToRetained(input, options) {
@@ -1569,15 +1582,22 @@ export class BrowserSession {
             const budget = new Budget(options), s = current(this.client), peer = s.peer, epoch = s.owner.status.physicalEpoch;
             const operation = new BrowserOperation(this.client, key, browserOperationKinds.connectionReplace);
             let snapshot;
-            for (;;) {
-                snapshot = await operation.status(budget.options());
-                s.observe(peer, epoch);
-                if (snapshot.state === "preparing" &&
-                    snapshot.replacementPrepared === true)
-                    break;
-                if (!["accepted", "preparing"].includes(snapshot.state))
-                    throw new BrowserSdkError("conflict", "not-submitted", key);
-                await budget.delay();
+            const moved = news(this.client, key);
+            try {
+                for (;;) {
+                    moved.follow();
+                    snapshot = await operation.status(budget.options());
+                    s.observe(peer, epoch);
+                    if (snapshot.state === "preparing" &&
+                        snapshot.replacementPrepared === true)
+                        break;
+                    if (!["accepted", "preparing"].includes(snapshot.state))
+                        throw new BrowserSdkError("conflict", "not-submitted", key);
+                    await budget.news(moved);
+                }
+            }
+            finally {
+                moved.close();
             }
             const connectionId = sdkId("replacement_" + snapshot.recordId);
             if (s.local.has(connectionId) ||

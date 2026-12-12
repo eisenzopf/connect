@@ -22,6 +22,8 @@ impl KnownCapture {
 pub(super) struct Recorder {
     active: AtomicBool,
     released: Notify,
+    /// The outcome was recorded once; a later replay would only reread it.
+    recorded: AtomicBool,
 }
 /// The async retry owner and its actual blocking call share this exact token.
 /// Cancelling the future cannot release an independently running Store call.
@@ -200,10 +202,19 @@ impl Recorder {
         // Waiting and retry sleep consume the same original five seconds.
         // No SQL/file reader or successful permission is stored in this owner.
         let owner = self.acquire(stop, until).await?;
-        retry_captured_metadata(stop, until, video_cutover, || {
+        let result = retry_captured_metadata(stop, until, video_cutover, || {
             store_call(owner.clone().call(body()))
         })
-        .await
+        .await;
+        if result.is_ok() {
+            self.recorded.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    /// Whether this outcome has been recorded. Nothing rereads it after that.
+    pub(super) fn recorded(&self) -> bool {
+        self.recorded.load(Ordering::Acquire)
     }
 }
 

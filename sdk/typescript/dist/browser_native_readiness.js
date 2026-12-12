@@ -2,6 +2,7 @@ import { nativeActivation, nativeEgressIdentity, } from "./browser_native_activa
 import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
+import { until as remaining } from "./operation_watch.js";
 import { replacementFrame, replacementReceipt, } from "./browser_replacement.js";
 const copy = (v) => parseCanonicalJson(new TextEncoder().encode(canonicalJson(v)));
 const positive = (v) => Number.isSafeInteger(v) && Number(v) > 0;
@@ -368,6 +369,12 @@ export class BrowserNativeReadiness {
             await new Promise((resolve) => setTimeout(resolve, Math.min(10, Math.max(1, until - performance.now()))));
             check();
         };
+        // The decoder's own readiness is local; only the status waits for news.
+        const news = async () => {
+            check();
+            await moved.next(Math.max(1, Math.min(replay ? remaining(next) : Infinity, until - performance.now())));
+            check();
+        };
         const options = () => ({
             signal,
             timeoutMs: Math.max(1, Math.min(1000, Math.floor((until - performance.now()) / 2))),
@@ -416,6 +423,7 @@ export class BrowserNativeReadiness {
                         Math.min(1000, 50 * 2 ** (attempts - 1));
             }
         };
+        const moved = client.watchOperation(this.root.operationId);
         try {
             while (!this.freeze(check()))
                 await pause();
@@ -433,7 +441,7 @@ export class BrowserNativeReadiness {
                 catch (error) {
                     if (signal?.aborted || client.closed || !transient(error))
                         throw error;
-                    await pause();
+                    await news();
                     continue;
                 }
                 if (status.state === "completed") {
@@ -486,13 +494,14 @@ export class BrowserNativeReadiness {
                     status.native_replacement_prepared === true)
                     await send();
                 else
-                    await pause();
+                    await news();
             }
         }
         catch (error) {
             throw definitive ?? error;
         }
         finally {
+            moved.close();
             this.logTerminal(until, observedCurrent, currentObservedAt, this.audio, this.video);
         }
     }

@@ -19,13 +19,7 @@ pub(crate) fn encode(
     resource: &str,
     sequence: i64,
 ) -> Result<String> {
-    let (installation, key): (String, String) = connection
-        .query_row(
-            "SELECT id,cursor_key FROM installation WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
+    let (installation, key) = crate::authority_facts::installation(connection)?;
     let bytes = serde_json::to_vec(&Cursor {
         version: 1,
         installation,
@@ -61,13 +55,7 @@ pub(crate) fn decode(
     let (content, signature) = value.split_once('.').ok_or_else(invalid)?;
     let bytes = hex::decode(content).map_err(|_| invalid())?;
     let signature = hex::decode(signature).map_err(|_| invalid())?;
-    let (installation, key): (String, String) = connection
-        .query_row(
-            "SELECT id,cursor_key FROM installation WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
+    let (installation, key) = crate::authority_facts::installation(connection)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|_| Error::storage())?;
     mac.update(&bytes);
     mac.verify_slice(&signature).map_err(|_| invalid())?;
@@ -146,13 +134,7 @@ pub(crate) fn open<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&data[4..4 + length]).map_err(|_| invalid())
 }
 fn event_key(c: &rusqlite::Connection) -> Result<ring::aead::LessSafeKey> {
-    let secret: String = c
-        .query_row(
-            "SELECT cursor_key FROM installation WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let (_, secret) = crate::authority_facts::installation(c)?;
     let mut mac =
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| Error::storage())?;
     mac.update(b"connect-events/aead-key/1");

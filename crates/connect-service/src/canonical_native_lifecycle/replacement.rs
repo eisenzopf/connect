@@ -21,7 +21,7 @@ pub(crate) struct PreparedReplacementLifecycle {
     registered: Mutex<bool>,
 }
 struct ReplacementPolicy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     state: Arc<State>,
     physical: CancellationToken,
 }
@@ -43,6 +43,106 @@ fn domain_error(error: connect_protocol::Error) -> DispatchError {
         _ => DispatchError::Authority,
     }
 }
+impl ReplacementPolicy {
+    fn authorize_body<'a>(
+        &'a self,
+        scope: &'a NativeLifecycleScope,
+        event: &'a NativeLifecycleEvent,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            if runtime.stop.is_cancelled() || self.physical.is_cancelled() {
+                return Err(DispatchError::Closed);
+            }
+            let phase = self.state.phase.load(Ordering::Acquire);
+            if phase == ORDINARY {
+                let entry = self
+                    .state
+                    .entry
+                    .get()
+                    .cloned()
+                    .ok_or(DispatchError::StorageUnavailable)?;
+                return Policy {
+                    runtime: self.runtime.clone(),
+                    entry,
+                    physical: self.physical.clone(),
+                }
+                .authorize(scope, event)
+                .await;
+            }
+            let NativeLifecycleEvent::StreamEpoch { observation } = event else {
+                return Err(DispatchError::StorageUnavailable);
+            };
+            let target = self
+                .state
+                .target
+                .get()
+                .and_then(Weak::upgrade)
+                .ok_or(DispatchError::StorageUnavailable)?;
+            if phase == MOVING {
+                let continuation = target
+                    .current_continuation()
+                    .map_err(phase_media_error)?
+                    .ok_or(DispatchError::StorageUnavailable)?;
+                let (entry, read, publication) = continuation
+                    .receiver_epoch_read(&scope.principal)
+                    .map_err(phase_media_error)?;
+                return Policy {
+                    runtime: self.runtime.clone(),
+                    entry,
+                    physical: self.physical.clone(),
+                }
+                .authorize_read(
+                    scope,
+                    event,
+                    read,
+                    Some(publication),
+                    Some((self.state.phase.clone(), MOVING)),
+                );
+            }
+            // A private preparation still exposes receiver history only. After
+            // the actual Core cut, both video directions above use the same fresh
+            // publication capability; no ConnectionReady event is admitted here.
+            if observation.epoch().publisher {
+                return Err(DispatchError::StorageUnavailable);
+            }
+            let (owner, read, preroll) = target
+                .receiver_epoch_preparation(scope, observation)
+                .map_err(|error| {
+                    tracing::debug!(target: "connect_service::canonical_flow_ready",
+                    connection = %scope.media.wire_connection, code = %error.code,
+                    "Private receiver epoch preparation refused");
+                    domain_error(error)
+                })?;
+            if self.state.phase.load(Ordering::Acquire) != PREPARATION {
+                return Err(DispatchError::StorageUnavailable);
+            }
+            let remaining = (chrono::DateTime::from_timestamp(read.source().expires_at(), 0)
+                .ok_or(DispatchError::Authority)?
+                - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| DispatchError::Authority)?;
+            let current = read.clone();
+            let phase = self.state.phase.clone();
+            let physical = self.physical.clone();
+            let stop = runtime.stop.clone();
+            Ok(AuthorityLease::checking(
+                PrivateDelivery {
+                    _owner: owner,
+                    _read: read,
+                },
+                tokio::time::Instant::now() + remaining.min(Duration::from_secs(1)),
+                move || {
+                    phase.load(Ordering::Acquire) == PREPARATION
+                        && current.current()
+                        && preroll.upgrade().is_some_and(|p| p.is_current())
+                        && !physical.is_cancelled()
+                        && !stop.is_cancelled()
+                },
+            ))
+        })
+    }
+}
 #[async_trait]
 impl NativeLifecyclePolicy for ReplacementPolicy {
     fn receiver_epochs_only(&self) -> bool {
@@ -53,96 +153,7 @@ impl NativeLifecyclePolicy for ReplacementPolicy {
         scope: &NativeLifecycleScope,
         event: &NativeLifecycleEvent,
     ) -> Result<AuthorityLease, DispatchError> {
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        if runtime.stop.is_cancelled() || self.physical.is_cancelled() {
-            return Err(DispatchError::Closed);
-        }
-        let phase = self.state.phase.load(Ordering::Acquire);
-        if phase == ORDINARY {
-            let entry = self
-                .state
-                .entry
-                .get()
-                .cloned()
-                .ok_or(DispatchError::StorageUnavailable)?;
-            return Policy {
-                runtime: self.runtime.clone(),
-                entry,
-                physical: self.physical.clone(),
-            }
-            .authorize(scope, event)
-            .await;
-        }
-        let NativeLifecycleEvent::StreamEpoch { observation } = event else {
-            return Err(DispatchError::StorageUnavailable);
-        };
-        let target = self
-            .state
-            .target
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or(DispatchError::StorageUnavailable)?;
-        if phase == MOVING {
-            let continuation = target
-                .current_continuation()
-                .map_err(phase_media_error)?
-                .ok_or(DispatchError::StorageUnavailable)?;
-            let (entry, read, publication) = continuation
-                .receiver_epoch_read(&scope.principal)
-                .map_err(phase_media_error)?;
-            return Policy {
-                runtime: self.runtime.clone(),
-                entry,
-                physical: self.physical.clone(),
-            }
-            .authorize_read(
-                scope,
-                event,
-                read,
-                Some(publication),
-                Some((self.state.phase.clone(), MOVING)),
-            );
-        }
-        // A private preparation still exposes receiver history only. After
-        // the actual Core cut, both video directions above use the same fresh
-        // publication capability; no ConnectionReady event is admitted here.
-        if observation.epoch().publisher {
-            return Err(DispatchError::StorageUnavailable);
-        }
-        let (owner, read, preroll) = target
-            .receiver_epoch_preparation(scope, observation)
-            .map_err(|error| {
-                tracing::debug!(target: "connect_service::canonical_flow_ready",
-                    connection = %scope.media.wire_connection, code = %error.code,
-                    "Private receiver epoch preparation refused");
-                domain_error(error)
-            })?;
-        if self.state.phase.load(Ordering::Acquire) != PREPARATION {
-            return Err(DispatchError::StorageUnavailable);
-        }
-        let remaining = (chrono::DateTime::from_timestamp(read.source().expires_at(), 0)
-            .ok_or(DispatchError::Authority)?
-            - chrono::Utc::now())
-        .to_std()
-        .map_err(|_| DispatchError::Authority)?;
-        let current = read.clone();
-        let phase = self.state.phase.clone();
-        let physical = self.physical.clone();
-        let stop = runtime.stop.clone();
-        Ok(AuthorityLease::checking(
-            PrivateDelivery {
-                _owner: owner,
-                _read: read,
-            },
-            tokio::time::Instant::now() + remaining.min(Duration::from_secs(1)),
-            move || {
-                phase.load(Ordering::Acquire) == PREPARATION
-                    && current.current()
-                    && preroll.upgrade().is_some_and(|p| p.is_current())
-                    && !physical.is_cancelled()
-                    && !stop.is_cancelled()
-            },
-        ))
+        self.authorize_body(scope, event).await
     }
 }
 impl Runtime {
@@ -163,7 +174,7 @@ impl Runtime {
                 id,
                 a,
                 Arc::new(ReplacementPolicy {
-                    runtime: Arc::downgrade(self),
+                    runtime: Arc::downgrade(self).into(),
                     state: state.clone(),
                     physical: physical.lifetime.clone(),
                 }),

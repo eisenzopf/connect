@@ -980,7 +980,7 @@ async fn refusal_case(mode: Refusal) {
         assert_eq!(db.query_row("SELECT count(*) FROM initial_telephone_answers WHERE accepted=0 AND retired_at IS NOT NULL AND codec='g.711-a'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
         assert_eq!(
             db.query_row(
-                "SELECT state FROM operation_effects WHERE compensates_effect_id IS NULL",
+                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -998,7 +998,7 @@ async fn refusal_case(mode: Refusal) {
         );
         assert_eq!(
             db.query_row(
-                "SELECT state FROM operation_effects WHERE compensates_effect_id IS NULL",
+                "SELECT state FROM external_operation_effects WHERE compensates_effect_id IS NULL",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -1008,7 +1008,7 @@ async fn refusal_case(mode: Refusal) {
         assert!(peer.methods.lock().unwrap().contains(&Method::Cancel));
         assert!(!peer.methods.lock().unwrap().contains(&Method::Bye));
     }
-    assert_eq!(db.query_row("SELECT count(*) FROM operation_effects WHERE compensates_effect_id IS NOT NULL AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row("SELECT count(*) FROM external_operation_effects WHERE compensates_effect_id IS NOT NULL AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // Replay the original public invitation. Ended Sessions may refuse current
     // access; either response must retain the original once-only attempt.
     let _ = client.session_command(request).await;

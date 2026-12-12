@@ -18,6 +18,7 @@ import {
     type JsonObject,
 } from "./uctp_json.js";
 import { identifier, type Scope } from "./uctp_wire.js";
+import { until, type OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
 import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
@@ -115,6 +116,10 @@ export class BrowserWebRtcReplacement {
     }
     get savedReadiness(): JsonObject | undefined {
         return this.readyOffer ? copy(this.readyOffer) : undefined;
+    }
+    /** Notices that this original operation moved; they grant nothing. */
+    watch(): OperationWatch {
+        return this.client.watchOperation(this.root.operationId);
     }
     private observe(value: JsonObject): JsonObject {
         if (Number(value.revision) < this.observedRevision)
@@ -395,6 +400,11 @@ export class BrowserWebRtcReplacement {
         const raw=final?value.receiver_video_release:value.receiver_video_post_cut;return raw;
     }
     get requiresPublicationReceipt(): boolean { return this.client.negotiatedPublicationReceipts; }
+    /** The selected public renderer presented the published receiver track. */
+    reportPresented(): void {
+        if (this.receiptTrack && typeof this.receiptTrack.stream_id === "string")
+            this.client.reportHandoffPresented(this.root.operationId, [this.receiptTrack.stream_id]);
+    }
     async prepareReceipt(
         marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack,
         until: number, current: () => boolean,
@@ -543,11 +553,18 @@ export class BrowserWebRtcReplacement {
                 Math.max(1, Math.floor(budget.remaining() / 2)),
             ),
         });
+        const moved = this.watch();
         const delay = () =>
             budget.run(
                 () =>
-                    new Promise<void>((resolve) =>
-                        setTimeout(resolve, Math.min(20, budget.remaining())),
+                    moved.next(
+                        Math.max(
+                            1,
+                            Math.min(
+                                replayNeeded ? until(nextReplayAt) : Infinity,
+                                budget.remaining(),
+                            ),
+                        ),
                     ),
                 options.signal,
             );
@@ -584,53 +601,57 @@ export class BrowserWebRtcReplacement {
                     Math.min(1000, 50 * 2 ** (attempts - 1));
             }
         };
-        await sendReady();
-        for (;;) {
-            let value: JsonObject;
-            try {
-                value = await this.status(ioOptions());
-            } catch (error) {
+        try {
+            await sendReady();
+            for (;;) {
+                let value: JsonObject;
+                try {
+                    value = await this.status(ioOptions());
+                } catch (error) {
+                    if (
+                        options.signal?.aborted ||
+                        this.client.closed ||
+                        !recoverableReadinessFailure(error)
+                    )
+                        throw error;
+                    await delay();
+                    continue;
+                }
+                if (value.state === "completed") {
+                    return this.completedReceipt(value);
+                }
+                if (["failed", "cancelled"].includes(String(value.state))) {
+                    this.refused = true;
+                    throw new ConnectError(
+                        "refused",
+                        "Original WebRTC replacement did not complete",
+                    );
+                }
                 if (
-                    options.signal?.aborted ||
-                    this.client.closed ||
-                    !recoverableReadinessFailure(error)
+                    ![
+                        "accepted",
+                        "preparing",
+                        "ready",
+                        "committing",
+                        "unknown",
+                        "interrupted",
+                    ].includes(String(value.state))
                 )
-                    throw error;
-                await delay();
-                continue;
+                    throw protocol("Invalid original WebRTC replacement state");
+                if (
+                    replayNeeded &&
+                    attempts < 8 &&
+                    performance.now() >= nextReplayAt &&
+                    value.state === "preparing" &&
+                    value.native_replacement_prepared === true
+                ) {
+                    await sendReady();
+                } else {
+                    await delay();
+                }
             }
-            if (value.state === "completed") {
-                return this.completedReceipt(value);
-            }
-            if (["failed", "cancelled"].includes(String(value.state))) {
-                this.refused = true;
-                throw new ConnectError(
-                    "refused",
-                    "Original WebRTC replacement did not complete",
-                );
-            }
-            if (
-                ![
-                    "accepted",
-                    "preparing",
-                    "ready",
-                    "committing",
-                    "unknown",
-                    "interrupted",
-                ].includes(String(value.state))
-            )
-                throw protocol("Invalid original WebRTC replacement state");
-            if (
-                replayNeeded &&
-                attempts < 8 &&
-                performance.now() >= nextReplayAt &&
-                value.state === "preparing" &&
-                value.native_replacement_prepared === true
-            ) {
-                await sendReady();
-            } else {
-                await delay();
-            }
+        } finally {
+            moved.close();
         }
     }
 }

@@ -217,11 +217,12 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
     if digest(&challenge) != row.challenge_hash {
         return Err(Error::forbidden());
     }
-    let installation_id = c
-        .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let installation_id = crate::authority_facts::one(
+        c,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )?;
     Ok(EnrollmentOffer {
         profile: connect_protocol::enrollment::PROFILE.into(),
         enrollment_id: row.id.clone(),
@@ -325,11 +326,12 @@ fn current_credential(c: &Connection, row: &Row) -> Result<EnrollmentCredential>
     if !valid {
         return Err(Error::forbidden());
     }
-    let installation_id = c
-        .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let installation_id = crate::authority_facts::one(
+        c,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )?;
     Ok(EnrollmentCredential {
         enrollment_id: row.id.clone(),
         endpoint_id: row.endpoint.clone(),
@@ -370,14 +372,16 @@ pub(crate) fn credential_binding(
     c: &Connection,
     credential: &str,
 ) -> Result<Option<EnrollmentCredentialBinding>> {
-    let id: Option<String> = c
-        .query_row(
+    let key = [credential];
+    let id: Option<String> = crate::authority_facts::read(c, "enrollment", &key, || {
+        c.query_row(
             "SELECT id FROM client_enrollments WHERE credential_id=?1",
             [credential],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())
+    })?;
     let Some(id) = id else {
         return Ok(None);
     };

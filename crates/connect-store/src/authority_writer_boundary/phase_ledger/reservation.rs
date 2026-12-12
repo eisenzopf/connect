@@ -115,7 +115,6 @@ impl State {
             root_revision,
             reservation_root: Some(reservation_root),
             candidate_audience: None,
-            commit_capture: None,
             scoped_capture: None,
             data_control_capture: None,
             _proof: proof.clone(),

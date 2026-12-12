@@ -82,13 +82,10 @@ impl NativeConsultationOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        let mut statement=c.prepare("SELECT identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-        for identity in statement
-            .query_map([&self.record], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
+        for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&self.record], |r| r.get::<_, String>(0))?
         {
             scopes.push(crate::AuthorityScope::identity(
-                &identity.map_err(|_| Error::storage())?,
+                &identity,
                 crate::AuthorityMode::Read,
             )?);
         }
@@ -228,7 +225,7 @@ impl Store {
              OR (b.candidate_kind='sip' AND v.generation=1 AND EXISTS(
                SELECT 1 FROM initial_telephone_operations n
                JOIN operations child ON child.record_id=n.operation_record_id AND child.connection_id=v.id AND child.state='completed' AND child.cancel_requested=0
-               JOIN operation_effects observed ON observed.id=n.effect_id AND observed.state='confirmed'
+               JOIN external_effects observed ON observed.id=n.effect_id AND observed.state='confirmed'
                JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
                JOIN initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
                WHERE n.parent_kind='consultation' AND n.parent_record_id=b.operation_record_id

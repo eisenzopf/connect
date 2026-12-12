@@ -5,8 +5,11 @@ use crate::{NativeMediaOrigin, NativeReplacementMediaOrigin, NativeReplacementSt
 use connect_protocol::transitions::{EffectState, OperationState};
 use std::sync::Arc;
 mod continuation;
+mod in_memory;
 mod publication_sql;
 mod scoped_handoff;
+#[cfg(feature = "test-support")]
+mod statement_budget;
 mod writer_boundary;
 struct Movement {
     f: Fixture,
@@ -255,7 +258,8 @@ fn captured_projection_refuses_contention_without_parking_packet_readers() {
         established.runtime_connection_id()
     );
     assert_eq!(repeated.generation(), established.generation());
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     assert_eq!(
         Store::inspect_snapshot(m.f.store.path()).unwrap(),
         completed
@@ -358,7 +362,8 @@ fn captured_projection_drains_short_packet_readers_without_long_writer_parking()
         established.runtime_connection_id()
     );
     assert_eq!(duplicate.generation(), established.generation());
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     assert_eq!(
         Store::inspect_snapshot(m.f.store.path()).unwrap(),
         completed
@@ -759,19 +764,15 @@ fn replacement_known_commit_capture_survives_cancel_revocation_and_failed_metada
     let observed = ready(&read, &expected);
     let capture = attempt.committed(expected, &observed).unwrap();
     drop(read);
-    m.f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_commit_failure BEFORE UPDATE ON native_replacement_steps WHEN NEW.phase='commit' BEGIN SELECT RAISE(ABORT,'isolated metadata failure'); END;").unwrap();
-    assert_eq!(
-        m.f.store
-            .record_native_replacement_committed(&capture)
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
+    // Capture confirms the held commit in memory: no metadata write can fail.
+    let before_capture = Store::inspect_snapshot(m.f.store.path()).unwrap();
     m.f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fixture_commit_failure")
+        .record_native_replacement_committed(&capture)
         .unwrap();
+    assert_eq!(
+        Store::inspect_snapshot(m.f.store.path()).unwrap(),
+        before_capture
+    );
     cancel(&m.f, &m.key, &m.command);
     let admin = m.f.store.revalidate(&m.f.admin).unwrap();
     m.f.store.revoke(&admin, &m.key).unwrap();
@@ -781,7 +782,9 @@ fn replacement_known_commit_capture_survives_cancel_revocation_and_failed_metada
             .unwrap();
     assert!(record.cancel_requested);
     assert_eq!(record.state, OperationState::Unknown);
-    assert_eq!(record.effects.len(), 7);
+    // Allocation, start, the media steps and the commit are held in memory
+    // until the switch-over; only the confirmed preparation is an effect.
+    assert_eq!(record.effects.len(), 1);
     assert!(record
         .effects
         .iter()

@@ -52,9 +52,15 @@ fn fixture_write<T>(
     action: impl FnOnce(&rusqlite::Connection) -> T,
 ) -> T {
     let writer = fixture_writer(m, store, activation);
-    let c = store.connection_with_authority(&writer).unwrap();
-    action(&c)
+    let written = {
+        let c = store.connection_with_authority(&writer).unwrap();
+        action(&c)
+    };
     // SQL Unit drops before its complete Writer; no Writer crosses packet read.
+    drop(writer);
+    // Facts derived right after a write are derived once more before they stay.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    written
 }
 fn held_complete_source_pair(
     m: &Movement,
@@ -187,7 +193,9 @@ fn exact_started_commit_can_read_current_public_pair_before_journal_projection()
                 .unwrap();
         }
     }
-    assert_ne!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    // Admission and capture hold the commit in memory: nothing is written
+    // before the switch-over.
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
     assert!(m
         .f
         .store
@@ -268,14 +276,10 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                 c.execute(sql, [record]).unwrap();
             }
             "foreign-attempt" => {
-                let sql = "UPDATE native_replacement_steps SET attempt_id='another-attempt' WHERE operation_record_id=?1 AND phase='commit'";
-                immutable(
-                    c.execute(sql, [record]).unwrap_err(),
-                    "native replacement step is immutable",
-                );
-                c.execute_batch("DROP TRIGGER native_replacement_step_immutable")
-                    .unwrap();
-                c.execute(sql, [record]).unwrap();
+                // The begun commit is held in memory until the switch-over.
+                m.f.store
+                    .replacement_setup
+                    .foreign_commit_attempt_for_test(record, "another-attempt");
             }
             "cancelled" => {
                 c.execute(

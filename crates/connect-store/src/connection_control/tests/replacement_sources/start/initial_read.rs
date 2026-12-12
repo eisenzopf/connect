@@ -37,7 +37,7 @@ fn replacement_initial_read_waits_for_primary_sql_then_reads_same_original_witho
     assert_eq!(read.target().connection.generation, 2);
     drop(read);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn replacement_initial_read_cancellation_and_expiry_join_without_start_effect() 
         );
     }
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn replacement_initial_read_rechecks_source_withdrawal_after_sql_wait_without_st
         result
     });
     assert_eq!(result.unwrap_err().code, "forbidden");
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(f.count("operation_effects"), effects_before);
 }
 
@@ -176,5 +176,5 @@ fn replacement_initial_read_sql_and_policy_errors_are_terminal_without_effect() 
         .unwrap();
     drop(read);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }

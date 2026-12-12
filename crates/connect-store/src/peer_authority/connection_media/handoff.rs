@@ -290,7 +290,7 @@ impl NativeHandoffSelection {
             return Err(Error::forbidden());
         }
         for receiver in &self.sources {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![receiver.connection_id(),receiver.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![receiver.connection_id(),receiver.generation()], |r|r.get(0))?;
             if revision >= 9_007_199_254_740_990
                 || revisions
                     .get(receiver.runtime_connection_id())
@@ -760,7 +760,7 @@ impl Store {
             .0
             .session
             .clone();
-        caller.present=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![context.session_id,member.participant_id,member.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        caller.present=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![context.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
         caller.actor = member;
         let reads = views
             .into_iter()

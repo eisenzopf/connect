@@ -7,7 +7,7 @@ fn digest(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
 pub(super) fn admit(c: &Connection, origin: &ProviderSessionVoiceOrigin) -> Result<Ticket> {
-    let raw:Option<String>=c.query_row("SELECT p.quarantine_json FROM provider_session_voice p JOIN operation_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.provider_id IS NULL AND p.closed_at IS NULL AND e.state='unknown' AND NOT EXISTS(SELECT 1 FROM provider_voice_quarantine_resolutions r WHERE r.call_id=p.id)",[&origin.id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.flatten();
+    let raw:Option<String>=c.query_row("SELECT p.quarantine_json FROM provider_session_voice p JOIN external_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.provider_id IS NULL AND p.closed_at IS NULL AND e.state='unknown' AND NOT EXISTS(SELECT 1 FROM provider_voice_quarantine_resolutions r WHERE r.call_id=p.id)",[&origin.id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.flatten();
     let raw = raw.ok_or_else(|| {
         Error::new(
             "reconciliation-required",

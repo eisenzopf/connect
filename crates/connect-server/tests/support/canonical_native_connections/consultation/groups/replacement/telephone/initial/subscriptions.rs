@@ -136,7 +136,7 @@ pub(super) async fn replay(f: &Fixture, client: &mut CanonicalClient, cid: &str)
     )
     .await;
     assert_eq!(db.query_row("SELECT revision,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='initial-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?))).unwrap(),before);
-    assert_eq!(db.query_row("SELECT count(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row("SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -207,7 +207,7 @@ pub(super) async fn binding_busy(f: &Fixture, client: &mut CanonicalClient, cid:
                     )
                     .unwrap();
                 let effects: u64 = db.query_row(
-                    "SELECT count(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",
+                    "SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",
                     [], |r| r.get(0),
                 ).unwrap();
                 let _ = release.send(());
@@ -240,7 +240,7 @@ pub(super) async fn binding_busy(f: &Fixture, client: &mut CanonicalClient, cid:
     );
     holder.await.unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM operations WHERE operation_id='initial-select-phone' AND state='completed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
-    assert_eq!(db.query_row("SELECT count(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row("SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='initial-select-phone'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     // The parent fixture now verifies the same selected route with real marked
     // duplex audio and its original packet thresholds before normal cleanup.
 }

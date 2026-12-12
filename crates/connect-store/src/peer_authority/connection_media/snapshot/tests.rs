@@ -468,6 +468,9 @@ impl Fixture {
             )
             .unwrap();
         let packet_scope = Some(store.retain_packet_observers().unwrap());
+        // What is derived right after a write is derived once more, so begin
+        // later than that. `version_statements` tests the rule itself.
+        std::thread::sleep(Duration::from_millis(30));
         (
             Self {
                 packet_scope,

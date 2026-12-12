@@ -23,6 +23,7 @@ mod conversation_queries;
 mod conversations;
 mod cursor;
 mod events;
+mod external_effects;
 pub use events::{SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
@@ -111,6 +112,7 @@ pub use transitions::{
     TelephoneSignalDirection, TelephoneSignalRead, TransitionLease,
 };
 mod authority_admission;
+mod authority_facts;
 mod authority_fences;
 mod authority_writer_boundary;
 mod packet_observation;
@@ -124,7 +126,6 @@ mod user_delegation;
 pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
-pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use peer_authority::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
@@ -152,6 +153,7 @@ pub use peer_authority::{
     PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
 };
+pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;
@@ -194,6 +196,7 @@ pub use session_invitations::{
     SessionInvitationCancellation, SessionInvitationMetadata, SessionInvitationRead,
     SessionInvitationSource,
 };
+mod journal_append;
 mod session_decisions;
 mod session_routes;
 mod sessions;
@@ -219,6 +222,7 @@ use std::{
 };
 
 pub use authority_writer_boundary::history_retention::RuntimeHistoryCursor;
+pub use authority_writer_boundary::{OperationStateChange, StoreChange, StoreChangeSignal};
 pub use connection_control::sip_consultation::SipConsultationReservation;
 pub use identity::{Actor, IssuedCredential, Scope};
 pub use recovery::{Snapshot, SnapshotBlob};
@@ -229,7 +233,7 @@ pub use tasks::{
     TaskObservationBinding, VapiSessionContext,
 };
 pub(crate) mod native_stream_projection;
-pub const SCHEMA_VERSION: u32 = 136;
+pub const SCHEMA_VERSION: u32 = 143;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
@@ -262,6 +266,9 @@ pub struct Store {
     recover_foreign_runtime: bool,
     connectors: connector_registry::Registry,
     private_provider_cache: private_provider::Cache,
+    replacement_setup: transitions::native_replacements::setup_memory::SetupMemory,
+    /// Written once when the database is created; read once per Store.
+    installation_id: std::sync::OnceLock<String>,
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
@@ -767,6 +774,22 @@ impl Store {
             "../migrations/136_retired_telephone_replacement_lineage.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/137_replacement_setup_in_memory.sql"
+        ))
+        .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/138_replacement_commit_in_memory.sql"
+        ))
+        .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/139_journal_append_in_one_statement.sql"
+        ))
+        .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/140_external_effects.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/143_journal_append_alone.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -890,6 +913,7 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
+        journal_append::register(&connection)?;
         transitions::handoff_model::register(&connection)?;
         let acquire_schema_owner = || match runtime_ownership.permit(path)? {
             Some(owner) => Ok(owner),
@@ -900,6 +924,8 @@ impl Store {
         // TEMP triggers belong to the SQLite connection. Enroll every writable Store
         // handle before exposing it, including handles opened before any Session is live.
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
+        authority_writer_boundary::install_store_change_triggers(&connection)?;
+        authority_facts::install_triggers(&connection)?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
@@ -915,6 +941,8 @@ impl Store {
             recover_foreign_runtime: maintenance,
             connectors: Default::default(),
             private_provider_cache: Default::default(),
+            replacement_setup: Default::default(),
+            installation_id: Default::default(),
             record_context_projector: Default::default(),
             session_codec_coordinator: Default::default(),
             session_ready_origins: Default::default(),
@@ -950,11 +978,16 @@ impl Store {
         c.execute_batch(pragmas).map_err(|_| Error::storage())
     }
     pub fn installation_id(&self) -> Result<String> {
-        self.connection()?
+        if let Some(id) = self.installation_id.get() {
+            return Ok(id.clone());
+        }
+        let id: String = self
+            .connection()?
             .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
                 r.get(0)
             })
-            .map_err(|_| Error::storage())
+            .map_err(|_| Error::storage())?;
+        Ok(self.installation_id.get_or_init(|| id).clone())
     }
     pub fn integrity_check(&self) -> Result<()> {
         let result: String = self
@@ -1222,3 +1255,12 @@ mod scoped_phase_timing;
 
 #[cfg(feature = "test-support")]
 pub use media_authorization::MediaAuthorizationWatcherPause;
+
+/// Attribute the SQL of a Store method to a named phase in a pilot run.
+#[cfg(feature = "test-support")]
+pub(crate) use native_handoff_pilot_for_test::enter as sql_scope;
+
+/// Without test support the phase label compiles away.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn sql_scope(_phase: &'static str) {}

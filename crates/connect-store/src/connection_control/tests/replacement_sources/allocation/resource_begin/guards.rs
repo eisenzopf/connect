@@ -210,16 +210,12 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
     let allocated = Arc::new(attempt.allocated(expected).unwrap());
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&allocated, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&allocated, &proof),
+        )
         .unwrap();
-    assert_eq!(
-        record
-            .effects
-            .iter()
-            .filter(|effect| effect.provider == "native-replacement-allocate")
-            .count(),
-        1
-    );
+    assert!(f.held("allocate").iter().any(|step| step.observation.is_some()));
     drop(proof);
     let mut start_request = request.clone();
     let crate::PeerCommand::NativeConnectionOffer(intent) = &mut start_request.command else {
@@ -251,16 +247,12 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
     drop(read);
     let record = f
         .store
-        .record_native_replacement_started_with_peer(&attempt.started(expected).unwrap(), &proof)
+        .recorded(f.store.record_native_replacement_started_with_peer(
+            &attempt.started(expected).unwrap(),
+            &proof,
+        ))
         .unwrap();
-    assert_eq!(
-        record
-            .effects
-            .iter()
-            .filter(|effect| effect.provider == "native-replacement-start")
-            .count(),
-        1
-    );
+    assert!(f.held("start").iter().any(|step| step.observation.is_some()));
 }
 
 #[test]

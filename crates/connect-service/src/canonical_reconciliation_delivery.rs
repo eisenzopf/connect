@@ -19,7 +19,7 @@ pub(crate) struct Listener {
     origin: Arc<NativeRequestOrigin>,
     entry: Arc<Connection>,
     physical: CancellationToken,
-    queue: Weak<Queue>,
+    queue: crate::back_reference::BackRef<Queue>,
 }
 impl Listener {
     fn current(&self) -> bool {
@@ -227,7 +227,7 @@ impl Queue {
             let payload = serde_json::to_value(&queued.hint)
                 .map_err(|_| DispatchError::StorageUnavailable)?;
             let policy = Arc::new(Policy {
-                runtime: Arc::downgrade(runtime),
+                runtime: Arc::downgrade(runtime).into(),
                 listener: queued.listener.clone(),
                 record: queued.hint.record_id.clone(),
                 payload: payload.clone(),
@@ -294,7 +294,7 @@ impl Runtime {
             entry,
             origin,
             physical: physical.lifetime.clone(),
-            queue: Arc::downgrade(&physical.reconciliations),
+            queue: Arc::downgrade(&physical.reconciliations).into(),
         });
         let mut state = physical
             .reconciliations
@@ -315,10 +315,89 @@ impl Runtime {
 }
 
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     listener: Arc<Listener>,
     record: String,
     payload: serde_json::Value,
+}
+impl Policy {
+    fn acquire_body<'a>(
+        &'a self,
+        origin: &'a NativeRequestOrigin,
+        payload: &'a serde_json::Value,
+    ) -> crate::back_reference::Work<'a, std::result::Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            if !std::ptr::eq(origin, self.listener.origin.as_ref()) || payload != &self.payload {
+                return Err(DispatchError::Authority);
+            }
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            let (read, hint) = loop {
+                if !self.listener.current() || runtime.stop.is_cancelled() {
+                    return Err(DispatchError::Closed);
+                }
+                match runtime
+                    .media
+                    .store
+                    .try_native_reconciliation_hint_read(&self.listener.entry.origin, &self.record)
+                {
+                    Ok(value) => break value,
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable"
+                        ) =>
+                    {
+                        tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.listener.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>()}
+                    }
+                    Err(error) => {
+                        tracing::debug!(target:"connect_service::canonical_reconciliation_delivery",code=%error.code,"Routing hint current owner read refused");
+                        return Err(DispatchError::Authority);
+                    }
+                }
+            };
+            if serde_json::to_value(&hint).map_err(|_| DispatchError::StorageUnavailable)?
+                != *payload
+            {
+                tracing::debug!(target:"connect_service::canonical_reconciliation_delivery","Routing hint immutable journal metadata mismatch");
+                return Err(DispatchError::Authority);
+            }
+            let read = Arc::new(read);
+            let view = read.media().target();
+            let scope = origin.request_scope(read.stream_revision());
+            let target = &self.listener.entry.origin;
+            if scope.origin.media.connection.as_str() != target.runtime_connection_id()
+                || scope.origin.media.wire_conversation.as_deref() != Some(target.conversation_id())
+                || scope.origin.media.wire_session != target.session_id()
+                || scope.origin.media.wire_connection != target.connection_id()
+                || scope.origin.participant.as_str() != target.participant_id()
+                || scope.origin.membership_epoch != target.membership_epoch()
+                || scope.origin.device.as_str() != view.device_id
+                || scope.origin.endpoint.as_str() != view.connection.endpoint_id
+                || scope.origin.identity.as_str() != view.session.actor.identity_id
+                || scope.connection_generation != view.connection.generation
+                || !rvoip_core::staged_streams::reliable_data::same_credential(
+                    &scope.origin.principal,
+                    &self.listener.entry.principal,
+                )
+            {
+                tracing::debug!(target:"connect_service::canonical_reconciliation_delivery",generation=scope.connection_generation,current_generation=view.connection.generation,"Routing hint physical source mismatch");
+                return Err(DispatchError::Authority);
+            }
+            let remaining = (chrono::DateTime::from_timestamp(read.media().expires_at(), 0)
+                .ok_or(DispatchError::Authority)?
+                - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| DispatchError::Authority)?;
+            let current = read.clone();
+            let listener = self.listener.clone();
+            let stop = runtime.stop.clone();
+            Ok(AuthorityLease::checking(
+                read,
+                Instant::now() + remaining.min(Duration::from_secs(1)),
+                move || current.current() && listener.current() && !stop.is_cancelled(),
+            ))
+        })
+    }
 }
 #[async_trait::async_trait]
 impl rvoip_uctp::v2::native_journal_delivery::NativeJournalWritePolicy for Policy {
@@ -327,72 +406,6 @@ impl rvoip_uctp::v2::native_journal_delivery::NativeJournalWritePolicy for Polic
         origin: &NativeRequestOrigin,
         payload: &serde_json::Value,
     ) -> std::result::Result<AuthorityLease, DispatchError> {
-        if !std::ptr::eq(origin, self.listener.origin.as_ref()) || payload != &self.payload {
-            return Err(DispatchError::Authority);
-        }
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        let (read, hint) = loop {
-            if !self.listener.current() || runtime.stop.is_cancelled() {
-                return Err(DispatchError::Closed);
-            }
-            match runtime
-                .media
-                .store
-                .try_native_reconciliation_hint_read(&self.listener.entry.origin, &self.record)
-            {
-                Ok(value) => break value,
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.listener.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>()}
-                }
-                Err(error) => {
-                    tracing::debug!(target:"connect_service::canonical_reconciliation_delivery",code=%error.code,"Routing hint current owner read refused");
-                    return Err(DispatchError::Authority);
-                }
-            }
-        };
-        if serde_json::to_value(&hint).map_err(|_| DispatchError::StorageUnavailable)? != *payload {
-            tracing::debug!(target:"connect_service::canonical_reconciliation_delivery","Routing hint immutable journal metadata mismatch");
-            return Err(DispatchError::Authority);
-        }
-        let read = Arc::new(read);
-        let view = read.media().target();
-        let scope = origin.request_scope(read.stream_revision());
-        let target = &self.listener.entry.origin;
-        if scope.origin.media.connection.as_str() != target.runtime_connection_id()
-            || scope.origin.media.wire_conversation.as_deref() != Some(target.conversation_id())
-            || scope.origin.media.wire_session != target.session_id()
-            || scope.origin.media.wire_connection != target.connection_id()
-            || scope.origin.participant.as_str() != target.participant_id()
-            || scope.origin.membership_epoch != target.membership_epoch()
-            || scope.origin.device.as_str() != view.device_id
-            || scope.origin.endpoint.as_str() != view.connection.endpoint_id
-            || scope.origin.identity.as_str() != view.session.actor.identity_id
-            || scope.connection_generation != view.connection.generation
-            || !rvoip_core::staged_streams::reliable_data::same_credential(
-                &scope.origin.principal,
-                &self.listener.entry.principal,
-            )
-        {
-            tracing::debug!(target:"connect_service::canonical_reconciliation_delivery",generation=scope.connection_generation,current_generation=view.connection.generation,"Routing hint physical source mismatch");
-            return Err(DispatchError::Authority);
-        }
-        let remaining = (chrono::DateTime::from_timestamp(read.media().expires_at(), 0)
-            .ok_or(DispatchError::Authority)?
-            - chrono::Utc::now())
-        .to_std()
-        .map_err(|_| DispatchError::Authority)?;
-        let current = read.clone();
-        let listener = self.listener.clone();
-        let stop = runtime.stop.clone();
-        Ok(AuthorityLease::checking(
-            read,
-            Instant::now() + remaining.min(Duration::from_secs(1)),
-            move || current.current() && listener.current() && !stop.is_cancelled(),
-        ))
+        self.acquire_body(origin, payload).await
     }
 }

@@ -670,12 +670,22 @@ pub(super) fn descriptor(
     )
 }
 
-pub(super) async fn store_call<T: Send + 'static>(
+#[cfg_attr(feature = "test-support", track_caller)]
+pub(super) fn store_call<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ControlStore, f)
-        .await
-        .map_err(|_| Error::storage())?
+) -> impl std::future::Future<Output = Result<T>> + Send {
+    // Test-only SQL accounting by call site; the call itself is unchanged.
+    #[cfg(feature = "test-support")]
+    let f = {
+        use connect_store::native_handoff_pilot_for_test::{line_scope, scope};
+        let caller = line_scope(std::panic::Location::caller());
+        move || scope(caller, f)
+    };
+    async move {
+        crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ControlStore, f)
+            .await
+            .map_err(|_| Error::storage())?
+    }
 }
 
 // Only pre-submission planning or idempotent refusal recording belongs here.

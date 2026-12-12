@@ -1,9 +1,10 @@
-import { publicationProfile, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
+import { handoffProfiles, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
 import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebTransportControl, WebSocketControl, } from "./browser_control_transport.js";
+import { OperationWatches } from "./operation_watch.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
 import { signEnvelope, validateSigningIdentity, verifyEnvelope, } from "./uctp_signing.js";
@@ -148,6 +149,7 @@ export class BrowserClient {
     pending = new Map();
     abandonedReplies = new Map();
     seen = new Map();
+    operations = new OperationWatches();
     events = [];
     eventBytes = 0;
     listeners = new Set();
@@ -235,6 +237,8 @@ export class BrowserClient {
             url.port === "0" ||
             /\s/.test(options.url) ||
             (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
+            (options.receiverOverlap !== undefined && (typeof options.receiverOverlap !== "boolean" ||
+                (options.receiverOverlap && options.publicationReceipts !== true))) ||
             !identifier(options.identityId) ||
             !identifier(options.device.id) ||
             !options.device.kind ||
@@ -275,7 +279,7 @@ export class BrowserClient {
                 .pump()
                 .catch((error) => physical.close(error)));
             const receiptCapabilities = options.publicationReceipts === true
-                ? { capabilities: { handoff_profiles: [publicationProfile] } }
+                ? { capabilities: { handoff_profiles: handoffProfiles(options.receiverOverlap === true) } }
                 : {};
             const hello = await client.exchange(envelope("auth.hello", {
                 device: {
@@ -298,7 +302,7 @@ export class BrowserClient {
                 !Array.isArray(capabilities.application_profiles) ||
                 !capabilities.application_profiles.includes("connect/2"))
                 throw new ConnectError("authentication", "Server did not offer connect/2 bearer authentication");
-            if (options.publicationReceipts && !selectedPublicationProfile(capabilities))
+            if (options.publicationReceipts && !selectedPublicationProfile(capabilities, options.receiverOverlap === true))
                 throw new ConnectError("authentication", "Peer did not negotiate required handoff publication receipts");
             const frames = await client.exchange(envelope("auth.response", { method: "bearer", credential: options.credential, ...receiptCapabilities }, { in_reply_to: challenge.id }), true, (f) => f.type === "auth.session" || f.type === "error", {
                 timeoutMs: Math.max(1, until - performance.now()),
@@ -308,7 +312,7 @@ export class BrowserClient {
             if (auth.type !== "auth.session" ||
                 auth.payload.application_profile !== "connect/2" ||
                 (options.publicationReceipts === true
-                    ? !selectedPublicationProfile(auth.payload.capabilities)
+                    ? !selectedPublicationProfile(auth.payload.capabilities, options.receiverOverlap === true)
                     : jsonObject(auth.payload.capabilities) && auth.payload.capabilities.handoff_profiles !== undefined) ||
                 auth.payload.identity_id !== options.identityId ||
                 typeof auth.payload.session_token !== "string" ||
@@ -325,6 +329,22 @@ export class BrowserClient {
     }
     get negotiatedPublicationReceipts() {
         return this.auth !== undefined && this.options.publicationReceipts === true;
+    }
+    get negotiatedReceiverOverlap() {
+        return this.negotiatedPublicationReceipts && this.options.receiverOverlap === true;
+    }
+    /** Send one signed handoff.presented for the accepted publication of this
+     * operation. Only ends the server's bounded old receive-only drain. */
+    reportHandoffPresented(operationId, trackIds) {
+        if (!this.negotiatedReceiverOverlap)
+            return;
+        const owner = receiptFor(this, operationId);
+        const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
+        if (!owner || !valid() || this.queuedWrites >= 16)
+            return;
+        const frame = owner.present(trackIds);
+        if (frame)
+            void this.write(frame, true, valid).catch(() => { });
     }
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport() {
@@ -430,6 +450,8 @@ export class BrowserClient {
                 if (this.seen.has(frame.id) || this.seen.size >= 4096)
                     throw new ConnectError("protocol", "Server replay or replay window exhausted");
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+                if (this.operations.accept(frame))
+                    continue;
                 if (frame.type === "handoff.published") {
                     // A receipt belongs to one authenticated target and has its
                     // own retry budget. Media and ordinary control do not wait
@@ -492,6 +514,12 @@ export class BrowserClient {
                 }
             }
         }
+    }
+    /** Wait for the server's notice that an operation moved. Open it before the
+     * first status read and close it when done; each notice means read again. */
+    watchOperation(operationId, wants) {
+        this.check();
+        return this.operations.watch(operationId, wants);
     }
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact

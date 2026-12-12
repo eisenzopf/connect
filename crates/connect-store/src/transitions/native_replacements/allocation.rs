@@ -3,7 +3,6 @@ use super::*;
 use crate::{PeerAuthorityGuard, PeerCommand, PeerSessionProjection};
 use connect_protocol::connection_control::OfferIntent;
 mod positive_capture;
-use positive_capture::PositiveResourceCapture;
 mod start;
 pub(super) use start::NativeReplacementNotSubmittedLineage;
 pub use start::{
@@ -86,16 +85,26 @@ impl NativeReplacementAllocationAttempt {
     }
 }
 fn require_confirmed_allocation(
+    store: &Store,
     c: &Connection,
     allocated: &NativeReplacementAllocated,
 ) -> Result<()> {
     let a = &allocated.attempt;
     let prepared = &a.prepared;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-allocate' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)",params![prepared.record,a.attempt,a.effect,allocated.observation,a.target],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !exact {
-        return Err(Error::forbidden());
+    if setup_step(
+        store,
+        c,
+        &prepared.record,
+        "allocate",
+        &a.attempt,
+        &a.effect,
+        &a.target,
+        Some(&allocated.observation),
+    )? {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
     }
-    Ok(())
 }
 pub(super) fn current_prepared(
     store: &Store,
@@ -114,7 +123,7 @@ fn current_prepared_with_packet_context(
 ) -> Result<serde_json::Value> {
     local_owner(store, &receipt.owner, &receipt.runtime)?;
     receipt.selection.origin.require(store, c)?;
-    let saved: Option<(String,i64)> = c.query_row("SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+    let saved: Option<(String,i64)> = crate::authority_facts::row(c, "SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7", params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation], |r|Ok((r.get(0)?,r.get(1)?)))?;
     let (raw, expires) = saved.ok_or_else(Error::forbidden)?;
     if expires <= crate::now() {
         return Err(Error::forbidden());
@@ -379,6 +388,7 @@ impl Store {
             T,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.begin_allocation");
         let mut c = match self.try_connection() {
             Err(error)
                 if error.code == "authority-busy" && error.message == "Current state is busy" =>
@@ -425,25 +435,18 @@ impl Store {
         if !read.current() || read.source.selection().origin.record != prepared.record {
             return Err(Error::forbidden());
         }
-        c.bind_available_mutation_authority(self, Self::peer_scopes(proof))?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        // Setup is held in memory (decision D4): beginning writes nothing.
+        // The switch-over writes this step once, with its confirmation.
+        let tx = c.transaction().map_err(|_| Error::storage())?;
         let required = self.native_replacement_resource_begin_scopes(&tx, &prepared.record)?;
         if !self.authority_covers(Self::peer_scopes(proof), &required) {
             return Err(Error::forbidden());
         }
         let saved = current_prepared(self, &tx, prepared)?;
         let (_, descriptor) = target_facts(self, &tx, prepared, credential, proof, &saved)?;
+        drop(tx);
         if read.descriptor != descriptor || !read.current() {
             return Err(Error::forbidden());
-        }
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='allocate')",[&prepared.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if exists {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Replacement allocation was already attempted",
-            ));
         }
         let attempt = format!("nra_{}", uuid::Uuid::new_v4());
         let effect = format!("nre_{}", uuid::Uuid::new_v4());
@@ -455,42 +458,21 @@ impl Store {
         expected["target_operation_id"] = descriptor["intent"]["operation_id"].clone();
         expected["target_key_id"] = descriptor["key_id"].clone();
         expected["allocated"] = serde_json::json!(true);
-        let (_, _, mutation) = self.native_replacement_bookkeeping_scopes(&tx, &prepared.record)?;
-        let permit = if self.authority_covers(Self::peer_scopes(proof), &mutation) {
-            None
-        } else {
-            Some(
-                self.authority_writer_boundary
-                    .native_resource_begin_ledger(
-                        self,
-                        &tx,
-                        proof,
-                        read.source(),
-                        crate::authority_writer_boundary::phase_ledger::Key {
-                            record: prepared.record.clone(),
-                            phase: "allocate",
-                            attempt: attempt.clone(),
-                            effect: effect.clone(),
-                            expected: target.clone(),
-                            runtime: prepared.runtime.clone(),
-                            reservation: prepared.reservation.clone(),
-                            digest: prepared.hash.clone(),
-                            stage: crate::authority_writer_boundary::phase_ledger::Stage::Begin,
-                        },
-                        &target,
-                    )?,
-            )
-        };
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-allocate',?1,'none','prepared',?3)",params![effect,prepared.record,target]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'allocate',?2,?3)",params![prepared.record,attempt,effect]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='allocate'",[&prepared.record]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1",[&effect]).map_err(|_|Error::storage())?;
-        native_handoffs::touch(&tx, &prepared.record, self)?;
         if !read.current() || !proof.current() {
             return Err(Error::forbidden());
         }
-        drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
+        self.replacement_setup
+            .begin_media(&prepared.record, "allocate", None, &attempt, &effect, &target)
+            .map_err(|error| {
+                if error.code == "reconciliation-required" {
+                    Error::new(
+                        "reconciliation-required",
+                        "Replacement allocation was already attempted",
+                    )
+                } else {
+                    error
+                }
+            })?;
         Ok((
             NativeReplacementAllocationAttempt {
                 prepared: prepared.clone(),
@@ -511,7 +493,6 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
         self.record_replacement_allocation(attempt, None, Some(Self::peer_scopes(proof)))
-            .map(|_| ())
     }
     pub fn native_replacement_allocation_uncertain(
         &self,
@@ -526,12 +507,12 @@ impl Store {
         captured: &NativeReplacementAllocationUncertain,
     ) -> Result<()> {
         self.record_replacement_allocation(&captured.attempt, None, None)
-            .map(|_| ())
     }
     pub fn record_native_replacement_allocated(
         &self,
         receipt: &NativeReplacementAllocated,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.record_allocated");
         self.record_replacement_allocation(&receipt.attempt, Some(&receipt.observation), None)
     }
     /// Reuse an already held target interval for historical capture. The owned
@@ -540,7 +521,7 @@ impl Store {
         &self,
         receipt: &NativeReplacementAllocated,
         proof: &PeerAuthorityGuard,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         self.record_replacement_allocation(
             &receipt.attempt,
             Some(&receipt.observation),
@@ -552,103 +533,50 @@ impl Store {
         attempt: &NativeReplacementAllocationAttempt,
         observation: Option<&str>,
         interval: Option<&Arc<crate::AuthorityGuardSet>>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.prepared;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
-        if let Some(observation) = observation {
-            let capture = PositiveResourceCapture {
-                prepared,
-                phase: "allocate",
-                attempt: &attempt.attempt,
-                effect: &attempt.effect,
-                target: &attempt.target,
+        match observation {
+            Some(observation) => self.confirm_setup_step(
+                &prepared.record,
+                "allocate",
+                &attempt.attempt,
+                &attempt.effect,
+                &attempt.target,
                 observation,
-            };
-            if let Some(record) = self.try_record_positive_native_resource(capture, interval)? {
-                return Ok(record);
-            }
+            ),
+            None => self.record_setup_step_lost(
+                &prepared.record,
+                "allocate",
+                &attempt.attempt,
+                &attempt.effect,
+                interval,
+            ),
         }
-        if let Some(held) = interval {
-            let mut c = self.try_connection()?;
-            return self.record_replacement_allocation_in(&mut c, attempt, observation, held);
-        }
-        let held = self.stable_authority_with(
-            None,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.try_connection()?;
-                admission::mutation_row_scopes(&rows::by_record(&c, &prepared.record)?)
-            },
-        )?;
-        let mut c = self.try_connection()?;
-        self.record_replacement_allocation_in(&mut c, attempt, observation, &held)
     }
+    #[cfg(test)]
     pub(crate) fn record_replacement_allocation_in(
         &self,
         c: &mut crate::installation_ownership::ConnectionGuard<'_>,
         attempt: &NativeReplacementAllocationAttempt,
         observation: Option<&str>,
         held: &Arc<crate::AuthorityGuardSet>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.prepared;
-        local_owner(self, &prepared.owner, &prepared.runtime)?;
-        let needed = admission::mutation_row_scopes(&rows::by_record(c, &prepared.record)?)?;
-        if !self.authority_covers(held, &needed) {
-            return Err(Error::forbidden());
-        }
-        c.bind_available_mutation_authority(self, held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &prepared.record)?;
-        admission::require_row(self, held, &row)?;
-        let old: Option<Option<String>> = tx.query_row("SELECT s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='allocate' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![prepared.record,prepared.runtime,prepared.reservation,prepared.hash,attempt.attempt,attempt.effect,attempt.target],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-        let old = old.ok_or_else(Error::forbidden)?;
-        if let Some(observation) = observation {
-            if let Some(old) = old {
-                if old != observation {
-                    return Err(conflict());
-                }
-                return Ok(row.record);
-            }
-            if !matches!(
-                row.record.state,
-                OperationState::Preparing | OperationState::Unknown
-            ) {
-                return Err(conflict());
-            }
-            tx.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='allocate'",params![prepared.record,observation]).map_err(|_|Error::storage())?;
-            tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&attempt.effect]).map_err(|_|Error::storage())?;
-        } else {
-            if old.is_some() {
-                return Err(conflict());
-            }
-            let recorded: bool = tx
-                .query_row(
-                    "SELECT state='unknown' FROM operation_effects WHERE id=?1",
-                    [&attempt.effect],
-                    |row| row.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if recorded {
-                return Ok(row.record);
-            }
-            tx.execute(
-                "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-                [&attempt.effect],
+        match observation {
+            Some(_) => self.record_replacement_allocation(attempt, observation, Some(held)),
+            None => {
+                c.bind_available_mutation_authority(self, held)?;
+                self.record_setup_step_lost_in(
+                c,
+                &prepared.record,
+                "allocate",
+                &attempt.attempt,
+                &attempt.effect,
+                held,
             )
-            .map_err(|_| Error::storage())?;
-            tx.execute(
-                "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
-                [&prepared.record],
-            )
-            .map_err(|_| Error::storage())?;
-            workers::invalidate(&tx, &prepared.record)?;
+            }
         }
-        native_handoffs::touch(&tx, &prepared.record, self)?;
-        let result = rows::by_record(&tx, &prepared.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
     }
 }
 
@@ -672,7 +600,7 @@ impl Store {
         if crate::provisioning::canonical_json(&read.descriptor)? != attempt.target {
             return Err(conflict());
         }
-        require_confirmed_allocation(&tx, captured)?;
+        require_confirmed_allocation(self, &tx, captured)?;
         let row = rows::by_record(&tx, &prepared.record)?;
         admission::require_row(self, Self::peer_scopes(proof), &row)?;
         tx.commit().map_err(|_| Error::storage())?;

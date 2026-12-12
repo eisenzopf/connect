@@ -1,0 +1,414 @@
+//! RT-6 step 4: the Session owner follows each live native device
+//! replacement the Store has reserved. Step 4b: at the commit decision point
+//! the owner takes the guarded cut decision first (`decide`); the Store's
+//! commit begins only on `Cut`. The Store still journals the original and
+//! supplies the media read until step 5 replaces it with owner generations.
+//! Each Store commit is then checked against the owner's phase and counted;
+//! a disagreement or a commit outside the decision point is logged.
+use super::{session_key, Admitted, SessionRuntime};
+use connect_session_runtime::{
+    ConnectionId, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy, MovePhase,
+    MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId, TrackKey,
+};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Weak,
+};
+
+/// Process-wide agreement counters, read by tests and diagnostics.
+#[derive(Default)]
+pub(crate) struct Agreement {
+    pub(crate) followed: AtomicU64,
+    pub(crate) not_followed: AtomicU64,
+    pub(crate) agreed: AtomicU64,
+    pub(crate) disagreed: AtomicU64,
+    /// Store commits that did not pass the followed decision point.
+    pub(crate) unhooked: AtomicU64,
+    /// Packets the Store admitted and the owner's route table fenced.
+    pub(crate) fenced: AtomicU64,
+}
+
+impl Agreement {
+    /// Counted per packet; logged at the first and each power of two.
+    pub(crate) fn record_fence(&self, connection: &str, version: u64) {
+        let n = self.fenced.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::warn!(target: TARGET, connection, version, fenced = n,
+                "Owner route view fenced a Store-admitted packet");
+        }
+    }
+}
+
+const TARGET: &str = "connect_service::session_runtime";
+/// Shadow preparation outlives any Store replacement deadline; the Store's
+/// own terminal outcome settles the move.
+const SHADOW_DEADLINE_MS: u64 = 10 * 60 * 1000;
+
+fn audio(direction: Direction) -> TrackKey {
+    TrackKey {
+        track: TrackId::new("audio").expect("static id"),
+        direction,
+    }
+}
+
+/// The owner's answer at the commit decision point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Cut,
+    /// Not ready yet; the Store retries the same turn.
+    NotYet,
+    /// The move cannot cut; the Store must not begin its commit.
+    Refused(&'static str),
+}
+
+/// Which Store move the owner follows. A replacement moves one participant
+/// to a new device; a handoff (RT-7) transfers the speaking role to another
+/// participant's live connection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    Replace,
+    Transfer {
+        disposition: Disposition,
+        scope: RoleScope,
+    },
+}
+
+/// One followed move. Dropping it without a Store outcome counts as a
+/// Store abandonment.
+pub(crate) struct ShadowReplace {
+    owner: Weak<SessionRuntime>,
+    slot: SlotRef,
+    original: OriginalId,
+    successor: ConnectionId,
+    decided: AtomicBool,
+    settled: AtomicBool,
+}
+
+impl ShadowReplace {
+    /// Admit the same move in the owner once the Store has reserved it.
+    /// `None` means the owner could not follow it (counted, logged).
+    pub(crate) fn follow(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+    ) -> Option<Arc<Self>> {
+        Self::follow_move(owner, tenant, session, operation, old, new, Kind::Replace)
+    }
+
+    /// RT-7: follow one Store-reserved handoff. The incoming connection is
+    /// already live, so its readiness is observed at once.
+    pub(crate) fn follow_transfer(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        outgoing: &str,
+        incoming: &str,
+        disposition: Disposition,
+        scope: RoleScope,
+    ) -> Option<Arc<Self>> {
+        let kind = Kind::Transfer { disposition, scope };
+        let shadow =
+            Self::follow_move(owner, tenant, session, operation, outgoing, incoming, kind)?;
+        shadow.ready();
+        Some(shadow)
+    }
+
+    fn follow_move(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+        kind: Kind,
+    ) -> Option<Arc<Self>> {
+        let followed = Self::try_follow(owner, tenant, session, operation, old, new, kind);
+        let counter = if followed.is_ok() {
+            &owner.agreement.followed
+        } else {
+            &owner.agreement.not_followed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        match followed {
+            Ok(shadow) => {
+                owner.status.register(operation, shadow.slot);
+                tracing::debug!(target: TARGET, operation, ?kind, "Shadow replace followed");
+                Some(Arc::new(shadow))
+            }
+            Err(reason) => {
+                tracing::info!(target: TARGET, operation, ?kind, reason, "Shadow replace not followed");
+                None
+            }
+        }
+    }
+
+    fn try_follow(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+        kind: Kind,
+    ) -> Result<Self, &'static str> {
+        let key = session_key(tenant, session).ok_or("invalid-session-key")?;
+        let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
+        let old = ConnectionId::new(old).map_err(|_| "invalid-old")?;
+        let new = ConnectionId::new(new).map_err(|_| "invalid-new")?;
+        let slot = owner.resolve(&key).map_err(|_| "session-not-projected")?;
+        // The incumbent is projected from the registry. A replacement's
+        // candidate is attached for the same participant if the registry has
+        // not yet; a handoff's incoming connection must already be projected.
+        let (participant, incoming) = owner
+            .read(slot, |s| {
+                (
+                    s.attachment(&old).map(|a| a.participant.clone()),
+                    s.attachment(&new).map(|a| a.participant.clone()),
+                )
+            })
+            .map_err(|_| "stale-slot")?;
+        let participant = participant.ok_or("incumbent-not-projected")?;
+        let incoming = match kind {
+            Kind::Replace => participant.clone(),
+            Kind::Transfer { .. } => incoming.ok_or("incoming-not-projected")?,
+        };
+        // Shadow grant: the incumbent's current sources. Per-pair permission
+        // parity is covered by the Store fixture tests, not by this mode.
+        let grant = owner
+            .turn(slot, |s| {
+                let _ = s.attach(new.clone(), incoming.clone());
+                let grant = s
+                    .edges()
+                    .filter(|e| e.receiver == old && e.source != new)
+                    .map(|e| e.source.clone())
+                    .collect();
+                (grant, Vec::new())
+            })
+            .map_err(|_| "stale-slot")?;
+        let request = MoveRequest {
+            original: original.clone(),
+            digest: match kind {
+                Kind::Replace => format!("shadow-replace:{old}:{new}"),
+                Kind::Transfer { .. } => format!("shadow-handoff:{old}:{new}"),
+            },
+            variant: match kind {
+                Kind::Replace => MoveVariant::ReplaceAttachment {
+                    participant,
+                    old,
+                    new: new.clone(),
+                },
+                Kind::Transfer { disposition, scope } => MoveVariant::TransferResponsibility {
+                    from: participant,
+                    from_connection: old,
+                    to: incoming,
+                    to_connection: new.clone(),
+                    disposition,
+                    scope,
+                },
+            },
+            required: vec![audio(Direction::Receive)],
+            deadline: owner.now() + SHADOW_DEADLINE_MS,
+            // An upper bound of the Store's receiver-overlap drain: the owner
+            // starts it at its own completion, after the physical switch.
+            drain: matches!(kind, Kind::Replace).then(|| DrainPolicy {
+                duration: crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN
+                    .as_millis() as u64,
+            }),
+            // The Store has already reserved the original; the owner's own
+            // durable copy belongs to step 4b.
+            durable: false,
+            successor_may_receive: grant,
+        };
+        match owner.admit(slot, request) {
+            Ok(Ok(Admitted::Accepted)) => {}
+            Ok(Ok(Admitted::Replay(_))) => return Err("replayed"),
+            Ok(Err(_)) => return Err("owner-refused-admission"),
+            Err(_) => return Err("stale-slot"),
+        }
+        Ok(Self {
+            owner: Arc::downgrade(owner),
+            slot,
+            original,
+            successor: new,
+            decided: AtomicBool::new(false),
+            settled: AtomicBool::new(false),
+        })
+    }
+
+    /// The Store recorded the candidate's readiness phase.
+    pub(crate) fn ready(&self) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let generation = owner.read(self.slot, |s| match s.phase(&self.original) {
+            Some(MovePhase::Preparing) => s.attachment(&self.successor).map(|a| a.generation),
+            _ => None,
+        });
+        if let Ok(Some(generation)) = generation {
+            let _ = owner.observe_ready(
+                self.slot,
+                &self.original,
+                &audio(Direction::Receive),
+                generation,
+            );
+        }
+    }
+
+    /// RT-6 step 4b: the owner's guarded cut decision, taken before the
+    /// Store's commit begins. Only `Cut` lets the Store commit and publish.
+    /// A runnable move the owner worker already cut counts as `Cut`.
+    pub(crate) fn decide(&self) -> Decision {
+        let Some(owner) = self.owner.upgrade() else {
+            return Decision::Refused("owner-stopped");
+        };
+        let now = owner.now();
+        let decision = owner.turn(self.slot, |s| {
+            let decision = match s.phase(&self.original) {
+                Some(MovePhase::Preparing) => match s.begin_cut(&self.original, now) {
+                    Ok(_) | Err(CutRefusal::InFlight) => Decision::Cut,
+                    Err(CutRefusal::NotReady) => Decision::NotYet,
+                    Err(CutRefusal::Expired) => Decision::Refused("expired"),
+                    Err(CutRefusal::Changed) => Decision::Refused("changed"),
+                    Err(CutRefusal::NotPreparing) => Decision::Refused("not-preparing"),
+                },
+                Some(MovePhase::CutInFlight { .. }) => Decision::Cut,
+                Some(MovePhase::Reserving) => Decision::NotYet,
+                _ => Decision::Refused("terminal"),
+            };
+            (decision, Vec::new())
+        });
+        let decision = decision.unwrap_or(Decision::Refused("stale-slot"));
+        if let Decision::Refused(reason) = decision {
+            tracing::info!(target: TARGET, original = %self.original, reason,
+                "Owner refused the replacement cut");
+        }
+        decision
+    }
+
+    /// The Store admitted and began its commit: the owner must cut too. A
+    /// runnable move the owner worker has not reached yet takes its guarded
+    /// decision here; the worker's later attempt is then refused as in flight.
+    pub(crate) fn store_began_commit(&self) {
+        if self.decided.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            let now = owner.now();
+            let _ = owner.turn(self.slot, |s| {
+                if matches!(s.phase(&self.original), Some(MovePhase::Preparing)) {
+                    let _ = s.begin_cut(&self.original, now);
+                }
+                ((), Vec::new())
+            });
+        }
+        self.compare("store-began-commit", |phase| {
+            matches!(phase, Some(MovePhase::CutInFlight { .. }))
+        });
+    }
+
+    /// The Store's terminal outcome. `committed` is the Store's own record.
+    pub(crate) fn settle(&self, committed: bool) {
+        if self.settled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let [agreed, behind, ahead, contradicted, missing] = owner.status.summary();
+        tracing::debug!(target: TARGET, original = %self.original, committed,
+            decided = self.decided.load(Ordering::Acquire), status_agreed = agreed,
+            status_behind = behind, status_ahead = ahead,
+            status_contradicted = contradicted, status_missing = missing,
+            "Shadow replace settled");
+        if committed && !self.decided.load(Ordering::Acquire) {
+            // The Store committed without passing the followed decision point:
+            // a path this mode does not yet cover. Decide now and count it.
+            owner.agreement.unhooked.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(target: TARGET, original = %self.original,
+                "Shadow replace Store commit bypassed the decision point");
+            self.store_began_commit();
+        }
+        if !committed && !self.decided.load(Ordering::Acquire) {
+            // The Store never began a commit. The owner may have taken its
+            // cut decision on its own readiness, but nothing applied that
+            // plan, so it ends unpublished. Only a published owner cut
+            // (draining or alone) contradicts an abandoned replacement.
+            self.compare("store-abandoned", |phase| {
+                !matches!(
+                    phase,
+                    Some(MovePhase::Draining { .. } | MovePhase::Alone { .. })
+                )
+            });
+        }
+        let in_flight = owner
+            .read(self.slot, |s| {
+                matches!(s.phase(&self.original), Some(MovePhase::CutInFlight { .. }))
+            })
+            .unwrap_or(false);
+        if in_flight {
+            let outcome = if committed {
+                CutOutcome::Published
+            } else {
+                CutOutcome::Unpublished
+            };
+            let _ = owner.complete_cut(self.slot, &self.original, outcome);
+            if !committed {
+                // An unpublished cut may be retried; the Store will not, so
+                // the owner's move is withdrawn rather than left preparing.
+                let _ = owner.cancel(self.slot, &self.original);
+            }
+        } else {
+            let _ = owner.cancel(self.slot, &self.original);
+        }
+    }
+
+    /// The Store's physical publication outcome is unknown. The owner keeps
+    /// the cut uncertain (sending fenced, no route applied) until the Store's
+    /// reconciliation, which this mode does not yet follow.
+    pub(crate) fn settle_uncertain(&self) {
+        if self.settled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if !self.decided.load(Ordering::Acquire) {
+            self.store_began_commit();
+        }
+        tracing::info!(target: TARGET, original = %self.original,
+            "Shadow replace settled uncertain");
+        let _ = owner.complete_cut(self.slot, &self.original, CutOutcome::Uncertain);
+    }
+
+    fn compare(&self, point: &'static str, agrees: impl FnOnce(Option<&MovePhase>) -> bool) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let observed = owner.read(self.slot, |s| {
+            let phase = s.phase(&self.original);
+            (agrees(phase), format!("{phase:?}"))
+        });
+        let Ok((agreed, phase)) = observed else {
+            return;
+        };
+        if agreed {
+            owner.agreement.agreed.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(target: TARGET, original = %self.original, point, phase,
+                "Shadow replace agreed");
+        } else {
+            owner.agreement.disagreed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(target: TARGET, original = %self.original, point, phase,
+                "Shadow replace disagreed");
+        }
+    }
+}
+
+impl Drop for ShadowReplace {
+    fn drop(&mut self) {
+        self.settle(false);
+    }
+}

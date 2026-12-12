@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session runtime status</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work status board, read in a minute, updated at every checkpoint
+   IDEA a departures board for workstreams: one row each, state, last proven result, next move
+   PICTURE a progress strip of the 14 workstreams coloured by state, with the active one marked
+   COLOUR ice ground, ink, pink for in-progress, green for done, grey for not started
+   TYPE Space Grotesk headings + Inter text
+   LAYOUT finding and strip across the top, then now-running, then the board; phone stacks rows */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#06222e);--ice:light-dark(#dff1f7,#0b3243);--ink:light-dark(#06222e,#e8f4f8);--soft:light-dark(#3f5d69,#a9c6d1);--rule:light-dark(#b9d7e2,#1f4a5b);--hot:#ff2e7e;--ok:light-dark(#00795a,#4fd6a8);--idle:light-dark(#c9dbe2,#24495a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(30px,4.2vw,46px);margin:0 0 12px}
+h2{font-size:26px;margin:0 0 12px}
+p{max-width:72ch}
+a{color:inherit;text-decoration-color:var(--hot);text-underline-offset:3px}
+code{font:14px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.band{padding:clamp(26px,4vw,52px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--ice)}
+.meta{font-size:14px;color:var(--soft)}
+.strip{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;margin-top:22px}
+.cell{height:64px;display:flex;align-items:flex-end;padding:6px;font:600 13px Inter,sans-serif;text-decoration:none;color:var(--ink);background:var(--idle)}
+.cell.done{background:var(--ok);color:#fff}
+.cell.prog{background:var(--hot);color:#fff}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;margin-top:10px}
+.key i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px;margin-top:20px}
+.fig b{display:block;font:500 clamp(26px,3vw,34px)/1.1 "Space Grotesk",sans-serif}
+.fig span{font-size:14px;color:var(--soft)}
+.now{border-left:4px solid var(--hot);padding:4px 0 4px 16px}
+.now li{margin-bottom:6px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+.scroll{overflow-x:auto}
+.st{white-space:nowrap;font-weight:600}
+.st.done{color:var(--ok)}.st.prog{color:var(--hot)}.st.idle{color:var(--soft)}
+.log li{margin-bottom:8px}
+.log time{font-variant-numeric:tabular-nums;color:var(--soft);margin-right:8px;white-space:nowrap}
+@media(max-width:700px){.strip{grid-template-columns:repeat(7,minmax(0,1fr))}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--soft)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<h1 id="headline">Session runtime migration status</h1>
+<p id="summary"></p>
+<p class="meta" id="meta"></p>
+<div class="strip" id="strip" aria-label="Workstream states"></div>
+<div class="key"><span><i style="background:var(--ok)"></i>Done</span><span><i style="background:var(--hot)"></i>In progress</span><span><i style="background:var(--idle)"></i>Not started</span></div>
+<div class="figs" id="figs"></div>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>Running now</h2>
+<ul class="now" id="now"></ul>
+</div></section>
+
+<section class="band top"><div class="wrap">
+<h2>Workstreams</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>ID</th><th>Workstream</th><th>State</th><th>Last proven result</th><th>Next</th></tr></thead>
+<tbody id="board"></tbody>
+</table></div>
+<p class="meta">State follows the plan's rules: "done" means implemented and evidenced by me; requirements become verified in the ledger only after independent review. Unresolved checks are listed as unresolved.</p>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Open issues</h2>
+<ul id="issues"></ul>
+<h2 style="margin-top:28px">Checkpoint log</h2>
+<ul class="log" id="log"></ul>
+</div></section>
+
+<script>
+{
+const S={
+updated:"December 11, 2026, 21:30 UTC",
+commit:"6c8abaea",
+pr:"https://github.com/eisenzopf/connect/pull/6",
+summary:"A signed connection.replace now costs about 1,130 SQL statements to completion, down from about 60,000 (r072, 2 of 2 live runs pass). The browser SDK waits for news instead of polling, and the Store keeps facts a commit did not change. Saves alone are about 160 statements, so reaching the 100-statement target needs fewer durable steps per replace, which awaits the owner\u2019s decision.",
+
+figs:[["0 / 14","workstreams done"],["8","in progress"],["~1,130","SQL per replace (was ~60,000)"],["2 / 2","r072 live runs pass"]],
+now:["Cut the remaining reads (conversation refresh, old-connection retirement, cleanup) and, if approved, keep mid-replace steps in memory so a replace saves only at accept, cut and finish."],
+ws:[
+["RT-0", "Baseline counters", "prog", "From about 60,000 statements (r056) to about 1,130 per replace on r072 (6c8abaea), 2 of 2 live runs pass; the Store part is 296 with a budget test at 320 (session-runtime-replace-reduction.json).", "Below 100 needs fewer saves per replace; then owner turns, lock waits and first decoded media."],
+["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
+["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
+["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
+["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
+["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
+["RT-6", "connection.replace on the owner", "prog", "Steps 1\u20135 wired for native replacement. 4b: the owner\u2019s cut decision gates the Store commit. 5 (26ca897b): a lock-free route view; native QUIC packets the Store admits are refused when the owner fences the sender or receiver. r055: 19 of 20 pass, 20 agreements, 0 fenced packets; the failure was a test race, fixed in 3a72a912 (4 of 4 reruns pass).", "Project Core audiences into the owner; then remove the Store scene, admit and revalidate calls."],
+["RT-7", "Handoff beyond the pilot", "prog", "05551679 and 43a9f73a: the owner follows each Store-reserved native handoff (Observe or Leave, Session or Conversation scope) and its cut decision gates the durable Begin. 18 of 18 owner tests pass. Server handoff tests: 5 pass; 2 prepared-handoff tests fail identically on main (pre-existing). session-owner-handoff-follow.json.", "Consult and return; project the Conversation default revision; confirm the owner runs in the passing handoff tests."],
+["RT-8", "Status and selective views", "prog", "730883ba: every status read for a followed replacement is also answered from the owner\u2019s receipt index without SQL and counted (agree, behind, ahead, contradict). The Store\u2019s answer is still returned. 14 of 14 owner tests pass.", "Live comparison on r057; then serve followed replacements from the owner."],
+["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
+["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
+["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
+["RT-12","Remove duplicate authorities","idle","Not started.","After every family moves."],
+["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
+],
+issues:[
+"Unresolved: connect-server cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin fails: identity setup through an administration handle is refused by the established-change owner rule (Dec 1 and 2). Not changed by the SQL cuts; no earlier baseline run exists.",
+"Store suite with 6 threads: 116 of 2,071 fail under load and all pass when run alone (authority-busy and timing). Not counted as passes in parallel.",
+"Pre-existing on main 8acf9593: production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer (authority-busy) and production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit (prepared-after-cancel stays Accepted) fail with and without the migration. Unresolved.",
+"Unresolved: 2 of 315 connect-service unit tests fail (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop: its child process exits non-zero; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another: shutdown-incomplete). This target did not compile before 3ef5adee, so no baseline exists; neither test touches the changed code. Not counted as passes.",
+"Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
+"Continuing Observer gap: the two traced gaps above 60 ms (79 and 72 ms) were the runs where Begin was refused 5 and 9 times, each refusal withdrawing media snapshots. On the fixed binary, 4 alternating pairs: Rust 19\u201344 ms (median 37.4), current 34\u201376 ms (median 43.8). The ordinary 17\u201359 ms gap is still unexplained.",
+"Ready interval with the Rust owner is now 19.2\u201330.7 ms (2 of 6 runs at or under 25 ms; before the Begin fix 26\u201375 ms). Remaining wait: a signed status read admitted behind the reservation holds the identity scope about 9 ms, and Begin waits for it; the reservation itself waits about 3 ms for media snapshot readers (begin-authority-drain.json). Fix is RT-8 (status from the owner) and RT-7 (one pre-cut commit).",
+"Video stops at the cut on device replacement; the receive drain covers audio only.",
+"Fixed by cause: the CO-R041 control Conflict (1 of 3 runs on r047) came from an SDK send racing connection end; with the route fix the control passes 6 of 6 on r050. Six clean runs do not rule out a rarer intermittent.",
+"co_r046_lost_receiver_ack_recovers_one_original_physical_switch passes 3 of 3 on r050 (it failed on r043 with an SDK deadline).",
+"The media path still checks Store-issued authority snapshots; the owner\u2019s fences are an additional check, not yet a replacement. Owner programmes are not projected from Core audiences, so owner edges are empty in live runs.",
+"CO-R043 revocation ending is not exercised in Firefox: in this fixture revoking the old device\u2019s credential also ends its unrelated pooled connection. Core covers the Revoked ending.",
+"Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
+],
+log:[
+["Dec 11", "Cuts 6 to 10 (3d954589, 6c8abaea): facts survive commits that changed only other operations\u2019 rows; ledger rows formatted in Rust. r070 1,297\u20131,376, r071 1,269\u20131,302, r072 1,127\u20131,131 statements per replace; 2 of 2 live runs pass each time. Store 1,951 passed in parallel and the other 116 alone; service 328 with the same 2 known failures; server 131 with 1 unresolved (see issues)."],
+["Dec 11", "Cuts 4 and 5 and SDK news waits (1fd07598): r068 3,173\u20133,468 statements per replace, 2 of 2 live runs pass."],
+["Dec 10", "RT-7 first slice: owner follows native handoffs and gates their Begin (05551679); tenant fix 43a9f73a. RT-0 breakdown: the replace\u2019s own Store calls are about 11,500 statements, status polling about 8,700; about 70,000 more are not yet attributed."],
+["Dec 6", "RT-8 first slice (730883ba): status reads compared with the owner\u2019s receipt index; 14 of 14 owner unit tests pass. connect-service: 319 pass, the same 2 known failures."],
+["Dec 6", "RT-0 baseline on r056: about 60,000 SQL statements and 3.0 s per signed connection.replace, 3 runs. Target-lost test race fixed; 4 of 4 reruns pass."],
+["Dec 6", "RT-6 step 5 on r055 (26ca897b): native media packets check the owner\u2019s fences too. 19 of 20 runs pass, 20 agreements, 0 owner-fenced packets. The owner now mirrors the Store\u2019s 500 ms receive drain as an upper bound."],
+["Dec 6","RT-6 step 4b on r054: 19 of 20 live Firefox replacement runs pass with the owner deciding first. Three intermittent failures across r053 and r054 (two Firefox exits, one video receiver deadline) are unresolved; 12 alternating r050/r053 runs all passed."],
+["Dec 6","RT-6 step 4a: r051 showed the owner cancelling every followed move (fixed); r053 sweep: 12 followed, 12 agreements, 0 disagreements."],
+["Dec 6","RT-6 step 3: Store parity tests pass (2 Store fixtures, 1 runtime test; runtime crate 32 of 32). The receive-permission bug they found is fixed. Not covered: SIP sources, video, transfer, the commit phase, live media."],
+["Dec 6","Committed da7d9f02: RT-6 step 2 binding. connect-service unit tests 313 pass, the same 2 known failures, 1 ignored."],
+["Dec 6","Committed 25241390: owner projection API. set_programme replaces a receiver\u2019s whole programme and fences only removed routes; detach fences an ended connection at once, revokes a move that has not cut, and waits for the outcome of a cut in flight."],
+["Dec 6","Committed 3ef5adee: RT-6 step 1, the session runtime hosted in connect-service. The same commit repairs the receiver-overlap admission unit test, which had stopped the connect-service unit-test target from compiling; 312 of 315 tests then pass, 2 fail (see issues), 1 ignored."],
+["Dec 6","4 alternating pairs on the fixed binary: Rust owner ready 21.7\u201332.1 ms, current path about 172 ms (was 345\u20131,196 ms). No Rust Observer gap above 60 ms."],
+["Dec 6","r050 (built on D2, route fix included): CO-R041 control 6 of 6, CO-R046 lost receiver ack 3 of 3 (route-fix-controls.json)."],
+["Dec 6","Committed e687fa6f: handoff Begin waits one bounded 10 ms drain instead of retrying try-only admission. Traces showed 0\u20139 back-to-back Begin refusals (up to 35 ms), each failed try withdrawing the media snapshots that then blocked the next. After: no refusals in 6 runs; store handoff tests 109 of 109 single-threaded (the same 18\u201319 parallel failures occur on the unchanged baseline)."],
+["Dec 6","Pilot gaps re-measured: 4 alternating pairs on one D2-built binary (pilot-gap-repeats.json)."],
+["Dec 6","Committed b6590524: permanent target loss after publication. On r049 the lost Firefox target was retired in 30\u201332 ms, 3 of 3; source stayed retired, one switch, original Completed (target-loss-after-publication.json)."],
+["Dec 6","Committed 9fd5c972: CO-R043 evidence and ledger bindings. r048 (binary 51b5d6e2\u2026, built on D2): 9 of 9 runs pass."],
+["Dec 6","Committed 13a17a05: the test page renders at publication (it had waited for the operation to settle, so the takeover left 680 ms late); incumbent deltas are reported signed."],
+["Dec 6","Committed 67d2dfdb: minimal overlap wire patch, and one drain slot shared by every plan of the preparation."],
+["Dec 5","Committed 9b381613: receiver overlap forwarded through the staged data handler; drain bounded by the grant."],
+["Dec 5","r043 binary sealed (sha 7ff0367e…). Both CO-R043 checks failed at sign-in; a diagnostic run showed the challenge without connect/receiver-overlap/2."],
+["Dec 5","Committed 1327819a: effect routing in the runtime crate, media before durable work; 27 tests pass."],
+["Dec 5","Added the native replace call map to the plan: each of the 17 Store calls and where it moves."],
+["Dec 5","Committed 44062d97: named SQL scopes on the 17 replace Store calls."],
+["Dec 5","Committed 322da063: the model checker reads the production chart; corrected model-guide.md and the ledger digest."],
+["Dec 5","Committed 8d6980c9: connect-session-runtime crate and the plan's governing rule that operations never block established media."],
+["Dec 5","Wrote the migration plan and this status page."],
+["Dec 5","Store Session-owner suite: 20 of 20 pass on 4d5bcd9b (log .local/cos-04/4d5bcd9b-session-owner-store.log, sha 703f4ef6…)."],
+["Dec 5","Committed 4d5bcd9b: replaced device stays a receive-only member during the bounded drain."],
+["Dec 4","Committed 83716f0a: CO-R043 signed takeover wire and bounded drain primitive; draft PR 6 opened."],
+["Dec 4","Reviewed the Codex benchmark receipts that selected the Rust-owner strategy."]
+]};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const label={done:"Done",prog:"In progress",idle:"Not started"};
+document.getElementById("summary").textContent=S.summary;
+document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · branch claude/project-thread-fo8exl at ${esc(S.commit)} · <a href="${esc(S.pr)}">draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a>`;
+document.getElementById("strip").innerHTML=S.ws.map(w=>`<a class="cell ${w[2]}" href="#row-${w[0]}" title="${esc(w[1])}">${esc(w[0])}</a>`).join("");
+document.getElementById("figs").innerHTML=S.figs.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("");
+document.getElementById("now").innerHTML=S.now.map(n=>`<li>${esc(n)}</li>`).join("");
+document.getElementById("board").innerHTML=S.ws.map(w=>`<tr id="row-${w[0]}"><td><b>${esc(w[0])}</b></td><td>${esc(w[1])}</td><td><span class="st ${w[2]}">${label[w[2]]}</span></td><td>${esc(w[3])}</td><td>${esc(w[4])}</td></tr>`).join("");
+document.getElementById("issues").innerHTML=S.issues.map(i=>`<li>${esc(i)}</li>`).join("");
+document.getElementById("log").innerHTML=S.log.map(l=>`<li><time>${esc(l[0])}</time>${esc(l[1])}</li>`).join("");
+}
+</script>
+</body>
+</html>

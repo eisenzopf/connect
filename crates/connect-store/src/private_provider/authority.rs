@@ -260,8 +260,22 @@ pub(super) fn progress(c: &Connection, root: &str, store: &Store) -> Result<()> 
     .map_err(|_| Error::storage())?;
     let data =
         json!({"source_kind":"session","source_id":sid,"operation_id":operation,"state":state});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![format!("evt_{}",uuid::Uuid::new_v4()),owner,cid,root,revision+1,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(root),
+            resource_revision: Some(revision + 1),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&pid),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                format!("evt_{}", uuid::Uuid::new_v4()),
+                &owner,
+                &cid,
+                "operation_updated",
+            )
+        },
+    )
 }
 
 /// Called only under the actual media completion/plan fence. Initialization is
@@ -409,15 +423,10 @@ pub(super) fn mutation_scopes(c: &Connection, root: &str) -> Result<Vec<Authorit
         AuthorityScope::identity(&owner, AuthorityMode::Read)?,
         AuthorityScope::conversation(cid, AuthorityMode::Write)?,
     ];
-    let mut statement = c.prepare_cached(
-        "SELECT e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1"
-    ).map_err(|_| Error::storage())?;
-    for subject in statement
-        .query_map([root], |row| row.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
+    for subject in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1", rusqlite::params![root], |row| row.get::<_, String>(0))?
     {
         scopes.push(AuthorityScope::identity(
-            &subject.map_err(|_| Error::storage())?,
+            &subject,
             AuthorityMode::Write,
         )?);
     }

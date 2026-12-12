@@ -396,10 +396,17 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             ("eligible", before),
             ("recent", before + 1),
         ] {
-            c.execute(
-                "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at)
-                 VALUES(?1,?2,?3,'conversation_changed',?4)",
-                rusqlite::params![id, f.ids[0], f.cid, observed_at],
+            crate::journal_append::append(
+                &c,
+                crate::journal_append::JournalRow {
+                    observed_at: Some(observed_at),
+                    ..crate::journal_append::JournalRow::new(
+                        id,
+                        &f.ids[0],
+                        &f.cid,
+                        "conversation_changed",
+                    )
+                },
             )
             .unwrap();
         }
@@ -505,16 +512,19 @@ fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
             let mut c = f.store.connection_with_authority(&proof).unwrap();
             let tx = c.transaction().unwrap();
             {
-                let mut append = tx.prepare_cached(
-                    "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at,data_json)
-                     VALUES(?1,?2,?3,'conversation_changed',?4,?5)",
-                ).unwrap();
-                for row in 0..ROWS_PER_WAVE {
-                    let id = format!("wave-{wave}-{row}");
-                    append
-                        .execute(rusqlite::params![id, f.ids[0], f.cid, timestamp, payload])
-                        .unwrap();
-                }
+                let rows: Vec<_> = (0..ROWS_PER_WAVE)
+                    .map(|row| crate::journal_append::JournalRow {
+                        observed_at: Some(timestamp),
+                        data_json: Some(payload.to_string()),
+                        ..crate::journal_append::JournalRow::new(
+                            format!("wave-{wave}-{row}"),
+                            &f.ids[0],
+                            &f.cid,
+                            "conversation_changed",
+                        )
+                    })
+                    .collect();
+                crate::journal_append::append_all(&tx, &rows).unwrap();
             }
             tx.commit().unwrap();
         }
@@ -1312,7 +1322,19 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     assert!(lost.snapshot.is_some());
     {
         let c = f.store.connection().unwrap();
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,observed_at) VALUES('historical-fixture',?1,?2,'conversation_created',1)",params![f.ids[1],f.cid]).unwrap();
+        crate::journal_append::append(
+            &c,
+            crate::journal_append::JournalRow {
+                observed_at: Some(1),
+                ..crate::journal_append::JournalRow::new(
+                    "historical-fixture",
+                    &f.ids[1],
+                    &f.cid,
+                    "conversation_created",
+                )
+            },
+        )
+        .unwrap();
     }
     assert_eq!(
         f.store
@@ -2053,4 +2075,26 @@ fn owned_initial_snapshot_page_survives_same_identity_eviction_but_continuation_
         original_ok,
         "the initial page lost its own captured entry before first lookup"
     );
+}
+
+#[test]
+fn an_unchanged_topology_is_captured_once_and_a_commit_captures_it_again() {
+    let f = Fixture::new();
+    let captured = || {
+        let before = snapshot_capture_count();
+        let page = f.snapshot(0, 100);
+        (snapshot_capture_count() - before, page)
+    };
+    captured();
+    // A new second or a test beside this one may cost a capture, never always.
+    let (_, old) = (0..50).map(|_| captured()).find(|(n, _)| *n == 0).unwrap();
+    let (session, _) = f.live_source();
+    let (count, new) = captured();
+    assert_eq!(count, 1);
+    let shows = |page: &SnapshotPage| {
+        page.items
+            .iter()
+            .any(|item| matches!(item, SnapshotItem::Session(value) if value.id == session))
+    };
+    assert!(!shows(&old) && shows(&new));
 }

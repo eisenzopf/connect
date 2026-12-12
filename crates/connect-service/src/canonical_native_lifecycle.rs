@@ -21,7 +21,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
     physical: CancellationToken,
 }
@@ -114,7 +114,7 @@ impl Runtime {
     ) -> Result<(), DispatchError> {
         let entry = self.media.entry(id).map_err(|_| DispatchError::Authority)?;
         let registration = result.lifecycle(Arc::new(Policy {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             entry,
             physical: physical.lifetime.clone(),
         }))?;
@@ -139,7 +139,7 @@ impl Runtime {
                 id,
                 a,
                 Arc::new(Policy {
-                    runtime: Arc::downgrade(self),
+                    runtime: Arc::downgrade(self).into(),
                     entry,
                     physical: physical.lifetime.clone(),
                 }),
@@ -151,6 +151,53 @@ impl Runtime {
             .map_err(|_| connect_protocol::Error::forbidden())
     }
 }
+impl Policy {
+    fn authorize_body<'a>(
+        &'a self,
+        scope: &'a NativeLifecycleScope,
+        event: &'a NativeLifecycleEvent,
+    ) -> crate::back_reference::Work<'a, Result<AuthorityLease, DispatchError>> {
+        Box::pin(async move {
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            if runtime.stop.is_cancelled() || self.physical.is_cancelled() {
+                return Err(DispatchError::Closed);
+            }
+            // No reader is held while waiting for current authority. The engine
+            // bounds the entire admission and actual reliable write to one second.
+            let read = loop {
+                match runtime
+                    .media
+                    .store
+                    .try_native_media_read(&self.entry.origin, None)
+                {
+                    Ok(read) => break Arc::new(read),
+                    Err(e) if e.code == "authority-busy" => {
+                        // Quality is advisory. Do not consume its entire write
+                        // deadline waiting for an authority reader: the engine's
+                        // timeout retires this registration, including future real
+                        // readiness. A fresh measurement can try again next cadence.
+                        if matches!(event, NativeLifecycleEvent::ConnectionQuality { .. }) {
+                            return Err(DispatchError::StorageUnavailable);
+                        }
+                        tokio::select! {
+                            _=runtime.stop.cancelled()=>return Err(DispatchError::Closed),
+                            _=self.physical.cancelled()=>return Err(DispatchError::Closed),
+                            _=tokio::time::sleep(Duration::from_millis(5))=>{}
+                        }
+                    }
+                    Err(e) if e.code == "storage-unavailable" => {
+                        return Err(DispatchError::StorageUnavailable)
+                    }
+                    Err(error) => {
+                        tracing::debug!(target:"connect_service::canonical_flow_ready",connection=self.entry.origin.connection_id(),code=%error.code,"Native lifecycle current source refused");
+                        return Err(DispatchError::Authority);
+                    }
+                }
+            };
+            self.authorize_read(scope, event, read, None, None)
+        })
+    }
+}
 #[async_trait]
 impl NativeLifecyclePolicy for Policy {
     async fn authorize(
@@ -158,43 +205,7 @@ impl NativeLifecyclePolicy for Policy {
         scope: &NativeLifecycleScope,
         event: &NativeLifecycleEvent,
     ) -> Result<AuthorityLease, DispatchError> {
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        if runtime.stop.is_cancelled() || self.physical.is_cancelled() {
-            return Err(DispatchError::Closed);
-        }
-        // No reader is held while waiting for current authority. The engine
-        // bounds the entire admission and actual reliable write to one second.
-        let read = loop {
-            match runtime
-                .media
-                .store
-                .try_native_media_read(&self.entry.origin, None)
-            {
-                Ok(read) => break Arc::new(read),
-                Err(e) if e.code == "authority-busy" => {
-                    // Quality is advisory. Do not consume its entire write
-                    // deadline waiting for an authority reader: the engine's
-                    // timeout retires this registration, including future real
-                    // readiness. A fresh measurement can try again next cadence.
-                    if matches!(event, NativeLifecycleEvent::ConnectionQuality { .. }) {
-                        return Err(DispatchError::StorageUnavailable);
-                    }
-                    tokio::select! {
-                        _=runtime.stop.cancelled()=>return Err(DispatchError::Closed),
-                        _=self.physical.cancelled()=>return Err(DispatchError::Closed),
-                        _=tokio::time::sleep(Duration::from_millis(5))=>{}
-                    }
-                }
-                Err(e) if e.code == "storage-unavailable" => {
-                    return Err(DispatchError::StorageUnavailable)
-                }
-                Err(error) => {
-                    tracing::debug!(target:"connect_service::canonical_flow_ready",connection=self.entry.origin.connection_id(),code=%error.code,"Native lifecycle current source refused");
-                    return Err(DispatchError::Authority);
-                }
-            }
-        };
-        self.authorize_read(scope, event, read, None, None)
+        self.authorize_body(scope, event).await
     }
 }
 impl Policy {

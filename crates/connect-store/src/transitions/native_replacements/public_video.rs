@@ -214,8 +214,12 @@ fn require_public_sources(
         "Public video reservation requires ordinary public original sources",
     ))
 }
-fn before_offer(c: &Connection, p: &NativeReplacementPrepared) -> Result<()> {
-    let advanced:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start','commit'))",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+fn before_offer(store: &Store, c: &Connection, p: &NativeReplacementPrepared) -> Result<()> {
+    // Allocation and start are held in memory until the switch-over (D4).
+    let begun = ["allocate", "start"]
+        .iter()
+        .any(|phase| store.replacement_setup.step(&p.record, phase).is_some());
+    let advanced:bool=begun || c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start','commit'))",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
     if advanced {
         Err(conflict())
     } else {
@@ -467,6 +471,10 @@ fn historical(
     p: &NativeReplacementPrepared,
 ) -> Result<(serde_json::Value, Vec<AuthorityScope>)> {
     local_owner(store, &p.owner, &p.runtime)?;
+    // A commit begun and held in memory excludes this read as its row would.
+    if store.replacement_setup.step(&p.record, "commit").is_some() {
+        return Err(Error::forbidden());
+    }
     let raw:Option<(String,String,String)>=c.query_row("SELECT n.plan_json,o.owner_id,o.conversation_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.state='confirmed' AND o.command_type='connection.replace' AND (o.state IN ('preparing','cancelled','failed') OR (o.state='unknown' AND o.cancel_requested=1)) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps k WHERE k.operation_record_id=n.operation_record_id AND k.phase='commit') AND NOT EXISTS(SELECT 1 FROM operation_effects ce WHERE ce.operation_record_id=n.operation_record_id AND ce.provider='native-replacement-commit')",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     let (raw, owner, cid) = raw.ok_or_else(Error::forbidden)?;
     let saved: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
@@ -502,7 +510,7 @@ fn project(
     c: &Connection,
     record: &OperationRecord,
 ) -> Result<(Option<reservation::Intent>, Option<wire::Phase>)> {
-    let old:Option<(String,String,u64,String)>=c.query_row("SELECT v.intent_json,v.candidate_connection_id,v.target_generation,n.plan_json FROM native_replacement_public_video_reservations v JOIN native_replacements n ON n.operation_record_id=v.operation_record_id AND n.reservation_id=v.parent_reservation_id AND n.runtime_epoch=v.runtime_epoch AND n.plan_digest=v.plan_digest AND n.candidate_connection_id=v.candidate_connection_id AND n.candidate_runtime_id=v.candidate_runtime_id AND n.generation=v.target_generation AND n.expires_at=v.expires_at WHERE v.operation_record_id=?1",[&record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+    let old:Option<(String,String,u64,String)>=crate::authority_facts::row(c, "SELECT /*rows of operation ?1*/ v.intent_json,v.candidate_connection_id,v.target_generation,n.plan_json FROM native_replacement_public_video_reservations v JOIN native_replacements n ON n.operation_record_id=v.operation_record_id AND n.reservation_id=v.parent_reservation_id AND n.runtime_epoch=v.runtime_epoch AND n.plan_digest=v.plan_digest AND n.candidate_connection_id=v.candidate_connection_id AND n.candidate_runtime_id=v.candidate_runtime_id AND n.generation=v.target_generation AND n.expires_at=v.expires_at WHERE v.operation_record_id=?1", rusqlite::params![&record.record_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     let Some((raw, target, generation, plan)) = old else {
         return Ok((None, None));
     };
@@ -512,7 +520,12 @@ fn project(
     intent
         .validate_mapping(&a, &b)
         .map_err(|_| Error::storage())?;
-    let rows=c.prepare("SELECT phase_json,private_readiness_nonce FROM native_replacement_public_video_phases WHERE operation_record_id=?1 ORDER BY ordinal").map_err(|_|Error::storage())?.query_map([&record.record_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|_|Error::storage())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_|Error::storage())?;
+    let rows = crate::authority_facts::all(
+        c,
+        "SELECT phase_json,private_readiness_nonce FROM native_replacement_public_video_phases WHERE operation_record_id=?1 ORDER BY ordinal",
+        params![&record.record_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )?;
     if rows.len() > 5 {
         return Err(Error::storage());
     }

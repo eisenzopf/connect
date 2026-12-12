@@ -126,7 +126,7 @@ fn allocated_current_with_packet_context(
     let a = &allocated.attempt;
     let prepared = &a.prepared;
     let saved = current_prepared_with_packet_context(store, c, prepared, captured)?;
-    require_confirmed_allocation(c, allocated)?;
+    require_confirmed_allocation(store, c, allocated)?;
     Ok(saved)
 }
 fn same_target(
@@ -306,6 +306,7 @@ impl Store {
             Arc<NativeReplacementStartOrigin>,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.begin_start");
         let prepared = &allocated.attempt.prepared;
         if !read.current() || read.source.selection().origin.record != prepared.record {
             return Err(Error::forbidden());
@@ -315,10 +316,8 @@ impl Store {
             Err(error) if error.code == "authority-busy" => return Ok(None),
             Err(error) => return Err(error),
         };
-        c.bind_available_mutation_authority(self, Self::peer_scopes(proof))?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        // Setup is held in memory (decision D4): beginning writes nothing.
+        let tx = c.transaction().map_err(|_| Error::storage())?;
         let required = self.native_replacement_resource_begin_scopes(&tx, &prepared.record)?;
         if !self.authority_covers(Self::peer_scopes(proof), &required) {
             return Err(Error::forbidden());
@@ -340,13 +339,6 @@ impl Store {
         {
             return Err(conflict());
         }
-        let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='start')",[&prepared.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if exists {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Replacement media start was already attempted",
-            ));
-        }
         let attempt = format!("nrs_{}", uuid::Uuid::new_v4());
         let effect = format!("nre_{}", uuid::Uuid::new_v4());
         let target = crate::provisioning::canonical_json(&descriptor)?;
@@ -357,40 +349,10 @@ impl Store {
             .map(|v| v["id"].clone())
             .collect::<Vec<_>>();
         let expected = serde_json::json!({"candidate":saved["candidate_runtime_id"],"generation":saved["generation"],"stream_revision":2,"streams":streams,"resources_prepared":true,"prepared_muted":true,"media_ready":false});
-        let (_, _, mutation) = self.native_replacement_bookkeeping_scopes(&tx, &prepared.record)?;
-        let permit = if self.authority_covers(Self::peer_scopes(proof), &mutation) {
-            None
-        } else {
-            Some(
-                self.authority_writer_boundary
-                    .native_resource_begin_ledger(
-                        self,
-                        &tx,
-                        proof,
-                        read.source(),
-                        crate::authority_writer_boundary::phase_ledger::Key {
-                            record: prepared.record.clone(),
-                            phase: "start",
-                            attempt: attempt.clone(),
-                            effect: effect.clone(),
-                            expected: target.clone(),
-                            runtime: prepared.runtime.clone(),
-                            reservation: prepared.reservation.clone(),
-                            digest: prepared.hash.clone(),
-                            stage: crate::authority_writer_boundary::phase_ledger::Stage::Begin,
-                        },
-                        &target,
-                    )?,
-            )
-        };
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-start',?1,'none','prepared',?3)",params![effect,prepared.record,target]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'start',?2,?3)",params![prepared.record,attempt,effect]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='start'",[&prepared.record]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1",[&effect]).map_err(|_|Error::storage())?;
-        native_handoffs::touch(&tx, &prepared.record, self)?;
         if !read.current() || !proof.current() {
             return Err(Error::forbidden());
         }
+        let record = prepared.record.clone();
         let attempt = NativeReplacementStartAttempt {
             allocated,
             request: proof.request.clone(),
@@ -399,18 +361,36 @@ impl Store {
             target,
             expected,
         };
-        // Any attribution/current-validation failure rolls back this begin too;
-        // no committed once-only attempt is lost behind a second SQL admission.
+        self.replacement_setup
+            .begin_media(
+                &record,
+                "start",
+                Some("allocate"),
+                &attempt.attempt,
+                &attempt.effect,
+                &attempt.target,
+            )
+            .map_err(|error| {
+                if error.code == "reconciliation-required" {
+                    Error::new(
+                        "reconciliation-required",
+                        "Replacement media start was already attempted",
+                    )
+                } else {
+                    error
+                }
+            })?;
+        // Attribution is validated against the begun step; a refusal leaves it
+        // begun, so the start is still never attempted twice.
         let origin = webrtc::start_origin(self, &tx, &attempt, &read)?;
-        drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
+        drop(tx);
         Ok(Some((attempt, read, origin)))
     }
     pub fn record_native_replacement_started_with_peer(
         &self,
         captured: &NativeReplacementStarted,
         proof: &PeerAuthorityGuard,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         self.record_replacement_start(
             &captured.attempt,
             Some(&captured.observation),
@@ -420,8 +400,19 @@ impl Store {
     pub fn record_native_replacement_started(
         &self,
         captured: &NativeReplacementStarted,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.record_started");
         self.record_replacement_start(&captured.attempt, Some(&captured.observation), None)
+    }
+    /// The same for the caller that answers its request with the operation.
+    pub fn native_replacement_started_reply(
+        &self,
+        captured: &NativeReplacementStarted,
+    ) -> Result<OperationRecord> {
+        self.record_native_replacement_started(captured)?;
+        let record = &captured.attempt.allocated.attempt.prepared.record;
+        let c = self.try_connection()?;
+        Ok(rows::by_record(&c, record)?.record)
     }
     pub fn native_replacement_start_uncertain_with_peer(
         &self,
@@ -429,103 +420,38 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
         self.record_replacement_start(&uncertain.attempt, None, Some(Self::peer_scopes(proof)))
-            .map(|_| ())
     }
     pub fn native_replacement_start_uncertain(
         &self,
         uncertain: &NativeReplacementStartUncertain,
     ) -> Result<()> {
         self.record_replacement_start(&uncertain.attempt, None, None)
-            .map(|_| ())
     }
     fn record_replacement_start(
         &self,
         attempt: &NativeReplacementStartAttempt,
         observation: Option<&str>,
         interval: Option<&Arc<AuthorityGuardSet>>,
-    ) -> Result<OperationRecord> {
+    ) -> Result<()> {
         let prepared = &attempt.allocated.attempt.prepared;
         local_owner(self, &prepared.owner, &prepared.runtime)?;
-        if let Some(observation) = observation {
-            let capture = PositiveResourceCapture {
-                prepared,
-                phase: "start",
-                attempt: &attempt.attempt,
-                effect: &attempt.effect,
-                target: &attempt.target,
+        match observation {
+            Some(observation) => self.confirm_setup_step(
+                &prepared.record,
+                "start",
+                &attempt.attempt,
+                &attempt.effect,
+                &attempt.target,
                 observation,
-            };
-            if let Some(record) = self.try_record_positive_native_resource(capture, interval)? {
-                return Ok(record);
-            }
+            ),
+            None => self.record_setup_step_lost(
+                &prepared.record,
+                "start",
+                &attempt.attempt,
+                &attempt.effect,
+                interval,
+            ),
         }
-        let held = self.stable_authority_with(
-            interval,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.try_connection()?;
-                self.native_replacement_bookkeeping_scopes(&c, &prepared.record)
-                    .map(|(_, _, scopes)| scopes)
-            },
-        )?;
-        let mut c = self.try_connection()?;
-        c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = rows::by_record(&tx, &prepared.record)?;
-        admission::require_row(self, &held, &row)?;
-        let (_, _, required) = self.native_replacement_bookkeeping_scopes(&tx, &prepared.record)?;
-        if !self.authority_covers(&held, &required) {
-            return Err(Error::forbidden());
-        }
-        let old:Option<Option<String>>=tx.query_row("SELECT s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='start' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![prepared.record,prepared.runtime,prepared.reservation,prepared.hash,attempt.attempt,attempt.effect,attempt.target],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-        let old = old.ok_or_else(Error::forbidden)?;
-        if let Some(observation) = observation {
-            if let Some(old) = old {
-                if old != observation {
-                    return Err(conflict());
-                }
-                return Ok(row.record);
-            }
-            if !matches!(
-                row.record.state,
-                OperationState::Preparing | OperationState::Unknown
-            ) {
-                return Err(conflict());
-            }
-            tx.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='start'",params![prepared.record,observation]).map_err(|_|Error::storage())?;
-            tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&attempt.effect]).map_err(|_|Error::storage())?;
-        } else {
-            if old.is_some() {
-                return Err(conflict());
-            }
-            let recorded: bool = tx
-                .query_row(
-                    "SELECT state='unknown' FROM operation_effects WHERE id=?1",
-                    [&attempt.effect],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if recorded {
-                return Ok(row.record);
-            }
-            tx.execute(
-                "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-                [&attempt.effect],
-            )
-            .map_err(|_| Error::storage())?;
-            tx.execute(
-                "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
-                [&prepared.record],
-            )
-            .map_err(|_| Error::storage())?;
-            workers::invalidate(&tx, &prepared.record)?;
-        }
-        native_handoffs::touch(&tx, &prepared.record, self)?;
-        let result = rows::by_record(&tx, &prepared.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
     }
     pub fn native_replacement_media_origin(
         &self,
@@ -553,6 +479,7 @@ impl Store {
         &self,
         origin: &NativeReplacementMediaOrigin,
     ) -> Result<NativeReplacementMediaRead> {
+        let _sql = crate::sql_scope("replace.receiver_epoch_read");
         self.replacement_media_read(origin, true)
     }
 
@@ -584,7 +511,7 @@ impl Store {
             |c| {
                 let (member, saved, scopes, expires) = media_facts(self, c, origin)?;
                 if receiver_epoch {
-                    receiver_epoch::require_current(c, origin, &saved)?;
+                    receiver_epoch::require_current(self, c, origin, &saved)?;
                 }
                 Ok(((member, saved), scopes, expires))
             },
@@ -642,7 +569,16 @@ fn media_facts_with_packet_capture(
         &start.allocated,
         captured.map(|(context, _)| context),
     )?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)",params![prepared.record,start.attempt,start.effect,origin.started.observation,start.target],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact = setup_step(
+        store,
+        c,
+        &prepared.record,
+        "start",
+        &start.attempt,
+        &start.effect,
+        &start.target,
+        Some(&origin.started.observation),
+    )?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -778,6 +714,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.scene_read");
         self.native_replacement_scene_read_with_custody(origin, sources, None)
     }
     /// The live source-generation cut is a mutation. Release the complete
@@ -788,6 +725,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.scene_write");
         let provisional = self.try_native_replacement_scene_read(origin, sources)?;
         let mut scopes = provisional.media.interval.mutation_scopes();
         scopes.push(AuthorityScope::record(
@@ -912,11 +850,7 @@ impl Store {
                         // current_prepared checked this exact original reservation
                         // in the SAME SQL capture. Its existing persisted expiry,
                         // not a new relative window, also bounds the returned IO.
-                        let reservation_expiry: i64 = c.query_row(
-                            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3",
-                            params![prepared.record, prepared.runtime, prepared.reservation],
-                            |row| row.get(0),
-                        ).map_err(|_| Error::storage())?;
+                        let reservation_expiry: i64 = crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3", params![prepared.record, prepared.runtime, prepared.reservation], |row| row.get(0))?;
                         Ok((
                             (context.clone(), member, saved, facts),
                             AuthorityScope::merged(&scopes)?,
@@ -954,7 +888,7 @@ impl Store {
                     .last()
                     .ok_or_else(Error::forbidden)?,
             )?;
-            let mut audience_sources = audience::origins(c, sources, &target, &prepared.record)?;
+            let mut audience_sources = audience::origins(self, c, sources, &target, &prepared.record)?;
             let mut telephone_pairs = std::collections::BTreeMap::new();
             if let Some(phone) = source.source().telephone() {
                 audience::telephone_origin(c, phone, &mut audience_sources)?;

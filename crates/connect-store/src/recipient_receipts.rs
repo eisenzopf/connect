@@ -119,7 +119,18 @@ pub(crate) fn acknowledge(
                     "Receipt journal capacity exceeded",
                 ));
             }
-            c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json) VALUES(?1,?2,?3,'message_receipt',?4)",params![uuid::Uuid::new_v4().to_string(),identity,cid,data]).map_err(|_|Error::storage())?;
+            crate::journal_append::append(
+                c,
+                crate::journal_append::JournalRow {
+                    data_json: Some(data.clone()),
+                    ..crate::journal_append::JournalRow::new(
+                        uuid::Uuid::new_v4().to_string(),
+                        &identity,
+                        &cid,
+                        "message_receipt",
+                    )
+                },
+            )?;
         }
     }
     Ok(Outcome::ReceiptAcknowledged(result))

@@ -65,6 +65,9 @@ pub(crate) struct PreparedReplacement {
     public_video: Arc<public_video::Preparation>,
     failed_allocation:
         std::sync::OnceLock<Arc<connect_store::NativeReplacementAllocationUncertain>>,
+    /// RT-6 step 4a: the Session owner following this replacement.
+    pub(crate) owner_shadow:
+        std::sync::OnceLock<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
 }
 impl PreparedReplacement {
     pub(crate) fn operation_id(&self) -> &str {
@@ -73,6 +76,9 @@ impl PreparedReplacement {
 }
 impl Drop for PreparedReplacement {
     fn drop(&mut self) {
+        if let Some(shadow) = self.owner_shadow.get() {
+            shadow.settle(self.handle.is_committed());
+        }
         self.handle.cancel();
     }
 }
@@ -549,6 +555,7 @@ impl Runtime {
             telephone: std::sync::Mutex::new(None),
             allocated: std::sync::Mutex::new(None),
             failed_allocation: Default::default(),
+            owner_shadow: Default::default(),
             original_cleanup_facts,
             public_discard: Arc::new(tokio::sync::Mutex::new(discard::OwnedDiscard::Empty)),
             public_video: Arc::new(public_video),
@@ -659,6 +666,7 @@ impl Runtime {
     }
     async fn watch_replacement(self: &Arc<Self>, record: String, saved: Arc<PreparedReplacement>) {
         let diagnostic_started = tokio::time::Instant::now();
+        let mut commits = self.media.commits();
         loop {
             // A failed original allocation owns one immutable historical receipt.
             // Reobserve it even when its first settlement lost a SQL/cancel race;
@@ -719,6 +727,8 @@ impl Runtime {
             }
             if let Some(captured) = captured {
                 match captured {
+                    // Recorded once already: a replay would only wait to reread it.
+                    movement::Capture::Known(captured) if captured.recording.recorded() => {}
                     movement::Capture::Known(captured) => {
                         let _ = captured
                             .recording
@@ -763,8 +773,11 @@ impl Runtime {
                         let _ = retry_metadata(&self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
-                            store_call(move || store.record_telephone_replacement_commit_uncertain(&capture))
-                        }).await;
+                            store_call(move || {
+                                store.record_telephone_replacement_commit_uncertain(&capture)
+                            })
+                        })
+                        .await;
                     }
                 }
             }
@@ -896,7 +909,8 @@ impl Runtime {
                     operation=%saved.origin.request().operation_id,connection=%saved.handle.intent().replacement,
                     elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
                 let newly_cancelled = saved.handle.cancel();
-                if let Some(telephone) = telephone.as_ref().filter(|_| !saved.handle.is_committed()) {
+                if let Some(telephone) = telephone.as_ref().filter(|_| !saved.handle.is_committed())
+                {
                     // Only private submissions belong to this preparation watcher.
                     // The committed route has an independent owner and revocation path.
                     let _ = self.abandon_telephone_submission(telephone).await;
@@ -1056,8 +1070,45 @@ impl Runtime {
                 return;
             }
             let _ = self.record_replacement(&saved).await;
+            let lifetime = saved
+                .allocated
+                .lock()
+                .ok()
+                .and_then(|a| a.clone())
+                .and_then(|a| a.physical.upgrade())
+                .map(|physical| physical.lifetime.clone());
+            let cancellation = saved.handle.cancellation();
             // No reader, role fence or Core control lease survives this scope.
-            tokio::select! {biased;_=self.stop.cancelled()=>{},_=tokio::time::sleep(Duration::from_millis(100))=>{}}
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>{},
+                _=cancellation.cancelled()=>{},
+                _=async { match &lifetime {
+                    Some(lifetime) => lifetime.cancelled().await,
+                    None => std::future::pending().await,
+                }}=>{},
+                _=commits.next(false)=>{},
+            }
+        }
+    }
+}
+
+impl Runtime {
+    /// RT-6 step 4a: once the Store has reserved this replacement, the Session
+    /// owner admits the same move and decides alongside, without acting.
+    pub(crate) fn follow_in_session_owner(&self, root: &PreparedReplacement) {
+        let Some(owner) = self.session_owner.get() else {
+            return;
+        };
+        let intent = root.handle.intent();
+        if let Some(shadow) = crate::session_runtime::shadow_replace::ShadowReplace::follow(
+            owner,
+            root.operator.tenant.as_deref(),
+            &root.origin.request().session_id,
+            root.operation_id(),
+            intent.source.as_str(),
+            intent.replacement.as_str(),
+        ) {
+            let _ = root.owner_shadow.set(shadow);
         }
     }
 }

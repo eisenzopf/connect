@@ -61,7 +61,7 @@ pub(super) fn create_captured(
     epoch: u64,
     size: usize,
     store: &Store,
-    captured: (u64, Vec<SnapshotItem>, usize, i64),
+    captured: Captured,
 ) -> Result<SnapshotPage> {
     let (revision, items, bytes, watermark) = captured;
     let id = format!("snap_{}", uuid::Uuid::new_v4());
@@ -91,8 +91,9 @@ pub(super) fn create_captured(
     };
     // This invocation owns the frozen entry. Its first page must not depend
     // on a later cache lookup: another lawful capture may already evict it.
-    // The shared renderer retains every current visibility and binding check.
-    let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached);
+    // Every item was admitted by `capture` in this same transaction, so a second
+    // visibility walk would read the same rows again. Binding checks remain.
+    let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached, true);
     {
         let mut cache = store
             .events
@@ -165,6 +166,7 @@ pub(super) fn page(
         size,
         store,
         entry,
+        false,
     )
 }
 
@@ -181,6 +183,7 @@ fn render_page(
     size: usize,
     store: &Store,
     entry: &Cached,
+    just_captured: bool,
 ) -> Result<SnapshotPage> {
     if entry.identity != actor.identity_id
         || entry.credential != actor.credential_id
@@ -209,7 +212,7 @@ fn render_page(
     let mut index = start;
     while index < entry.items.len() {
         let item = &entry.items[index];
-        if !visible(c, actor, cid, item)? {
+        if !just_captured && !visible(c, actor, cid, item)? {
             index += 1;
             continue;
         }
@@ -234,7 +237,10 @@ fn render_page(
         }
     }
     // Skip newly hidden items before deciding pagination. Do not reveal their count.
-    while index < entry.items.len() && !visible(c, actor, cid, &entry.items[index])? {
+    while !just_captured
+        && index < entry.items.len()
+        && !visible(c, actor, cid, &entry.items[index])?
+    {
         index += 1;
     }
     if index < entry.items.len() {
@@ -264,7 +270,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             Err(e) => return Err(e),
         },
         SnapshotItem::SessionParticipant(value) => {
-            let identity: Option<String> = c.query_row("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1",params![value.participant_id,cid,value.membership_epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+            let identity: Option<String> = crate::authority_facts::row(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1", params![value.participant_id,cid,value.membership_epoch], |r|r.get(0))?;
             actor.permits("session_get")
                 && identity.is_some_and(|id| actor.permits_recipient(&id))
                 && audience::visible(
@@ -287,7 +293,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             )? {
                 return Ok(false);
             }
-            let owner:Option<String>=c.query_row("SELECT p.identity_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.id=?1 AND v.session_id=?2 AND v.generation=?3",params![value.connection_id,value.session_id,value.generation],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+            let owner:Option<String>=crate::authority_facts::row(c, "SELECT p.identity_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.id=?1 AND v.session_id=?2 AND v.generation=?3", params![value.connection_id,value.session_id,value.generation], |r|r.get(0))?;
             actor.permits("session_get")
                 && owner.is_some_and(|id| actor.permits_recipient(&id))
                 && audience::visible(c, actor, cid, ContentKind::Session, &value.session_id)?
@@ -345,20 +351,27 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
 }
 
 /// Capture the exact topology under the current transaction and owned guard.
-pub(super) fn capture(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-) -> Result<(u64, Vec<SnapshotItem>, usize, i64)> {
+/// The same rows in the same second give the same topology, so it is kept until
+/// the next commit. The caller still checks this actor and its authority scopes.
+pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
+    let key = crate::authority_facts::actor_key(actor)?;
+    let second = crate::now().to_string();
+    let key = [key.as_str(), cid, second.as_str()];
+    let captured = crate::authority_facts::read_state(c, "topology", &key, || {
+        capture_rows(c, actor, cid).map(std::sync::Arc::new)
+    })?;
+    Ok(captured.as_ref().clone())
+}
+type Captured = (u64, Vec<SnapshotItem>, usize, i64);
+fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
-    let (revision, closed, policy): (u64, bool, String) = c
-        .query_row(
-            "SELECT revision,closed,policy FROM conversations WHERE id=?1",
-            [cid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(|_| Error::storage())?;
+    let (revision, closed, policy): (u64, bool, String) = crate::authority_facts::one(
+        c,
+        "SELECT revision,closed,policy FROM conversations WHERE id=?1",
+        params![cid],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     let watermark = high_watermark(c)?;
     let mut items = vec![];
     let mut bytes = 0;
@@ -379,9 +392,7 @@ pub(super) fn capture(
         };
         push(&mut items, &mut bytes, item)?;
         if let Some(id) = session_id {
-            let mut appearances=c.prepare("SELECT sp.participant_id,sp.membership_epoch,sp.role,sp.state FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 ORDER BY sp.participant_id").map_err(|_|Error::storage())?;
-            for appearance in appearances
-                .query_map([&id], |r| {
+            let appearances = crate::authority_facts::all(c, "SELECT sp.participant_id,sp.membership_epoch,sp.role,sp.state FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 ORDER BY sp.participant_id", params![id], |r| {
                     Ok(SessionAppearance {
                         session_id: id.clone(),
                         participant_id: r.get(0)?,
@@ -389,19 +400,15 @@ pub(super) fn capture(
                         role: r.get(2)?,
                         state: r.get(3)?,
                     })
-                })
-                .map_err(|_| Error::storage())?
-            {
-                let value =
-                    SnapshotItem::SessionParticipant(appearance.map_err(|_| Error::storage())?);
+                })?;
+            for appearance in appearances {
+                let value = SnapshotItem::SessionParticipant(appearance);
                 if visible(c, actor, cid, &value)? {
                     push(&mut items, &mut bytes, value)?;
                 }
             }
 
-            let mut connections=c.prepare("SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id").map_err(|_|Error::storage())?;
-            for connection in connections
-                .query_map([&id], |r| {
+            let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
                     Ok(ConnectionState {
                         connection_id: r.get(0)?,
                         session_id: id.clone(),
@@ -419,10 +426,8 @@ pub(super) fn capture(
                             r.get(10)?,
                         )?,
                     })
-                })
-                .map_err(|_| Error::storage())?
-            {
-                let parent = connection.map_err(|_| Error::storage())?;
+                })?;
+            for parent in connections {
                 let value = SnapshotItem::Connection(parent.clone());
                 if visible(c, actor, cid, &value)? {
                     push(&mut items, &mut bytes, value)?;
@@ -440,19 +445,33 @@ pub(super) fn capture(
 /// Admission consumes their current authority footprint and source-byte budget
 /// without rendering a full topology or visiting Connection/Stream children. The actual snapshot
 /// uses this same traversal, then renders those children under its transaction.
-/// Nothing produced here is an authorization grant or a retained observation.
+/// Nothing produced here is an authorization grant. The rows are kept only
+/// until the next commit, within the snapshot byte budget.
 pub(super) fn visit_sources(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
 ) -> Result<()> {
-    let mut statement=c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY participant_id").map_err(|_|Error::storage())?;
-    for row in statement
-        .query_map([cid], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-    {
-        let identity = row.map_err(|_| Error::storage())?;
+    let key = crate::authority_facts::actor_key(actor)?;
+    let second = crate::now().to_string();
+    let key = [key.as_str(), cid, second.as_str()];
+    let sources = crate::authority_facts::read_state(c, "topology-sources", &key, || {
+        let mut items = vec![];
+        let mut bytes = 0;
+        read_sources(c, actor, cid, |item| push(&mut items, &mut bytes, item))?;
+        Ok(std::sync::Arc::new(items))
+    })?;
+    sources.iter().cloned().try_for_each(&mut visit)
+}
+fn read_sources(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    mut visit: impl FnMut(SnapshotItem) -> Result<()>,
+) -> Result<()> {
+    let rows = crate::authority_facts::all(c, "SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY participant_id", params![cid], |r| r.get::<_, String>(0))?;
+    for identity in rows {
         if actor.permits_recipient(&identity) {
             match audience::member(c, &identity, cid, true) {
                 Ok(member) => visit(SnapshotItem::Participant(member))?,
@@ -462,14 +481,13 @@ pub(super) fn visit_sources(
         }
     }
     if actor.permits("session_get") {
-        let mut statement = c
-            .prepare("SELECT id FROM sessions WHERE conversation_id=?1 ORDER BY created_at,id")
-            .map_err(|_| Error::storage())?;
-        for row in statement
-            .query_map([cid], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-        {
-            let id = row.map_err(|_| Error::storage())?;
+        let rows = crate::authority_facts::all(
+            c,
+            "SELECT id FROM sessions WHERE conversation_id=?1 ORDER BY created_at,id",
+            params![cid],
+            |r| r.get::<_, String>(0),
+        )?;
+        for id in rows {
             if audience::visible(
                 c,
                 actor,
@@ -485,17 +503,9 @@ pub(super) fn visit_sources(
     // Record discovery is independent of session_get. record_get authorizes
     // this bounded metadata hint, never other topology or private sources.
     if actor.permits("record_get") {
-        let mut q=c.prepare("SELECT session_id FROM session_record_intents WHERE conversation_id=?1 ORDER BY session_id").map_err(|_|Error::storage())?;
-        for sid in q
-            .query_map([cid], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-        {
-            if let Some(value) = crate::records::read::availability(
-                c,
-                actor,
-                cid,
-                &sid.map_err(|_| Error::storage())?,
-            )? {
+        let sessions = crate::authority_facts::all(c, "SELECT session_id FROM session_record_intents WHERE conversation_id=?1 ORDER BY session_id", params![cid], |r| r.get::<_, String>(0))?;
+        for sid in sessions {
+            if let Some(value) = crate::records::read::availability(c, actor, cid, &sid)? {
                 visit(SnapshotItem::Record(value))?;
             }
         }
@@ -504,12 +514,8 @@ pub(super) fn visit_sources(
         visit(SnapshotItem::ProviderCall(value))?;
     }
     if actor.permits("operation.get") {
-        let mut statement=c.prepare("SELECT record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id").map_err(|_|Error::storage())?;
-        for row in statement
-            .query_map(params![actor.identity_id, cid], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-        {
-            let id = row.map_err(|_| Error::storage())?;
+        let rows = crate::authority_facts::all(c, "SELECT record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| r.get::<_, String>(0))?;
+        for id in rows {
             match crate::transitions::snapshot_record(c, actor, &id) {
                 Ok(record) => visit(SnapshotItem::Operation(record))?,
                 Err(e) if matches!(e.code.as_str(), "forbidden" | "gone") => (),

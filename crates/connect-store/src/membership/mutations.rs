@@ -1,5 +1,4 @@
 use super::*;
-use crate::events::JOURNAL_WRITE_BATCH;
 
 #[derive(serde::Serialize)]
 struct HistoryFact<'a> {
@@ -469,29 +468,25 @@ pub(super) fn emit(
                 data: data.to_string(),
             });
         }
-        let mut insert = c.prepare_cached(
-            "INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,data_json,resource_revision,operation_record_id)
-             SELECT value->>0, ?2, ?3, value->>'$[1].kind', value->>'$[1].message',
-                    value->>'$[1].session', value->>'$[1].artifact', value->>'$[1].data', ?4, ?5
-             FROM json_each(?1) ORDER BY key",
-        ).map_err(|_| Error::storage())?;
         for member in &share.targets {
-            for batch in facts.chunks(JOURNAL_WRITE_BATCH) {
-                let rows: Vec<_> = batch
-                    .iter()
-                    .map(|fact| (uuid::Uuid::new_v4(), fact))
-                    .collect();
-                let rows = serde_json::to_string(&rows).map_err(|_| Error::storage())?;
-                insert
-                    .execute(params![
-                        rows,
-                        member.identity_id,
-                        request.conversation_id,
-                        revision,
-                        record
-                    ])
-                    .map_err(|_| Error::storage())?;
-            }
+            let rows: Vec<_> = facts
+                .iter()
+                .map(|fact| crate::journal_append::JournalRow {
+                    message_id: fact.message,
+                    session_json: fact.session.clone(),
+                    artifact_json: fact.artifact.clone(),
+                    data_json: Some(fact.data.clone()),
+                    resource_revision: Some(revision),
+                    operation_record_id: record,
+                    ..crate::journal_append::JournalRow::new(
+                        uuid::Uuid::new_v4().to_string(),
+                        &member.identity_id,
+                        &request.conversation_id,
+                        fact.kind,
+                    )
+                })
+                .collect();
+            crate::journal_append::append_all(c, &rows)?;
         }
     }
     Ok(())

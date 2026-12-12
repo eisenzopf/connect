@@ -73,14 +73,15 @@ fn first_known_commit_capture_still_requires_writer_and_records_once_after_io_dr
             .try_native_media_read(&m.sources[1], None)
             .unwrap();
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
-    let refused = m.f.store.record_native_replacement_committed(&captured);
-    assert_eq!(refused.unwrap_err().code, "authority-busy");
-    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
-    drop(held);
+    // Capture confirms the held commit in memory: it takes no Writer, so the
+    // held packet reader neither defers it nor is revoked, and nothing is written.
     let recorded =
         m.f.store
             .record_native_replacement_committed(&captured)
             .unwrap();
+    assert!(held.current());
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    drop(held);
     let once = Store::inspect_snapshot(m.f.store.path()).unwrap();
     assert_eq!(
         m.f.store
@@ -173,9 +174,11 @@ fn public_replacement_write_drains_old_readers_then_rederives_and_commits_once()
         .iter()
         .filter(|effect| effect.provider == "native-replacement-commit")
         .collect::<Vec<_>>();
-    assert_eq!(commit_effects.len(), 1);
-    assert_eq!(commit_effects[0].state, EffectState::Confirmed);
-    assert_eq!(commit_effects[0].attempt, 1);
+    // The confirmed commit is held in memory until the switch-over.
+    assert!(commit_effects.is_empty());
+    let held = m.f.store.replacement_setup.held_for_test("commit");
+    assert_eq!(held.len(), 1);
+    assert!(held[0].observation.is_some() && !held[0].unknown);
     assert_eq!(m.f.count("connections"), connections_before_capture);
     assert_eq!(m.f.count("operation_effects"), effects_before_capture);
     assert_eq!(ready_events(), 0);
@@ -215,7 +218,8 @@ fn public_replacement_write_drains_old_readers_then_rederives_and_commits_once()
         completed.result.as_ref().unwrap()["activation_state"],
         "ready"
     );
-    assert_eq!(m.f.count("operation_effects"), effects_before_capture);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects_before_capture + 3);
     assert!(completed.effects.iter().all(|effect| effect.attempt == 1));
     assert!(ready_events() > 0);
     let completed_snapshot = Store::inspect_snapshot(m.f.store.path()).unwrap();

@@ -191,7 +191,11 @@
         "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
         "docs/developer/orchestration-readiness/committed-observer-publishing.json",
         "docs/developer/orchestration-readiness/observer-publication-fence.json",
-        "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+        "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+        "docs/developer/orchestration-readiness/receiver-overlap-drain.json",
+        "docs/developer/orchestration-readiness/target-loss-after-publication.json",
+        "docs/developer/orchestration-readiness/route-fix-controls.json",
+        "docs/developer/orchestration-readiness/session-owner-handoff-follow.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -322,7 +326,13 @@
         "RA-F11",
         "RA-F12"
       ],
-      "evidence": [],
+      "evidence": [
+        "docs/developer/orchestration-readiness/pilot-gap-repeats.json",
+        "docs/developer/orchestration-readiness/begin-authority-drain.json",
+        "docs/developer/orchestration-readiness/session-owner-store-parity.json",
+        "docs/developer/orchestration-readiness/session-owner-replace-decision.json",
+        "docs/developer/orchestration-readiness/session-runtime-replace-baseline.json"
+      ],
       "review_status": "pending-implementation",
       "vision_requirements": [
         "VC-P01–12 conformance scenarios qualified in supported profiles alongside causal failure closure",
@@ -915,7 +925,7 @@
     },
     {
       "path": "orchestration-readiness/model-guide.md",
-      "sha256": "89f49ecb57a17c1ec407ea713f31ab75320440b2d7cc4f457b930447ca53b753"
+      "sha256": "04a159097c90a26171157646c02d30cac7baad1ef4677e0f88de3b965d5093cf"
     },
     {
       "path": "orchestration-readiness/model-traces.json",
@@ -2743,19 +2753,48 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": "VC-D03",
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs",
+            "symbol": "pub(crate) fn arm",
+            "boundary": "Core old receive-only drain at the actual physical publication",
+            "entry_point": "The Core physical cut arms the drain frozen in the original preparation; the deadline is computed once."
+          },
+          {
+            "path": "crates/connect-service/src/canonical_replacement/public_video/ready.rs",
+            "symbol": "root.handle.freeze_receive_drain",
+            "boundary": "Original B Ready with connect/receiver-overlap/2 selected",
+            "entry_point": "The signed Ready freezes the presented track set and a 500 ms drain capped by the grant, and starts the bounded takeover watcher."
+          },
+          {
+            "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs",
+            "symbol": "async fn accept_presented",
+            "boundary": "Signed handoff.presented on the original physical peer",
+            "entry_point": "The peer exchange routes handoff.presented to the custody naming its publication; verification cancels the presented signal."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R043-P",
             "kind": "positive",
             "expectation": "Old permitted receiver continues until takeover evidence or fixed bounded cutoff capped by grant/shutdown.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "async fn co_r043_signed_takeover_ends_old_receive_drain",
+              "assertion_id": "takeover ends the drain before the deadline",
+              "command": "python3 .local/co-r043/integrated/run.py r048 co_r043_signed_takeover_ends_old_receive_drain <label>"
+            }
           },
           {
             "id": "CO-R043-N",
             "kind": "counterexample",
             "expectation": "Lost release, repeated status or replay cannot renew drain or retire old receiver before publication.",
-            "binding": null
+            "binding": {
+              "path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs",
+              "selector": "async fn co_r043_old_receiver_drains_until_takeover_then_retires",
+              "assertion_id": "no takeover before publication",
+              "command": "cargo test --features test-support -p rvoip-core co_r043_"
+            }
           }
         ],
         "evidence": [],
@@ -2907,7 +2946,12 @@
             "id": "CO-R047-P",
             "kind": "positive",
             "expectation": "Before cut retain valid incumbent; uncertain/after cut reconcile exact owner and join retired workers.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "async fn co_r047_target_lost_permanently_after_publication",
+              "assertion_id": "a lost successor never restores the retired source",
+              "command": "python3 .local/co-r043/integrated/run.py r049 co_r047_target_lost_permanently_after_publication <label>"
+            }
           },
           {
             "id": "CO-R047-N",
@@ -10076,6 +10120,150 @@
             "output_sha256": "6d4de57df3e5e01f6cb44cd0cf67bec8ac010d8c15943fad836de26be6d71e34",
             "outcome": "pass",
             "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r046-takeover",
+            "source_identity": "67d2dfdb",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Both profiles were negotiated and exactly one signed takeover named the publication, but the drain ended Expired after 500 ms. The page rendered 679 ms after publication because it waited for the operation to settle.",
+            "output_sha256": "ada8bc98b0bca7534961af188afac887f73c500abe64fcb042033a0bfb24cfd1",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r047-control",
+            "source_identity": "67d2dfdb",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "One of three runs failed: an original native publisher's send_rtp returned Conflict, NotSubmitted, at source retirement, which the retirement witness does not classify. Unresolved intermittent outside the overlap path.",
+            "output_sha256": "38afe94c01989c8eab5d30fff3fb2f067848022de7bd0ed44aac7a0ccc38a077",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-control-1",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed without overlap negotiated.",
+            "output_sha256": "4c9d0b1058ee4b28187d29ecd157d4cfef7712b1eaf511a5976549814679c21a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-control-2",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed without overlap negotiated.",
+            "output_sha256": "0d8f6aa24d81953b8a7515d343df4f702ae6e09dfa7d91ee7404865522651558",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-control-3",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed without overlap negotiated.",
+            "output_sha256": "d8cc275fdb1234338b1033c58fc7c115ae7b71803fdc70c8c04dbf76b1f8a3df",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-takeover-1",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Passed. The drain ended Takeover after 14 ms of its 500 ms limit, one drain and one core publication. The signed takeover left the browser 9 ms after the publication notice.",
+            "output_sha256": "4ab365c6bb30611172c62991d8fa27f06d5863d06297ad375a68b426d5376c3a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-takeover-2",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Passed. The drain ended Takeover after 30 ms of its 500 ms limit, one drain and one core publication. The signed takeover left the browser 26 ms after the publication notice.",
+            "output_sha256": "29159fd7c51a8c542d15ccb48db790a78f92f65b14d54e5a5c2c2d8c09a45f48",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-takeover-3",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Passed. The drain ended Takeover after 40 ms of its 500 ms limit, one drain and one core publication. The signed takeover left the browser 36 ms after the publication notice.",
+            "output_sha256": "b46f3916c80c8149c069d822f5ba59f3d3e7c1655e745f72971f5e22c86a440b",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-withheld-1",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+            "observed": "Passed. The drain ended Expired after 500 ms of its 500 ms limit, one drain and one core publication. The page dropped the signed takeover.",
+            "output_sha256": "32e163d914384010c7b707b92e738d51ff96eea1bad31afd541ec1a49466b27a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-withheld-2",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+            "observed": "Passed. The drain ended Expired after 501 ms of its 500 ms limit, one drain and one core publication. The page dropped the signed takeover.",
+            "output_sha256": "5e81ef3bd2890031844c1c083f402d19c175db955c4b16c8b56aa97270d17dd9",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-receiver-overlap-r048-withheld-3",
+            "source_identity": "13a17a05e9e70926a6b1c8f8e1996565e557a5c0",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_withheld_takeover_expires_at_fixed_drain_deadline",
+            "observed": "Passed. The drain ended Expired after 501 ms of its 500 ms limit, one drain and one core publication. The page dropped the signed takeover.",
+            "output_sha256": "071ad1cc46f47d4383f4da96e4c0c919fe1bb5aac9ee2da3b92875c5fdf3460e",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 32 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "7a99ea021fd2946d9c87b4bbdcf737432bfeeab338d5c7c0a40bbe363da5499c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-2",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 30 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "d4dcd8bfbb4a9caf292cd14568b5bb011971c8f58fe08538ed3437b36516451b",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-3",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 32 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "2255d22104f28681bd7e4f2767516ba576a08fff96c67d2be4a4ed89d981a28c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-takeover-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Passed on r049. The drain ended Takeover after 38 ms.",
+            "output_sha256": "e0b3e568288fd964f9aec86d6b3055be623cb4088bb62ffbf240fb297580ed8a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-control-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed on r049.",
+            "output_sha256": "059ad695d726abbec795d9d42b92fd8bc6af74a1b2c03f782f305e1cf36ad55c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
           }
         ],
         "causal_experiments": [],

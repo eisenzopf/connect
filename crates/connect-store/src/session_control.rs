@@ -19,14 +19,7 @@ fn member(
     cid: &str,
     pid: &str,
 ) -> Result<connect_protocol::membership::MemberView> {
-    let identity: Option<String> = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
-            params![pid, cid],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)
 }
 // Resolve only current members of this explicit Conversation. Preserve the
@@ -229,10 +222,10 @@ fn media_json(c: &Connection, sid: &str) -> Result<Vec<String>> {
     serde_json::from_str(&raw).map_err(|_| Error::storage())
 }
 pub(crate) fn view(c: &Connection, cid: &str, sid: &str) -> Result<SessionView> {
-    c.prepare_cached("SELECT s.id,s.conversation_id,s.state,s.media,sc.intent,EXISTS(SELECT 1 FROM main_sessions m WHERE m.conversation_id=s.conversation_id AND m.session_id=s.id),s.state_revision,s.topology_revision,s.created_at,s.updated_at,s.ended_reason,sc.capabilities_json,sc.codec_preferences_json FROM sessions s LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id WHERE s.id=?1 AND s.conversation_id=?2").and_then(|mut statement| statement.query_row(params![sid,cid], |row| {
+    crate::authority_facts::row(c, "SELECT s.id,s.conversation_id,s.state,s.media,sc.intent,EXISTS(SELECT 1 FROM main_sessions m WHERE m.conversation_id=s.conversation_id AND m.session_id=s.id),s.state_revision,s.topology_revision,s.created_at,s.updated_at,s.ended_reason,sc.capabilities_json,sc.codec_preferences_json FROM sessions s LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id WHERE s.id=?1 AND s.conversation_id=?2", params![sid,cid], |row| {
         let media:String=row.get(3)?;
         Ok(SessionView{id:row.get(0)?,conversation_id:row.get(1)?,state:row.get(2)?,media:serde_json::from_str(&media).map_err(|_|rusqlite::Error::InvalidQuery)?,intent:row.get(4)?,is_main:row.get(5)?,revision:row.get(6)?,topology_revision:row.get(7)?,created_at:row.get(8)?,updated_at:row.get(9)?,ended_reason:row.get(10)?,capabilities_offer:row.get::<_,Option<String>>(11)?.map(|raw|serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)).transpose()?,codec_preferences:row.get::<_,Option<String>>(12)?.map(|raw|serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)).transpose()?.unwrap_or_default()})
-    })).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+    })?.ok_or_else(Error::forbidden)
 }
 fn set_caps(c: &Connection, r: &Request, pid: &str, epoch: u64, value: &Value) -> Result<()> {
     c.execute("INSERT INTO session_presence_capabilities VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=excluded.capabilities_json",params![r.session_id,pid,epoch,crate::provisioning::canonical_json(value)?]).map_err(|_|Error::storage())?;
@@ -717,12 +710,13 @@ fn emit_transition_inner(
 }
 impl Store {
     pub fn session_view(&self, credential: &str, cid: &str, sid: &str) -> Result<SessionView> {
-        let mut c = self.connection()?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let actor = crate::identity::actor_from_connection(&tx, credential)?;
-        actor.require("session_get")?;
-        crate::audience::require(&tx, &actor, cid, ContentKind::Session, sid)?;
-        view(&tx, cid, sid)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |tx| {
+            let actor = crate::identity::actor_from_connection(tx, credential)?;
+            actor.require("session_get")?;
+            crate::audience::require(tx, &actor, cid, ContentKind::Session, sid)?;
+            view(tx, cid, sid)
+        })
     }
     pub fn execute_session_control_with_peer(
         &self,

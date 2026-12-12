@@ -4,6 +4,10 @@ mod owned_journal;
 mod retired_candidate;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
+
+/// Begin waits at most this long for current readers of its Writer scopes to
+/// drain after it reserves admission. Busy beyond it returns before any DML.
+const BEGIN_AUTHORITY_DRAIN: std::time::Duration = std::time::Duration::from_millis(10);
 fn emit_role_defaults(
     c: &Connection,
     store: &Store,
@@ -135,7 +139,10 @@ pub(super) fn recovery_started(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<bool>> {
-    if row.unsupported_handoff_model || row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.unsupported_handoff_model
+        || row.record.state.terminal()
+        || row.record.state == OperationState::Unknown
+    {
         return Ok(None);
     }
     let (started, runtime): (bool, String) = c
@@ -152,19 +159,27 @@ pub(super) fn recovery_started(
     Ok(due.then_some(started))
 }
 pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
-    let Some(started) = recovery_started(c, row, store)? else { return Ok(false) };
+    let Some(started) = recovery_started(c, row, store)? else {
+        return Ok(false);
+    };
     apply_recovery(c, row, store, started)?;
     Ok(true)
 }
 
 pub(super) fn apply_recovery(
-    c: &Connection, row: &rows::Saved, store: &Store, started: bool,
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    started: bool,
 ) -> Result<()> {
     row.require_handoff_model()?;
     c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
     c.execute(
         "UPDATE operations SET state=?2 WHERE record_id=?1",
-        params![row.record.record_id, if started { "unknown" } else { "failed" }],
+        params![
+            row.record.record_id,
+            if started { "unknown" } else { "failed" }
+        ],
     )
     .map_err(|_| Error::storage())?;
     touch(c, &row.record.record_id, store)?;
@@ -227,7 +242,10 @@ impl std::fmt::Debug for NativeHandoffApplied {
 impl NativeHandoffApplied {
     /// Routing metadata of this actual Rust-owner cut, bound to the settled receipt.
     pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
-        self.session_owner.as_ref()?.owner().published_handoff_members()
+        self.session_owner
+            .as_ref()?
+            .owner()
+            .published_handoff_members()
     }
 
     pub fn attempt_binding(&self) -> (&str, &str, &str) {
@@ -299,9 +317,17 @@ impl NativeHandoffAdmission {
         Ok(())
     }
 
-    pub(crate) fn owner_installed_seal(&self, store: &Store) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
-        let reservation = self.session_owner_reservation().ok_or_else(Error::forbidden)?;
-        if !reservation.current() || crate::now() >= self.expires_at() || !self.lease.selection.origin.owner_current(store)? {
+    pub(crate) fn owner_installed_seal(
+        &self,
+        store: &Store,
+    ) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
+        let reservation = self
+            .session_owner_reservation()
+            .ok_or_else(Error::forbidden)?;
+        if !reservation.current()
+            || crate::now() >= self.expires_at()
+            || !self.lease.selection.origin.owner_current(store)?
+        {
             return Err(Error::forbidden());
         }
         self.capture_installed_seal(store)
@@ -315,7 +341,10 @@ impl NativeHandoffAdmission {
         self.require_unpublished(store, c)?;
         self.capture_installed_seal(store)
     }
-    fn capture_installed_seal(&self, store: &Store) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
+    fn capture_installed_seal(
+        &self,
+        store: &Store,
+    ) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
         crate::peer_authority::NativeInstalledHandoffSeal::capture(
             store,
             self.record_id(),
@@ -377,7 +406,12 @@ impl NativeHandoffAttempt {
             return Err(invalid());
         }
         let origin = &self.lease.selection.origin;
-        if self.lease.session_owner.as_ref().is_some_and(|r| !r.was_published()) {
+        if self
+            .lease
+            .session_owner
+            .as_ref()
+            .is_some_and(|r| !r.was_published())
+        {
             return Err(Error::forbidden());
         }
         Ok(NativeHandoffApplied {
@@ -477,62 +511,69 @@ impl Store {
             // The owned cut was published in Rust and that fact cannot be
             // revoked retroactively. Project its exact role observation; the
             // row counts and expected revision below detect a diverged mirror.
-            if !published || *role_scope != RoleScope::Session || *outgoing != OutgoingDisposition::Observe {
+            if !published
+                || *role_scope != RoleScope::Session
+                || *outgoing != OutgoingDisposition::Observe
+            {
                 return Err(Error::forbidden());
             }
-            let incoming = selected.as_array().ok_or_else(Error::storage)?.iter()
+            let incoming = selected
+                .as_array()
+                .ok_or_else(Error::storage)?
+                .iter()
                 .find(|slot| slot["runtime_connection_id"] == role["admitted"])
-                .and_then(|slot| slot["connection_id"].as_str()).ok_or_else(Error::storage)?;
+                .and_then(|slot| slot["connection_id"].as_str())
+                .ok_or_else(Error::storage)?;
             (incoming.to_owned(), Vec::new())
         } else {
-        let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations room ON room.id=s.conversation_id AND room.closed=0 WHERE s.id=?1 AND s.conversation_id=?2 AND s.topology_revision=?3 AND s.state IN ('accepted','ready','active')) AND NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?4 AND p.participant_id IS NULL)",params![request.session_id,request.conversation_id,request.expected_revision,receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !current {
-            return Ok(None);
-        }
-        for (pid, epoch) in [
-            (source_participant, &role["outgoing_epoch"]),
-            (target_participant, &role["incoming_epoch"]),
-        ] {
-            let present:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![request.session_id,pid,epoch.as_u64().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !present {
+            let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations room ON room.id=s.conversation_id AND room.closed=0 WHERE s.id=?1 AND s.conversation_id=?2 AND s.topology_revision=?3 AND s.state IN ('accepted','ready','active')) AND NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?4 AND p.participant_id IS NULL)",params![request.session_id,request.conversation_id,request.expected_revision,receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+            if !current {
                 return Ok(None);
             }
-        }
-        if *role_scope == RoleScope::Conversation {
-            let rev: u64 = tx
-                .query_row(
-                    "SELECT revision FROM conversations WHERE id=?1",
-                    [&request.conversation_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if Some(rev) != *expected_conversation_revision {
-                return Ok(None);
+            for (pid, epoch) in [
+                (source_participant, &role["outgoing_epoch"]),
+                (target_participant, &role["incoming_epoch"]),
+            ] {
+                let present:bool=crate::authority_facts::one(&tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,pid,epoch.as_u64().ok_or_else(Error::storage)?], |r|r.get(0))?;
+                if !present {
+                    return Ok(None);
+                }
             }
-        }
-        let mut admitted = None;
-        let mut retired = Vec::new();
-        for source in selected.as_array().ok_or_else(Error::storage)? {
-            let affected = source["participant_id"] == *source_participant
-                || source["runtime_connection_id"] == plan["handoff"]["incoming"]
-                || source["connection_id"] == *retained_connid;
-            if !affected {
-                continue;
+            if *role_scope == RoleScope::Conversation {
+                let rev: u64 = tx
+                    .query_row(
+                        "SELECT revision FROM conversations WHERE id=?1",
+                        [&request.conversation_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Error::storage())?;
+                if Some(rev) != *expected_conversation_revision {
+                    return Ok(None);
+                }
             }
-            let id = source["connection_id"]
-                .as_str()
-                .ok_or_else(Error::storage)?;
-            let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c JOIN connection_offers o ON o.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.participant_id=?3 AND c.membership_epoch=?4 AND c.observed_runtime_id=?5 AND o.runtime_connection_id=?6 AND (?7=0 OR (c.state IN ('ready','active') AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=c.id AND l.generation=c.generation AND l.runtime_epoch=c.observed_runtime_id AND l.retired=0))))",params![id,source["generation"].as_u64().ok_or_else(Error::storage)?,source["participant_id"].as_str().ok_or_else(Error::storage)?,source["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,source["participant_id"]!=*source_participant || *outgoing==OutgoingDisposition::Observe],|r|r.get(0)).map_err(|_|Error::storage())?;
-            // Core leave closes the outgoing physical port before the Store
-            // can project its captured role fact. Its exact native retirement
-            // may therefore win this race and advance the tombstone generation.
-            // This is recording-only evidence, never permission for another IO
-            // attempt or a reason to adopt a newer/healthy physical generation.
-            let retired_source = if !exact
-                && source["participant_id"] == *source_participant
-                && *outgoing == OutgoingDisposition::Leave
-            {
-                tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c
+            let mut admitted = None;
+            let mut retired = Vec::new();
+            for source in selected.as_array().ok_or_else(Error::storage)? {
+                let affected = source["participant_id"] == *source_participant
+                    || source["runtime_connection_id"] == plan["handoff"]["incoming"]
+                    || source["connection_id"] == *retained_connid;
+                if !affected {
+                    continue;
+                }
+                let id = source["connection_id"]
+                    .as_str()
+                    .ok_or_else(Error::storage)?;
+                let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c JOIN connection_offers o ON o.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.participant_id=?3 AND c.membership_epoch=?4 AND c.observed_runtime_id=?5 AND o.runtime_connection_id=?6 AND (?7=0 OR (c.state IN ('ready','active') AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=c.id AND l.generation=c.generation AND l.runtime_epoch=c.observed_runtime_id AND l.retired=0))))",params![id,source["generation"].as_u64().ok_or_else(Error::storage)?,source["participant_id"].as_str().ok_or_else(Error::storage)?,source["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,source["participant_id"]!=*source_participant || *outgoing==OutgoingDisposition::Observe],|r|r.get(0)).map_err(|_|Error::storage())?;
+                // Core leave closes the outgoing physical port before the Store
+                // can project its captured role fact. Its exact native retirement
+                // may therefore win this race and advance the tombstone generation.
+                // This is recording-only evidence, never permission for another IO
+                // attempt or a reason to adopt a newer/healthy physical generation.
+                let retired_source = if !exact
+                    && source["participant_id"] == *source_participant
+                    && *outgoing == OutgoingDisposition::Leave
+                {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c
                     JOIN connection_offers m ON m.connection_id=c.id
                     JOIN native_connection_lifetimes l ON l.connection_id=c.id AND l.generation=?2 AND l.runtime_epoch=?5 AND l.retired=1
                     JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=l.generation AND n.attempt_runtime=l.runtime_epoch
@@ -546,22 +587,22 @@ impl Store {
                         source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?, source["endpoint_id"].as_str().ok_or_else(Error::storage)?,
                         source["credential_id"].as_str().ok_or_else(Error::storage)?, source["key_id"].as_str().ok_or_else(Error::storage)?,
                         source["device_id"].as_str().ok_or_else(Error::storage)?], |r| r.get::<_,bool>(0)).map_err(|_|Error::storage())?
-            } else {
-                false
-            };
-            if !exact && !retired_source {
-                return Ok(None);
+                } else {
+                    false
+                };
+                if !exact && !retired_source {
+                    return Ok(None);
+                }
+                if source["runtime_connection_id"] == plan["handoff"]["incoming"] {
+                    admitted = Some(id.to_owned());
+                }
+                if source["participant_id"] == *source_participant
+                    && *outgoing == OutgoingDisposition::Leave
+                {
+                    retired.push(id.to_owned());
+                }
             }
-            if source["runtime_connection_id"] == plan["handoff"]["incoming"] {
-                admitted = Some(id.to_owned());
-            }
-            if source["participant_id"] == *source_participant
-                && *outgoing == OutgoingDisposition::Leave
-            {
-                retired.push(id.to_owned());
-            }
-        }
-        (admitted.ok_or_else(Error::storage)?, retired)
+            (admitted.ok_or_else(Error::storage)?, retired)
         };
         if candidate_connid.as_ref().is_some_and(|id| id != &admitted) {
             return Err(conflict());
@@ -662,6 +703,14 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     Ok(row)
 }
 pub(super) fn event(c: &Connection, record: &str, store: &Store) -> Result<()> {
+    event_in(c, record, store, true)
+}
+/// The same, for a transaction that already reserved journal capacity for
+/// this event together with its others.
+pub(super) fn event_reserved(c: &Connection, record: &str, store: &Store) -> Result<()> {
+    event_in(c, record, store, false)
+}
+fn event_in(c: &Connection, record: &str, store: &Store, check: bool) -> Result<()> {
     // This internal append needs the current row and its original recipient
     // binding. Public recovery renders effects and event history separately.
     let (owner, conversation, session, operation, state, revision, reconcile, participant, epoch) =
@@ -696,15 +745,29 @@ pub(super) fn event(c: &Connection, record: &str, store: &Store) -> Result<()> {
         }
     }
 
-    if !crate::conversations::capacity(c, 1, 0, store)? {
+    if check && !crate::conversations::capacity(c, 1, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Durable operation journal capacity exceeded",
         ));
     }
     let data = serde_json::json!({"source_kind":"session","source_id":session,"operation_id":operation,"state":state});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),owner,conversation,record,revision,data.to_string(),participant,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(record),
+            resource_revision: Some(revision),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&participant),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                &owner,
+                conversation.as_deref().ok_or_else(Error::storage)?,
+                "operation_updated",
+            )
+        },
+    )
 }
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
     touch_at(c, record, store, crate::now())
@@ -754,7 +817,10 @@ impl Store {
             .transpose()?;
         let selection = read.into_selection()?;
         if selection.origin.session_incarnation.is_some() {
-            return Err(Error::new("conflict", "Session-owned handoff requires its original owner"));
+            return Err(Error::new(
+                "conflict",
+                "Session-owned handoff requires its original owner",
+            ));
         }
         if let Some(scopes) = &mut scope_hint {
             // Only these current Conversation members and the caller need write
@@ -948,17 +1014,27 @@ impl Store {
         let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(remaining as u64));
         if let Some(reservation) = lease.session_owner_reservation() {
             wait.check()?;
-            if !reservation.current() { return Err(Error::forbidden()); }
-            let scopes = lease.prepared_writer_scopes.as_deref().ok_or_else(Error::forbidden)?
-                .iter().map(crate::AuthorityScope::read_scope).collect::<Vec<_>>();
+            if !reservation.current() {
+                return Err(Error::forbidden());
+            }
+            let scopes = lease
+                .prepared_writer_scopes
+                .as_deref()
+                .ok_or_else(Error::forbidden)?
+                .iter()
+                .map(crate::AuthorityScope::read_scope)
+                .collect::<Vec<_>>();
             let held = self.try_acquire_authority(&scopes)?;
-            let mut read = reservation.owner().read_with_authority(self, lease.selection.clone(), held)?;
+            let mut read =
+                reservation
+                    .owner()
+                    .read_with_authority(self, lease.selection.clone(), held)?;
             read.limit(deadline)?;
             return Ok(read);
         }
-        let mut read = lease.selection.planning_read_checked(self, &wait, |c| {
-            bound(c, self, lease).map(|_| ())
-        })?;
+        let mut read = lease
+            .selection
+            .planning_read_checked(self, &wait, |c| bound(c, self, lease).map(|_| ()))?;
         read.limit(deadline)?;
         Ok(read)
     }
@@ -1047,30 +1123,40 @@ impl Store {
         control_wait: Option<&crate::AuthorityWait>,
         issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
+        let started = std::time::Instant::now();
         let remaining = std::time::Duration::from_secs((cutoff - crate::now()).max(0) as u64);
         let default_wait =
             crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).bounded(remaining);
         let (held, mut c) = if let Some(wait) = control_wait {
             // Only this pre-DML admission may return None. The compatible
             // planning read was already consumed; no Writer exists while SQL
-            // readiness waits. Actual authority acquisition itself is try-only.
-            let c = self.try_connection_with_wait(wait)?;
-            let fresh;
-            let scopes = match lease.prepared_writer_scopes.as_deref() {
-                Some(prepared) => prepared,
+            // readiness waits. Authority acquisition waits only a short bounded
+            // drain: each failed try already reserved admission and withdrew
+            // the scope's media snapshots, so retrying try-only admission
+            // re-invited the readers it then lost to.
+            // The SQL connection is released before the drain: a reader we
+            // wait for may need it to finish.
+            let scopes: Arc<[crate::AuthorityScope]> = match &lease.prepared_writer_scopes {
+                Some(prepared) => prepared.clone(),
                 None => {
-                    fresh = selection.scopes(self, &c, true)?;
-                    &fresh
+                    let c = self.try_connection_with_wait(wait)?;
+                    Arc::from(selection.scopes(self, &c, true)?)
                 }
             };
             wait.check()?;
-            let held = match self.try_acquire_authority(scopes) {
+            let drain = wait
+                .bounded(BEGIN_AUTHORITY_DRAIN)
+                .poll_every(std::time::Duration::from_micros(100));
+            let held = match self.acquire_authority(&scopes, &drain) {
                 Ok(held) => held,
                 Err(error) if error.code == "authority-busy" => return Ok(None),
                 Err(error) => return Err(error),
             };
             wait.check()?;
+            let c = self.try_connection_with_wait(wait)?;
             c.bind_available_mutation_authority(self, &held)?;
+            tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-authority",
+                elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin authority acquired");
             (held, c)
         } else {
             let held = self.stable_authority(&default_wait, || {
@@ -1101,9 +1187,17 @@ impl Store {
             if !reservation.current() || row.record.cancel_requested || row.tombstoned {
                 return Err(Error::forbidden());
             }
-            Some(reservation.owner().read_with_authority(self, selection.clone(), held.clone())?)
-        } else { None };
-        let mut read = if let Some(read) = owned_read { read } else if lease.prepared_writer_scopes.is_some() {
+            Some(
+                reservation
+                    .owner()
+                    .read_with_authority(self, selection.clone(), held.clone())?,
+            )
+        } else {
+            None
+        };
+        let mut read = if let Some(read) = owned_read {
+            read
+        } else if lease.prepared_writer_scopes.is_some() {
             self.fresh_handoff_cut_view(&tx, selection, held, None, &lease.plan()?)?
         } else {
             if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
@@ -1143,9 +1237,16 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
+        let before_commit_us = started.elapsed().as_micros() as u64;
         tx.commit().map_err(|_| Error::storage())?;
+        tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-committed",
+            before_commit_us, elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin timing");
         if lease.session_owner_reservation().is_none() {
-            let lane = if lease.has_prepared_writer_scopes() { "sqlite_prepared_begin" } else { "sqlite_legacy_begin" };
+            let lane = if lease.has_prepared_writer_scopes() {
+                "sqlite_prepared_begin"
+            } else {
+                "sqlite_legacy_begin"
+            };
             tracing::debug!(target: "connect_store::native_handoff_planner", record=lease.record_id(), lane, "SQLite handoff Begin committed");
         }
         Ok(Some((
@@ -1171,13 +1272,21 @@ impl Store {
         ));
         if let Some(reservation) = lease.session_owner_reservation() {
             wait.check()?;
-            if !reservation.current() { return Err(Error::forbidden()); }
-            let scopes = lease.prepared_writer_scopes.as_deref().ok_or_else(Error::forbidden)?;
+            if !reservation.current() {
+                return Err(Error::forbidden());
+            }
+            let scopes = lease
+                .prepared_writer_scopes
+                .as_deref()
+                .ok_or_else(Error::forbidden)?;
             let held = self.try_acquire_authority(scopes)?;
             let c = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
             attempt.require_unpublished(self, &c)?;
             drop(c);
-            let mut read = reservation.owner().read_with_authority(self, lease.selection.clone(), held)?;
+            let mut read =
+                reservation
+                    .owner()
+                    .read_with_authority(self, lease.selection.clone(), held)?;
             read.limit(until)?;
             return Ok(read);
         }

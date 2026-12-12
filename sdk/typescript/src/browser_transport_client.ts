@@ -19,7 +19,7 @@ export type BrowserFallbackReason =
     | "preferred-transport-failed";
 export type BrowserEnrollment = Omit<
     BrowserClientOptions,
-    "transport" | "publicationReceipts" | "url" | "timeoutMs" | "signal"
+    "transport" | "publicationReceipts" | "receiverOverlap" | "url" | "timeoutMs" | "signal"
 >;
 export interface BrowserTransportClientOptions {
     identityId: string;
@@ -29,6 +29,9 @@ export interface BrowserTransportClientOptions {
     allowFallback?: boolean;
     /** Require authenticated receipt recovery on the selected physical connection. */
     publicationReceipts?: boolean;
+    /** Also offer connect/receiver-overlap/2: a signed takeover ends the
+     * server's bounded old receive-only drain. Requires publicationReceipts. */
+    receiverOverlap?: boolean;
     /** Resolve current enrollment separately for each usable physical contact.
      * A credential approved for WT cannot authorize a WSS fallback. Persist
      * original enrollment intent; resolution must never invent a replacement
@@ -274,6 +277,7 @@ export class BrowserTransportClient {
     private readonly resolveEnrollment: BrowserTransportClientOptions["resolveEnrollment"];
     private readonly allowFallback: boolean;
     private readonly publicationReceipts: boolean;
+    private readonly receiverOverlap: boolean;
     private readonly timeoutMs: number;
     private readonly attemptTimeoutMs: number;
     private preferred: BrowserTransportPath;
@@ -290,6 +294,8 @@ export class BrowserTransportClient {
             !identifier(options.deviceId) ||
             typeof options.resolveEnrollment !== "function" ||
             (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
+            (options.receiverOverlap !== undefined && (typeof options.receiverOverlap !== "boolean" ||
+                (options.receiverOverlap && options.publicationReceipts !== true))) ||
             (options.preferredTransport !== undefined &&
                 !paths.includes(options.preferredTransport)) ||
             (options.allowFallback !== undefined &&
@@ -302,6 +308,7 @@ export class BrowserTransportClient {
         this.identityId = options.identityId;
         this.deviceId = options.deviceId;
         this.publicationReceipts = options.publicationReceipts === true;
+        this.receiverOverlap = options.receiverOverlap === true;
         this.preferred = options.preferredTransport ?? "webtransport";
         this.allowFallback = options.allowFallback ?? true;
         this.endpoints = Object.freeze({
@@ -478,6 +485,7 @@ export class BrowserTransportClient {
                         {
                             ...captured,
                             publicationReceipts: this.publicationReceipts,
+                            receiverOverlap: this.receiverOverlap,
                             url,
                             transport:
                                 path === "webtransport"

@@ -13,38 +13,40 @@ pub(super) fn metadata(origin: &NativeMediaOrigin) -> Result<&Metadata> {
     origin.metadata.downcast_ref().ok_or_else(Error::storage)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct Version {
     connection: ObserverId,
-    external: i64,
-    schema: i64,
+    database: crate::authority_facts::Version,
+    /// The log was written so recently that an outside write could share its
+    /// time. This does not end an interval, but no later read uses such a fact.
+    recent: bool,
     changes: u64,
+    /// Commit steps held in memory change without a database write.
+    setup: u64,
     second: i64,
+}
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_database(*other) && self.second == other.second
+    }
 }
 impl Version {
     fn same_database(self, other: Self) -> bool {
-        Self {
-            second: self.second,
-            ..other
-        } == self
+        self.connection == other.connection
+            && self.database == other.database
+            && self.changes == other.changes
+            && self.setup == other.setup
     }
 }
-const DATA_VERSION_SQL: &str = "PRAGMA data_version";
-const SCHEMA_VERSION_SQL: &str = "PRAGMA schema_version";
 
 fn version(c: &Connection, observer: ObserverId) -> Result<Version> {
-    let external = c
-        .prepare_cached(DATA_VERSION_SQL)
-        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-        .map_err(|_| Error::storage())?;
+    let (database, recent) = crate::authority_facts::version(c)?;
     Ok(Version {
         connection: observer,
-        external,
-        schema: c
-            .prepare_cached(SCHEMA_VERSION_SQL)
-            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-            .map_err(|_| Error::storage())?,
+        database,
+        recent,
         changes: c.total_changes(),
+        setup: crate::transitions::native_replacements::setup_memory::commit_epoch(),
         second: crate::now(),
     })
 }
@@ -127,7 +129,7 @@ struct Entry<T> {
 }
 impl<T> Entry<T> {
     fn matches(&self, version: Version, source: Option<&MetadataToken>) -> bool {
-        self.version == version && self.same_source(source)
+        self.version == version && self.version.recent == version.recent && self.same_source(source)
     }
     fn same_source(&self, source: Option<&MetadataToken>) -> bool {
         match (&self.source, source) {
@@ -140,6 +142,7 @@ impl<T> Entry<T> {
 
 fn media_clock_matches(captured: Version, observed: Version, expires: i64) -> bool {
     captured.same_database(observed)
+        && captured.recent == observed.recent
         && captured.second <= observed.second
         && observed.second < expires
 }
@@ -796,11 +799,7 @@ fn seal<T>(
     finish: impl FnOnce(&Connection, &T) -> Result<()>,
 ) -> Result<(T, Arc<AuthorityGuardSet>)> {
     let after = version(c, c.id())?;
-    if (Version {
-        second: before.second,
-        ..after
-    }) != before
-    {
+    if !before.same_database(after) {
         return Err(Error::new(
             "authority-busy",
             "Current packet state changed during admission",

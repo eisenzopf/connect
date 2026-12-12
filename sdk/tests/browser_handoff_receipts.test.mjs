@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './fixtures/browser_control_peer.mjs';
 import { BrowserClient } from '../typescript/dist/browser_client.js';
-import { BrowserHandoffReceipt, receiptTrackDigest, reserveReceipt, receiptFor, publicationProfile } from '../typescript/dist/browser_handoff_receipts.js';
+import { BrowserHandoffReceipt, receiptTrackDigest, reserveReceipt, receiptFor, publicationProfile, receiverOverlapProfile } from '../typescript/dist/browser_handoff_receipts.js';
 import { envelope } from '../typescript/dist/uctp_wire.js';
 import { createHash } from 'node:crypto';
 
@@ -118,4 +118,44 @@ test('one signed physical preparation cannot evict another even before either is
     const stop=reserveReceipt(peer,scope,until,()=>true);
     assert.ok(receiptFor(peer,scope.operationId).active());
     stop(); stops.forEach(close=>close());
+});
+
+test('CO-R043 signed takeover names the accepted publication and is sent once', () => {
+    const owner=new BrowserHandoffReceipt(scope,performance.now()+5000,()=>true);
+    assert.equal(owner.present(['public-b']),undefined,'no takeover before an accepted publication notice');
+    assert.ok(owner.accept(notice()));
+    for(const bad of [[],['a','a'],['bad id!'],Array.from({length:17},(_,i)=>'t'+i)])
+        assert.equal(owner.present(bad),undefined,JSON.stringify(bad));
+    const frame=owner.present(['public-b','public-a']);
+    assert.equal(frame.type,'handoff.presented');
+    assert.equal(frame.in_reply_to,undefined);
+    assert.deepEqual({...frame.payload},{...identity,presented_track_ids:['public-a','public-b']});
+    assert.deepEqual([frame.cid,frame.sid,frame.connid,frame.operation_id],Object.values(outer));
+    assert.equal(owner.present(['public-b']),undefined,'a takeover is sent at most once');
+    const expired=new BrowserHandoffReceipt(scope,performance.now()+5000,()=>false);
+    assert.equal(expired.present(['public-b']),undefined);
+});
+
+test('CO-R043 receiver overlap is offered only with receipts and must be echoed exactly', async () => {
+    const both=[publicationProfile,receiverOverlapProfile];
+    await fixture(async f=>{
+        await assert.rejects(BrowserClient.open({...f.options,receiverOverlap:true}));
+        await assert.rejects(BrowserClient.open({...f.options,publicationReceipts:true,receiverOverlap:'yes'}));
+        assert.equal(f.sent.length,0,'invalid overlap options never reach the wire');
+    });
+    await fixture(async f=>{
+        const c=await BrowserClient.open({...f.options,publicationReceipts:true,receiverOverlap:true});
+        try {
+            assert.deepEqual([...f.sent[0].payload.capabilities.handoff_profiles],both);
+            assert.equal(c.negotiatedReceiverOverlap,true);
+        } finally { await c.shutdown(); }
+    },{challengeProfiles:both,sessionProfiles:both});
+    for(const [challengeProfiles,sessionProfiles] of [[[publicationProfile],[publicationProfile]],[both,[publicationProfile]],[[publicationProfile],both]])
+        await fixture(async f=>{
+            await assert.rejects(BrowserClient.open({...f.options,publicationReceipts:true,receiverOverlap:true}),/required handoff|authenticate/);
+        },{challengeProfiles,sessionProfiles});
+    await fixture(async f=>{
+        const c=await BrowserClient.open({...f.options,publicationReceipts:true});
+        try { assert.equal(c.negotiatedReceiverOverlap,false); } finally { await c.shutdown(); }
+    },{challengeProfiles:[publicationProfile],sessionProfiles:[publicationProfile]});
 });

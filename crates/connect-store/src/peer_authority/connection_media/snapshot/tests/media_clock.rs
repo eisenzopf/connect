@@ -25,11 +25,7 @@ fn media_facts_clock_match_keeps_original_interval_and_exact_database_source() {
     }
     for changed in [
         Version {
-            external: captured.external + 1,
-            ..captured
-        },
-        Version {
-            schema: captured.schema + 1,
+            database: crate::authority_facts::Version::Counted(1, 1),
             ..captured
         },
         Version {

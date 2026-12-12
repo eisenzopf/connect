@@ -3,9 +3,12 @@
 //! conversation fence. Semantic phase builders validate immutable receipts and
 //! current authorization before constructing this complete immutable plan.
 use super::*;
+use encoding::typed;
 use rusqlite::types::Value;
 use std::collections::BTreeMap;
+
 mod retirement;
+pub(crate) mod snapshots;
 pub(crate) use retirement::retire_plan;
 mod initial_receive;
 mod native_offer;
@@ -31,6 +34,7 @@ pub(crate) enum Table {
     Sessions,
     NativeConnectionLifetimes,
     NativeReplacementLifetimes,
+    Audiences,
 }
 impl Table {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
@@ -49,6 +53,7 @@ impl Table {
             "sessions" => Some(Self::Sessions),
             "native_connection_lifetimes" => Some(Self::NativeConnectionLifetimes),
             "native_replacement_lifetimes" => Some(Self::NativeReplacementLifetimes),
+            "native_replacement_audiences" => Some(Self::Audiences),
             _ => None,
         }
     }
@@ -68,6 +73,7 @@ impl Table {
             Self::Sessions => "sessions",
             Self::NativeConnectionLifetimes => "native_connection_lifetimes",
             Self::NativeReplacementLifetimes => "native_replacement_lifetimes",
+            Self::Audiences => "native_replacement_audiences",
         }
     }
     pub(crate) fn columns(self) -> &'static [&'static str] {
@@ -216,13 +222,20 @@ impl Table {
                 "attempt_id",
                 "effect_id",
             ],
+            Self::Audiences => &[
+                "operation_record_id",
+                "phase",
+                "effect_id",
+                "runtime_epoch",
+                "capture_json",
+            ],
         }
     }
     fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Operations => &["record_id"],
             Self::Effects => &["id"],
-            Self::ReplacementSteps | Self::TelephoneReplacementPhases => {
+            Self::ReplacementSteps | Self::TelephoneReplacementPhases | Self::Audiences => {
                 &["operation_record_id", "phase"]
             }
             Self::TelephoneReplacementCommits
@@ -276,14 +289,6 @@ impl Row {
             .collect()
     }
 }
-/// The same typed SQL encoding is used for bound values and trigger OLD/NEW.
-/// TEXT is compared byte-for-byte, including JSON whitespace/key order. The
-/// concatenation strips only SQLite's JSON subtype, never parses TEXT as JSON.
-fn typed(value: &str) -> String {
-    format!(
-        "json_array(typeof({value}),CASE typeof({value}) WHEN 'text' THEN {value}||'' WHEN 'blob' THEN hex({value}) ELSE {value} END)"
-    )
-}
 pub(crate) fn trigger_tuple(table: Table, alias: &str) -> String {
     format!(
         "json_array({})",
@@ -296,22 +301,20 @@ pub(crate) fn trigger_tuple(table: Table, alias: &str) -> String {
     )
 }
 fn row_tuple(c: &Connection, row: &Row) -> Result<String> {
-    let sql = format!(
-        "SELECT json_array({})",
-        (1..=row.values.len())
-            .map(|i| typed(&format!("?{i}")))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    c.prepare_cached(&sql)
-        .map_err(|_| Error::storage())?
-        .query_row(rusqlite::params_from_iter(row.values.iter()), |r| r.get(0))
-        .map_err(|_| Error::storage())
+    encoding::row(c, &row.values)
 }
 pub(crate) fn row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Result<Option<Row>> {
     if keys.len() != table.keys().len() {
         return Err(Error::forbidden());
     }
+    if let Some(row) = snapshots::recall(c, table, keys) {
+        return Ok(row);
+    }
+    let row = read_row_snapshot(c, table, keys)?;
+    snapshots::keep(c, table, keys, &row);
+    Ok(row)
+}
+fn read_row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Result<Option<Row>> {
     let columns = table
         .columns()
         .iter()
@@ -364,11 +367,7 @@ impl Transition {
         }
         let old_tuple = old.map(|r| row_tuple(c, r)).transpose()?;
         let new_tuple = row_tuple(c, new)?;
-        let tuple = c
-            .prepare_cached("SELECT json_array(json(?1),json(?2))")
-            .map_err(|_| Error::storage())?
-            .query_row(rusqlite::params![old_tuple, new_tuple], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
+        let tuple = encoding::change(old_tuple.as_deref(), &new_tuple);
         Ok(Self {
             table: new.table,
             action: if old.is_some() { "update" } else { "insert" },
@@ -380,17 +379,12 @@ impl Transition {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
-    CommitBegin,
     FinalReady,
     OriginalRetire,
     ReplacementRetire,
 }
 /// References to sealed Store provenance, never caller-provided row IDs.
 pub(crate) enum Witness<'a> {
-    Begin {
-        origin: &'a crate::NativeReplacementMediaOrigin,
-        read: &'a crate::NativeReplacementSceneRead,
-    },
     Ready(&'a crate::NativeReplacementCommitted),
     OriginalRetire(&'a crate::NativeOfferLease),
     ReplacementRetire(&'a crate::NativeMediaOrigin),
@@ -539,7 +533,6 @@ pub(super) fn matches(
 impl Purpose {
     fn phase(self) -> &'static str {
         match self {
-            Self::CommitBegin => "scoped-commit-begin",
             Self::FinalReady => "scoped-final-ready",
             Self::OriginalRetire => "scoped-original-retire",
             Self::ReplacementRetire => "scoped-replacement-retire",
@@ -574,6 +567,15 @@ struct Facts {
     conversation: String,
     session: String,
     revision: i64,
+    /// FinalReady only: the allocation, start and commit held in memory,
+    /// which the plan writes, already confirmed, before the public rows.
+    setup: Vec<(
+        &'static str,
+        crate::transitions::native_replacements::setup_memory::Step,
+    )>,
+    /// FinalReady only: the commit's audience capture and each retained
+    /// connection's exact readiness change it records.
+    audience: Option<crate::transitions::native_replacements::setup_memory::FinalAudience>,
 }
 fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     for id in [&p.key.record, &p.key.attempt, &p.key.effect] {
@@ -582,7 +584,7 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     if p.key.phase != p.purpose.phase()
         || p.key.runtime != store.runtime_epoch()
         || !store.require_runtime_owner()?.current()
-        || (p.purpose == Purpose::CommitBegin) != (p.key.stage == Stage::Begin)
+        || p.key.stage != Stage::Confirm
         || p.until.is_some_and(|until| crate::now() >= until)
     {
         return Err(Error::forbidden());
@@ -601,32 +603,108 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
             conversation,
             session,
             revision,
+            setup: Vec::new(),
+            audience: None,
         });
     }
     let candidate = p.candidate.as_ref().ok_or_else(Error::forbidden)?;
     if candidate == &p.source || p.until.is_none() {
         return Err(Error::forbidden());
     }
-    let row:Option<(String,String,i64,i64)>=c.query_row(
-        "SELECT o.conversation_id,o.session_id,o.revision,min(o.expires_at,n.expires_at) FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.connection_id=?2 AND n.candidate_connection_id=?3 AND n.runtime_epoch=?4 AND n.reservation_id=?5 AND n.plan_digest=?6 AND o.worker_runtime=?7 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?8 AND n.expires_at>?8",
-        rusqlite::params![p.key.record,p.source,candidate,p.key.runtime,p.key.reservation,p.key.digest,store.transition_runtime,crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).optional().map_err(|_|Error::storage())?;
-    let (conversation, session, revision, cutoff) = row.ok_or_else(Error::forbidden)?;
+    let Witness::Ready(captured) = &p.witness else {
+        return Err(Error::forbidden());
+    };
+    let setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
+        store,
+        &p.key.record,
+    )?;
+    // The current operation, and in the same read the commit's rows: when
+    // held in memory the plan writes them, so none may exist yet; else the
+    // rows must already record the exact capture.
+    const CURRENT: &str =
+        "SELECT o.conversation_id,o.session_id,o.revision,min(o.expires_at,n.expires_at),";
+    const WHERE: &str = " FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.connection_id=?2 AND n.candidate_connection_id=?3 AND n.runtime_epoch=?4 AND n.reservation_id=?5 AND n.plan_digest=?6 AND o.worker_runtime=?7 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?8 AND n.expires_at>?8";
+    let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, String, i64, i64, bool)> {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    };
+    let now = crate::now();
+    let row: Option<(String, String, i64, i64, bool)> = if setup.is_empty() {
+        let sql = format!("{CURRENT}EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?9 AND s.effect_id=?10 AND s.started=1 AND s.observation_json=?12 AND e.state='confirmed' AND e.observation_json=?11){WHERE}");
+        c.prepare_cached(&sql)
+            .and_then(|mut q| {
+                q.query_row(
+                    rusqlite::params![
+                        p.key.record,
+                        p.source,
+                        candidate,
+                        p.key.runtime,
+                        p.key.reservation,
+                        p.key.digest,
+                        store.transition_runtime,
+                        now,
+                        p.key.attempt,
+                        p.key.effect,
+                        p.key.expected,
+                        captured.commit_ledger_observation()
+                    ],
+                    map,
+                )
+                .optional()
+            })
+            .map_err(|_| Error::storage())?
+    } else {
+        // Memory must hold this exact confirmed commit.
+        let [(_, allocate), (_, start), (_, commit)] = setup.as_slice() else {
+            return Err(Error::forbidden());
+        };
+        if !commit.confirmed(
+            &p.key.attempt,
+            &p.key.effect,
+            &p.key.expected,
+            captured.commit_ledger_observation(),
+        ) {
+            return Err(Error::forbidden());
+        }
+        let sql = format!("{CURRENT}NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start','commit')) AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE id IN (?9,?10,?11) OR (operation_record_id=?1 AND provider IN ('native-replacement-allocate','native-replacement-start','native-replacement-commit'))) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE attempt_id IN (?12,?13,?14) OR effect_id IN (?9,?10,?11)){WHERE}");
+        c.prepare_cached(&sql)
+            .and_then(|mut q| {
+                q.query_row(
+                    rusqlite::params![
+                        p.key.record,
+                        p.source,
+                        candidate,
+                        p.key.runtime,
+                        p.key.reservation,
+                        p.key.digest,
+                        store.transition_runtime,
+                        now,
+                        allocate.effect,
+                        start.effect,
+                        commit.effect,
+                        allocate.attempt,
+                        start.attempt,
+                        commit.attempt
+                    ],
+                    map,
+                )
+                .optional()
+            })
+            .map_err(|_| Error::storage())?
+    };
+    let (conversation, session, revision, cutoff, phase_ok) = row.ok_or_else(Error::forbidden)?;
     if p.until.is_none_or(|until| until > cutoff) {
         return Err(Error::forbidden());
     }
-    let phase_ok:bool=if p.purpose==Purpose::CommitBegin {
-        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit') AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE id=?2) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE attempt_id=?3 OR effect_id=?2) AND EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='start' AND s.started=1 AND s.observation_json IS NOT NULL AND e.state='confirmed')",rusqlite::params![p.key.record,p.key.effect,p.key.attempt],|r|r.get(0))
-    } else {
-        c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NOT NULL AND e.state='confirmed' AND e.observation_json=?4)",rusqlite::params![p.key.record,p.key.attempt,p.key.effect,p.key.expected],|r|r.get(0))
-    }.map_err(|_|Error::storage())?;
     if !phase_ok {
         return Err(Error::forbidden());
     }
+    let audience = captured.final_ready_audience(store, c)?;
     Ok(Facts {
         conversation,
         session,
         revision,
+        setup,
+        audience,
     })
 }
 fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
@@ -667,35 +745,82 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
             }
         }
         Table::Effects => {
-            if p.purpose != Purpose::CommitBegin
-                || text(row, "id")? != p.key.effect
+            // Only the held steps, inserted already confirmed.
+            let id = text(row, "id")?;
+            let (phase, step) = f
+                .setup
+                .iter()
+                .find(|(_, s)| s.effect == id)
+                .ok_or_else(fail)?;
+            if p.purpose != Purpose::FinalReady
+                || t.old.is_some()
                 || text(row, "operation_record_id")? != p.key.record
-                || text(row, "provider")? != "native-replacement-commit"
-                || text(row, "correlation_key")? != p.key.effect
+                || text(row, "provider")? != format!("native-replacement-{phase}")
+                || text(row, "correlation_key")? != id
                 || text(row, "idempotency_mode")? != "none"
-                || text(row, "observation_json")? != p.key.expected
+                || text(row, "state")? != "confirmed"
+                || integer(row, "attempt")? != 1
+                || integer(row, "submission_generation")? != 1
+                || row.get("provider_ref")? != &Value::Null
+                || row.get("compensates_effect_id")? != &Value::Null
+                || text(row, "observation_json")? != step.expected
             {
                 return Err(fail());
             }
-            vec!["state", "attempt", "submission_generation"]
+            vec![]
         }
         Table::ReplacementSteps => {
-            if p.purpose != Purpose::CommitBegin
+            let phase = text(row, "phase")?;
+            let (_, step) = f
+                .setup
+                .iter()
+                .find(|(name, _)| *name == phase)
+                .ok_or_else(fail)?;
+            if p.purpose != Purpose::FinalReady
+                || t.old.is_some()
                 || text(row, "operation_record_id")? != p.key.record
-                || text(row, "phase")? != "commit"
-                || text(row, "attempt_id")? != p.key.attempt
-                || text(row, "effect_id")? != p.key.effect
-                || row.get("observation_json")? != &Value::Null
+                || text(row, "attempt_id")? != step.attempt
+                || text(row, "effect_id")? != step.effect
+                || integer(row, "started")? != 1
+                || step.observation.as_deref() != Some(text(row, "observation_json")?)
             {
                 return Err(fail());
             }
-            vec!["started"]
+            vec![]
+        }
+        Table::Audiences => {
+            let audience = f.audience.as_ref().ok_or_else(fail)?;
+            if p.purpose != Purpose::FinalReady
+                || t.old.is_some()
+                || text(row, "operation_record_id")? != p.key.record
+                || text(row, "phase")? != "commit"
+                || text(row, "effect_id")? != p.key.effect
+                || text(row, "runtime_epoch")? != p.key.runtime
+                || text(row, "capture_json")? != audience.json
+            {
+                return Err(fail());
+            }
+            vec![]
+        }
+        Table::Connections
+            if p.purpose == Purpose::FinalReady && !owned_connection(text(row, "id")?) =>
+        {
+            // A retained live connection's stream revision, exactly as the
+            // sealed audience capture recorded it, and nothing else.
+            let audience = f.audience.as_ref().ok_or_else(fail)?;
+            let old = t.old.as_ref().ok_or_else(fail)?;
+            let exact = audience.connections.iter().any(|(id, before, after)| {
+                text(row, "id").is_ok_and(|v| v == id)
+                    && text(old, "readiness_json").is_ok_and(|v| v == before)
+                    && text(row, "readiness_json").is_ok_and(|v| v == after)
+            });
+            if !exact || text(row, "session_id")? != f.session {
+                return Err(fail());
+            }
+            vec!["readiness_json"]
         }
         Table::Connections => {
-            if p.purpose == Purpose::CommitBegin
-                || !owned_connection(text(row, "id")?)
-                || text(row, "session_id")? != f.session
-            {
+            if !owned_connection(text(row, "id")?) || text(row, "session_id")? != f.session {
                 return Err(fail());
             }
             vec![
@@ -732,7 +857,7 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
             vec!["topology_revision", "updated_at"]
         }
         Table::NativeConnectionLifetimes => {
-            if p.purpose == Purpose::CommitBegin || !owned_connection(text(row, "connection_id")?) {
+            if !owned_connection(text(row, "connection_id")?) {
                 return Err(fail());
             }
             if t.old.is_none()
@@ -772,7 +897,7 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
                     return Err(fail());
                 }
             }
-            Table::Connections => {
+            Table::Connections if owned_connection(text(row, "id")?) => {
                 let retiring = text(row, "id")? == p.source;
                 if retiring {
                     if text(row, "state")? != "retired"
@@ -807,11 +932,11 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
     } else if !matches!(
         (p.purpose, t.table),
         (
-            Purpose::CommitBegin,
-            Table::Effects | Table::ReplacementSteps
-        ) | (
             Purpose::FinalReady,
-            Table::Connections
+            Table::Effects
+                | Table::ReplacementSteps
+                | Table::Audiences
+                | Table::Connections
                 | Table::Offers
                 | Table::NativeConnectionLifetimes
                 | Table::NativeReplacementLifetimes
@@ -837,9 +962,6 @@ fn witness_facts(
         }
     } else {
         match (&plan.witness, plan.purpose) {
-            (Witness::Begin { origin, read }, Purpose::CommitBegin) => {
-                origin.scoped_commit_begin_facts(store, c, read)?
-            }
             (Witness::Ready(capture), Purpose::FinalReady) => {
                 capture.scoped_final_ready_facts(store, c, proof)?
             }
@@ -934,7 +1056,13 @@ impl State {
         };
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ready-current-witness");
-        let plan = captured.scoped_final_ready_plan(c, &witness, inputs)?;
+        let plan = match captured.scoped_final_ready_plan(store, c, &witness, inputs) {
+            Ok(plan) => plan,
+            Err(error) if matches!(error.code.as_str(), "forbidden" | "conflict") => {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
         let until = plan.until.ok_or_else(Error::forbidden)?;
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ready-pure-plan");
@@ -986,7 +1114,7 @@ impl State {
         let witness = witness_facts(store, c, proof, &plan, resolved_ready)?;
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ctor-opaque-witness");
-        strict_validation::validate(c, &plan, &facts)?;
+        strict_validation::validate(store, c, &plan, &facts)?;
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ctor-strict-validation");
         let mut required = crate::authority_admission::conversation_scopes(
@@ -1000,25 +1128,16 @@ impl State {
             &plan.key.record,
             AuthorityMode::Write,
         )?);
-        // CommitBegin's typed plan only writes operation bookkeeping.
-        // Actual endpoint Writers belong to the separately re-admitted cut.
-        let journal_only = matches!(
-            (&plan.witness, plan.purpose),
-            (Witness::Begin { .. }, Purpose::CommitBegin)
-        );
-        let source_mode = if journal_only {
-            AuthorityMode::Read
-        } else {
-            AuthorityMode::Write
-        };
-        required.push(AuthorityScope::connection(&plan.source, source_mode)?);
+        required.push(AuthorityScope::connection(
+            &plan.source,
+            AuthorityMode::Write,
+        )?);
         if let Some(candidate) = &plan.candidate {
             // FinalReady independently derives the exact installed continuation.
-            let candidate_mode = if journal_only
-                || matches!(
-                    (&plan.witness, plan.purpose),
-                    (Witness::Ready(_), Purpose::FinalReady)
-                ) {
+            let candidate_mode = if matches!(
+                (&plan.witness, plan.purpose),
+                (Witness::Ready(_), Purpose::FinalReady)
+            ) {
                 AuthorityMode::Read
             } else {
                 AuthorityMode::Write
@@ -1034,22 +1153,19 @@ impl State {
         for transition in &plan.transitions {
             validate_transition(&plan, &facts, transition)?;
             let key = transition.new.key()?;
-            let encoded_key = c
-                .query_row(
-                    &format!(
-                        "SELECT json_array({})",
-                        (1..=key.len())
-                            .map(|i| typed(&format!("?{i}")))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                    rusqlite::params_from_iter(key.iter()),
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(|_| Error::storage())?;
+            // Encoded as SQLite would, without a statement for plain values.
+            let encoded_key = encoding::row(c, &key)?;
             let identity = (transition.table, encoded_key);
             let previous = if let Some(row) = rows.get(&identity) {
                 Some(row.clone())
+            } else if plan.purpose == Purpose::FinalReady
+                && transition.old.is_none()
+                && matches!(transition.table, Table::Effects | Table::ReplacementSteps)
+                && !facts.setup.is_empty()
+            {
+                // The held setup's absence was read once with the facts, and
+                // each insert's primary key refuses a duplicate.
+                None
             } else {
                 row_snapshot(c, transition.table, &key)?
             };
@@ -1097,7 +1213,6 @@ impl State {
             root_revision: facts.revision,
             reservation_root: None,
             candidate_audience: None,
-            commit_capture: None,
             scoped_capture: Some(Capture {
                 rows: plan.transitions,
                 until: plan.until,

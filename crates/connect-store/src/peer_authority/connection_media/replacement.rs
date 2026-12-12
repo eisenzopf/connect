@@ -531,7 +531,7 @@ fn resolve(
         return Err(Error::forbidden());
     }
     let mut caller = retained.session.clone();
-    caller.present=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![context.session_id,member.participant_id,member.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+    caller.present=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![context.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
     caller.actor = member;
     let expires_at = (crate::now() + 5)
         .min(actor.expires_at)
@@ -558,19 +558,24 @@ impl Store {
         source: &NativeReplacementSourceOrigin,
         retained: &Arc<NativeMediaOrigin>,
     ) -> Result<NativeReplacementPreparationRead> {
-        let scopes = {
+        let seen = self.seen();
+        let first = {
             let c = self
                 .try_connection()
                 .map_err(|e| preparation_read_refused("try-first-sql", e))?;
-            resolve(self, &c, origin, source, retained)?.scopes
+            resolve(self, &c, origin, source, retained)?
         };
         let held = self
-            .try_acquire_authority(&scopes)
+            .try_acquire_authority(&first.scopes)
             .map_err(|e| preparation_read_refused("try-authority", e))?;
         let c = self
             .try_connection()
             .map_err(|e| preparation_read_refused("try-current-sql", e))?;
-        let resolved = resolve(self, &c, origin, source, retained)?;
+        let resolved = if seen.is_some_and(|seen| seen.holds()) {
+            first
+        } else {
+            resolve(self, &c, origin, source, retained)?
+        };
         if !self.authority_covers(&held, &resolved.scopes) || crate::now() >= resolved.expires_at {
             return Err(Error::forbidden());
         }

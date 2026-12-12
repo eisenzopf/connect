@@ -31,7 +31,7 @@ fn load(
     c: &Connection,
     source: &SessionInvitationSource,
 ) -> Result<Option<SessionInvitationCancellation>> {
-    c.query_row("SELECT s.conversation_id,s.session_id,c.by_participant_id,c.by_membership_epoch,c.reason_code,c.reason,c.cancelled_at FROM session_invitation_cancellations c JOIN session_invitation_sources s ON s.id=c.source_id WHERE c.source_id=?1 AND c.participant_id=?2 AND c.membership_epoch=?3",params![source.source,source.participant,source.epoch],|r|Ok(SessionInvitationCancellation{conversation_id:r.get(0)?,session_id:r.get(1)?,by_participant_id:r.get(2)?,by_membership_epoch:r.get(3)?,reason_code:r.get(4)?,reason:r.get(5)?,cancelled_at:r.get(6)?})).optional().map_err(|_|Error::storage())
+    crate::authority_facts::row(c, "SELECT s.conversation_id,s.session_id,c.by_participant_id,c.by_membership_epoch,c.reason_code,c.reason,c.cancelled_at FROM session_invitation_cancellations c JOIN session_invitation_sources s ON s.id=c.source_id WHERE c.source_id=?1 AND c.participant_id=?2 AND c.membership_epoch=?3", params![source.source,source.participant,source.epoch], |r|Ok(SessionInvitationCancellation{conversation_id:r.get(0)?,session_id:r.get(1)?,by_participant_id:r.get(2)?,by_membership_epoch:r.get(3)?,reason_code:r.get(4)?,reason:r.get(5)?,cancelled_at:r.get(6)?}))
 }
 pub(crate) fn scopes(
     store: &Store,

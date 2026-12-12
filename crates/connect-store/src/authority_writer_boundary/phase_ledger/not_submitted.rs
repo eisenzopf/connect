@@ -171,7 +171,6 @@ impl State {
             root_revision: 0,
             reservation_root: None,
             candidate_audience: None,
-            commit_capture: None,
             scoped_capture: Some(capture),
             data_control_capture: None,
             _proof: proof.clone(),

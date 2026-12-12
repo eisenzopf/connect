@@ -236,7 +236,21 @@ impl Store {
         tx.execute("INSERT INTO private_content_sources(kind,source_id,conversation_id,operation_record_id,connection_id) VALUES('message',?1,?2,?3,?4)",params![id,facts.conversation,context.consultation_record_id(),facts.candidate]).map_err(|_|Error::storage())?;
         for (identity, pid, epoch) in &facts.audience {
             let data = json!({"source_kind":"message","source_id":id,"session_id":context.selection.origin.request.session_id,"connection_id":facts.candidate});
-            tx.execute("INSERT INTO journal(id,recipient,conversation_id,kind,message_id,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'voice_transcript',?4,?5,?6,?7)",params![format!("evt_{}",uuid::Uuid::new_v4()),identity,facts.conversation,id,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
+            crate::journal_append::append(
+                &tx,
+                crate::journal_append::JournalRow {
+                    message_id: Some(&id),
+                    data_json: Some(data.to_string()),
+                    recipient_participant_id: Some(pid),
+                    recipient_epoch: Some(*epoch),
+                    ..crate::journal_append::JournalRow::new(
+                        format!("evt_{}", uuid::Uuid::new_v4()),
+                        identity,
+                        &facts.conversation,
+                        "voice_transcript",
+                    )
+                },
+            )?;
         }
         if !owner.current() {
             return Err(Error::forbidden());

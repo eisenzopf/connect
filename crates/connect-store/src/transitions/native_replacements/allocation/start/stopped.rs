@@ -48,15 +48,23 @@ impl Receipt<'_> {
         }
     }
 
-    fn require_terminal_boundary(&self, c: &Connection) -> Result<()> {
+    /// Allocation and start are held in memory until the switch-over (D4).
+    fn require_terminal_boundary(&self, store: &Store, c: &Connection) -> Result<()> {
         let allocation = self.allocation();
         let p = &allocation.prepared;
+        let setup = &store.replacement_setup;
         match self {
             Self::Allocation(receipt) => {
-                let exact:bool=c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='allocate' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id AND e.provider='native-replacement-allocate' AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND e.observation_json=?8 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('start','commit') AND started=1)",
-                    params![p.record,p.runtime,p.reservation,p.hash,allocation.attempt,allocation.effect,receipt.observation,allocation.target],|r|r.get(0)
-                ).map_err(|_|Error::storage())?;
+                // A cancel can refuse the confirmation; the receipt still
+                // names the exact begun allocation.
+                let exact = setup.step(&p.record, "allocate").is_some_and(|step| {
+                    step.begun(&allocation.attempt, &allocation.effect, &allocation.target)
+                        && step
+                            .observation
+                            .as_ref()
+                            .is_none_or(|observed| observed == &receipt.observation)
+                }) && setup.step(&p.record, "start").is_none()
+                    && commit::not_submitted::permits_candidate_cleanup(store, c, &p.record)?;
                 if !exact {
                     return Err(Error::new(
                         "reconciliation-required",
@@ -65,11 +73,16 @@ impl Receipt<'_> {
                 }
             }
             Self::Start(attempt, observation) => {
-                let exact:bool=c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='start' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json IS ?7 AND e.observation_json=?8 AND s.started=1 AND ((?7 IS NOT NULL AND e.state='confirmed') OR (?7 IS NULL AND e.state='unknown')))",
-                    params![p.record,p.runtime,p.reservation,p.hash,attempt.attempt,attempt.effect,observation,attempt.target],|r|r.get(0)
-                ).map_err(|_|Error::storage())?;
-                if !exact || !commit::not_submitted::permits_candidate_cleanup(c, &p.record)? {
+                let exact = setup.step(&p.record, "start").is_some_and(|step| {
+                    step.attempt == attempt.attempt
+                        && step.effect == attempt.effect
+                        && step.expected == attempt.target
+                        && observation.is_none_or(|observation| {
+                            step.observation.as_deref() == Some(observation)
+                        })
+                });
+                if !exact || !commit::not_submitted::permits_candidate_cleanup(store, c, &p.record)?
+                {
                     return Err(Error::new(
                         "reconciliation-required",
                         "Replacement may have entered movement commit",
@@ -80,50 +93,41 @@ impl Receipt<'_> {
         Ok(())
     }
 
+    /// Before the switch-over only the preparation is durable; allocation,
+    /// start and the media steps were held in memory. A switch-over that was
+    /// never submitted wrote allocation and start, and those are compensated.
     fn compensations(&self, c: &Connection) -> Result<Vec<Compensation>> {
         let allocation = self.allocation();
         let p = &allocation.prepared;
-        let mut effects = vec![
-            Compensation {
-                id: format!("nrc_{}", p.attempt),
-                original: p.effect.clone(),
-                provider: "native-replacement-prepare".into(),
-                mark_unknown: false,
-            },
-            Compensation {
-                id: format!("nrc_{}", allocation.attempt),
-                original: allocation.effect.clone(),
-                provider: "native-replacement-allocate".into(),
-                mark_unknown: false,
-            },
-        ];
+        let mut effects = vec![Compensation {
+            id: format!("nrc_{}", p.attempt),
+            original: p.effect.clone(),
+            provider: "native-replacement-prepare".into(),
+            mark_unknown: false,
+        }];
+        let mut written = vec![(
+            &allocation.attempt,
+            &allocation.effect,
+            "native-replacement-allocate",
+        )];
         if let Self::Start(start, _) = self {
-            effects.push(Compensation {
-                id: format!("nrc_{}", start.attempt),
-                original: start.effect.clone(),
-                provider: "native-replacement-start".into(),
-                mark_unknown: false,
-            });
-            let mut query = c
-                .prepare(
-                    "SELECT attempt_id,effect_id,phase FROM native_replacement_media_steps
-                 WHERE operation_record_id=?1 AND started=1",
+            written.push((&start.attempt, &start.effect, "native-replacement-start"));
+        }
+        for (attempt, effect, provider) in written {
+            let exists: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2)",
+                    params![effect, p.record],
+                    |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
-            let steps = query
-                .query_map([&p.record], |row| {
-                    let attempt: String = row.get(0)?;
-                    let phase: String = row.get(2)?;
-                    Ok(Compensation {
-                        id: format!("nrc_{attempt}"),
-                        original: row.get(1)?,
-                        provider: format!("native-replacement-{phase}"),
-                        mark_unknown: true,
-                    })
-                })
-                .map_err(|_| Error::storage())?;
-            for step in steps {
-                effects.push(step.map_err(|_| Error::storage())?);
+            if exists {
+                effects.push(Compensation {
+                    id: format!("nrc_{attempt}"),
+                    original: effect.clone(),
+                    provider: provider.into(),
+                    mark_unknown: false,
+                });
             }
         }
         Ok(effects)
@@ -248,14 +252,15 @@ impl Store {
                 ));
             }
         }
-        receipt.require_terminal_boundary(&tx)?;
-        let cleanup = format!("nrc_{}", binding.attempt);
+        // The preparation's compensation marks a settled stop.
+        let cleanup = format!("nrc_{}", p.attempt);
         let already:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,p.record,binding.effect],|r|r.get(0)
+            "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,p.record,p.effect],|r|r.get(0)
         ).map_err(|_|Error::storage())?;
         if already {
             return Ok(Some(row.record));
         }
+        receipt.require_terminal_boundary(self, &tx)?;
         if !matches!(
             row.record.state,
             OperationState::Preparing | OperationState::Unknown
@@ -345,6 +350,7 @@ impl Store {
         let result = rows::by_record(&tx, &p.record)?.record;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
+        // The held steps stay until abandoned, so late replays still match.
         Ok(Some(result))
     }
 }

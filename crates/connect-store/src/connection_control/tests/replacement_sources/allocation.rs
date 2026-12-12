@@ -202,7 +202,9 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
         "replacement-next"
     );
     assert_eq!(f.count("connections"), 2);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    // Setup is held in memory (D4): the allocation writes no row.
+    assert_eq!(f.setup_steps(), 2);
+    assert_eq!(f.held("allocate").len(), 1);
     assert_eq!(
         f.store
             .begin_native_replacement_allocation_with_peer(&receipt, target, &proof)
@@ -211,6 +213,7 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
         "reconciliation-required"
     );
     let expected = attempt.expected_allocation().clone();
+    let observed = expected.clone();
     let captured = attempt.allocated(expected).unwrap();
     drop(read);
     drop(proof);
@@ -225,25 +228,17 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
         .check_native_replacement_allocated_target(&captured)
         .is_err());
     cancel(&f, &key, &command);
-    let record = f
-        .store
-        .record_native_replacement_allocated(&captured)
-        .unwrap();
-    assert_eq!(record.state, OperationState::Unknown);
-    assert!(record.result.is_none());
-    assert_eq!(record.effects.len(), 2);
-    assert!(record
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+    // A confirmation after the cancel is refused and changes nothing.
     let journal = f.count("journal");
     assert_eq!(
         f.store
             .record_native_replacement_allocated(&captured)
-            .unwrap(),
-        record
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
     assert_eq!(f.count("journal"), journal);
+    assert!(f.held("allocate")[0].observation.is_none());
     assert_eq!(
         f.store
             .record_native_replacement_preparation_stopped(&receipt)
@@ -251,20 +246,8 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
             .code,
         "reconciliation-required"
     );
-    let expected = serde_json::from_str::<Value>(
-        &f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT observation_json FROM native_replacement_steps WHERE phase='allocate'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .unwrap(),
-    )
-    .unwrap();
     let mut absent = Gone {
-        runtime: expected["candidate"].as_str().unwrap().into(),
+        runtime: observed["candidate"].as_str().unwrap().into(),
         generation: 1,
     };
     assert!(f
@@ -277,7 +260,8 @@ fn replacement_allocation_begins_once_under_independent_target_and_original_gran
         .record_native_replacement_allocation_stopped(&captured, &absent)
         .unwrap();
     assert_eq!(stopped.state, OperationState::Cancelled);
-    assert_eq!(stopped.effects.len(), 4);
+    // Only the preparation was durable: it and its compensation.
+    assert_eq!(stopped.effects.len(), 2);
     assert!(stopped.result.is_none());
     let journal = f.count("journal");
     assert_eq!(
@@ -349,7 +333,7 @@ fn replacement_allocation_rejects_forged_target_binding_and_does_not_start_an_ef
                 "{change}"
             );
         }
-        assert_eq!(f.count("native_replacement_steps"), 1, "{change}");
+        assert_eq!(f.setup_steps(), 1, "{change}");
         assert_eq!(f.count("connections"), 2, "{change}");
     }
 }
@@ -380,8 +364,14 @@ fn replacement_allocation_unknown_cannot_reexecute_or_borrow_preparation_cleanup
             .code,
         "reconciliation-required"
     );
-    let (state,effect):(String,String)=f.store.connection().unwrap().query_row("SELECT o.state,e.state FROM native_replacement_steps s JOIN operations o ON o.record_id=s.operation_record_id JOIN operation_effects e ON e.id=s.effect_id WHERE s.phase='allocate'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!((state.as_str(), effect.as_str()), ("unknown", "unknown"));
+    let state: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row("SELECT state FROM operations WHERE command_type='connection.replace'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "unknown");
+    assert!(f.held("allocate")[0].unknown);
     assert_eq!(f.count("connections"), 2);
 }
 
@@ -429,7 +419,7 @@ fn replacement_allocation_cannot_upgrade_a_binding_only_fence_or_borrow_revoked_
                 )
                 .is_err());
         }
-        assert_eq!(f.count("native_replacement_steps"), 1);
+        assert_eq!(f.setup_steps(), 1);
         assert_eq!(f.count("connections"), 2);
     }
 }
@@ -455,7 +445,7 @@ fn replacement_allocation_planning_contention_has_no_effect_and_begin_remains_on
         assert!(now.elapsed() < std::time::Duration::from_millis(100));
     }
     drop(c);
-    assert_eq!(f.count("native_replacement_steps"), 1);
+    assert_eq!(f.setup_steps(), 1);
     let read = f
         .store
         .native_replacement_allocation_read_with_peer(&receipt, &request.credentials[0], &proof)
@@ -479,7 +469,7 @@ fn replacement_allocation_planning_contention_has_no_effect_and_begin_remains_on
         .store
         .native_replacement_allocation_read_with_peer(&receipt, &request.credentials[0], &proof)
         .is_err());
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(f.count("connections"), 2);
 }
 
@@ -653,7 +643,7 @@ fn replacement_target_rejects_non_duplex_audio_unsupported_media_and_unprovision
                 "{change}"
             );
         }
-        assert_eq!(f.count("native_replacement_steps"), 1, "{change}");
+        assert_eq!(f.setup_steps(), 1, "{change}");
         assert_eq!(f.count("connections"), 2, "{change}");
     }
 }
@@ -734,7 +724,10 @@ fn signed_allocation_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     let stable = Store::inspect_snapshot(f.store.path()).unwrap();
     let (replay_immediate, blocked_replay) = call_while_primary_held(&f, || {
@@ -758,11 +751,14 @@ fn signed_allocation_capture_and_replay_do_not_park_writer_on_primary_sql() {
     assert!(replay.effects.is_empty());
     assert_eq!(
         f.store
-            .record_native_replacement_allocated_with_peer(&captured, &proof)
+            .recorded(
+                f.store
+                    .record_native_replacement_allocated_with_peer(&captured, &proof)
+            )
             .unwrap(),
         record
     );
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), stable);
 }
 #[test]
@@ -806,14 +802,19 @@ fn signed_allocation_capture_does_not_wait_for_another_sqlite_writer() {
         immediate,
         "captured recording inherited SQLite's blocking timeout"
     );
-    assert!(refused.is_err());
+    // The confirmation is held in memory (D4): another writer cannot delay
+    // or refuse it, and it writes nothing.
+    refused.unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let record = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     assert!(record.effects.iter().all(|effect| effect.attempt == 1));
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 #[test]
@@ -869,7 +870,7 @@ fn replacement_allocation_resolves_source_under_original_sql_custody() {
     f.store
         .native_replacement_allocation_uncertain(attempt)
         .unwrap();
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(f.count("connections"), 2);
 }
 
@@ -918,7 +919,7 @@ fn signed_allocation_validated_begin_keeps_primary_sql_and_returns_original_atte
     assert!(called.get() && read.current());
     assert!(read.source().expires_at() <= proof.expires_at());
     drop(read);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(
         f.store
             .begin_native_replacement_allocation_validated(
@@ -936,7 +937,7 @@ fn signed_allocation_validated_begin_keeps_primary_sql_and_returns_original_atte
     f.store
         .native_replacement_allocation_uncertain(attempt)
         .unwrap();
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(f.count("connections"), 2);
 }
 
@@ -972,7 +973,7 @@ fn signed_allocation_host_metadata_refusal_is_before_dml_and_preserves_original_
     f.store
         .native_replacement_allocation_capture_uncertain(&uncertain)
         .unwrap();
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 #[test]
@@ -1011,20 +1012,21 @@ fn signed_allocation_uncertain_sql_refusal_retains_same_attempt_and_records_unkn
         let mut c = f.store.connection().unwrap();
         f.store
             .record_replacement_allocation_in(&mut c, &attempt, None, Store::peer_scopes(&proof))
-            .unwrap()
+            .unwrap();
+        drop(c);
+        f.store.recorded(Ok(())).unwrap()
     };
     assert_eq!(record.state, OperationState::Unknown);
-    let effect = record
+    // The lost allocation is remembered, never written (D4).
+    assert!(record
         .effects
         .iter()
-        .find(|effect| effect.provider == "native-replacement-allocate")
-        .unwrap();
-    assert_eq!(effect.state, EffectState::Unknown);
-    assert_eq!(effect.attempt, 1);
+        .all(|effect| effect.provider != "native-replacement-allocate"));
+    assert!(f.held("allocate")[0].unknown);
     f.store
         .native_replacement_allocation_uncertain_with_peer(&attempt, &proof)
         .unwrap();
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(f.count("connections"), 2);
 }
 
@@ -1058,18 +1060,16 @@ fn signed_allocation_bad_capture_returns_same_attempt_for_original_uncertainty()
         )
         .unwrap();
     assert_eq!(record.state, OperationState::Unknown);
-    let allocation = record
+    assert!(record
         .effects
         .iter()
-        .find(|e| e.provider == "native-replacement-allocate")
-        .unwrap();
-    assert_eq!(allocation.state, EffectState::Unknown);
-    assert_eq!(allocation.attempt, 1);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+        .all(|e| e.provider != "native-replacement-allocate"));
+    assert!(f.held("allocate")[0].unknown);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 #[test]
-fn signed_allocation_sqlite_begin_failure_never_becomes_entry_deferral() {
+fn signed_allocation_begin_needs_no_sqlite_write() {
     let (f, _, _, prepared, request) = prepared_target();
     let proof = f.admit(&request);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
@@ -1085,16 +1085,14 @@ fn signed_allocation_sqlite_begin_failure_never_becomes_entry_deferral() {
             Ok(())
         },
     );
-    // The primary mutex was available and the actual callback ran. SQLite's
-    // later transaction refusal is terminal to this caller, never safe None.
+    // Beginning writes nothing (D4), so another SQLite writer cannot refuse
+    // it: the callback ran and the begun allocation is held in memory.
     external.execute_batch("ROLLBACK").unwrap();
     assert!(called.get());
-    assert_eq!(
-        refused.err().expect("SQLite refusal must remain Err").code,
-        "storage-unavailable"
-    );
+    assert!(refused.expect("begin needs no SQLite write").is_some());
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     assert_eq!(f.count("native_replacement_steps"), 1);
+    assert_eq!(f.held("allocate").len(), 1);
 }
 
 pub(super) fn positive_resource_preserves_old_source(
@@ -1144,13 +1142,11 @@ pub(super) fn positive_resource_preserves_old_source(
     assert_eq!(first.state, OperationState::Preparing);
     assert_eq!(first, repeated.unwrap());
     assert_eq!(before_replay, after_replay);
-    let effect = first
-        .effects
-        .iter()
-        .find(|effect| effect.provider == provider)
-        .unwrap();
-    assert_eq!(effect.state, EffectState::Confirmed);
-    assert_eq!((effect.attempt, effect.submission_generation), (1, 1));
+    // Confirmed in memory, written only by the switch-over (D4).
+    assert!(first.effects.iter().all(|effect| effect.provider != provider));
+    let phase = provider.strip_prefix("native-replacement-").unwrap();
+    let held = store.replacement_setup.held_for_test(phase);
+    assert!(held.len() == 1 && held[0].observation.is_some() && !held[0].unknown);
     assert!(
         first_epoch,
         "positive resource capture revoked the original queued old-source epoch"
@@ -1178,94 +1174,8 @@ fn positive_allocation_capture_preserves_original_queued_epoch_and_replay() {
         &store,
         &sources[0],
         "native-replacement-allocate",
-        || store.record_native_replacement_allocated(&capture),
+        || store.recorded(store.record_native_replacement_allocated(&capture)),
     );
-}
-
-#[test]
-fn positive_resource_capture_permit_rejects_wrong_descriptor_and_negative_mutations() {
-    use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
-    use crate::{AuthorityMode, AuthorityScope};
-    let (f, _, command, prepared, request) = prepared_target();
-    let proof = f.admit(&request);
-    let (attempt, read) = f
-        .store
-        .begin_native_replacement_allocation_with_peer(&prepared, &request.credentials[0], &proof)
-        .unwrap();
-    let expected = crate::provisioning::canonical_json(attempt.expected_allocation()).unwrap();
-    let record = attempt.record_id();
-    drop(read);
-    drop(proof);
-    let (owner, runtime, reservation, digest, attempt_id, effect, target): (String, String, String, String, String, String, String) = f.store.connection().unwrap().query_row(
-        "SELECT o.owner_id,n.runtime_epoch,n.reservation_id,n.plan_digest,s.attempt_id,s.effect_id,e.observation_json FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='allocate' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1",
-        [record], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?)),
-    ).unwrap();
-    let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    let held = f
-        .store
-        .try_acquire_authority(&[
-            AuthorityScope::identity(&owner, AuthorityMode::Read).unwrap(),
-            AuthorityScope::conversation(&command.conversation_id, AuthorityMode::Read).unwrap(),
-        ])
-        .unwrap();
-    let mut c = f.store.connection().unwrap();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    let observe = "UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='allocate'";
-    let confirm = "UPDATE operation_effects SET state='confirmed' WHERE id=?1";
-    let touch = "UPDATE operations SET revision=revision+1 WHERE record_id=?1";
-    let key = |observation: &str| Key {
-        record: record.to_owned(),
-        phase: "allocate",
-        attempt: attempt_id.clone(),
-        effect: effect.clone(),
-        expected: observation.to_owned(),
-        runtime: runtime.clone(),
-        reservation: reservation.clone(),
-        digest: digest.clone(),
-        stage: Stage::Confirm,
-    };
-    let boundary = &f.store.authority_writer_boundary;
-    assert!(tx.execute(observe, [record, &expected]).is_err());
-    assert!(boundary
-        .native_resource_capture_ledger(&f.store, &tx, &held, key(&expected), Some("{}"))
-        .is_err());
-    assert!(boundary
-        .native_resource_capture_ledger(&f.store, &tx, &held, key("{}"), Some(&target))
-        .is_err());
-    let permit = boundary
-        .native_resource_capture_ledger(&f.store, &tx, &held, key(&expected), Some(&target))
-        .unwrap();
-    assert!(tx.execute(confirm, [&effect]).is_err());
-    assert!(tx.execute(observe, [record, "{}"]).is_err());
-    assert_eq!(tx.execute(observe, [record, &expected]).unwrap(), 1);
-    assert!(tx
-        .execute(
-            "UPDATE operation_effects SET state='unknown' WHERE id=?1",
-            [&effect]
-        )
-        .is_err());
-    assert!(tx
-        .execute(
-            "UPDATE operation_effects SET state='confirmed',observation_json='{}' WHERE id=?1",
-            [&effect]
-        )
-        .is_err());
-    assert_eq!(tx.execute(confirm, [&effect]).unwrap(), 1);
-    assert!(tx
-        .execute(
-            "UPDATE operations SET cancel_requested=1,revision=revision+1 WHERE record_id=?1",
-            [record]
-        )
-        .is_err());
-    assert_eq!(tx.execute(touch, [record]).unwrap(), 1);
-    assert!(tx.execute(touch, [record]).is_err());
-    drop(permit);
-    tx.rollback().unwrap();
-    drop(c);
-    drop(held);
-    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 
 fn captured_allocation_for_reply(
@@ -1292,7 +1202,10 @@ fn captured_allocation_for_reply(
     );
     let recorded = f
         .store
-        .record_native_replacement_allocated_with_peer(&captured, &proof)
+        .recorded(
+            f.store
+                .record_native_replacement_allocated_with_peer(&captured, &proof),
+        )
         .unwrap();
     let current = f
         .store
@@ -1300,7 +1213,7 @@ fn captured_allocation_for_reply(
         .unwrap();
     assert_eq!(current, recorded);
     assert_eq!(current.state, OperationState::Preparing);
-    assert_eq!(current.effects.len(), 2);
+    assert_eq!(current.effects.len(), 1);
     assert!(current
         .effects
         .iter()

@@ -5,7 +5,9 @@ use std::sync::Weak;
 mod admission;
 mod credential_refresh;
 mod established;
-pub(crate) use established::handoff_cut::{HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts};
+pub(crate) use established::handoff_cut::{
+    HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts,
+};
 pub(crate) use established::CutRoutes;
 pub(crate) use established::EstablishedSipPeer;
 mod retired_source;
@@ -551,6 +553,16 @@ enum ReadPurpose {
     Signal,
     Presence,
 }
+impl ReadPurpose {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Media => "media",
+            Self::InstalledPrivateMedia => "installed-private-media",
+            Self::Signal => "signal",
+            Self::Presence => "presence",
+        }
+    }
+}
 fn subscription_actor(c: &Connection, target: &NativeMediaOrigin) -> Result<crate::Actor> {
     let credential = target
         .binding
@@ -662,15 +674,49 @@ fn facts_for_without_connection_dependency_in(
         None => current_owner(store, origin).map(|_| ()),
     }
     .map_err(|e| native_view_error("owner", e))?;
+    let resolve = || resolve_facts(store, c, origin, purpose, own_unpublished_handoff);
+    // A refresh seal is process state, which no remembered row can stand for.
+    if origin.rtp_credential_projection.is_some() {
+        crate::authority_facts::used_process_state();
+        return resolve();
+    }
+    // The origin is immutable. Its token names it, and is kept with the result
+    // so that the address cannot come to name another origin meanwhile.
+    let address = format!("{:p}", Arc::as_ptr(&origin.metadata));
+    let second = crate::now().to_string();
+    let epoch = format!("{}/{}", origin.credential_epoch, origin.expires_at);
+    let key = [
+        address.as_str(),
+        epoch.as_str(),
+        store.runtime_epoch(),
+        origin.offer_record_id(),
+        purpose.name(),
+        own_unpublished_handoff.unwrap_or_default(),
+        second.as_str(),
+    ];
+    crate::authority_facts::read_state(c, "native-connection", &key, || {
+        Ok((resolve()?, origin.metadata.clone()))
+    })
+    .map(|(facts, _)| facts)
+}
+/// Everything here follows from committed rows, the immutable origin and the
+/// current second. Checks on process state belong in the caller above.
+fn resolve_facts(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    purpose: ReadPurpose,
+    own_unpublished_handoff: Option<&str>,
+) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
     credential_refresh::require_epoch(store, c, origin)
         .map_err(|e| native_view_error("credential epoch", e))?;
     let handoff_use = match purpose {
         ReadPurpose::Presence => handoff_lifetime::Use::Presence,
         _ => handoff_lifetime::Use::Programme,
     };
-    if let Some(life) = handoff_lifetime::current_except(
-        store, c, origin, own_unpublished_handoff, handoff_use,
-    )? {
+    if let Some(life) =
+        handoff_lifetime::current_except(store, c, origin, own_unpublished_handoff, handoff_use)?
+    {
         let (mut view, mut scopes, expiry) = match purpose {
             ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => {
                 returns::handoff_facts(store, c, origin)?

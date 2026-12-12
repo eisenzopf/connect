@@ -3944,6 +3944,24 @@
       "path": "patches/rvoip/connect-negotiated-publication-receipt-physical.patch",
       "sha256": "69ef80c01c3f70caa3dc504f0759a51195b8bcb59a04144abb6b8351676020b1",
       "source": "COS-05 negotiate publication-receipt/1 on the authenticated target WSS peer and check signed acknowledgments against the original installed publication."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-receiver-overlap-takeover-wire.patch",
+      "sha256": "e56e15beae4900b65bef5417bdd04aa0d7f5f6ae71668df48fb9fe9155f63610",
+      "source": "COS-07A CO-R043 register signed handoff.presented takeover and connect/receiver-overlap/2 negotiation; verify the exact frozen track set, identity, signature and replay against the original receipt custody."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bounded-old-receive-drain.patch",
+      "sha256": "988345142290701487b39392cebaa96e7df846a2b815d3b85daf4a78879129e5",
+      "source": "COS-07A CO-R043 bounded old receive-only drain frozen in the original preparation and armed at the actual cut. A negotiated drain keeps the replaced device as a receive-only member (sending fenced by its role commit) and retires it on takeover, fixed deadline, grant cap, revocation or shutdown."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-receiver-keyframe-recorded-signal.patch",
+      "sha256": "7207b2181dcb94607469a92834a81245b8fc722d019ec455be939428dd9cecf6",
+      "source": "Signal each recorded whole keyframe, and the first frame after the cut, so the server can announce it instead of the browser asking again."
     }
   ]
 }

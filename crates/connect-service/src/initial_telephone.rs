@@ -38,7 +38,7 @@ struct State {
     private: BTreeMap<String, tokio::sync::watch::Receiver<private_candidate::Outcome>>,
 }
 pub(crate) struct Host {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     adapter: Arc<SipAdapter>,
     profiles: Vec<Profile>,
     gateways: Arc<connect_store::InitialTelephoneGateways>,
@@ -128,7 +128,7 @@ impl Service {
                 .collect(),
         )?;
         let host = Arc::new(Host {
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             adapter,
             profiles,
             gateways,
@@ -150,9 +150,9 @@ impl Service {
     }
 }
 struct Initializer(Arc<Host>);
-#[async_trait::async_trait]
-impl SessionInitializer for Initializer {
-    async fn initialize(&self, invocation: SessionInitialization) -> Result<()> {
+impl Initializer {
+    fn initialize_body<'a>(&'a self, invocation: SessionInitialization) -> crate::back_reference::Work<'a, Result<()>> {
+        Box::pin(async move {
         let host = &self.0;
         let runtime = host.runtime.upgrade().ok_or_else(Error::forbidden)?;
         if matches!(
@@ -217,6 +217,13 @@ impl SessionInitializer for Initializer {
             state.jobs.spawn(async move {let _active=active;let result=runner.run(request,target,route,cancel).await;if let Err(error)=&result{tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Initial telephone job stopped");}result});
         }
         Ok(())
+    })
+    }
+}
+#[async_trait::async_trait]
+impl SessionInitializer for Initializer {
+    async fn initialize(&self, invocation: SessionInitialization) -> Result<()> {
+        self.initialize_body(invocation).await
     }
     fn cancel(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -253,7 +260,7 @@ impl SessionInitializer for Initializer {
 }
 #[derive(Clone)]
 struct Runner {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     adapter: Arc<SipAdapter>,
 }
 impl Runner {
@@ -362,7 +369,7 @@ impl Runner {
         .await?;
         let sid = SessionId::from_string(origin.source().session_id.clone());
         let writer = Arc::new(write::InviteAuthority {
-            runtime: Arc::downgrade(&runtime),
+            runtime: Arc::downgrade(&runtime).into(),
             signal: OnceLock::new(),
             media: OnceLock::new(),
             cancel: cancel.clone(),
@@ -413,7 +420,7 @@ impl Runner {
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
             self_ref: weak.clone(),
-            runtime: Arc::downgrade(&runtime),
+            runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),
             target,
             cancel: cancel.clone(),

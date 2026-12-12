@@ -275,10 +275,12 @@ impl Store {
             .optional()
             .map_err(|_| Error::storage())?;
         actor_from_connection(&tx, &id.ok_or_else(Error::unauthorized)?)?.require("admin")?;
-        tx.query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())
+        crate::authority_facts::one(
+            &tx,
+            "SELECT id FROM installation WHERE singleton=1",
+            rusqlite::params![],
+            |r| r.get(0),
+        )
     }
     pub fn revalidate(&self, credential_id: &str) -> Result<Actor> {
         let connection = self.connection()?;
@@ -415,10 +417,16 @@ pub(crate) fn base_actor_from_connection_at(
     credential_id: &str,
     timestamp: i64,
 ) -> Result<Actor> {
-    connection.prepare_cached("SELECT id,identity_id,operations,recipients,expires_at FROM credentials WHERE id=?1 AND revoked=0 AND expires_at>?2 AND EXISTS(SELECT 1 FROM identities i WHERE i.id=credentials.identity_id AND i.revoked=0)").map_err(|_|Error::storage())?.query_row(params![credential_id,timestamp],|row| {
+    // Expiry is the caller's clock, never part of the remembered row.
+    let actor = crate::authority_facts::read(connection, "credential", &[credential_id], || {
+        connection.prepare_cached("SELECT id,identity_id,operations,recipients,expires_at FROM credentials WHERE id=?1 AND revoked=0 AND EXISTS(SELECT 1 FROM identities i WHERE i.id=credentials.identity_id AND i.revoked=0)").map_err(|_|Error::storage())?.query_row(params![credential_id],|row| {
             let ops:String=row.get(2)?;let recipients:String=row.get(3)?;
             Ok(Actor { credential_id:row.get(0)?,identity_id:row.get(1)?,scope:Scope { operations:serde_json::from_str(&ops).map_err(|_|rusqlite::Error::InvalidQuery)?,recipients:serde_json::from_str(&recipients).map_err(|_|rusqlite::Error::InvalidQuery)? },expires_at:row.get(4)? })
-        }).optional().map_err(|_|Error::storage())?.ok_or_else(Error::unauthorized)
+        }).optional().map_err(|_|Error::storage())
+    })?;
+    actor
+        .filter(|actor| actor.expires_at > timestamp)
+        .ok_or_else(Error::unauthorized)
 }
 
 fn issue_on_connection(

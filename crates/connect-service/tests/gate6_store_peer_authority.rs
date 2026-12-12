@@ -212,6 +212,72 @@ async fn store_peer_lifetime_capacity_follows_last_clone_and_reclaims_dropped_re
         RetirementReason::AuthorityRetired
     );
 }
+/// Lifetimes wait for a committed change; they do not poll the Store.
+#[tokio::test]
+async fn store_peer_lifetime_waits_for_authority_commits_instead_of_polling() {
+    let f = Fixture::new(8, 300).await;
+    let lease = f.lease().await;
+    let lifetime = f
+        .policy
+        .authority_lifetime(&f.credential, &f.device, &f.identity, &lease)
+        .unwrap();
+    drop(lease);
+    // The new binding is read once, to cover a change made before the watch.
+    timeout(Duration::from_secs(2), async {
+        while f.policy.lifetime_checks() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let settled = f.policy.lifetime_checks();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(f.policy.lifetime_checks(), settled, "idle lifetime polled");
+    assert_eq!(lifetime.reason(), None);
+
+    // Another writable handle of this runtime commits a harmless change.
+    let other =
+        Arc::new(Store::open_with_ownership(f.store.path(), Limits::default(), &f.root).unwrap());
+    let writer = other.clone();
+    tokio::task::spawn_blocking(move || writer.create_identity("bystander").unwrap())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while f.policy.lifetime_checks() == settled {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a commit through another handle wakes the lifetime check");
+    assert_eq!(
+        lifetime.reason(),
+        None,
+        "unrelated identity retired the peer"
+    );
+
+    // And one that revokes this peer's key.
+    let admin = f.admin.clone();
+    tokio::task::spawn_blocking(move || {
+        other
+            .execute_provisioning(
+                &admin,
+                ProvisioningCommand::RevokeSigningKey {
+                    operation_id: "retire".into(),
+                    key_id: "device-key".into(),
+                    expected_revision: 0,
+                },
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(2), lifetime.retired())
+            .await
+            .unwrap(),
+        RetirementReason::AuthorityRetired
+    );
+}
 #[tokio::test]
 async fn store_peer_rejects_forged_bearer_snapshot_device_and_foreign_policy_lifetime() {
     let f = Fixture::new(8, 300).await;

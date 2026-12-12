@@ -1,6 +1,6 @@
 //! Exclusive installation ownership, shared only by handles of one local runtime.
 //! Kernel file ownership, never a persisted epoch or a stale lockfile, is proof.
-use crate::{authority_fences, Store};
+use crate::{authority_fences, Store, StoreChange, StoreChangeSignal};
 use connect_protocol::{Error, Result};
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
@@ -79,6 +79,8 @@ pub struct InstallationOwnership {
     epoch: String,
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
+    change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
+    facts: crate::authority_facts::Facts,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
 }
@@ -167,6 +169,8 @@ impl InstallationOwnership {
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
+            change_signals: Mutex::new(vec![]),
+            facts: Default::default(),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
         });
@@ -214,6 +218,32 @@ impl InstallationOwnership {
                 signal.retire();
             }
         }
+    }
+    /// Every writable handle of this runtime shares this owner, so a change
+    /// committed through any of them reaches every registered component.
+    pub(crate) fn store_changed(&self, changes: &[StoreChange], committed: bool) {
+        if changes.is_empty() && !committed {
+            return;
+        }
+        let live: Vec<_> = match self.change_signals.lock() {
+            Ok(signals) => signals.iter().filter_map(Weak::upgrade).collect(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect(),
+        };
+        for signal in live {
+            for change in changes {
+                signal.changed(change);
+            }
+            if committed {
+                signal.committed();
+            }
+        }
+    }
+    pub(crate) fn facts(&self) -> &crate::authority_facts::Facts {
+        &self.facts
     }
     /// Nonblocking predicate for already admitted transport custody.
     pub(crate) fn current(&self) -> bool {
@@ -292,6 +322,7 @@ impl Binding {
 pub(crate) struct ConnectionGuard<'a> {
     store: &'a Store,
     connection: MutexGuard<'a, rusqlite::Connection>,
+    _facts: Option<crate::authority_facts::Interval>,
     _owner: Option<Arc<InstallationOwnership>>,
     immediate: bool,
     writer: crate::authority_writer_boundary::Unit,
@@ -300,6 +331,7 @@ pub(crate) struct ConnectionGuard<'a> {
 }
 pub(crate) struct PacketConnectionGuard<'a> {
     connection: crate::packet_observation::Guard<'a>,
+    _facts: Option<crate::authority_facts::Interval>,
     _owner: Option<Arc<InstallationOwnership>>,
     _timing: Option<SqlCustodyTiming>,
 }
@@ -588,6 +620,8 @@ impl Store {
     ) -> Result<PacketConnectionGuard<'a>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         // Reservation itself owns no installation permit or SQL. Reacquisition
         // still checks the original runtime owner on every actual SQL interval.
         let owner = self.runtime_ownership.permit(&self.path)?;
@@ -597,7 +631,9 @@ impl Store {
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(PacketConnectionGuard {
+            _facts: facts,
             connection,
             _owner: owner,
             _timing: SqlCustodyTiming::capture(),
@@ -619,12 +655,16 @@ impl Store {
     ) -> Result<PacketConnectionGuard<'a>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.packet_connections.connection(observation, original)?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(PacketConnectionGuard {
+            _facts: facts,
             connection,
             _owner: owner,
             _timing: SqlCustodyTiming::capture(),
@@ -657,6 +697,20 @@ impl Store {
             signal.retire();
             return Err(Error::forbidden());
         }
+        Ok(())
+    }
+    /// Register one bounded wake hint, never an authorization grant.
+    pub fn register_store_changes(&self, signal: &Arc<dyn StoreChangeSignal>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let mut signals = owner.change_signals.lock().map_err(|_| Error::storage())?;
+        signals.retain(|s| s.strong_count() > 0);
+        if signals.len() >= 64 {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Store change component capacity exceeded",
+            ));
+        }
+        signals.push(Arc::downgrade(signal));
         Ok(())
     }
     /// A command already owns its exact file proof. Pin its actual exclusive
@@ -696,6 +750,8 @@ impl Store {
     ) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let connection = self.connection.lock().map_err(|_| Error::storage())?;
         let timing = SqlCustodyTiming::capture();
         // Retirement can happen while this caller is waiting for SQLite.
@@ -705,7 +761,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
+            _facts: facts,
             writer,
             store: self,
             connection,
@@ -721,6 +779,8 @@ impl Store {
     pub(crate) fn try_connection(&self) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.connection.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => {
@@ -738,7 +798,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
+            _facts: facts,
             writer,
             store: self,
             connection,
@@ -755,6 +817,8 @@ impl Store {
     ) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         loop {
             wait.check()?;
             match self.try_connection() {

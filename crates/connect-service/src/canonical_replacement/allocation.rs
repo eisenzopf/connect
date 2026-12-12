@@ -712,16 +712,16 @@ impl Runtime {
     pub(super) async fn record_allocated_replacement(
         &self,
         allocated: &AllocatedReplacement,
-    ) -> Result<connect_protocol::transitions::OperationRecord> {
+    ) -> Result<()> {
         // Captured metadata can be recorded after cancellation/revocation.
         // Repeated recording never invokes Core or recreates a physical route.
-        let record = retry_metadata(&self.stop, || {
+        retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = allocated.receipt.clone();
             self.owned_store_call(move || store.record_native_replacement_allocated(&receipt))
         })
         .await?;
         allocated.recorded.store(true, Ordering::Release);
-        Ok(record)
+        Ok(())
     }
 }

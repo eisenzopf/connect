@@ -210,6 +210,7 @@ impl Service {
         tokio::pin!(observed);
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut commits = self.commits.waiter(&self.store);
         loop {
             tokio::select! {
                 biased;
@@ -217,6 +218,10 @@ impl Service {
                 reply = &mut observed => return reply.map_err(|_| Error::forbidden()),
                 _ = self.changed.notified() => (),
                 _ = tick.tick() => (),
+            }
+            // The cancellation is a committed row.
+            if !commits.due() {
+                continue;
             }
             if self
                 .send_invitation_cancellation(route, source, &request_id)

@@ -85,7 +85,8 @@ fn native_journal_append_uses_the_original_member_without_rendering_status() {
         "CREATE TEMP VIEW visible_journal AS SELECT * FROM missing_status_page_source",
     )
     .unwrap();
-    assert!(rows::by_record(&tx, &original.record_id).is_err());
+    // What was read before may still be shown; nothing can be rendered now.
+    assert!(tx.prepare(crate::runtime_sql_indexes::CAUSAL_PAGE).is_err());
     native_handoffs::touch(&tx, &original.record_id, &f.store).unwrap();
     tx.execute_batch("DROP VIEW temp.visible_journal").unwrap();
     let (recipient, participant, epoch, body, revision): (String, String, u64, String, u64) = tx.query_row(
@@ -361,4 +362,65 @@ fn decision_source_authorization_omits_history_but_preserves_current_permission(
         peer::operation_source_scopes(&c, &restricted, &claim, true).is_err(),
         "original cancel authority is still required"
     );
+}
+
+#[derive(Default)]
+struct Heard(std::sync::Mutex<Vec<crate::StoreChange>>);
+impl crate::StoreChangeSignal for Heard {
+    fn changed(&self, change: &crate::StoreChange) {
+        self.0.lock().unwrap().push(change.clone());
+    }
+}
+
+#[test]
+fn announced_progress_carries_only_the_committed_routing_facts() {
+    let f = Fixture::new();
+    let accepted = f.admit("announced-progress");
+    let heard = Arc::new(Heard::default());
+    let signal: Arc<dyn crate::StoreChangeSignal> = heard.clone();
+    f.store.register_store_changes(&signal).unwrap();
+
+    f.store
+        .announce_operation_progress(&accepted.record_id)
+        .unwrap();
+    let changes = std::mem::take(&mut *heard.0.lock().unwrap());
+    let [crate::StoreChange::Operation(change)] = &changes[..] else {
+        panic!("one announcement: {changes:?}")
+    };
+    assert_eq!(change.owner_id, f.ids[0]);
+    assert_eq!(change.operation_id, accepted.operation_id);
+    assert_eq!(change.state, "accepted");
+    assert_eq!(change.revision, accepted.revision);
+    assert_eq!(change.session_id.as_deref(), Some(f.sid.as_str()));
+    assert!(change.progress);
+
+    // It moves nothing, and an unknown operation is never announced.
+    assert_eq!(f.get("announced-progress").revision, accepted.revision);
+    assert!(f.store.announce_operation_progress("opr_unknown").is_err());
+    assert!(heard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_remembered_permission_check_ends_with_the_revocation_that_commits() {
+    let f = Fixture::new();
+    let accepted = f.admit("remembered-check");
+    let check = || {
+        let c = f.store.connection().unwrap();
+        let actor = actor_from_connection(&c, &f.keys[0])?;
+        rows::for_authority(&c, &accepted.record_id)?.require_read(&c, &actor)
+    };
+    check().unwrap();
+    check().unwrap();
+    // The actor itself is refused once its credential is revoked.
+    let c = f.store.connection().unwrap();
+    let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+    drop(c);
+    f.store.revoke(&actor, &f.keys[0]).unwrap();
+    assert!(check().is_err());
+    // A participant removed under a still valid actor loses the read too.
+    let c = f.store.connection().unwrap();
+    let row = rows::for_authority(&c, &accepted.record_id).unwrap();
+    let mut other = actor.clone();
+    other.identity_id = f.ids[1].clone();
+    assert!(row.require_read(&c, &other).is_err());
 }

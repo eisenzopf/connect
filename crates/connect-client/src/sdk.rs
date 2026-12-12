@@ -47,6 +47,7 @@ pub(crate) mod movements;
 pub(crate) mod native_codec_negotiation;
 pub(crate) mod native_negotiation;
 mod operation;
+mod operation_hints;
 mod participants;
 mod raw;
 mod receipts;

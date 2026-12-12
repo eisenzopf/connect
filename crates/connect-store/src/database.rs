@@ -31,7 +31,7 @@ impl Database {
     }
 
     fn open(&self, read_only: bool) -> Result<Connection> {
-        let connection = match self {
+        let mut connection = match self {
             Self::File(path) => Connection::open_with_flags(
                 path,
                 if read_only {
@@ -49,6 +49,7 @@ impl Database {
             ),
         }
         .map_err(|_| Error::storage())?;
+        crate::authority_facts::footprint::watch(&mut connection);
         #[cfg(feature = "test-support")]
         let connection = crate::native_handoff_pilot_for_test::attach(connection, read_only)?;
         if self.is_memory() {

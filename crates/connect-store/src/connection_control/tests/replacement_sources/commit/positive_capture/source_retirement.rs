@@ -152,10 +152,17 @@ fn known_commit_after_real_old_retirement_preserves_fresh_healthy_audio_epoch_wi
     let first = captured_result.unwrap();
     assert_eq!(first.state, OperationState::Preparing);
     let after = Store::inspect_snapshot(store.path()).unwrap();
-    assert_ne!(
+    // The known observation is held in memory with the commit until the
+    // switch-over: capture writes nothing.
+    assert_eq!(
         after, retired_state,
-        "same original known observation was not recorded"
+        "capture must not write before the switch-over"
     );
+    assert!(store
+        .replacement_setup
+        .held_for_test("commit")
+        .iter()
+        .any(|step| step.observation.is_some()));
     let c = store.connection().unwrap();
     let old_retired:bool=c.query_row("SELECT state='retired' AND generation=?2+1 AND observed_runtime_id IS NULL AND readiness_json IS NULL FROM connections WHERE id=?1",params![lease.connection_id(),lease.generation()],|r|r.get(0)).unwrap();
     drop(c);
@@ -167,154 +174,6 @@ fn known_commit_after_real_old_retirement_preserves_fresh_healthy_audio_epoch_wi
     assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), after);
     assert!(store
         .try_native_media_read(captured.activation().origin(), None)
-        .is_err());
-}
-
-#[test]
-fn retired_original_capture_requires_current_original_authority_and_exact_retirement_tuple() {
-    for change in [
-        "operator-revoked",
-        "source-revoked",
-        "old-device-revoked",
-        "old-generation",
-        "retained-retired",
-        "cancel",
-        "unknown",
-    ] {
-        let (m, lease, _) = movement();
-        let captured = capture(&m);
-        retire_original(&m, &lease);
-        {
-            let c = m.f.store.connection().unwrap();
-            let decision = crate::authority_writer_boundary::phase_ledger::commit::decision(
-                &m.f.store, &c, &captured,
-            )
-            .unwrap();
-            assert!(
-                decision.reader,
-                "exact retired setup did not enter Reader: {}",
-                decision.reason
-            );
-            assert_eq!(decision.reason, "exact-retired-original");
-        }
-        let writer = m.f.controlled_conversation_writer(0);
-        {
-            let c = m.f.store.connection_with_authority(&writer).unwrap();
-            match change {
-                "operator-revoked" => {
-                    c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&m.key])
-                        .unwrap();
-                }
-                "source-revoked" => {
-                    c.execute(
-                        "UPDATE credentials SET revoked=1 WHERE id=?1",
-                        [&m.f.keys[0]],
-                    )
-                    .unwrap();
-                }
-                "old-device-revoked" => {
-                    c.execute("UPDATE devices SET revoked=1 WHERE id=(SELECT device_id FROM endpoints WHERE id=(SELECT endpoint_id FROM connections WHERE id=?1))",[lease.connection_id()]).unwrap();
-                }
-                "old-generation" => {
-                    c.execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [lease.connection_id()],
-                    )
-                    .unwrap();
-                }
-                "retained-retired" => {
-                    c.execute(
-                        "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-                        [m.sources[1].connection_id()],
-                    )
-                    .unwrap();
-                }
-                "cancel" => {
-                    c.execute(
-                        "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
-                        [&captured.commit_ledger_key().record],
-                    )
-                    .unwrap();
-                }
-                "unknown" => {
-                    c.execute(
-                        "UPDATE operations SET state='unknown' WHERE record_id=?1",
-                        [&captured.commit_ledger_key().record],
-                    )
-                    .unwrap();
-                }
-                _ => unreachable!(),
-            }
-        }
-        drop(writer);
-        let c = m.f.store.connection().unwrap();
-        assert!(
-            !crate::authority_writer_boundary::phase_ledger::commit::eligible(
-                &m.f.store, &c, &captured
-            )
-            .unwrap(),
-            "{change} entered retired Reader path"
-        );
-        drop(c);
-        let held =
-            m.f.store
-                .try_acquire_authority(&[crate::AuthorityScope::conversation(
-                    &m.f.cid,
-                    crate::AuthorityMode::Read,
-                )
-                .unwrap()])
-                .unwrap();
-        let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
-        let refusal = m.f.store.record_native_replacement_committed(&captured);
-        let unchanged = Store::inspect_snapshot(m.f.store.path()).unwrap() == before;
-        drop(held);
-        assert_eq!(refusal.unwrap_err().code, "authority-busy", "{change}");
-        assert!(unchanged, "{change} changed metadata without Writer");
-        assert!(
-            m.f.store
-                .try_native_media_read(&m.sources[0], None)
-                .is_err(),
-            "{change} revived old IO"
-        );
-    }
-}
-
-#[test]
-fn retired_original_mapping_and_lifetime_cannot_be_forged_for_positive_capture() {
-    let (m, lease, _) = movement();
-    let captured = capture(&m);
-    retire_original(&m, &lease);
-    let writer = m.f.controlled_conversation_writer(0);
-    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
-    {
-        let c = m.f.store.connection_with_authority(&writer).unwrap();
-        assert!(c.execute("UPDATE connection_offers SET runtime_connection_id='foreign-retired-core' WHERE connection_id=?1",[lease.connection_id()]).is_err());
-        assert!(c
-            .execute(
-                "UPDATE native_connection_lifetimes SET retired=0 WHERE operation_record_id=?1",
-                [lease.record_id()]
-            )
-            .is_err());
-        assert!(c.execute("UPDATE native_connection_lifetimes SET runtime_epoch='foreign-runtime' WHERE operation_record_id=?1",[lease.record_id()]).is_err());
-        assert!(c.execute("UPDATE native_connection_lifetimes SET generation=generation+1 WHERE operation_record_id=?1",[lease.record_id()]).is_err());
-    }
-    drop(writer);
-    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
-    let c = m.f.store.connection().unwrap();
-    let decision =
-        crate::authority_writer_boundary::phase_ledger::commit::decision(&m.f.store, &c, &captured)
-            .unwrap();
-    assert!(
-        decision.reader,
-        "immutable foreign tuple attempts damaged valid exact receipt: {}",
-        decision.reason
-    );
-    assert_eq!(decision.reason, "exact-retired-original");
-    drop(c);
-    assert!(m
-        .f
-        .store
-        .try_native_media_read(&m.sources[0], None)
         .is_err());
 }
 
@@ -385,15 +244,6 @@ fn known_commit_after_real_replacement_origin_retirement_preserves_new_healthy_e
         exact,
         "real replacement origin must use its actual UNION-view attribution"
     );
-    let decision =
-        crate::authority_writer_boundary::phase_ledger::commit::decision(&m.f.store, &c, &captured)
-            .unwrap();
-    assert!(
-        decision.reader,
-        "exact retired replacement origin refused Reader: {}",
-        decision.reason
-    );
-    assert_eq!(decision.reason, "exact-retired-original");
     drop(c);
     assert!(m.f.store.try_native_media_read(&replaced, None).is_err());
     let healthy = m.sources[1].clone();

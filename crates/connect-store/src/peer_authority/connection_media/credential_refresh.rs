@@ -98,9 +98,9 @@ fn require_recorded_epoch(
     origin: &NativeMediaOrigin,
     reject_pending: bool,
 ) -> Result<()> {
-    let uncertain: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='uncertain')", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
-    let current: Option<(u64,String,String,String,i64)> = c.query_row("SELECT epoch,credential_id,key_id,device_id,source_expires_at FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='applied' ORDER BY epoch DESC LIMIT 1", params![origin.offer_record_id(),store.runtime_epoch()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
-    let pending: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='prepared' AND started=1)", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
+    let uncertain: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='uncertain')", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
+    let current: Option<(u64,String,String,String,i64)> = crate::authority_facts::row(c, "SELECT epoch,credential_id,key_id,device_id,source_expires_at FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='applied' ORDER BY epoch DESC LIMIT 1", params![origin.offer_record_id(),store.runtime_epoch()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+    let pending: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='prepared' AND started=1)", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
     if reject_pending && pending {
         return Err(Error::new(
             "authority-busy",
@@ -315,7 +315,7 @@ impl Store {
             next.binding = next_binding.clone();
             next.expires_at = next_expiry;
             next.metadata = snapshot::new_metadata();
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![origin.connection_id(),origin.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=crate::authority_facts::one(&c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r|r.get(0))?;
             targets.push(NativeCredentialRefreshTarget {
                 original: origin,
                 next: Arc::new(next),

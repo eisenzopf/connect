@@ -1,6 +1,7 @@
 import { ReceiverVideoReleaseOwner } from "./browser_receiver_video_release.js";
 import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes, receiverScope, requireWebRtcBridgeRelease } from "./browser_webrtc_public_video_bridge.js";
 import { ConnectError } from "./errors.js";
+import { until } from "./operation_watch.js";
 import { jsonObject } from "./uctp_json.js";
 import { recoverableReadinessFailure } from "./browser_webrtc_replacement.js";
 import { WebRtcPublicVideoPhaseOwner } from "./browser_webrtc_public_video_phase.js";
@@ -9,12 +10,14 @@ const invalid = () => new ConnectError("protocol", "Original reserved public vid
 const cancelled = () => new ConnectError("cancelled", "Original reserved public video wait cancelled");
 class CompletedPublicVideo {
     releaseOwner;
+    onPresented;
     picture;
     track;
     loan;
     floor;
-    constructor(picture, track, releaseOwner) {
+    constructor(picture, track, releaseOwner, onPresented) {
         this.releaseOwner = releaseOwner;
+        this.onPresented = onPresented;
         this.picture = picture;
         this.track = track;
         this.floor = picture.presentedFloor;
@@ -32,6 +35,9 @@ class CompletedPublicVideo {
                     throw invalid();
                 released?.presentedRtp({ rtpTimestamp: rtpTimestamp, presentedFrames: value });
                 this.floor = value;
+                const presented = this.onPresented;
+                this.onPresented = undefined;
+                presented?.();
             },
             release: () => { if (this.loan === token) {
                 released?.release();
@@ -76,6 +82,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
     phaseOwner;
     cancel = new AbortController();
     signal;
+    moved;
     running;
     observation;
     prearmed;
@@ -105,6 +112,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
         const context = original.reservedContext();
         this.phaseOwner = new WebRtcPublicVideoPhaseOwner(context.root, scope, context.reservation, context.challenge.target_generation, context.challenge.nonce, context.bridgeOptIn);
         this.signal = AbortSignal.any([signal, this.cancel.signal]);
+        this.moved = original.watch();
         void this.publication.catch(() => { });
         const stopPublications = original.onReservedPublication(value => {
             if (this.completed)
@@ -141,8 +149,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
         this.check();
         return this.budget.run(() => this.trackTask(work()), this.signal);
     }
-    async delay() {
-        await this.run(() => new Promise(resolve => setTimeout(resolve, Math.min(20, this.budget.remaining()))));
+    async delay(most = Infinity) {
+        await this.run(() => this.moved.next(Math.max(1, Math.min(most, this.budget.remaining()))));
     }
     async read() {
         const value = await this.run(() => this.original.reservedStatus(this.options()));
@@ -246,7 +254,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             releaseOwner.close();
             throw invalid();
         }
-        this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner);
+        this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner, () => this.original.reportPresented());
         this.publishedRelease = release;
         this.observation = undefined;
         const { root, challenge } = this.original.reservedContext();
@@ -346,7 +354,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
                             if (pending.phase !== "negotiated-never-fed" || !same.feeding || bridgeCanonical(same.feeding) !== bridgeCanonical(feeding))
                                 throw invalid();
                             return parseWebRtcPreCutKeyframes(status.receiver_video_pre_cut_keyframes);
-                        });
+                        }, () => this.moved.take());
                         await sendBridge();
                     }
                     if (bridgeReplay && bridgeAttempts < 8 && performance.now() >= bridgeNext && current.state === "preparing" && phase.phase === "negotiated-never-fed")
@@ -370,7 +378,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
                 if (replay && attempts < 8 && performance.now() >= next && current.state === "preparing" && current.native_replacement_prepared === true)
                     await sendPrivate(current);
                 else
-                    await this.delay();
+                    await this.delay(Math.min(replay ? until(next) : Infinity, bridgeReplay ? until(bridgeNext) : Infinity));
             }
             this.observation = this.prearmed ? await this.prearmed.postCut(this.provisional) : await observeWebRtcPublicVideoReadiness(this.phaseOwner, this.peer, this.roles, this.budget, this.signal, this.trackTask);
             this.prearmed = undefined;
@@ -392,8 +400,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
                         return false;
                     }
                 };
-                const until = performance.now() + this.budget.remaining();
-                this.stopReceipts = await this.original.prepareReceipt(marker, binding.track, until, current);
+                const expires = performance.now() + this.budget.remaining();
+                this.stopReceipts = await this.original.prepareReceipt(marker, binding.track, expires, current);
             }
             this.audioHandoffClosed = true;
             if (this.audioHandoff) {
@@ -480,7 +488,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
                 if (!decodedReady && replay && attempts < 8 && performance.now() >= next && current.state === "preparing" && current.native_replacement_prepared === true)
                     await sendPublic(current);
                 else
-                    await this.delay();
+                    await this.delay(replay ? until(next) : Infinity);
             }
         }
         catch (error) {
@@ -497,6 +505,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             throw error;
         }
         finally {
+            this.moved.close();
             if (!this.completed) {
                 this.publicationUnavailable = true;
                 this.stopPublications?.();
@@ -534,6 +543,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             return Promise.resolve();
         this.stopped = true;
         this.cancel.abort();
+        this.moved.close();
         this.phaseOwner.close();
         this.stopReceipts?.();
         this.stopReceipts = undefined;

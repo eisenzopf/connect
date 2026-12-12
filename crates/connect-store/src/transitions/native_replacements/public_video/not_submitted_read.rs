@@ -48,7 +48,7 @@ pub(super) fn historical_not_submitted(
     lineage: &NativeReplacementNotSubmittedLineage,
 ) -> Result<(serde_json::Value, Vec<AuthorityScope>)> {
     local_owner(store, &p.owner, &p.runtime)?;
-    lineage.require_durable(c, p)?;
+    lineage.require_durable(store, c, p)?;
     // This separate closed query permits generic recovery Unknown only after
     // its exact durable owned NotSubmitted fact proves no Core movement. Actual
     // CommitUnknown/confirmed/submitting cannot satisfy require_durable above.

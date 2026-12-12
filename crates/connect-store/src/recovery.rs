@@ -98,14 +98,18 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     if integrity != "ok" {
         return Err(Error::storage());
     }
-    let installation_id = connection
-        .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let installation_id = crate::authority_facts::one(
+        connection,
+        "SELECT id FROM installation WHERE singleton=1",
+        rusqlite::params![],
+        |r| r.get(0),
+    )?;
     let mut digest = Sha256::new();
     digest.update(schema.to_be_bytes());
     let mut tables = vec!["installation", "identities", "credentials"];
+    if schema >= 140 {
+        tables.push("external_effects");
+    }
     if schema >= 134 {
         tables.push("telephone_route_publications");
     }

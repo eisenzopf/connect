@@ -89,8 +89,16 @@ redacted!(
     NativeReplacementCommitUncertain
 );
 impl NativeReplacementCommitAttempt {
-    fn recorded_observation(&self, c: &Connection) -> Result<Option<String>> {
+    fn recorded_observation(&self, store: &Store, c: &Connection) -> Result<Option<String>> {
         let p = &self.origin.started.attempt.allocated.attempt.prepared;
+        // Held in memory until the switch-over writes it.
+        if let Some(step) = store.replacement_setup.step(&p.record, "commit") {
+            return if step.begun(&self.attempt, &self.effect, &self.expected) {
+                Ok(step.observation)
+            } else {
+                Err(Error::forbidden())
+            };
+        }
         // Exact runtime, reservation, plan, attempt, effect and intended
         // result. An operation ID by itself cannot identify this capture.
         c.query_row(
@@ -186,6 +194,48 @@ impl NativeReplacementCommitAttempt {
     }
 }
 impl NativeReplacementCommitted {
+    /// The exact captured observation the switch-over records.
+    pub(crate) fn commit_ledger_observation(&self) -> &str {
+        &self.observation
+    }
+    /// The commit's audience capture as the scoped switch-over records it:
+    /// None without a capture, refused when the scoped plan cannot record it.
+    pub(crate) fn final_ready_audience(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<Option<crate::transitions::native_replacements::setup_memory::FinalAudience>> {
+        let Some(audience) = &self.audience else {
+            return Ok(None);
+        };
+        let target = &self.attempt.target;
+        let source = self
+            .attempt
+            .origin
+            .started
+            .attempt
+            .allocated
+            .attempt
+            .prepared
+            .selection
+            .origin
+            .request
+            .connection_id
+            .as_deref()
+            .ok_or_else(Error::forbidden)?;
+        audience
+            .final_ready(
+                store,
+                c,
+                &target.connection.connection_id,
+                &target.runtime_connection_id,
+                target.connection.generation,
+                source,
+            )?
+            .map(Some)
+            .ok_or_else(Error::forbidden)
+    }
+    #[cfg(test)]
     pub(crate) fn commit_ledger_key(&self) -> crate::authority_writer_boundary::phase_ledger::Key {
         let a = &self.attempt;
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
@@ -201,9 +251,7 @@ impl NativeReplacementCommitted {
             stage: crate::authority_writer_boundary::phase_ledger::Stage::Confirm,
         }
     }
-    pub(crate) fn commit_ledger_descriptor(&self) -> &str {
-        &self.attempt.expected
-    }
+    #[cfg(test)]
     pub(crate) fn commit_ledger_audience(&self) -> Option<&NativeReplacementAudienceCapture> {
         self.audience.as_ref()
     }
@@ -546,6 +594,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.commit_scene_write");
         let provisional = self.try_native_replacement_scene_read(origin, sources)?;
         let scopes = provisional.scoped_commit_scopes()?;
         let expiry = provisional.media.source.expires_at();
@@ -662,6 +711,7 @@ impl Store {
             NativeReplacementCommitAttempt,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.admit_commit");
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::entry(preparation.attempt_binding());
         wait.check()?;
@@ -770,13 +820,12 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        c.bind_available_mutation_authority(self, &read.media.interval)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        // Acceptance already saved the operation; the commit step is held in
+        // memory with the setup and written once by the switch-over. These
+        // reads are the fresh checks; nothing here writes.
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::sql_begin();
-        let facts = self.native_commit_preparation_facts(&tx, &origin, read, true, None)?;
+        let facts = self.native_commit_preparation_facts(c, &origin, read, true, None)?;
         let prepared = match preparation {
             Some(prepared) => {
                 prepared.require_current(read, &facts)?;
@@ -802,27 +851,6 @@ impl Store {
             private_successor,
             ..
         } = facts;
-        let recorded_at = crate::now();
-        let permit = if read.supports_scoped_commit()
-            && !self.authority_covers(&read.media.interval, &read.media.interval.mutation_scopes())
-        {
-            let plan = scoped_mutation::begin_plan(
-                self,
-                &tx,
-                &origin,
-                read,
-                &attempt,
-                &effect,
-                &expected,
-                recorded_at,
-            )?;
-            Some(
-                self.authority_writer_boundary
-                    .native_scoped_mutation_ledger(self, &tx, &read.media.interval, plan)?,
-            )
-        } else {
-            None
-        };
         #[cfg(test)]
         observe_commit_entry_probe("prepared-begin-before-dml");
         if let Some(wait) = control_wait {
@@ -833,20 +861,9 @@ impl Store {
         }
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::before_dml();
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','prepared',?3)",params![effect,p.record,expected]).map_err(|_error| {
-            #[cfg(any(test, feature = "test-support"))]
-            crate::native_prepared_begin_observation_for_test::insert_error(&_error);
-            Error::storage()
-        })?;
-        tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'commit',?2,?3)",params![p.record,attempt,effect]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='commit'",[&p.record]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1",[&effect]).map_err(|_|Error::storage())?;
-        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
-        let activation = preparation.activation.clone();
         if !read.current() {
             return Err(Error::forbidden());
         }
-        drop(permit);
         #[cfg(test)]
         observe_commit_entry_probe("prepared-begin-before-commit");
         if let Some(wait) = control_wait {
@@ -855,7 +872,9 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        self.replacement_setup
+            .begin_commit(&p.record, &attempt, &effect, &expected)?;
+        let activation = preparation.activation.clone();
         Ok(Some(NativeReplacementCommitAttempt {
             origin,
             attempt,
@@ -892,6 +911,7 @@ impl Store {
         &self,
         captured: &NativeReplacementCommitted,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_committed");
         self.record_replacement_commit(
             &captured.attempt,
             Some(&captured.observation),
@@ -934,7 +954,9 @@ impl Store {
         })?;
         let row = rows::by_record(&c, &p.record)?;
         admission::require_row(self, &held, &row)?;
-        let old = a.recorded_observation(&c)?.ok_or_else(Error::forbidden)?;
+        let old = a
+            .recorded_observation(self, &c)?
+            .ok_or_else(Error::forbidden)?;
         if old != captured.observation {
             return Err(conflict());
         }
@@ -949,189 +971,189 @@ impl Store {
     ) -> Result<OperationRecord> {
         self.record_replacement_commit(&captured.attempt, None, None, None, None)
     }
+    /// Capture the commit's outcome. While the setup is held a known outcome
+    /// is confirmed in memory and nothing is written: the switch-over records
+    /// it. A lost outcome is client-visible, so it is written at once: the
+    /// operation and its commit become unknown in one small transaction.
+    /// Without the setup the rows already hold the commit; only an exact
+    /// replay, or the known outcome of a commit written unknown, is accepted.
     fn record_replacement_commit(
         &self,
         a: &NativeReplacementCommitAttempt,
         observation: Option<&str>,
         audience: Option<&NativeReplacementAudienceCapture>,
-        diagnostics: Option<&super::projection::AdmissionCounters>,
+        _diagnostics: Option<&super::projection::AdmissionCounters>,
         positive: Option<&NativeReplacementCommitted>,
     ) -> Result<OperationRecord> {
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
-        // Inspect the immutable outcome and derive the provisional footprint
-        // under a single SQL acquisition. On first capture there is no recorded
-        // result to authorize or disclose, so no preliminary Read admission is
-        // needed. The transaction below still revalidates every actual fact.
-        let (preview, preview_required, remaining) = if let Some(capture) = positive {
-            let (preview, remaining) = self.try_replacement_metadata_preview(diagnostics, |c| {
-                if a.recorded_observation(c)?.is_some() {
-                    return Ok(None);
+        let setup = &self.replacement_setup;
+        if setup.step(&p.record, "commit").is_none() {
+            return self.record_written_commit(a, observation, audience, positive);
+        }
+        let mode = match observation {
+            Some(observation) => {
+                let audience = audience.map(|a| a.commit_json()).transpose()?;
+                let first = setup.confirm_commit(
+                    &p.record,
+                    &a.attempt,
+                    &a.effect,
+                    &a.expected,
+                    observation,
+                    audience.as_deref(),
+                )?;
+                if first {
+                    "confirmed"
+                } else {
+                    "replayed"
                 }
-                crate::authority_writer_boundary::phase_ledger::commit::admission_preview(
-                    self, c, capture,
-                )
-                .map(Some)
-            })?;
-            let Some((decision, required)) = preview else {
-                // Replay must make a fresh authorized Read. A Writer after
-                // public activation can invalidate unrelated queued media.
-                return self.read_recorded_replacement_commit(capture);
-            };
-            (decision, required, Some(remaining))
-        } else {
-            (
-                crate::authority_writer_boundary::phase_ledger::commit::Decision {
-                    reader: false,
-                    reason: "non-positive-observation",
-                },
-                Vec::new(),
-                None,
-            )
-        };
-        let derive = |c: &Connection| {
-            let row = rows::by_record(c, &p.record)?;
-            // This hint grants nothing. The actual transaction below repeats
-            // complete current validation and refuses a stale Read footprint.
-            let eligible = preview.reader;
-            let mut scopes = if eligible {
-                admission::row_scopes(&row)?
-            } else {
-                admission::mutation_row_scopes(&row)?
-            };
-            if eligible {
-                // Preserve every dependency from the full preview (including
-                // source/retained/candidate Connection Reads). Rebuilding only
-                // row/CID scopes would make the actual constructor correctly
-                // reject the otherwise-current historical receipt.
-                scopes.extend(preview_required.iter().cloned());
             }
+            None => {
+                let step = setup
+                    .step(&p.record, "commit")
+                    .ok_or_else(Error::forbidden)?;
+                if step.attempt != a.attempt
+                    || step.effect != a.effect
+                    || step.expected != a.expected
+                {
+                    return Err(Error::forbidden());
+                }
+                if step.observation.is_some() {
+                    return Err(conflict());
+                }
+                setup.mark_unknown(&p.record, "commit", &a.attempt, &a.effect);
+                return self.write_lost_commit(a);
+            }
+        };
+        tracing::debug!(target:"connect_store::native_commit_capture",record=%p.record,
+            mode, "Replacement Commit capture held in memory");
+        let c = self.try_connection()?;
+        Ok(rows::by_record(&c, &p.record)?.record)
+    }
+}
+
+impl Store {
+    /// The commit's result was lost: write the allocation and start it
+    /// followed, the commit effect and step unknown, and the operation
+    /// unknown, in one transaction. The rows then answer every reader.
+    fn write_lost_commit(&self, a: &NativeReplacementCommitAttempt) -> Result<OperationRecord> {
+        let p = &a.origin.started.attempt.allocated.attempt.prepared;
+        let setup = &self.replacement_setup;
+        let (held, mut c) = self.try_replacement_capture_projection(None, |c| {
+            AuthorityScope::merged(&admission::mutation_row_scopes(&rows::by_record(
+                c, &p.record,
+            )?)?)
+        })?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let row = rows::by_record(&tx, &p.record)?;
+        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
+            return Err(Error::new(
+                "authority-busy",
+                "Lost commit outcome requires its operation writer",
+            ));
+        }
+        if row.record.state != OperationState::Preparing {
+            return Err(conflict());
+        }
+        let held_steps = ["allocate", "start"]
+            .into_iter()
+            .map(|phase| {
+                setup
+                    .step(&p.record, phase)
+                    .filter(|step| !step.unknown && step.observation.is_some())
+                    .map(|step| (phase, step))
+                    .ok_or_else(Error::forbidden)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
+            &tx,
+            &p.record,
+            &held_steps,
+        )?;
+        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','unknown',1,1,?3)",params![a.effect,p.record,a.expected]).map_err(|_|Error::storage())?;
+        tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started) VALUES(?1,'commit',?2,?3,1)",params![p.record,a.attempt,a.effect]).map_err(|_|Error::storage())?;
+        tx.execute(
+            "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
+            [&p.record],
+        )
+        .map_err(|_| Error::storage())?;
+        workers::invalidate(&tx, &p.record)?;
+        native_handoffs::touch(&tx, &p.record, self)?;
+        let record = rows::by_record(&tx, &p.record)?.record;
+        tx.commit().map_err(|_| Error::storage())?;
+        setup.end(&p.record);
+        Ok(record)
+    }
+
+    /// The commit is in its rows: either the switch-over wrote it confirmed,
+    /// or its result was lost and written unknown. An exact replay reads it;
+    /// a known outcome of a lost commit is recorded once, as before.
+    fn record_written_commit(
+        &self,
+        a: &NativeReplacementCommitAttempt,
+        observation: Option<&str>,
+        audience: Option<&NativeReplacementAudienceCapture>,
+        positive: Option<&NativeReplacementCommitted>,
+    ) -> Result<OperationRecord> {
+        let p = &a.origin.started.attempt.allocated.attempt.prepared;
+        let state = {
+            let c = self.try_connection()?;
+            let state: Option<(Option<String>, String)> = c.query_row("SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+            let (old, state) = state.ok_or_else(Error::forbidden)?;
+            match (old, observation) {
+                (Some(_), _) => None,
+                (None, None) if state == "unknown" => {
+                    return Ok(rows::by_record(&c, &p.record)?.record)
+                }
+                (None, Some(_)) if state == "unknown" => Some(()),
+                _ => return Err(conflict()),
+            }
+        };
+        let (Some(()), Some(observation)) = (state, observation) else {
+            return match positive {
+                Some(capture) => self.read_recorded_replacement_commit(capture),
+                None => Err(conflict()),
+            };
+        };
+        let (held, mut c) = self.try_replacement_capture_projection(None, |c| {
+            let row = rows::by_record(c, &p.record)?;
+            let mut scopes = admission::mutation_row_scopes(&row)?;
             if audience.is_some() {
                 scopes.extend(crate::authority_admission::conversation_scopes(
                     c,
                     &row.record.conversation_id.clone().ok_or_else(invalid)?,
-                    if eligible {
-                        crate::AuthorityMode::Read
-                    } else {
-                        crate::AuthorityMode::Write
-                    },
+                    crate::AuthorityMode::Write,
                 )?);
             }
             AuthorityScope::merged(&scopes)
-        };
-        let (held, mut c) = if preview.reader {
-            // This exact positive scope uses immediate Read admission while
-            // retaining the current SQL unit. A busy guard returns both; it
-            // never parks SQL waiting for file authority or reacquires SQL
-            // while already holding the required Reads.
-            self.try_replacement_immediate_projection(diagnostics, remaining, derive)?
-        } else {
-            self.try_replacement_capture_projection(diagnostics, derive)?
-        };
-        let mut timing = super::projection::TransactionTiming::new(diagnostics);
+        })?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        timing.body();
         let row = rows::by_record(&tx, &p.record)?;
-        admission::require_row(self, &held, &row)?;
-        let old:Option<(Option<String>,String)>=tx.query_row("SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
-        let (old, state) = old.ok_or_else(Error::forbidden)?;
-        if let Some(old) = old {
-            if Some(old.as_str()) == observation {
-                if let Some(audience) = audience {
-                    audience.require_recorded(&tx, &a.effect)?;
-                }
-                drop(tx);
-                timing.unchanged();
-                return Ok(row.record);
-            }
-            return Err(conflict());
-        }
-        if observation.is_none() && state == "unknown" {
-            drop(tx);
-            timing.unchanged();
-            return Ok(row.record);
-        }
-        // Eligibility may have crossed an expiry/cancel boundary after scope
-        // derivation. Never upgrade a retained Reader behind itself.
-        let actual = positive
-            .map(|capture| {
-                crate::authority_writer_boundary::phase_ledger::commit::decision(self, &tx, capture)
-            })
-            .transpose()?
-            .unwrap_or(
-                crate::authority_writer_boundary::phase_ledger::commit::Decision {
-                    reader: false,
-                    reason: "non-positive-observation",
-                },
-            );
-        let eligible = actual.reader;
-        let required = if eligible {
-            admission::row_scopes(&row)?
-        } else {
-            admission::mutation_row_scopes(&row)?
-        };
-        if !self.authority_covers(&held, &required) {
+        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
             return Err(Error::new(
                 "authority-busy",
-                "Commit capture now requires original writer custody",
+                "Commit capture requires its operation writer",
             ));
         }
-        let permit = if eligible {
-            Some(
-                self.authority_writer_boundary
-                    .native_commit_capture_ledger(
-                        self,
-                        &tx,
-                        &held,
-                        positive.ok_or_else(Error::forbidden)?,
-                    )?,
-            )
-        } else {
-            None
-        };
-        if let Some(observation) = observation {
-            tx.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit'",params![p.record,observation]).map_err(|_|Error::storage())?;
-            tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&a.effect]).map_err(|_|Error::storage())?;
-        } else {
-            tx.execute(
-                "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-                [&a.effect],
-            )
-            .map_err(|_| Error::storage())?;
-            tx.execute(
-                "UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='preparing'",
-                [&p.record],
-            )
-            .map_err(|_| Error::storage())?;
-            workers::invalidate(&tx, &p.record)?;
+        let changed = tx.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit' AND observation_json IS NULL",params![p.record,observation]).map_err(|_|Error::storage())?;
+        if changed != 1 {
+            return Err(conflict());
         }
+        tx.execute(
+            "UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state='unknown'",
+            [&a.effect],
+        )
+        .map_err(|_| Error::storage())?;
         if let Some(audience) = audience {
-            if eligible {
-                audience.record_positive_commit(&tx, self, &a.effect)?;
-            } else {
-                audience.record(&tx, self, &a.effect)?;
-            }
+            audience.record(&tx, self, &a.effect)?;
         }
-        if let Some(permit) = &permit {
-            native_handoffs::touch_at(&tx, &p.record, self, permit.commit_capture_recorded_at()?)?;
-        } else {
-            native_handoffs::touch(&tx, &p.record, self)?;
-        }
+        native_handoffs::touch(&tx, &p.record, self)?;
         let record = rows::by_record(&tx, &p.record)?.record;
-        if let Some(permit) = &permit {
-            local_owner(self, &p.owner, &p.runtime)?;
-            permit.require_commit_capture_current()?;
-        }
-        drop(permit);
-        timing.committing();
         tx.commit().map_err(|_| Error::storage())?;
-        timing.committed();
-        tracing::debug!(target:"connect_store::native_commit_capture",record=%p.record,
-            mode=if eligible {"positive-reader"} else {"writer-fallback"},
-            preview_reason=preview.reason, transaction_reason=actual.reason,
-            "Historical replacement Commit capture recorded");
         Ok(record)
     }
 }
@@ -1358,14 +1380,59 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let _snapshots =
+            crate::authority_writer_boundary::phase_ledger::scoped::snapshots::begin(&tx);
         timing.body();
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-body-start");
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.observation_json=?8)",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation,p.expected],|r|r.get(0)).map_err(|_| Error::storage())?;
+        // Held in memory until this switch-over writes it; else its rows.
+        let exact = match self.replacement_setup.step(&p.record, "commit") {
+            Some(step) => step.confirmed(&p.attempt, &p.effect, &p.expected, &p.observation),
+            None => tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.observation_json=?8)",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation,p.expected],|r|r.get(0)).map_err(|_| Error::storage())?,
+        };
         if !exact {
             return Err(Error::forbidden());
+        }
+        // The fresh permission check, once, inside the final transaction: the
+        // moving device's credential, delegation, device and membership are
+        // still current. It reads only; refused, nothing is committed. A
+        // completed switch-over replays without it, as before.
+        // Only a switch-over to Ready rechecks the actor: a stopped candidate
+        // settles the known move without granting anything.
+        if let Some(captured) =
+            live.filter(|_| !stopped && row.record.state != OperationState::Completed)
+        {
+            let mut binding = captured.attempt.origin.started.attempt.request.clone();
+            binding.command = crate::PeerCommand::Binding;
+            let (meta, _, _, _) = crate::peer_authority::checked(self, &tx, &binding)?;
+            let member = crate::audience::member(
+                &tx,
+                &meta.actor.identity_id,
+                &target.connection.conversation_id,
+                true,
+            )?;
+            if member.participant_id != target.connection.participant_id
+                || member.membership_epoch != target.connection.membership_epoch
+            {
+                return Err(Error::forbidden());
+            }
+            // And the operator who asked for the move may still ask for it.
+            let credential = &captured
+                .attempt
+                .origin
+                .started
+                .attempt
+                .allocated
+                .attempt
+                .prepared
+                .selection
+                .origin
+                .credential;
+            let operator = crate::identity::actor_from_connection(&tx, credential)?;
+            operator.require("connection.replace")?;
+            crate::transitions::authority::read(&tx, &operator, &row)?;
         }
         let descriptor: serde_json::Value =
             serde_json::from_str(&p.descriptor).map_err(|_| Error::storage())?;
@@ -1399,6 +1466,7 @@ impl Store {
             {
                 return Err(conflict());
             }
+            self.replacement_setup.end(&p.record);
             if stopped {
                 drop(tx);
                 timing.unchanged();
@@ -1502,6 +1570,20 @@ impl Store {
         // before its retirement fence. These intermediate rows stay inside this
         // transaction, behind its complete authority writer: the stopped path
         // retires them before journal emission or commit, so no reader sees Ready.
+        // The commit's audience capture, derived before this transaction
+        // writes the candidate or retires the source; recorded at the switch-over.
+        let mut final_audience = live
+            .filter(|captured| captured.audience.is_some())
+            .map(|captured| captured.final_ready_audience(self, &tx));
+        // The switch-over: the allocation, start and commit held in memory,
+        // already confirmed, written first; the candidate's ownership guards
+        // require the recorded commit.
+        let setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
+            self, &p.record,
+        )?;
+        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
+            &tx, &p.record, &setup,
+        )?;
         let state = "ready";
         let generation = target.connection.generation;
         let observed_runtime = Some(p.runtime.as_str());
@@ -1571,18 +1653,39 @@ impl Store {
         if changed != 1 {
             return Err(conflict());
         }
-        if row.record.state == OperationState::Preparing {
-            tx.execute(
-                "UPDATE operations SET state='committing' WHERE record_id=?1",
-                [&p.record],
-            )
-            .map_err(|_| Error::storage())?;
+        // The switch-over's audience capture, after the candidate writes.
+        if let Some(audience) = live.and_then(|captured| captured.audience.as_ref()) {
+            match final_audience.take().ok_or_else(Error::forbidden)? {
+                Ok(Some(exact)) => {
+                    tx.execute("INSERT INTO native_replacement_audiences(operation_record_id,phase,effect_id,runtime_epoch,capture_json) VALUES(?1,'commit',?2,?3,?4)",params![p.record,p.effect,p.runtime,exact.json]).map_err(|_|Error::storage())?;
+                    for (id, before, after) in &exact.connections {
+                        let changed = tx
+                            .execute(
+                                "UPDATE connections SET readiness_json=?3 WHERE id=?1 AND readiness_json=?2",
+                                params![id, before, after],
+                            )
+                            .map_err(|_| Error::storage())?;
+                        if changed != 1 {
+                            return Err(conflict());
+                        }
+                    }
+                }
+                Ok(None) => return Err(Error::forbidden()),
+                // Claimed, existing or retired slots: the broad writer
+                // records it as the original capture writer did.
+                Err(error) if hint.is_none() && error.code == "forbidden" => {
+                    audience.record(&tx, self, &p.effect)?;
+                }
+                Err(error) => return Err(error),
+            }
         }
-
-        tx.execute(
-            "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
-            params![p.record, result.to_string()],
-        )
+        // One update completes the operation, releases its worker and
+        // touches its revision; its event follows the lifecycle check below.
+        let completed = tx
+            .execute(
+                "UPDATE operations SET state='completed',result_json=?2,lease_owner=NULL,lease_expires_at=NULL,worker_runtime=NULL,worker_generation=MIN(worker_generation+1,9007199254740991),revision=revision+1,updated_at=?3 WHERE record_id=?1 AND revision<9007199254740990",
+                params![p.record, result.to_string(), recorded_at],
+            )
         .map_err(|_error| {
             #[cfg(feature = "test-support")]
             if let rusqlite::Error::SqliteFailure(code, _) = &_error {
@@ -1595,6 +1698,9 @@ impl Store {
             }
             Error::storage()
         })?;
+        if completed != 1 {
+            return Err(conflict());
+        }
         tx.execute("INSERT INTO native_replacement_lifetimes(operation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,attempt_runtime,attempt_id,effect_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![p.record,descriptor["credential_id"].as_str().ok_or_else(invalid)?,descriptor["key_id"].as_str().ok_or_else(invalid)?,target.device_id,target.connection.endpoint_id,target.connection.participant_id,target.connection.membership_epoch,target.connection.generation,p.facts.resources,p.facts.source_expires_at,p.runtime,p.attempt,p.effect]).map_err(|_| Error::storage())?;
         tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation,retired) VALUES(?1,?2,?3,?4,?5)",params![p.record,target.connection.connection_id,p.runtime,target.connection.generation,stopped]).map_err(|_| Error::storage())?;
         if !stopped {
@@ -1626,8 +1732,14 @@ impl Store {
         {
             return Ok(PublicationAttempt::NeedsBroad);
         }
-        workers::invalidate(&tx, &p.record)?;
-        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
+        // Its journal capacity was reserved with the connection events above;
+        // on the scoped path the session reconcile above is unchanged, so no
+        // other event came between.
+        if hint.is_some() {
+            native_handoffs::event_reserved(&tx, &p.record, self)?;
+        } else {
+            native_handoffs::event(&tx, &p.record, self)?;
+        }
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-lifecycle-and-touch");
         for connection in [source.as_str(), target.connection.connection_id.as_str()] {
@@ -1635,13 +1747,15 @@ impl Store {
                 continue;
             }
             let value=tx.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_| Error::storage())?;
+            let mut rows = Vec::new();
             for recipient in &recipients {
                 let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":target.identity_id,"connection":value});
                 if recipient == &row.owner {
                     data["operation_id"] = serde_json::json!(row.record.operation_id);
                 }
-                tx.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,row.record.conversation_id,if connection==source || stopped {"connection_retired"}else{"connection_ready"},p.record,value.revision,data.to_string(),serde_json::json!({"kind":"connect-native-runtime","correlation_id":value.connection_id}).to_string()]).map_err(|_| Error::storage())?;
+                rows.push(crate::journal_append::JournalRow { operation_record_id: Some(&p.record), resource_revision: Some(value.revision), data_json: Some(data.to_string()), source_json: Some(serde_json::json!({"kind":"connect-native-runtime","correlation_id":value.connection_id}).to_string()), ..crate::journal_append::JournalRow::new(format!("evt_{}",uuid::Uuid::new_v4().simple()), recipient, row.record.conversation_id.as_deref().ok_or_else(Error::storage)?, if connection==source || stopped {"connection_retired"}else{"connection_ready"}) });
             }
+            crate::journal_append::append_all(&tx, &rows)?;
         }
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-journal");
@@ -1723,11 +1837,16 @@ impl Store {
             successful_commit.set(true);
             Ok(())
         });
-        if let Some(installation) = installation.as_ref() {
-            installation.publish(commit)?;
+        let published = if let Some(installation) = installation.as_ref() {
+            installation.publish(commit)
         } else {
-            commit()?;
+            commit()
+        };
+        // The rows now hold what memory held: readers use them from here on.
+        if successful_commit.get() {
+            self.replacement_setup.end(&p.record);
         }
+        published?;
         // Success is actual durable SQL, not merely publish returning Ok.
         // Failure after commit is recoverable uncertainty over SAME movement;
         // callers must never repeat its original physical effect.
@@ -1788,6 +1907,27 @@ impl NativeReplacementCommitted {
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         local_owner(store, &p.owner, &p.runtime)?;
         let audience = self.require_public_successor_capture()?;
+        // Held in memory until the switch-over: the exact capture and audience
+        // there, with the operation still preparing and no lifetime yet.
+        if let Some(step) = store.replacement_setup.step(&p.record, "commit") {
+            let audience = audience.commit_json()?;
+            let preparing: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND n.candidate_connection_id=?5 AND n.candidate_runtime_id=?6 AND n.generation=?7 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state='preparing' AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",
+                params![p.record,p.runtime,p.reservation,p.hash,a.target.connection.connection_id,a.target.runtime_connection_id,a.target.connection.generation],
+                |row| row.get(0),
+            ).map_err(|_| Error::storage())?;
+            if !preparing
+                || !step.confirmed(&a.attempt, &a.effect, &a.expected, &self.observation)
+                || store
+                    .replacement_setup
+                    .commit_audience(&p.record)
+                    .as_deref()
+                    != Some(audience.as_str())
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(false);
+        }
         let state: Option<String> = c.query_row(
             "SELECT o.state FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND e.observation_json=?8 AND n.candidate_connection_id=?9 AND n.candidate_runtime_id=?10 AND n.generation=?11 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state IN ('preparing','completed')",
             params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,self.observation,a.expected,a.target.connection.connection_id,a.target.runtime_connection_id,a.target.connection.generation],
@@ -1849,65 +1989,6 @@ impl NativeReplacementCommitted {
     }
 }
 
-impl NativeReplacementMediaOrigin {
-    pub(crate) fn scoped_commit_begin_facts(
-        &self,
-        store: &Store,
-        c: &Connection,
-        read: &NativeReplacementSceneRead,
-    ) -> Result<crate::authority_writer_boundary::phase_ledger::scoped::WitnessFacts> {
-        use crate::authority_writer_boundary::phase_ledger::scoped::WitnessFacts;
-        let p = &self.started.attempt.allocated.attempt.prepared;
-        if !read.current()
-            || read.media.source.selection().origin.record != p.record
-            || !read.supports_scoped_commit()
-        {
-            return Err(Error::forbidden());
-        }
-        let (_, saved, required, until) = media_facts(store, c, self)?;
-        let ctx = read.media.source.context();
-        if !store.authority_covers(&read.media.interval, &required)
-            || read.media.target.runtime_connection_id
-                != saved["candidate_runtime_id"].as_str().ok_or_else(invalid)?
-            || !read.has_current_source(&ctx.source_runtime_connection_id)
-            || read
-                .existing(&ctx.retained_runtime_connection_id, None)
-                .is_none()
-        {
-            return Err(Error::forbidden());
-        }
-        let confirmed:u32=c.query_row("SELECT count(*) FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.started=1 AND s.observation_json IS NOT NULL",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if confirmed != 3 {
-            return Err(Error::forbidden());
-        }
-        let revision = saved["expected_preparation"]["participant_revision"]
-            .as_u64()
-            .and_then(|v| v.checked_add(1))
-            .filter(|v| *v <= 9_007_199_254_740_991)
-            .ok_or_else(invalid)?;
-        let expected = crate::provisioning::canonical_json(&serde_json::json!({
-            "operation_id":ctx.operation_record_id,"session":ctx.session_id,
-            "participant":ctx.participant_id,"membership_epoch":ctx.membership_epoch,
-            "source":ctx.source_runtime_connection_id,"candidate":saved["candidate_runtime_id"],
-            "retained":ctx.retained_runtime_connection_id,"endpoint":ctx.target_endpoint_id,
-            "device":ctx.target_device_id,"generation":saved["generation"],
-            "participant_revision":revision,"role":ctx.role,"confirmation":saved["confirmation"]
-        }))?;
-        Ok(WitnessFacts {
-            record: p.record.clone(),
-            runtime: p.runtime.clone(),
-            source: ctx.source_connection_id.clone(),
-            candidate: Some(read.media.target.connection.connection_id.clone()),
-            required: read.journal_begin_scopes()?,
-            until: Some(until.min(read.media.source.expires_at())),
-            attempt: None,
-            effect: None,
-            expected: Some(expected),
-            reservation: Some(p.reservation.clone()),
-            digest: Some(p.hash.clone()),
-        })
-    }
-}
 impl NativeReplacementCommitted {
     /// Only the exact current public continuation is unchanged by its Ready
     /// metadata projection. Old-source retirement stays an actual Writer; the
@@ -1984,6 +2065,7 @@ impl NativeReplacementCommitted {
     /// freshly derives them; closed values remain subject to strict validation.
     pub(crate) fn scoped_final_ready_plan<'a>(
         &'a self,
+        store: &Store,
         c: &Connection,
         facts: &crate::authority_writer_boundary::phase_ledger::scoped::WitnessFacts,
         inputs: crate::authority_writer_boundary::phase_ledger::scoped::ReadyPlanInputs,
@@ -1994,6 +2076,7 @@ impl NativeReplacementCommitted {
             .ok_or_else(Error::forbidden)?
             .min(inputs.hint_until);
         scoped_mutation::ready_plan(
+            store,
             c,
             &p,
             self,
@@ -2066,6 +2149,6 @@ impl NativeReplacementCommitted {
         let facts = self.scoped_final_ready_facts(store, c, proof)?;
         let inputs =
             self.scoped_ready_inputs_for_test(c, facts.until.ok_or_else(Error::forbidden)?)?;
-        self.scoped_final_ready_plan(c, &facts, inputs)
+        self.scoped_final_ready_plan(store, c, &facts, inputs)
     }
 }

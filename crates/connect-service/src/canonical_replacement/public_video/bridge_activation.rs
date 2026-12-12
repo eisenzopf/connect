@@ -211,8 +211,17 @@ impl Runtime {
             boundary = "public-video-bridge", stage = "candidate-writer-started",
             operation = %root.handle.intent().operation_id, source = %root.handle.intent().source,
             target = %root.handle.intent().replacement, "Original candidate video bridge boundary");
-        p.wait_for_bridge_decoded(&self.stop, &cancel, until)
-            .await?;
+        // The browser waits for a keyframe it decoded to appear in this writer's
+        // receipts. Tell it when one is recorded, so it need not keep asking.
+        let output = p.bridge.output.get().ok_or_else(Error::forbidden)?;
+        let decoded = p.wait_for_bridge_decoded(&self.stop, &cancel, until);
+        tokio::pin!(decoded);
+        loop {
+            tokio::select! {biased;
+                result = &mut decoded => break result?,
+                _ = output.recorded() => self.announce_replacement_progress(root).await,
+            }
+        }
         tracing::debug!(target: "connect_service::canonical_replacement",
             boundary = "public-video-bridge", stage = "candidate-decoded-before-withdrawal",
             operation = %root.handle.intent().operation_id, source = %root.handle.intent().source,
@@ -225,6 +234,19 @@ impl Runtime {
             return Err(Error::forbidden());
         }
         Ok(())
+    }
+}
+
+impl Runtime {
+    /// Best effort: the browser also asks again on its own slower timer.
+    async fn announce_replacement_progress(&self, root: &Arc<PreparedReplacement>) {
+        let store = self.media.store.clone();
+        let record = root.origin.record_id().to_owned();
+        let announced = store_call(move || store.announce_operation_progress(&record)).await;
+        if let Err(error) = announced {
+            tracing::debug!(target: "connect_service::canonical_replacement",
+                boundary = "public-video-bridge", code = %error.code, "Progress was not announced");
+        }
     }
 }
 

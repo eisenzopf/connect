@@ -108,7 +108,9 @@ fn resource_begin_keeps_original_io(start: bool) {
                 .map(|e| e.code);
             let capture = attempt.started(expected)?;
             (
-                task_store.record_native_replacement_started_with_peer(&capture, &proof)?,
+                task_store.recorded(
+                    task_store.record_native_replacement_started_with_peer(&capture, &proof),
+                )?,
                 duplicate,
             )
         } else {
@@ -129,7 +131,9 @@ fn resource_begin_keeps_original_io(start: bool) {
                 .map(|e| e.code);
             let capture = attempt.allocated(expected).map_err(|(_, error)| error)?;
             (
-                task_store.record_native_replacement_allocated_with_peer(&capture, &proof)?,
+                task_store.recorded(
+                    task_store.record_native_replacement_allocated_with_peer(&capture, &proof),
+                )?,
                 duplicate,
             )
         };
@@ -164,17 +168,11 @@ fn resource_begin_keeps_original_io(start: bool) {
     } else {
         "native-replacement-allocate"
     };
-    let effects = record
-        .effects
-        .iter()
-        .filter(|effect| effect.provider == provider)
-        .collect::<Vec<_>>();
-    assert_eq!(effects.len(), 1);
-    assert_eq!(effects[0].state, EffectState::Confirmed);
-    assert_eq!(
-        (effects[0].attempt, effects[0].submission_generation),
-        (1, 1)
-    );
+    // Confirmed in memory; the switch-over writes it (D4).
+    assert!(record.effects.iter().all(|effect| effect.provider != provider));
+    let phase = provider.strip_prefix("native-replacement-").unwrap();
+    let held = store.replacement_setup.held_for_test(phase);
+    assert!(held.len() == 1 && held[0].observation.is_some());
 }
 
 #[test]

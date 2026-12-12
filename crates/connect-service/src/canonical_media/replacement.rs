@@ -651,7 +651,7 @@ impl super::Policy {
             })
             .transpose()?;
         let entry = Arc::new(super::Connection {
-            domain: Arc::downgrade(self),
+            domain: Arc::downgrade(self).into(),
             origin,
             principal: target.principal.clone(),
             profile: target.profile.clone(),
@@ -669,6 +669,7 @@ impl super::Policy {
             activation: super::Published::new(Some(activation)),
             binding: super::Published::new(Some(binding)),
             preparation: Default::default(),
+            owner_view: Default::default(),
         });
         entry
             .prepare_snapshot_route(&self.store, None)
@@ -1179,7 +1180,7 @@ impl ReplacementAdoption {
             .map_err(super::metadata_contention)?;
         if provisional
             .get(id)
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
             .is_none_or(|p| !Arc::ptr_eq(&p, target))
         {
             return Err(StreamControlError::Authority);
@@ -1260,7 +1261,7 @@ impl ReplacementAdoption {
             .is_some_and(|entry| Arc::ptr_eq(entry, &self.entry))
             && provisional
                 .get(id)
-                .and_then(std::sync::Weak::upgrade)
+                .and_then(crate::back_reference::BackRef::upgrade)
                 .is_some_and(|target| Arc::ptr_eq(&target, &self.target))
             && self
                 .target
@@ -1347,7 +1348,7 @@ struct InstalledEntry<'a> {
         'a,
         std::collections::BTreeMap<
             ConnectionId,
-            std::sync::Weak<crate::canonical_replacement::TargetPolicy>,
+            crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>,
         >,
     >,
 }

@@ -1,4 +1,8 @@
 use super::*;
+type Projection<'a> = (
+    &'a crate::PeerOperationClaim,
+    &'a mut Option<crate::PublicVideoOperationSnapshot>,
+);
 impl Store {
     /// HTTP resource assertions are checked under the same owned source set as
     /// signed operation recovery, without inventing a physical peer or key.
@@ -109,16 +113,77 @@ impl Store {
             None,
         )
     }
+    /// A status with nothing to recover. It takes no writer and no transaction.
+    fn read_only_operation(
+        &self,
+        c: &rusqlite::Connection,
+        credential: &str,
+        action: &OperationAction,
+        peer: Option<&crate::PeerAuthorityGuard>,
+        authority: &std::sync::Arc<crate::AuthorityGuardSet>,
+        projection: Option<&mut Projection<'_>>,
+    ) -> Result<OperationRecord> {
+        let OperationAction::Get { operation_id } = action else {
+            return Err(Error::forbidden());
+        };
+        if let Some(peer) = peer {
+            self.require_peer_operation(c, peer, credential, action)?;
+        }
+        let actor = actor_from_connection(c, credential)?;
+        actor.require("operation.get")?;
+        let tenant = authority::tenant(c, &actor)?;
+        let row = rows::find(c, &tenant, &actor.identity_id, operation_id)?
+            .ok_or_else(Error::forbidden)?;
+        authority::read(c, &actor, &row)?;
+        // A stale reader cannot switch to recovery or upgrade.
+        if !admission::read_only_status(c, &row, self)?
+            || !self.authority_covers(authority, &admission::status_scopes(&row)?)
+        {
+            return Err(admission::native_recovery_busy());
+        }
+        if row.tombstoned {
+            return Err(Error::new(
+                "gone",
+                "Operation result expired; ID remains reserved",
+            ));
+        }
+        self.observed_operation(c, credential, &actor, row, peer, authority, projection)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn observed_operation(
+        &self,
+        c: &rusqlite::Connection,
+        credential: &str,
+        actor: &crate::Actor,
+        row: rows::Saved,
+        peer: Option<&crate::PeerAuthorityGuard>,
+        authority: &std::sync::Arc<crate::AuthorityGuardSet>,
+        projection: Option<&mut Projection<'_>>,
+    ) -> Result<OperationRecord> {
+        let result = rows::view(c, actor, row)?;
+        if let Some((claim, projection)) = projection {
+            let sources = peer::operation_source_scopes(c, actor, claim, true)?;
+            if !self.authority_covers(authority, &sources) {
+                return Err(Error::forbidden());
+            }
+            **projection = Some(native_replacements::project_operation_status(
+                c,
+                result.clone(),
+            )?);
+        }
+        actor_from_connection(c, credential)?;
+        if let Some(peer) = peer {
+            self.require_peer_source(c, peer, credential)?;
+        }
+        Ok(result)
+    }
     fn execute_operation_action_inner(
         &self,
         credential: &str,
         action: OperationAction,
         held: Option<&std::sync::Arc<crate::AuthorityGuardSet>>,
         peer: Option<&crate::PeerAuthorityGuard>,
-        projection: Option<(
-            &crate::PeerOperationClaim,
-            &mut Option<crate::PublicVideoOperationSnapshot>,
-        )>,
+        mut projection: Option<Projection<'_>>,
     ) -> Result<OperationRecord> {
         let (own, target, scope) = match &action {
             OperationAction::Get { operation_id } => (None, operation_id, "operation.get"),
@@ -156,19 +221,31 @@ impl Store {
         let (authority, read_only_handoff) =
             self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
         let mut c = if read_only_handoff {
-            OperationSql::snapshot(self, None)?
+            match OperationSql::snapshot(self, None) {
+                Err(error) if error.code == "authority-busy" => {
+                    OperationSql::Command(self.connection()?)
+                }
+                reader => reader?,
+            }
         } else {
             let command = self.connection()?;
             command.bind_available_mutation_authority(self, &authority)?;
             OperationSql::Command(command)
         };
-        let behavior = if read_only_handoff {
-            TransactionBehavior::Deferred
-        } else {
-            TransactionBehavior::Immediate
-        };
+        if read_only_handoff {
+            return crate::authority_facts::steady(&c, |c| {
+                self.read_only_operation(
+                    c,
+                    credential,
+                    &action,
+                    peer,
+                    &authority,
+                    projection.as_mut(),
+                )
+            });
+        }
         let tx = c
-            .transaction_with_behavior(behavior)
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         if let Some(peer) = peer {
             self.require_peer_operation(&tx, peer, credential, &action)?;
@@ -179,17 +256,7 @@ impl Store {
         let mut row =
             rows::find(&tx, &tenant, &actor.identity_id, target)?.ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
-        if read_only_handoff {
-            // Recheck in the SQL snapshot. A stale reader cannot switch to recovery or upgrade.
-            if !admission::read_only_handoff_status(&tx, &row, self)? {
-                return Err(admission::native_recovery_busy());
-            }
-            if !self.authority_covers(&authority, &admission::status_scopes(&row)?) {
-                return Err(admission::native_recovery_busy());
-            }
-        } else {
-            admission::require_row(self, &authority, &row)?;
-        }
+        admission::require_row(self, &authority, &row)?;
         if row.tombstoned {
             return Err(Error::new(
                 "gone",
@@ -223,7 +290,7 @@ impl Store {
                     "Current authority is busy; retry the same logical operation",
                 ));
             }
-            if row.native_handoff && !read_only_handoff {
+            if row.native_handoff {
                 if let Some(started) = native_handoffs::recovery_started(&tx, &row, self)? {
                     if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
                         return Err(admission::native_recovery_busy());
@@ -231,25 +298,19 @@ impl Store {
                     native_handoffs::apply_recovery(&tx, &row, self, started)?;
                     row = rows::by_record(&tx, &row.record.record_id)?;
                 }
-            } else if !read_only_handoff {
+            } else {
                 workers::recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
                 row = rows::by_record(&tx, &row.record.record_id)?;
             }
-            let result = rows::view(&tx, &actor, row)?;
-            if let Some((claim, projection)) = projection {
-                let sources = peer::operation_source_scopes(&tx, &actor, claim, true)?;
-                if !self.authority_covers(&authority, &sources) {
-                    return Err(Error::forbidden());
-                }
-                *projection = Some(native_replacements::project_operation_status(
-                    &tx,
-                    result.clone(),
-                )?);
-            }
-            actor_from_connection(&tx, credential)?;
-            if let Some(peer) = peer {
-                self.require_peer_source(&tx, peer, credential)?;
-            }
+            let result = self.observed_operation(
+                &tx,
+                credential,
+                &actor,
+                row,
+                peer,
+                &authority,
+                projection.as_mut(),
+            )?;
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(result);
         }

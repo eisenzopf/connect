@@ -5,7 +5,7 @@ use connect_store::{NativeDtmfGatewayRead, NativeDtmfGatewayTarget, SipSignalOri
 type WriteResult<T> = std::result::Result<T, DtmfWriteError>;
 
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     source: Arc<Connection>,
     leg: SipLeg,
     observed: NativeDtmfObservation,
@@ -194,6 +194,22 @@ impl Policy {
         }
     }
 }
+impl Policy {
+    fn acquire_body<'a>(
+        &'a self,
+        route: &'a DtmfRouteScope<'a>,
+        packet: &'a DtmfWriteScope<'a>,
+    ) -> crate::back_reference::Work<'a, WriteResult<DtmfWriteLease>> {
+        Box::pin(async move {
+            if packet.digits != self.observed.digits()
+                || packet.duration_ms != self.observed.duration_ms()
+            {
+                return Err(DtmfWriteError::Refused);
+            }
+            Policy::acquire(self, route, DtmfMethod::Rfc4733).await
+        })
+    }
+}
 #[async_trait::async_trait]
 impl DtmfRoutePolicy for Policy {
     async fn acquire(
@@ -201,12 +217,7 @@ impl DtmfRoutePolicy for Policy {
         route: &DtmfRouteScope<'_>,
         packet: &DtmfWriteScope<'_>,
     ) -> WriteResult<DtmfWriteLease> {
-        if packet.digits != self.observed.digits()
-            || packet.duration_ms != self.observed.duration_ms()
-        {
-            return Err(DtmfWriteError::Refused);
-        }
-        Policy::acquire(self, route, DtmfMethod::Rfc4733).await
+        self.acquire_body(route, packet).await
     }
     async fn acquire_info(
         &self,
@@ -231,7 +242,7 @@ pub(super) async fn deliver(
     expires_at: i64,
 ) -> bool {
     let policy = Arc::new(Policy {
-        runtime: Arc::downgrade(&runtime),
+        runtime: Arc::downgrade(&runtime).into(),
         source,
         leg,
         observed: observed.clone(),

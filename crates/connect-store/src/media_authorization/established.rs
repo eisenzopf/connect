@@ -15,12 +15,22 @@ pub(crate) struct Key {
     format: Option<(String, Option<String>)>,
 }
 impl Key {
+    /// Facts a signed peer's credential binding is derived from.
+    pub(crate) fn peer_binding(&self) -> bool {
+        matches!(
+            self.relation.as_str(),
+            "identity" | "credential" | "enrollment" | "signing-key" | "device"
+        )
+    }
+
     pub(crate) fn movement_session(&self) -> Option<&str> {
         (self.relation == "owner-move").then_some(&self.id)
     }
 
     pub(crate) fn owner_move(&self, session: &str) -> Option<&str> {
-        (self.relation == "owner-move" && self.id == session).then_some(self.subject.as_deref()).flatten()
+        (self.relation == "owner-move" && self.id == session)
+            .then_some(self.subject.as_deref())
+            .flatten()
     }
 
     pub(crate) fn new(relation: &str, id: &str, subject: Option<&str>) -> Self {

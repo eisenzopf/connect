@@ -300,7 +300,7 @@ impl NativeReturnSelection {
             ));
         }
         for source in &self.sources {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![source.connection_id(),source.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
             if revision >= 9_007_199_254_740_990 {
                 return Err(Error::forbidden());
             }

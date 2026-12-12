@@ -44,7 +44,7 @@ pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Re
 /// Connection metadata only. Original preparation events still have their own
 /// target-only recipients; a captured handoff never republishes those events.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    let cid: Option<String> = c.query_row("SELECT s.conversation_id FROM connections v JOIN sessions s ON s.id=v.session_id JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", [connection], |r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let cid: Option<String> = crate::authority_facts::row(c, "SELECT s.conversation_id FROM connections v JOIN sessions s ON s.id=v.session_id JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", rusqlite::params![connection], |r|r.get(0))?;
     let Some(cid) = cid else {
         return Ok(true);
     };

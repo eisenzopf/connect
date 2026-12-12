@@ -164,7 +164,7 @@ async fn submitted(algorithm: &str) {
     )
     .unwrap();
     let original:(String,String,String,String,String,u64)=db.query_row(
-        "SELECT o.operation_id,o.record_id,o.connection_id,i.sip_call_id,e.id,e.attempt FROM operations o JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id JOIN operation_effects e ON e.id=i.effect_id WHERE i.signaling_started=1 AND o.state='preparing' AND e.state='submitting'",[],
+        "SELECT o.operation_id,o.record_id,o.connection_id,i.sip_call_id,e.id,e.attempt FROM operations o JOIN initial_telephone_operations i ON i.operation_record_id=o.record_id JOIN external_operation_effects e ON e.id=i.effect_id WHERE i.signaling_started=1 AND o.state='preparing' AND e.state='submitting'",[],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
     assert_eq!(original.5, 1);
     assert_eq!(peer.calls.lock().unwrap()[0], original.3);
@@ -223,7 +223,7 @@ async fn submitted(algorithm: &str) {
     assert!(physical.1 > 1 && physical.2.is_none() && physical.3.is_none());
     let effect: (String, u64) = db
         .query_row(
-            "SELECT state,attempt FROM operation_effects WHERE id=?1",
+            "SELECT state,attempt FROM external_operation_effects WHERE id=?1",
             [&original.4],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

@@ -324,7 +324,7 @@ pub(crate) fn audience(
     save(c, connection, generation, revision, &value)
 }
 pub(crate) fn snapshot(c: &Connection, parent: &ConnectionState) -> Result<Vec<StreamState>> {
-    let row:Option<(u64,u64,bool,String)>=c.query_row("SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1",[&parent.connection_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+    let row:Option<(u64,u64,bool,String)>=crate::authority_facts::row(c, "SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1", rusqlite::params![&parent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     let Some((generation, revision, available, raw)) = row else {
         return Ok(vec![]);
     };
@@ -340,7 +340,7 @@ pub(crate) fn snapshot(c: &Connection, parent: &ConnectionState) -> Result<Vec<S
         {
             return Ok(vec![]);
         }
-        let current:Option<u64>=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2",params![parent.connection_id,parent.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current:Option<u64>=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![parent.connection_id,parent.generation], |r|r.get(0))?;
         if current != Some(revision) {
             return Ok(vec![]);
         }

@@ -4,6 +4,7 @@ import { BrowserDeadline } from "./browser_deadline.js";
 import { type BrowserReplacementReceipt, type BrowserReplacementRoot } from "./browser_replacement.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type Scope } from "./uctp_wire.js";
+import { type OperationWatch } from "./operation_watch.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
 import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
@@ -50,6 +51,8 @@ export declare class BrowserWebRtcReplacement {
     get mayHaveCommitted(): boolean;
     get challenge(): WebRtcReplacementChallenge;
     get savedReadiness(): JsonObject | undefined;
+    /** Notices that this original operation moved; they grant nothing. */
+    watch(): OperationWatch;
     private observe;
     private status;
     allocate(payload: JsonObject, scope: Scope, options: RequestOptions, attempted?: () => void, originalBudget?: BrowserDeadline): Promise<void>;
@@ -83,6 +86,8 @@ export declare class BrowserWebRtcReplacement {
     reservedBridgeReady(marker: WebRtcBridgeReadyMarker, options: RequestOptions, original?: JsonObject): Promise<void>;
     reservedReceiverWitness(value: JsonObject, final: boolean): unknown;
     get requiresPublicationReceipt(): boolean;
+    /** The selected public renderer presented the published receiver track. */
+    reportPresented(): void;
     prepareReceipt(marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack, until: number, current: () => boolean): Promise<() => void>;
     /** Frozen B marker uses the original signed offer continuation, never a new
      * business operation, challenge, private readiness or media observation. */

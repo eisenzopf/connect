@@ -219,7 +219,7 @@ async fn creation(algorithm: &str) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let original_effect:(String,String,u64)=db.query_row("SELECT p.id,e.id,e.attempt FROM provider_session_voice p JOIN operation_effects e ON e.id=p.create_effect_id WHERE p.provider_id IS NULL AND e.state='submitting'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let original_effect:(String,String,u64)=db.query_row("SELECT p.id,e.id,e.attempt FROM provider_session_voice p JOIN external_operation_effects e ON e.id=p.create_effect_id WHERE p.provider_id IS NULL AND e.state='submitting'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(original_effect.2, 1);
     child.0.kill().unwrap();
     let death = child.0.wait().unwrap();
@@ -265,7 +265,7 @@ async fn creation(algorithm: &str) {
     );
     assert_eq!(
         db.query_row(
-            "SELECT attempt FROM operation_effects WHERE id=?1",
+            "SELECT attempt FROM external_operation_effects WHERE id=?1",
             [&original_effect.1],
             |r| r.get::<_, u64>(0)
         )
@@ -291,7 +291,7 @@ async fn creation(algorithm: &str) {
         0
     );
     let settled: (String, bool, bool) = db.query_row(
-        "SELECT e.state,p.provider_id=?2,p.closed_at IS NOT NULL FROM provider_session_voice p JOIN operation_effects e ON e.id=p.create_effect_id WHERE p.id=?1",
+        "SELECT e.state,p.provider_id=?2,p.closed_at IS NOT NULL FROM provider_session_voice p JOIN external_operation_effects e ON e.id=p.create_effect_id WHERE p.id=?1",
         [&original_effect.0, REMOTE], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     ).unwrap();
     assert_eq!(settled, ("confirmed".into(), true, true));

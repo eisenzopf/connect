@@ -246,6 +246,7 @@ mod tests {
             shared: Arc::new(Shared {
                 authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
                 invitations: Default::default(),
+                operations: Default::default(),
                 data: Default::default(),
                 requests,
                 stop: CancellationToken::new(),
@@ -410,10 +411,16 @@ mod tests {
             let result =
                 pending.try_send_with(&stop, |_| panic!("changed binding reached local enqueue"));
             let error = result.err().unwrap();
-            assert!(matches!(
-                error.kind,
-                ErrorKind::Unsupported | ErrorKind::Conflict
-            ));
+            if changed == 0 {
+                // An encoded send pending across connection end is refused
+                // like a fresh packet-send lookup on the ended connection.
+                assert_eq!(error.kind, ErrorKind::ResyncRequired);
+            } else {
+                assert!(matches!(
+                    error.kind,
+                    ErrorKind::Unsupported | ErrorKind::Conflict
+                ));
+            }
             assert_eq!(error.certainty, Certainty::NotSubmitted);
         }
         // An actual newer hold/resume observation restores all effective

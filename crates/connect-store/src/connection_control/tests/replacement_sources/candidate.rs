@@ -602,3 +602,28 @@ fn candidate_retirement_uncertainty_cannot_accept_operator_asserted_replacement_
     assert_eq!(Store::inspect_snapshot(p.f.store.path()).unwrap(), before);
     assert_eq!(p.f.count("native_replacements"), 0);
 }
+
+#[test]
+fn a_replacement_status_with_nothing_to_recover_takes_no_writer() {
+    use connect_protocol::transitions::OperationState;
+    let (f, key, command, ..) = prepared_scene();
+    let get = || {
+        f.store.execute_operation_action(
+            &key,
+            OperationAction::Get {
+                operation_id: command.operation_id.clone(),
+            },
+        )
+    };
+    let external = rusqlite::Connection::open(f.store.path()).unwrap();
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let read = get();
+    external.execute_batch("ROLLBACK").unwrap();
+    let read = read.unwrap();
+    assert_eq!(read.operation_id, command.operation_id);
+    assert_eq!(read.state, OperationState::Preparing);
+    // Revoking the caller is seen by the next status, remembered facts or not.
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &key).unwrap();
+    assert!(get().is_err());
+}

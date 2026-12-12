@@ -285,7 +285,7 @@ class OriginalVideoObservation {
     }
     assertPreCutCurrent() { if (!this.preCut || !this.picture)
         throw changed(); this.check(); }
-    bridgeReady(feeding, readKeyframes) {
+    bridgeReady(feeding, readKeyframes, announced) {
         if (this.bridgePromise)
             return this.bridgePromise;
         let resolve, reject;
@@ -294,6 +294,11 @@ class OriginalVideoObservation {
         void (async () => {
             if (!this.preCut || !this.owner?.acceptsBridgeFeeding(feeding))
                 throw changed();
+            // The decoder is checked locally every 20 ms. The server announces each
+            // keyframe it records, and is asked again only then. The growing count,
+            // up to a second, covers a lost notice.
+            let retained, checks = 0, pause = 4;
+            const match = () => retained && this.preCutRtp.find(value => retained.includes(value.rtpTimestamp));
             for (;;) {
                 this.check();
                 if (Date.now() >= feeding.bridge_readiness.expires_at * 1000)
@@ -301,9 +306,16 @@ class OriginalVideoObservation {
                 // Only the SAME verified original status reader supplies these
                 // complete-keyframe writer receipts. No counters or first delta
                 // callback may stand in for an exact authenticated coordinate.
-                const retained = await this.run(readKeyframes);
-                this.check();
-                const decoded = retained && this.preCutRtp.find(value => retained.includes(value.rtpTimestamp));
+                if (!match()) {
+                    const news = announced();
+                    if (--checks <= 0 || news) {
+                        retained = await this.run(readKeyframes);
+                        this.check();
+                        pause = news ? 4 : Math.min(50, pause * 2);
+                        checks = pause;
+                    }
+                }
+                const decoded = match();
                 if (!decoded) {
                     await this.run(() => new Promise(yes => setTimeout(yes, Math.min(20, this.budget.remaining()))));
                     continue;

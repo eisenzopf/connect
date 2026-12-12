@@ -78,6 +78,71 @@ pub(crate) fn participant_hint(data: &JournalData, reply: Option<&str>) -> Resul
     }
     Envelope::from_value(value).map_err(|_| Error::storage())
 }
+struct Changes {
+    facts: Arc<tokio::sync::Notify>,
+    operations: tokio::sync::mpsc::Sender<connect_store::OperationStateChange>,
+}
+impl connect_store::StoreChangeSignal for Changes {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        match change {
+            connect_store::StoreChange::SessionLifecycle => self.facts.notify_one(),
+            // Only steps a client can be waiting for. A full queue drops the
+            // hint; the client's own slower status read still finds the state.
+            connect_store::StoreChange::Operation(change)
+                if change.progress
+                    || matches!(
+                        change.state.as_str(),
+                        "ready" | "committing" | "completed" | "failed" | "cancelled"
+                    ) =>
+            {
+                let _ = self.operations.try_send(change.clone());
+            }
+            _ => {}
+        }
+    }
+}
+/// Tell the operation's owner that its state moved. The result stays behind the
+/// owner's own authorized `operation.get`.
+pub(crate) fn operation_hint(change: &connect_store::OperationStateChange) -> Result<Envelope> {
+    let mut value = json!({"v":2,"type":"operation.updated","id":format!("operation_hint_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"operation_id":change.operation_id,"payload":{"operation_id":change.operation_id,"state":change.state,"revision":change.revision}});
+    if let Some(cid) = &change.conversation_id {
+        value["cid"] = json!(cid);
+    }
+    if let Some(sid) = &change.session_id {
+        value["sid"] = json!(sid);
+    }
+    Envelope::from_value(value).map_err(|_| Error::storage())
+}
+async fn push_operation_state(
+    routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
+    installation: &str,
+    change: connect_store::OperationStateChange,
+) {
+    let Ok(identity) = rvoip_uctp::v2::Identifier::try_from(change.owner_id.clone()) else {
+        return;
+    };
+    let owner = rvoip_auth_core::PrincipalOwnershipKey {
+        issuer: Some("connect-local".into()),
+        tenant: Some(installation.to_owned()),
+        subject: identity.as_str().into(),
+    };
+    let (Ok(handles), Ok(frame)) = (
+        routes.routes_for(&owner, &identity),
+        operation_hint(&change),
+    ) else {
+        return;
+    };
+    // One slow client must not hold back another's notification.
+    let mut sends = tokio::task::JoinSet::new();
+    for handle in handles {
+        let frame = frame.clone();
+        sends.spawn(async move {
+            let until = tokio::time::Instant::now() + Duration::from_millis(500);
+            let _ = handle.submit(frame, until).await;
+        });
+    }
+    while sends.join_next().await.is_some() {}
+}
 impl Runtime {
     pub(crate) fn install_session_reconnect_worker(self: &Arc<Self>) -> Result<()> {
         let mut worker = self
@@ -93,17 +158,20 @@ impl Runtime {
         let store = self.media.store.clone();
         let stop = self.stop.clone();
         let runtime = Arc::downgrade(self);
+        let mut commits = self.media.commits();
         *worker=Some(tokio::runtime::Handle::try_current().map_err(|_|Error::storage())?.spawn(async move {
             let mut cursor=String::new();
             let mut cleanup=std::collections::BTreeSet::new();
-            let mut tick=tokio::time::interval(Duration::from_millis(100));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // A page, a failed step or an unfinished ending asks for another turn.
+            let mut again=true;
             loop {
-                tokio::select! {biased;_=stop.cancelled()=>return,_=tick.tick()=>{}}
+                tokio::select! {biased;_=stop.cancelled()=>return,_=commits.next(again)=>{}}
+                again=true;
                 let saved=store.clone();
                 let after=cursor.clone();
                 let Ok(Ok((next,ids)))=crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ReconnectScan, move ||saved.session_reconnect_page(&after)).await else {continue;};
                 cursor=next;
+                again=!cursor.is_empty();
                 let ids=ids.into_iter().chain(std::mem::take(&mut cleanup));
                 for (cid,sid) in ids {
                     if stop.is_cancelled() {return;}
@@ -111,13 +179,14 @@ impl Runtime {
                     let current_cid=cid.clone();
                     let current_sid=sid.clone();
                     let result=crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ReconnectReconcile, move ||saved.reconcile_session_reconnect(&current_cid,&current_sid)).await;
+                    again|=!matches!(result,Ok(Ok(_)));
                     if matches!(result,Ok(Ok(true))) {
                         let Some(runtime)=runtime.upgrade() else {return;};
                         if let Ok(mut audiences)=runtime.consultation_audiences.lock() {audiences.retain(|_,a|a.session!=sid);}
                         let id=rvoip_core::ids::SessionId::from_string(sid.clone());
                         if runtime.core.session(&id).is_some() {
                             let ended=tokio::select! {biased;_=stop.cancelled()=>return,result=tokio::time::timeout(Duration::from_secs(2),runtime.core.end_session(id,rvoip_core::adapter::EndReason::Normal))=>result};
-                            if !matches!(ended,Ok(Ok(()))) {cleanup.insert((cid,sid));}
+                            if !matches!(ended,Ok(Ok(()))) {cleanup.insert((cid,sid));again=true;}
                         }
                     }
                 }
@@ -129,6 +198,14 @@ impl Runtime {
     pub(crate) fn install_session_lifecycle_worker(self: &Arc<Self>) -> Result<()> {
         let routes = self.routes.get().cloned().ok_or_else(Error::forbidden)?;
         let store = self.media.store.clone();
+        let (announced, mut operations) = tokio::sync::mpsc::channel(256);
+        let facts = Arc::new(tokio::sync::Notify::new());
+        // Listen before reading the watermark, so no fact falls in between.
+        let signal: Arc<dyn connect_store::StoreChangeSignal> = Arc::new(Changes {
+            facts: facts.clone(),
+            operations: announced,
+        });
+        store.register_store_changes(&signal)?;
         let mut cursor = store.session_lifecycle_hint_watermark()?;
         let installation = store.installation_id()?;
         let stop = self.stop.clone();
@@ -144,10 +221,28 @@ impl Runtime {
         }
         let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::storage())?;
         *worker = Some(executor.spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(100));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // The Store holds signals weakly; they live as long as this worker.
+            let _signal = signal;
+            let mut pushes = tokio::task::JoinSet::new();
+            pushes.spawn({
+                let routes = routes.clone();
+                let installation = installation.clone();
+                async move {
+                    while let Some(change) = operations.recv().await {
+                        push_operation_state(&routes, &installation, change).await;
+                    }
+                }
+            });
+            // Read once at the start, then only when a fact was committed. A
+            // read or delivery that failed is tried again on a short timer.
+            let mut again = true;
             loop {
-                tokio::select! {biased;_=stop.cancelled()=>return,_=tick.tick()=>{}}
+                tokio::select! {biased;
+                    _=stop.cancelled()=>return,
+                    _=facts.notified()=>{},
+                    _=tokio::time::sleep(Duration::from_millis(100)), if again=>{},
+                }
+                again = true;
                 let saved = store.clone();
                 let loaded = crate::runtime_retention::spawn_blocking(
                     crate::runtime_retention::Kind::LifecycleScan,
@@ -157,6 +252,8 @@ impl Runtime {
                 let Ok(Ok(page)) = loaded else {
                     continue;
                 };
+                // A page that had facts may have more behind it.
+                again = !page.is_empty();
                 for (sequence, cid, data, targets) in page {
                     if stop.is_cancelled() {
                         return;

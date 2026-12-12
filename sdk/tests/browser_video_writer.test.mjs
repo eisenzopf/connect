@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from './native_activation_fixture.mjs';
 // Owned BrowserMediaPeer with real WHATWG stream backpressure. Signaling and
 // codec setup are controlled here; actual signed Chromium transport is separate.
@@ -47,7 +48,7 @@ async function fixture(mode){
  class Control{
   closed=false;events=new Set();lifetimes=new Set();count=0;
   datagrams={maxDatagramSize:1200,readable:new ReadableStream({start:c=>{this.incoming=c;},cancel(){cancelled++;}}),writable};
-  onEvent(f){this.events.add(f);return()=>this.events.delete(f);}
+  onEvent(f){this.events.add(f);return()=>this.events.delete(f);}watchOperation(){return new OperationWatch(()=>{});}
   onClose(f){this.lifetimes.add(f);return()=>this.lifetimes.delete(f);}
   emit(frame){for(const f of this.events)f(frame);}
   close(){if(this.closed)return;this.closed=true;for(const f of [...this.lifetimes])f();}

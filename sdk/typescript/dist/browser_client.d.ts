@@ -1,3 +1,4 @@
+import { type OperationWatch } from "./operation_watch.js";
 import { ConnectError } from "./errors.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type ServerTrust, type SigningIdentity } from "./uctp_signing.js";
@@ -10,6 +11,8 @@ export interface BrowserClientOptions {
     url: string;
     /** Require the negotiated, signed publication receipt profile on this physical peer. */
     publicationReceipts?: boolean;
+    /** Also offer connect/receiver-overlap/2. Requires publicationReceipts. */
+    receiverOverlap?: boolean;
     credential: string;
     identityId: string;
     device: {
@@ -52,6 +55,7 @@ export declare class BrowserClient {
     private readonly pending;
     private readonly abandonedReplies;
     private readonly seen;
+    private readonly operations;
     private events;
     private eventBytes;
     private readonly listeners;
@@ -67,6 +71,10 @@ export declare class BrowserClient {
     private constructor();
     static open(options: BrowserClientOptions, own?: (client: BrowserClient) => void): Promise<BrowserClient>;
     get negotiatedPublicationReceipts(): boolean;
+    get negotiatedReceiverOverlap(): boolean;
+    /** Send one signed handoff.presented for the accepted publication of this
+     * operation. Only ends the server's bounded old receive-only drain. */
+    reportHandoffPresented(operationId: string, trackIds: string[]): void;
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport(): "webtransport" | "websocket";
     get identityId(): string;
@@ -81,6 +89,9 @@ export declare class BrowserClient {
     private check;
     private bound;
     private pump;
+    /** Wait for the server's notice that an operation moved. Open it before the
+     * first status read and close it when done; each notice means read again. */
+    watchOperation(operationId: string, wants?: (state: unknown) => boolean): OperationWatch;
     /** Notifications are hints for journal state; use operation.get/snapshots.
      * A scoped connection.ready receiver release separately describes the exact
      * published physical media owner. It never settles a logical operation. */

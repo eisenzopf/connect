@@ -80,6 +80,7 @@ fn counts(f: &Fixture) -> Vec<u64> {
         "initial_telephone_operations",
         "native_connection_lifetimes",
         "sip_legs",
+        "external_effects",
     ]
     .iter()
     .map(|name| f.count(name))

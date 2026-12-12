@@ -668,6 +668,9 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
+        let followed_pair = (request.old.as_str().to_owned(), request.admitted.as_str().to_owned());
+        // Connections are projected under their principal's tenant.
+        let followed_tenant = principal.tenant.clone();
         // Retain the selected physical candidate's completion notice even if
         // its custodian removes it from the registry before settlement.
         let candidate = session_owner.as_ref()
@@ -704,6 +707,9 @@ impl Runtime {
         else {
             return Ok(());
         };
+        // RT-7: the Session owner follows the reserved handoff and decides
+        // before the durable Begin.
+        let owner_shadow = self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
@@ -713,7 +719,7 @@ impl Runtime {
         let lease = Arc::new(lease);
         let candidate_lifetime = candidate.as_ref().map(|entry| entry.physical_retirement.clone());
         let execution = permit.run(lease.clone(), until, |lease, until| {
-            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin, candidate_lifetime)
+            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin, candidate_lifetime, owner_shadow.clone())
         }).await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
@@ -733,6 +739,9 @@ impl Runtime {
         *stage = HandoffStage::Settlement;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::Uncertain { attempt, error } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle_uncertain();
+                }
                 let attempt = Arc::new(attempt);
                 result_capacity.remember_unknown(attempt.clone())?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
@@ -744,7 +753,12 @@ impl Runtime {
                 handle,
                 observed,
                 cleanup,
-            } => (attempt, outcome, handle, observed, cleanup),
+            } => {
+                if let Some(shadow) = &owner_shadow {
+                    shadow.settle(true);
+                }
+                (attempt, outcome, handle, observed, cleanup)
+            }
         };
         tracing::debug!(
             target: "connect_service::canonical_handoff",
@@ -799,6 +813,41 @@ impl Runtime {
             ));
         }
         Ok(())
+    }
+    /// RT-7 first slice: the Session owner follows one Store-reserved
+    /// handoff as a TransferResponsibility move. The Conversation default
+    /// revision is not projected in this mode; the owner carries it only.
+    fn follow_handoff_in_owner(
+        &self,
+        tenant: Option<&str>,
+        command: &TransitionCommand,
+        (outgoing, incoming): &(String, String),
+    ) -> Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>> {
+        use connect_protocol::transitions::{RoleScope, TransitionIntent};
+        use connect_session_runtime::{Disposition, RoleScope as OwnerScope};
+        let owner = self.session_owner.get()?;
+        let TransitionIntent::Handoff { role_scope, outgoing: disposition, .. } = &command.intent
+        else {
+            return None;
+        };
+        let disposition = match disposition {
+            OutgoingDisposition::Observe => Disposition::Observe,
+            OutgoingDisposition::Leave => Disposition::Leave,
+        };
+        let scope = match role_scope {
+            RoleScope::Session => OwnerScope::Session,
+            RoleScope::Conversation => OwnerScope::Conversation { default_revision: 0 },
+        };
+        crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer(
+            owner,
+            tenant,
+            &command.session_id,
+            &command.operation_id,
+            outgoing,
+            incoming,
+            disposition,
+            scope,
+        )
     }
     async fn settle_lost_handoff_candidate(
         &self,

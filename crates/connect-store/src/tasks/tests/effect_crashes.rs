@@ -22,6 +22,12 @@ fn run(mut child: Command) -> std::process::Output {
     process.wait_with_output().unwrap()
 }
 
+/// Only the child owns the simulated runtime. A parent that kept its own would
+/// correctly have the child refused as `installation-busy`.
+fn release_runtime(f: &mut Fixture) {
+    f.store = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+}
+
 #[test]
 fn child_operation() {
     let Ok(path) = std::env::var("CONNECT_TASK_CRASH_DATABASE") else {
@@ -51,7 +57,7 @@ fn child_operation() {
 fn terminated_owner_and_grant_processes_preserve_effect_identity_before_and_after_commit() {
     for grant_mode in [false, true] {
         for (stage, committed) in [("task-before-commit", false), ("task-after-commit", true)] {
-            let f = Fixture::new();
+            let mut f = Fixture::new();
             let task = f.task();
             let request = send(&f, &task, "crash-send", "Survive crash", false);
             let mut child = Command::new(std::env::current_exe().unwrap());
@@ -84,6 +90,7 @@ fn terminated_owner_and_grant_processes_preserve_effect_identity_before_and_afte
                         serde_json::to_string(&grants::definition(&task, origin, f.now)).unwrap(),
                     );
             }
+            release_runtime(&mut f);
             let result = run(child);
             assert_eq!(
                 result.status.code(),
@@ -110,7 +117,7 @@ fn terminated_owner_and_grant_processes_preserve_effect_identity_before_and_afte
 #[test]
 fn terminated_recipient_preserves_reply_message_binding_and_wake_before_ack() {
     for (stage, committed) in [("task-before-commit", false), ("task-after-commit", true)] {
-        let (f, human, identity) = replies::setup();
+        let (mut f, human, identity) = replies::setup();
         let task = replies::task(&f, &identity, "task");
         let ask = send(&f, &task, "question", "Choose a draft", true);
         f.run(&ask).unwrap();
@@ -140,6 +147,7 @@ fn terminated_recipient_preserves_reply_message_binding_and_wake_before_ack() {
             )
             .env("CONNECT_TEST_FAULT_STAGE", stage)
             .env("CONNECT_TEST_FAULT_REQUEST", "crash-reply");
+        release_runtime(&mut f);
         let result = run(child);
         assert_eq!(
             result.status.code(),

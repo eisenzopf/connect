@@ -78,7 +78,7 @@ pub(crate) use final_resources::{
 pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
 
 pub(crate) struct Connection {
-    domain: Weak<Policy>,
+    domain: crate::back_reference::BackRef<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
@@ -97,6 +97,9 @@ pub(crate) struct Connection {
     preparation: Published<
         Option<Arc<rvoip_core::staged_streams::endpoint_preparation::AudioEndpointPreparation>>,
     >,
+    /// The Session owner's published routes (RT-6 step 5). Media checks
+    /// read it without the owner; an attachment it does not know is unfenced.
+    pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -104,11 +107,15 @@ pub(crate) struct Policy {
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
     replacement_targets:
-        Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
+        Published<BTreeMap<ConnectionId, crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
     capacity: usize,
+    /// Wakes what would otherwise read current state on a timer.
+    commits: crate::store_commits::StoreCommits,
+    /// RT-6 shadow projection of registered attachments into the Session owner.
+    pub(crate) session_owner: std::sync::OnceLock<Weak<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -312,7 +319,6 @@ pub(crate) fn offer_plan(
     Ok((profile, plan))
 }
 impl Connection {
-
     /// Historical confirmed formats for existing packet IO. Current Store
     /// ceilings and the broker declaration still authorize future choices.
     pub(crate) fn remember_bindings(
@@ -500,6 +506,9 @@ impl Connection {
     }
 }
 impl Policy {
+    pub(crate) fn commits(&self) -> crate::store_commits::CommitWaiter {
+        self.commits.waiter(&self.store)
+    }
     #[cfg(feature = "test-support")]
     pub(crate) fn private_audio_endpoints_for_test(&self) -> connect_protocol::Result<usize> {
         Ok(self.private_rtp.snapshot().len())
@@ -892,7 +901,7 @@ impl Policy {
         }
         targets.insert(
             target.pending.binding().connection().clone(),
-            Arc::downgrade(target),
+            Arc::downgrade(target).into(),
         );
         Ok(())
     }
@@ -905,7 +914,7 @@ impl Policy {
             .snapshot()
             .map_err(denied)?
             .get(id)
-            .and_then(Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
             // Dispatch state only; the ordinary path still takes fresh Store
             // and actual resource admission. This flag never grants media.
             .filter(|target| {
@@ -925,6 +934,8 @@ impl Policy {
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
             capacity,
+            commits: Default::default(),
+            session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
@@ -984,7 +995,7 @@ impl Policy {
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
-            domain: Arc::downgrade(self),
+            domain: Arc::downgrade(self).into(),
             origin,
             principal,
             profile,
@@ -999,12 +1010,61 @@ impl Policy {
             activation: Published::new(None),
             binding: Published::new(None),
             preparation: Published::new(None),
+            owner_view: Default::default(),
         });
         connection
             .prepare_snapshot_route(&self.store, None)
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
+        drop(entries);
+        self.project_attach(&connection);
         Ok(connection)
+    }
+    /// Shadow projection only: the Store path still decides every move.
+    fn project_attach(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let origin = &connection.origin;
+        let (Some(key), Ok(id), Ok(participant)) = (
+            crate::session_runtime::session_key(
+                connection.principal.tenant.as_deref(),
+                origin.session_id(),
+            ),
+            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+            connect_session_runtime::ParticipantId::new(origin.participant_id()),
+        ) else {
+            return;
+        };
+        match owner.project_attach(key, id, participant) {
+            Ok(slot) => {
+                if let Ok(view) = owner.route_view(slot) {
+                    let _ = connection.owner_view.set(view);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(target: "connect_service::session_runtime", ?error,
+                    "Attachment projection refused");
+            }
+        }
+    }
+    fn project_detach(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let origin = &connection.origin;
+        let (Some(key), Ok(id)) = (
+            crate::session_runtime::session_key(
+                connection.principal.tenant.as_deref(),
+                origin.session_id(),
+            ),
+            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+        ) else {
+            return;
+        };
+        if let Ok(slot) = owner.resolve(&key) {
+            let _ = owner.project_detach(slot, &id);
+        }
     }
     pub(crate) fn origin(&self, id: &ConnectionId) -> Option<Arc<NativeMediaOrigin>> {
         self.entries
@@ -1048,9 +1108,12 @@ impl Policy {
         {
             binding.retire();
         }
-        entries.remove(id);
+        let removed = entries.remove(id);
         drop(entries);
         self.remove_private_rtp_member(id);
+        if let Some(connection) = removed {
+            self.project_detach(&connection);
+        }
     }
     pub(crate) fn assistant_source(
         &self,
@@ -1097,7 +1160,7 @@ impl Policy {
             .map_err(metadata_contention)?;
         let adopting = targets
             .get(id)
-            .and_then(Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
             .is_some_and(|target| {
                 target.root.upgrade().is_some_and(|root| {
                     adoption_pending(

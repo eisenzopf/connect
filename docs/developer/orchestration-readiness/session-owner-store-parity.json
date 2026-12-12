@@ -1,0 +1,48 @@
+{
+ "task": "RT-6",
+ "step": "3: the Session owner's cut plan against the Store's replacement scene",
+ "question": "Given the attachments and per-pair receive permissions the Store projects for a device replacement, does the in-memory Session owner change exactly the media audience the Store would revise at activation?",
+ "platform": "Local Mac Studio, Darwin arm64; tests built on D2-2019",
+ "oracle": "NativeReplacementSceneRead::capture_activation_revisions accepts exactly the Store's audience, each member advanced by one revision, and refuses any other set",
+ "fixture": "connect-store scene_unary three-source scene: three ready native sources in one Session, a Replace of source 0 by a fresh endpoint; all credentials carry stream.subscribe",
+ "tests": [
+  {
+   "name": "connection_control::tests::replacement_sources::commit::scene_unary::runtime_parity::the_owner_cut_touches_exactly_the_store_replacement_audience",
+   "passed": true,
+   "checks": [
+    "the successor's planned receive edges equal the Store's permits_receive(candidate, source) set (2 sources)",
+    "every receiver of the old device switches to the successor",
+    "only the old device's sending is fenced",
+    "the Store oracle accepts the owner's touched set",
+    "counter-check: the oracle refuses the set with one member removed",
+    "counter-check: the oracle refuses the set with one foreign member added"
+   ]
+  },
+  {
+   "name": "connection_control::tests::replacement_sources::commit::scene_unary::runtime_parity::a_withdrawn_receive_permission_narrows_the_owner_cut_but_not_the_store_audience",
+   "passed": true,
+   "checks": [
+    "with stream.subscribe withdrawn from the successor's credential, the owner plans no receive edge from a withheld source",
+    "the owner's touched set is a subset of the Store audience; the Store still revises every Session source (intended difference: the owner fences only changed routes)"
+   ]
+  },
+  {
+   "name": "connect-session-runtime tests/runtime.rs::the_successor_receives_only_the_sources_its_grant_names",
+   "passed": true
+  }
+ ],
+ "bug_found": {
+  "summary": "Before this change the owner gave the successor a receive edge for every source the old device received, without checking the successor's own permission. The Store grants receive per pair (receiver credential and sender recipient rule).",
+  "first_seen": "a_withdrawn_receive_permission_narrows_the_owner_cut_but_not_the_store_audience failed at the add_receivers assertion",
+  "fix": "MoveRequest.successor_may_receive: the per-source receive grant resolved by the policy owner at admission. It is required; there is no inherit-everything default. begin_cut adds only granted edges.",
+  "runtime_crate_tests": "32 of 32 pass"
+ },
+ "not_covered": [
+  "telephone (SIP) sources and the SIP cut pairs in permits_receive",
+  "video tracks; the Store audience compared here is audio",
+  "transfer of responsibility; only device replacement has a Store scene oracle here",
+  "the commit phase capture (old device removed)",
+  "no live media, adapter publication or Core audience commit is exercised"
+ ],
+ "independent_review": "pending"
+}

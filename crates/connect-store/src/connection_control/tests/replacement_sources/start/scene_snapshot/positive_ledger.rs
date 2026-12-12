@@ -36,7 +36,9 @@ fn record_id(store: &Store, command: &TransitionCommand) -> String {
     store.connection().unwrap().query_row("SELECT record_id FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",[&command.operation_id],|r|r.get(0)).unwrap()
 }
 fn counts(store: &Store, record: &str) -> (u64, u64) {
-    store.connection().unwrap().query_row("SELECT count(*),COALESCE(sum(e.attempt),0) FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?))).unwrap()
+    // Setup is held in memory (decision D4): each begun step has one attempt.
+    let begun = store.replacement_setup.begun_media(record, "attach").0 as u64;
+    (begun, begun)
 }
 fn complete(
     store: &Store,
@@ -60,7 +62,7 @@ fn record(
 ) -> connect_protocol::transitions::OperationRecord {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        match store.record_native_replacement_media_phase(capture) {
+        match store.recorded(store.record_native_replacement_media_phase(capture)) {
             Ok(record) => return record,
             Err(error) if error.code == "authority-busy" && Instant::now() < until => {
                 std::thread::yield_now()
@@ -320,13 +322,29 @@ fn late_positive_unknown_or_cancelled_capture_cannot_use_read_or_revive_io() {
         let source = source_snapshot(&store, &sources[0]);
         let io = source_admitted(&source);
         let epoch = io.packet_epoch().unwrap();
-        blocked_capture(&store, &captured, || !epoch.current());
+        // A positive capture writes nothing, so it never waits for media; a
+        // cancelled or uncertain replacement refuses it and changes nothing.
+        assert_eq!(
+            store
+                .record_native_replacement_media_phase(&captured)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        assert!(io.current() && epoch.current());
         drop(io);
         drop(source);
-        let historical = record(&store, &captured);
-        assert_eq!(historical.state.as_str(), before);
+        let state: String = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM operations WHERE record_id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, before);
         assert_eq!(counts(&store, &id), (1, 1));
-        assert!(!epoch.current());
         assert!(store.try_native_replacement_media_read(&origin).is_err());
         watcher.shutdown().unwrap();
     }

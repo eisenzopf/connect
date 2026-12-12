@@ -91,16 +91,33 @@ fn reserve(
         }
         let data = serde_json::json!({"source_kind":"session","source_id":origin.request.session_id,
             "operation_id":origin.request.operation_id,"state":"preparing"});
-        let events = tx.execute(
-            "INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch)
-             SELECT ?1,o.owner_id,o.conversation_id,'operation_updated',o.record_id,o.revision,?2,m.participant_id,m.membership_epoch
-             FROM operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
-             WHERE o.record_id=?3",
-            params![uuid::Uuid::new_v4().to_string(),data.to_string(),origin.record],
-        ).map_err(|_| Error::storage())?;
-        if events != 1 {
-            return Err(conflict());
-        }
+        let (owner, conversation, revision, participant, epoch): (String, String, u64, String, u64) = tx
+            .query_row(
+                "SELECT o.owner_id,o.conversation_id,o.revision,m.participant_id,m.membership_epoch
+                 FROM operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
+                 WHERE o.record_id=?1",
+                [&origin.record],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?
+            .ok_or_else(conflict)?;
+        crate::journal_append::append(
+            &tx,
+            crate::journal_append::JournalRow {
+                operation_record_id: Some(&origin.record),
+                resource_revision: Some(revision),
+                data_json: Some(data.to_string()),
+                recipient_participant_id: Some(&participant),
+                recipient_epoch: Some(epoch),
+                ..crate::journal_append::JournalRow::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    &owner,
+                    &conversation,
+                    "operation_updated",
+                )
+            },
+        )?;
     }
     // All precommit failures roll back without occupying the in-memory plan.
     // Reserve while the SQL writes are still invisible and the exact writer is
@@ -127,9 +144,11 @@ impl Store {
         plan: serde_json::Value,
         owner: &Arc<crate::NativeSessionOwner>,
     ) -> Result<Option<NativeHandoffLease>> {
+        let started = std::time::Instant::now();
         let expires = read.expires_at();
         let selection = read.into_selection()?;
         owner.validate_plan(&selection, &plan)?;
+        let validated_us = started.elapsed().as_micros() as u64;
         let (hash, encoded) = digest(&plan)?;
         let selected = crate::provisioning::canonical_json(&selection.snapshot())?;
         if encoded.len() > 32768 || selected.len() > 32768 {
@@ -149,12 +168,14 @@ impl Store {
         let scopes = crate::AuthorityScope::merged(&scopes)?;
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let held = self.acquire_authority(&scopes, &wait)?;
+        let authority_us = started.elapsed().as_micros() as u64;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let transaction_us = started.elapsed().as_micros() as u64;
         let expiry = expires.min(origin.request.expires_at).min(actor.expires_at);
-        reserve(
+        let reserved = reserve(
             self,
             tx,
             selection,
@@ -164,6 +185,10 @@ impl Store {
             scopes.into(),
             owner,
             expiry,
-        )
+        );
+        tracing::debug!(target: "connect_store::handoff_timing", phase = "reserve-original",
+            validated_us, authority_us, transaction_us, total_us = started.elapsed().as_micros() as u64,
+            "Owned handoff reservation timing");
+        reserved
     }
 }

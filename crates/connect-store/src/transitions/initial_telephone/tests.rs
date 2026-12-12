@@ -227,7 +227,7 @@ fn initial_invite_child_replay_preserves_ids_owner_endpoint_and_has_no_io_or_acc
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT (SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1)+(SELECT COUNT(*) FROM external_effects WHERE operation_record_id=?1)",
             [a.record_id()],
             |r| r.get::<_, u32>(0)
         )
@@ -386,7 +386,7 @@ fn initial_allocation_and_signaling_are_once_only_with_exact_immutable_dialog_bi
     let c = f.store.connection().unwrap();
     let effect: (u32, String) = c
         .query_row(
-            "SELECT attempt,state FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT attempt,state FROM external_operation_effects WHERE operation_record_id=?1",
             [origin.record_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -522,7 +522,7 @@ fn initial_withdrawal_in_allocation_to_signaling_gap_performs_no_submission() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM operation_effects WHERE provider='sip-initial'",
+                "SELECT COUNT(*) FROM external_operation_effects WHERE provider='sip-initial'",
                 [],
                 |r| r.get::<_, u32>(0)
             )
@@ -738,7 +738,7 @@ fn observed_answer_survives_withdrawn_authority_without_accepting_or_redialing()
     );
     assert_eq!(
         c.query_row(
-            "SELECT state FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT state FROM external_operation_effects WHERE operation_record_id=?1",
             [signal.origin().record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -1156,9 +1156,9 @@ fn initial_local_absence_preserves_unknown_submission_and_records_separate_clean
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
     let c = f.store.connection().unwrap();
-    let outcome:String=c.query_row("SELECT state FROM operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    let outcome:String=c.query_row("SELECT state FROM external_operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
     assert_eq!(outcome, "unknown");
-    let cleanup:String=c.query_row("SELECT state FROM operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    let cleanup:String=c.query_row("SELECT state FROM external_operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
     assert_eq!(cleanup, "confirmed");
     drop(c);
     assert_eq!(f.connection_state(signal.origin()), "retired");
@@ -1370,7 +1370,7 @@ fn initial_ready_activation_storage_failure_retries_metadata_without_new_media_o
         .store
         .connection()
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM operation_effects", [], |r| r.get(0))
+        .query_row("SELECT (SELECT COUNT(*) FROM operation_effects)+(SELECT COUNT(*) FROM external_effects)", [], |r| r.get(0))
         .unwrap();
     f.store
         .connection()
@@ -1383,7 +1383,7 @@ fn initial_ready_activation_storage_failure_retries_metadata_without_new_media_o
     assert_eq!(activation_phase(&f), "active");
     let c = f.store.connection().unwrap();
     assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM operation_effects", [], |r| r
+        c.query_row("SELECT (SELECT COUNT(*) FROM operation_effects)+(SELECT COUNT(*) FROM external_effects)", [], |r| r
             .get::<_, u64>(0))
             .unwrap(),
         before

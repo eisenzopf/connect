@@ -140,22 +140,23 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
+            let external = crate::external_effects::exists(&tx, effect)?;
             if compensated {
                 if old.state != EffectState::Confirmed {
                     return Err(conflict());
                 }
-                let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE compensates_effect_id=?1 AND state IN ('prepared','submitting','unknown'))",[effect],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE compensates_effect_id=?1 AND state IN ('prepared','submitting','unknown')) OR EXISTS(SELECT 1 FROM external_operation_effects WHERE compensates_effect_id=?1 AND state IN ('submitting','unknown'))",[effect],|r|r.get(0)).map_err(|_|Error::storage())?;
                 if pending {
                     return Err(Error::new(
                         "reconciliation-required",
                         "An existing compensation must be reconciled first",
                     ));
                 }
-                let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE compensates_effect_id=?1 AND state='confirmed')",[effect],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE compensates_effect_id=?1 AND state='confirmed') OR EXISTS(SELECT 1 FROM external_operation_effects WHERE compensates_effect_id=?1 AND state='confirmed')",[effect],|r|r.get(0)).map_err(|_|Error::storage())?;
                 if !already {
                     let total: u64 = tx
                         .query_row(
-                            "SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1",
+                            "SELECT (SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1)+(SELECT COUNT(*) FROM external_effects WHERE operation_record_id=?1)",
                             [record],
                             |r| r.get(0),
                         )
@@ -170,13 +171,41 @@ impl Store {
                         format!("{record}:{effect}:{event}").as_bytes(),
                     ));
                     let id_ = format!("cleanup_{key}");
-                    tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,observation_json,compensates_effect_id) VALUES(?1,?2,?3,?4,'status-query','confirmed',0,?5,?6)",params![id_,record,provider,key,intent,effect]).map_err(|_|Error::storage())?;
+                    if external {
+                        // The operator's proof is the observation; the
+                        // operation record reads its compensation from it.
+                        let observation = serde_json::json!({"idempotency":"status-query","attempt":0,"compensates":effect,"intent":serde_json::from_str::<serde_json::Value>(&intent).map_err(|_|Error::storage())?}).to_string();
+                        crate::external_effects::record(
+                            &tx,
+                            &crate::external_effects::Effect {
+                                id: &id_,
+                                operation_record_id: record,
+                                provider,
+                                idempotency_key: &key,
+                                provider_ref: None,
+                            },
+                            crate::external_effects::Outcome::Confirmed,
+                            Some(&observation),
+                        )?;
+                    } else {
+                        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,observation_json,compensates_effect_id) VALUES(?1,?2,?3,?4,'status-query','confirmed',0,?5,?6)",params![id_,record,provider,key,intent,effect]).map_err(|_|Error::storage())?;
+                    }
                 }
             } else {
                 if old.state == EffectState::Confirmed {
                     return Err(conflict());
                 }
-                if !matches!(old.state, EffectState::Failed | EffectState::Cancelled) {
+                if external {
+                    if old.state != EffectState::Failed {
+                        crate::external_effects::settle(
+                            &tx,
+                            effect,
+                            crate::external_effects::Outcome::Failed,
+                            None,
+                            Some(&intent),
+                        )?;
+                    }
+                } else if !matches!(old.state, EffectState::Failed | EffectState::Cancelled) {
                     tx.execute("UPDATE operation_effects SET state='failed',observation_json=?2 WHERE id=?1",params![effect,intent]).map_err(|_|Error::storage())?;
                 }
             }

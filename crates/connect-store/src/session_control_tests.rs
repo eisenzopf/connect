@@ -2424,9 +2424,11 @@ thread_local! {
 #[cfg(feature = "test-support")]
 fn count_fanout_inserts(sql: &str) {
     // SQLite prefixes statements executed by triggers with "--".
-    if sql.trim_start().starts_with(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,",
-    ) {
+    let append = crate::journal_append::APPEND_SQL;
+    if sql
+        .trim_start()
+        .starts_with(&append[..append.find('\n').unwrap()])
+    {
         FANOUT_INSERTS.set(FANOUT_INSERTS.get() + 1);
     }
 }

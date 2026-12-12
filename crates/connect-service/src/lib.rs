@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 mod authenticated_operations;
 mod authentication;
+mod store_commits;
+mod back_reference;
 mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
 mod heap_diagnostics;
@@ -69,6 +71,9 @@ mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
 mod canonical_invitations;
 pub(crate) mod orchestration_owner;
+// Observation-only projection (RT-6 step 2); the decision moves in step 4.
+#[allow(dead_code)]
+mod session_runtime;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
@@ -155,10 +160,11 @@ pub struct Service {
     /// Process-local readiness; no credentials or message contents.
     pub readiness: Arc<readiness::OperationalReadiness>,
     pub store: Arc<Store>,
-    pub(crate) canonical_runtime: std::sync::OnceLock<Arc<canonical_runtime::Runtime>>,
+    pub(crate) canonical_runtime: back_reference::Late<Arc<canonical_runtime::Runtime>>,
     pub(crate) record_references:
         std::sync::OnceLock<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
     changed: tokio::sync::Notify,
+    commits: store_commits::StoreCommits,
     runtime: connect_store::DiscoveryRuntime,
     #[cfg(test)]
     wait_boundary: Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>,
@@ -189,9 +195,10 @@ impl Service {
             assurance_policy: std::sync::OnceLock::new(),
             runtime,
             store,
-            canonical_runtime: std::sync::OnceLock::new(),
+            canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
+            commits: Default::default(),
             readiness,
             #[cfg(test)]
             wait_boundary: None,
@@ -1111,6 +1118,9 @@ impl Service {
             if let Some(native_egress) = native_egress {
                 incomplete |= native_egress.join().await.is_err();
             }
+            if let Some(owner) = runtime.session_owner.get() {
+                incomplete |= !owner.shutdown_until(deadline).await;
+            }
             // The periodic owner has joined and original physical/query users
             // are drained. At most four read-only closes, no query, no held
             // registry/authority guard, no detached or cancellable child task.
@@ -1297,19 +1307,13 @@ impl Service {
         .map_err(|_| Error::storage())?
     }
 }
-#[async_trait]
-impl ApplicationHandler for Service {
-    fn profile(&self) -> &'static str {
-        PROFILE
-    }
-    fn required_scope(&self) -> &'static str {
-        REQUIRED_SCOPE
-    }
-    async fn handle(
-        &self,
+impl Service {
+    fn handle_body<'a>(
+        &'a self,
         context: ApplicationContext,
         envelope: UctpEnvelope,
-    ) -> std::result::Result<UctpEnvelope, ApplicationError> {
+    ) -> crate::back_reference::Work<'a, std::result::Result<UctpEnvelope, ApplicationError>> {
+        Box::pin(async move {
         let result = if envelope.v != rvoip_uctp::UCTP_ENVELOPE_VERSION
             || envelope.msg_type != MessageType::Unknown(REQUEST_TYPE.into())
         {
@@ -1376,6 +1380,23 @@ impl ApplicationHandler for Service {
         );
         response.cid = envelope.cid;
         Ok(response)
+    })
+    }
+}
+#[async_trait]
+impl ApplicationHandler for Service {
+    fn profile(&self) -> &'static str {
+        PROFILE
+    }
+    fn required_scope(&self) -> &'static str {
+        REQUIRED_SCOPE
+    }
+    async fn handle(
+        &self,
+        context: ApplicationContext,
+        envelope: UctpEnvelope,
+    ) -> std::result::Result<UctpEnvelope, ApplicationError> {
+        self.handle_body(context, envelope).await
     }
     async fn replay(
         &self,
@@ -1506,9 +1527,10 @@ mod tests {
             assurance_policy: std::sync::OnceLock::new(),
             store,
             control_owners: Default::default(),
-            canonical_runtime: std::sync::OnceLock::new(),
+            canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),
+            commits: Default::default(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),
             wait_boundary: Some((reached.clone(), release.clone())),
             blocking_boundary: None,

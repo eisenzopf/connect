@@ -21,7 +21,7 @@ pub(crate) mod handoff_model;
 mod handoff_source;
 mod handoff_status;
 pub(crate) use handoff_status::OperationSql;
-mod native_replacements;
+pub(crate) mod native_replacements;
 pub(crate) use native_replacements::preserves_joined_presence as native_replacement_preserves_joined_presence;
 mod replacement_source;
 pub use native_replacements::{
@@ -69,12 +69,12 @@ mod native_consultations;
 mod native_offers;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
-pub(crate) use native_returns::target as owner_consultation_target;
 pub(crate) use native_consultations::settle_after_provider_closed;
 pub use native_consultations::{
     NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,
     NativeConsultationPreparation,
 };
+pub(crate) use native_returns::target as owner_consultation_target;
 pub use native_returns::{
     NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
     NativeConsultationReturnLease, NativeConsultationReturnOrigin,
@@ -100,6 +100,7 @@ pub use received_dtmf::{
 };
 mod peer;
 pub(crate) use peer::{current_control_record, operation_source_scopes, peer_operation_scopes};
+pub(crate) use rows::operation_notice;
 mod admission;
 pub(crate) mod intent_birth;
 pub(crate) use admission::transition_admission_scopes;

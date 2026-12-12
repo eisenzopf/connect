@@ -199,10 +199,22 @@ fn progress(c: &Connection, id: &str, store: &Store) -> Result<()> {
             "Assistant context journal capacity exceeded",
         ));
     }
-    for (identity, pid, epoch) in audience {
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'context_delivery',?4,?5,?6)",params![format!("evt_{}",uuid::Uuid::new_v4()),identity,cid,serde_json::json!({"source_kind":"context_delivery","source_id":id,"state":state,"provider_ref":reference,"problem":problem,"provider_lifecycle":serde_json::from_str::<Value>(&lifecycle).map_err(|_|Error::storage())?}).to_string(),pid,epoch]).map_err(|_|Error::storage())?;
-    }
-    Ok(())
+    let data = serde_json::json!({"source_kind":"context_delivery","source_id":id,"state":state,"provider_ref":reference,"problem":problem,"provider_lifecycle":serde_json::from_str::<Value>(&lifecycle).map_err(|_|Error::storage())?}).to_string();
+    let rows: Vec<_> = audience
+        .iter()
+        .map(|(identity, pid, epoch)| crate::journal_append::JournalRow {
+            data_json: Some(data.clone()),
+            recipient_participant_id: Some(pid),
+            recipient_epoch: Some(*epoch),
+            ..crate::journal_append::JournalRow::new(
+                format!("evt_{}", uuid::Uuid::new_v4()),
+                identity,
+                &cid,
+                "context_delivery",
+            )
+        })
+        .collect();
+    crate::journal_append::append_all(c, &rows)
 }
 fn original_runtime(store: &Store, context: &AssistantProviderContext) -> Result<()> {
     let owner = store.require_runtime_owner()?;

@@ -216,7 +216,7 @@ fn facts(
     for pid in private_participants {
         let (identity,epoch):(String,u64)=c.query_row("SELECT identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record,pid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
         let current = crate::audience::member(c, &identity, &origin.request.conversation_id, true)?;
-        let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')",params![origin.request.session_id,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let present:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![origin.request.session_id,pid,epoch], |r|r.get(0))?;
         if current.participant_id != *pid
             || current.membership_epoch != epoch
             || !present

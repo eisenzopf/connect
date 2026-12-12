@@ -163,9 +163,11 @@ fn native_commit_grantfree_preparation_releases_actual_source_writer_and_preserv
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
     // Resolve the fixture identity before taking its actual SQL mutex.
     let record = record(&m);
-    let identity:(String,String,u64,u64)=m.f.store.connection().unwrap().query_row(
-        "SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-    assert_eq!((identity.2, identity.3), (1, 1));
+    // The begun commit is held in memory with the prepared ids.
+    let held = m.f.store.replacement_setup.held_for_test("commit");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].attempt, a.attempt_binding().1);
+    assert!(!held[0].unknown && held[0].observation.is_none());
     for _ in 0..2 {
         let read = m
             .f
@@ -207,8 +209,6 @@ fn native_commit_same_attempt_readmission_refuses_changed_ledger_identity_curren
     for change in [
         "effect-unknown",
         "effect-confirmed",
-        "counter",
-        "submission",
         "step-observed",
         "attempt",
         "runtime",
@@ -224,44 +224,28 @@ fn native_commit_same_attempt_readmission_refuses_changed_ledger_identity_curren
         {
             let c = m.f.change_fixture();
             match change {
+                // The begun commit is held in memory until the switch-over:
+                // its lost outcome, confirmation and attempt change there.
                 "effect-unknown" => {
-                    c.execute("UPDATE operation_effects SET state='unknown' WHERE id=(SELECT effect_id FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')",[&record]).unwrap();
+                    m.f.store
+                        .replacement_setup
+                        .change_commit_for_test(&record, None, None, true);
                 }
-                "effect-confirmed" => {
-                    c.execute("UPDATE operation_effects SET state='confirmed' WHERE id=(SELECT effect_id FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')",[&record]).unwrap();
-                }
-                "counter" => {
-                    let sql="UPDATE operation_effects SET attempt=2 WHERE id=(SELECT effect_id FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')";
-                    assert!(
-                        c.execute(sql, [&record]).is_err(),
-                        "actual immutable ledger guard"
+                "effect-confirmed" | "step-observed" => {
+                    m.f.store.replacement_setup.change_commit_for_test(
+                        &record,
+                        None,
+                        Some("{}"),
+                        false,
                     );
-                    c.execute_batch("DROP TRIGGER operation_effect_immutable")
-                        .unwrap();
-                    c.execute(sql, [&record]).unwrap();
-                }
-                "submission" => {
-                    let sql="UPDATE operation_effects SET submission_generation=2 WHERE id=(SELECT effect_id FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')";
-                    assert!(
-                        c.execute(sql, [&record]).is_err(),
-                        "actual immutable ledger guard"
-                    );
-                    c.execute_batch("DROP TRIGGER operation_effect_immutable")
-                        .unwrap();
-                    c.execute(sql, [&record]).unwrap();
-                }
-                "step-observed" => {
-                    c.execute("UPDATE native_replacement_steps SET observation_json='{}' WHERE operation_record_id=?1 AND phase='commit'",[&record]).unwrap();
                 }
                 "attempt" => {
-                    let sql="UPDATE native_replacement_steps SET attempt_id='foreign-attempt' WHERE operation_record_id=?1 AND phase='commit'";
-                    assert!(
-                        c.execute(sql, [&record]).is_err(),
-                        "actual immutable ledger guard"
+                    m.f.store.replacement_setup.change_commit_for_test(
+                        &record,
+                        Some("foreign-attempt"),
+                        None,
+                        false,
                     );
-                    c.execute_batch("DROP TRIGGER native_replacement_step_immutable")
-                        .unwrap();
-                    c.execute(sql, [&record]).unwrap();
                 }
                 "runtime" => {
                     let sql="UPDATE native_replacements SET runtime_epoch='foreign-runtime' WHERE operation_record_id=?1";
@@ -839,10 +823,15 @@ fn native_cold_commit_metadata_actual_sql_exclusion_preserves_facts_and_one_begi
     assert_eq!(attempt.attempt_binding(), prepared.attempt_binding());
     let after = Store::inspect_snapshot(m.f.store.path()).unwrap();
     let record = record(&m);
-    let rows:(u64,u64,u64)=m.f.store.connection().unwrap().query_row(
-        "SELECT count(*),min(e.attempt),min(e.submission_generation) FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",
-        [&record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(rows, (1, 1, 1));
+    // One begin, held in memory with the prepared ids; no commit row yet.
+    let rows:u64=m.f.store.connection().unwrap().query_row(
+        "SELECT count(*) FROM native_replacement_steps s WHERE s.operation_record_id=?1 AND s.phase='commit'",
+        [&record], |r| r.get(0)).unwrap();
+    let held = m.f.store.replacement_setup.held_for_test("commit");
+    assert_eq!(
+        (rows, held.len(), held[0].attempt.as_str()),
+        (0, 1, ids.1.as_str())
+    );
     let read =
         m.f.store
             .try_native_replacement_commit_scene_write(&m.origin, &m.sources)
@@ -1192,9 +1181,10 @@ fn prepared_commit_keeps_current_media_through_journal_and_fences_at_cut() {
         [preparation.attempt_binding().0], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     drop(c);
+    // The begin is held in memory: exactly one, and no commit row.
     assert_eq!(
-        exact,
-        (1, 1),
+        (exact, store.replacement_setup.held_for_test("commit").len()),
+        ((0, 0), 1),
         "one original journal begin/effect after release"
     );
     let not_submitted = attempt.not_submitted();
@@ -1255,17 +1245,21 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
         .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
         .unwrap();
     let physical_checks = owner.physical_check_count_for_test();
-    assert!(
-        store
-            .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), request()])
-            .is_err()
-    );
+    assert!(store
+        .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), request()])
+        .is_err());
     let mut opus = request();
-    opus.footprint.target.insert(crate::EstablishedRtpFormat::new("audio", "opus").unwrap());
+    opus.footprint
+        .target
+        .insert(crate::EstablishedRtpFormat::new("audio", "opus").unwrap());
     let mut staged = store
         .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), opus])
         .unwrap();
-    assert_eq!(staged.len(), 2, "owner and negotiated codec have distinct sealed epochs");
+    assert_eq!(
+        staged.len(),
+        2,
+        "owner and negotiated codec have distinct sealed epochs"
+    );
     let owner_only = staged.remove(0).into_binding(());
     assert!(owner_only.admit().is_ok());
     assert_eq!(owner.physical_check_count_for_test(), physical_checks);
@@ -1397,7 +1391,9 @@ fn exact_published_native_replacement_settles_after_original_reservation_expiry(
     }
     assert!(route.expires_at() > expires);
     assert!(route.admit().is_ok());
-    store.record_native_replacement_committed(&captured).unwrap();
+    store
+        .record_native_replacement_committed(&captured)
+        .unwrap();
     // Exact installed counterpart fixture. This owns no Core effect and only
     // verifies that the broad post-cut Store projection accepts a current
     // candidate after the original preparation lease has naturally expired.

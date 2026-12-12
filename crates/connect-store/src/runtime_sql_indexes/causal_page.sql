@@ -1,6 +1,6 @@
 -- Deduplicate journal rows that mention the original in several fields. Each
 -- branch selects sequences using an operation index before evaluating visibility.
-WITH candidates(sequence) AS MATERIALIZED (
+WITH /*rows of operation ?2 ?3*/ candidates(sequence) AS MATERIALIZED (
     SELECT sequence FROM journal WHERE operation_record_id=?2 AND recipient=?1
     UNION
     SELECT sequence FROM journal WHERE json_extract(data_json,'$.decision_record_id')=?2 AND recipient=?1

@@ -111,9 +111,21 @@ impl State {
         if slot.birth.is_some() || slot.phase_ledger.is_some() || slot.history.is_some() {
             return true;
         }
+        let slot = &mut *slot;
+        if slot.state_change.is_none() {
+            // Before the new state can be seen, not after.
+            slot.state_change = Some(crate::authority_facts::Change::begin(
+                slot.owner.clone(),
+                crate::authority_facts::Kind::State,
+            ));
+        }
+        slot.pending_changes.commit(&mut slot.committed_changes);
         let changes = std::mem::take(&mut slot.established_changes);
         if changes.is_empty() {
             return false;
+        }
+        if changes.iter().any(established::Key::peer_binding) {
+            store_changes::push(&mut slot.committed_changes, StoreChange::PeerAuthority);
         }
         let Some(registry) = self.registry.upgrade() else {
             return true;

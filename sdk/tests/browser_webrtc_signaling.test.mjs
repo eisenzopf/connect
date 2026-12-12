@@ -1,3 +1,4 @@
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CanonicalWebRtcSignaling} from '../typescript/dist/browser_webrtc_signaling.js';
@@ -28,7 +29,7 @@ class Client {
     controlTransport="websocket";
     events=new Set();lifetimes=new Set();requests=[];closed=0;
     response=async()=>[answer()];
-    onEvent(fn){this.events.add(fn);return()=>this.events.delete(fn);}
+    onEvent(fn){this.events.add(fn);return()=>this.events.delete(fn);}watchOperation(){return new OperationWatch(()=>{});}
     onClose(fn){this.lifetimes.add(fn);return()=>this.lifetimes.delete(fn);}
     emit(frame){for(const fn of this.events)fn(frame);}
     end(error=new ConnectError('transport','fixture control loss')){for(const fn of [...this.lifetimes])fn(error);}

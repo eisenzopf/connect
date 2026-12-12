@@ -43,6 +43,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private readonly phaseOwner;
     private readonly cancel;
     private readonly signal;
+    private readonly moved;
     private running?;
     private observation?;
     private prearmed?;

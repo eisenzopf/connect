@@ -30,7 +30,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 struct Policy {
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
     domain: Arc<()>,
     attempt: Mutex<Option<Attempt>>,
@@ -78,7 +78,7 @@ impl Runtime {
             &native,
             &self.core,
             Arc::new(Policy {
-                runtime: Arc::downgrade(self),
+                runtime: Arc::downgrade(self).into(),
                 entry,
                 domain: Arc::new(()),
                 attempt: Mutex::new(None),
@@ -108,7 +108,7 @@ impl Runtime {
             .insert(entry.origin.connection_id().into(), origin);
         self.ensure_session_codec_worker()?;
         let policy = Arc::new(Policy {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             entry,
             domain: Arc::new(()),
             attempt: Mutex::new(None),
@@ -119,50 +119,50 @@ impl Runtime {
             .map_err(crate::canonical_native::registration_error)
     }
 }
-#[async_trait]
-impl NativeSubscriptionPolicy for Policy {
-    async fn reconcile(
-        &self,
-        scope: &NativeRequestScope,
-        plan: &NativeSubscriptionPlan,
-        pending: Option<&str>,
-    ) -> Result<NativeSubscriptionAuthority, DispatchError> {
-        tracing::debug!(target:"connect_service::canonical_native_streams", revision=scope.stream_revision, "Native reconciliation requested");
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        if runtime.stop.is_cancelled() {
-            return Err(DispatchError::Closed);
-        }
-        {
-            let state = self
-                .attempt
-                .try_lock()
-                .map_err(|_| DispatchError::Capacity)?;
-            if let Some(attempt) = state.as_ref() {
-                if pending != Some(attempt.operation.as_str()) {
-                    return Err(DispatchError::Capacity);
-                }
-                let recording = attempt
-                    .captured
-                    .as_ref()
-                    .ok_or(DispatchError::Authority)?
-                    .clone();
-                // This token authorizes historical observation only. It cannot
-                // enter the request, reply or MediaPolicy grant paths below.
-                return Ok(NativeSubscriptionAuthority {
-                    operation: attempt.operation.clone(),
-                    lease: AuthorityLease::holding(Observation {
-                        domain: self.domain.clone(),
-                        operation: attempt.operation.clone(),
-                        recording,
-                    }),
-                });
+impl Policy {
+    fn reconcile_body<'a>(
+        &'a self,
+        scope: &'a NativeRequestScope,
+        plan: &'a NativeSubscriptionPlan,
+        pending: Option<&'a str>,
+    ) -> crate::back_reference::Work<'a, Result<NativeSubscriptionAuthority, DispatchError>> {
+        Box::pin(async move {
+            tracing::debug!(target:"connect_service::canonical_native_streams", revision=scope.stream_revision, "Native reconciliation requested");
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            if runtime.stop.is_cancelled() {
+                return Err(DispatchError::Closed);
             }
-        }
-        if pending.is_some() {
-            return Err(DispatchError::Authority);
-        }
-        let operation = format!("reconcile_{}", uuid::Uuid::new_v4().simple());
-        let grant = runtime.media.reconciliation_grant(
+            {
+                let state = self
+                    .attempt
+                    .try_lock()
+                    .map_err(|_| DispatchError::Capacity)?;
+                if let Some(attempt) = state.as_ref() {
+                    if pending != Some(attempt.operation.as_str()) {
+                        return Err(DispatchError::Capacity);
+                    }
+                    let recording = attempt
+                        .captured
+                        .as_ref()
+                        .ok_or(DispatchError::Authority)?
+                        .clone();
+                    // This token authorizes historical observation only. It cannot
+                    // enter the request, reply or MediaPolicy grant paths below.
+                    return Ok(NativeSubscriptionAuthority {
+                        operation: attempt.operation.clone(),
+                        lease: AuthorityLease::holding(Observation {
+                            domain: self.domain.clone(),
+                            operation: attempt.operation.clone(),
+                            recording,
+                        }),
+                    });
+                }
+            }
+            if pending.is_some() {
+                return Err(DispatchError::Authority);
+            }
+            let operation = format!("reconcile_{}", uuid::Uuid::new_v4().simple());
+            let grant = runtime.media.reconciliation_grant(
             self.domain.clone(),
             self.entry.clone(),
             scope,
@@ -170,155 +170,159 @@ impl NativeSubscriptionPolicy for Policy {
             operation.clone(),
             runtime.stop.child_token(),
         ).map_err(|error|{tracing::debug!(target:"connect_service::canonical_native_streams",?error,"Native reconciliation source grant deferred");error})?;
-        let lease=runtime.media.store.begin_native_reconciliation(grant.source.subscription()?,&operation,grant.descriptor()?).map_err(|error|{
+            let lease=runtime.media.store.begin_native_reconciliation(grant.source.subscription()?,&operation,grant.descriptor()?).map_err(|error|{
             tracing::debug!(target:"connect_service::canonical_native_streams",code=%error.code,"Native reconciliation admission deferred");DispatchError::Authority
         })?;
-        if let Err(error) = runtime
-            .media
-            .store
-            .validate_native_reconciliation(grant.source.subscription()?, &lease)
-        {
-            // No native call has begun. Record this definite preflight refusal
-            // rather than abandoning a reserved attempt as possible IO.
-            let _ = runtime
+            if let Err(error) = runtime
                 .media
                 .store
-                .fail_native_stream_without_effect(lease, error);
-            return Err(DispatchError::Authority);
-        }
-        let mut state = self
-            .attempt
-            .try_lock()
-            .map_err(|_| DispatchError::Capacity)?;
-        if state.is_some() {
-            return Err(DispatchError::Capacity);
-        }
-        *state = Some(Attempt {
-            operation: operation.clone(),
-            lease: Some(lease),
-            captured: None,
-        });
-        Ok(NativeSubscriptionAuthority {
-            operation,
-            lease: canonical_media::reconciliation::lease(grant),
+                .validate_native_reconciliation(grant.source.subscription()?, &lease)
+            {
+                // No native call has begun. Record this definite preflight refusal
+                // rather than abandoning a reserved attempt as possible IO.
+                let _ = runtime
+                    .media
+                    .store
+                    .fail_native_stream_without_effect(lease, error);
+                return Err(DispatchError::Authority);
+            }
+            let mut state = self
+                .attempt
+                .try_lock()
+                .map_err(|_| DispatchError::Capacity)?;
+            if state.is_some() {
+                return Err(DispatchError::Capacity);
+            }
+            *state = Some(Attempt {
+                operation: operation.clone(),
+                lease: Some(lease),
+                captured: None,
+            });
+            Ok(NativeSubscriptionAuthority {
+                operation,
+                lease: canonical_media::reconciliation::lease(grant),
+            })
         })
     }
-    async fn observe(
-        &self,
-        scope: &NativeRequestScope,
-        operation: &str,
-        result: &Result<NativeSubscriptionOutcome, NativeOfferError>,
-        held: Option<&AuthorityLease>,
-        no_effect: Option<&NativeSubscriptionNoEffect>,
-    ) -> Result<(), DispatchError> {
-        if no_effect.is_some_and(|p| {
-            result
-                .as_ref()
-                .err()
-                .is_none_or(|error| !p.matches(scope, operation, error))
-        }) {
-            return Err(DispatchError::Authority);
-        }
-        let held = held.ok_or(DispatchError::Authority)?;
-        let historical = held.authority::<Observation>();
-        let grant = held.authority::<Arc<Grant>>();
-        if let Some(p) = historical {
-            if !Arc::ptr_eq(&p.domain, &self.domain) || p.operation != operation {
+}
+impl Policy {
+    fn observe_body<'a>(
+        &'a self,
+        scope: &'a NativeRequestScope,
+        operation: &'a str,
+        result: &'a Result<NativeSubscriptionOutcome, NativeOfferError>,
+        held: Option<&'a AuthorityLease>,
+        no_effect: Option<&'a NativeSubscriptionNoEffect>,
+    ) -> crate::back_reference::Work<'a, Result<(), DispatchError>> {
+        Box::pin(async move {
+            if no_effect.is_some_and(|p| {
+                result
+                    .as_ref()
+                    .err()
+                    .is_none_or(|error| !p.matches(scope, operation, error))
+            }) {
                 return Err(DispatchError::Authority);
             }
-        } else {
-            let p = grant.ok_or(DispatchError::Authority)?;
-            if !Arc::ptr_eq(&p.domain, &self.domain)
-                || p.operation != operation
-                || !Arc::ptr_eq(&p.scope.origin, &scope.origin)
-            {
-                return Err(DispatchError::Authority);
-            }
-            // Historical result custody may outlive the permission/deadline that
-            // allowed the possible effect. It confers no new media authority.
-        }
-        let mut state = self
-            .attempt
-            .try_lock()
-            .map_err(|_| DispatchError::Capacity)?;
-        let attempt = state
-            .as_mut()
-            .filter(|a| a.operation == operation)
-            .ok_or(DispatchError::Authority)?;
-        if let Some(recording) = &attempt.captured {
-            let same = match (&recording.captured, result) {
-                (Captured::Success(_, revision, resources), Ok(out)) => {
-                    *revision == out.revision && *resources == out.resources_changed
+            let held = held.ok_or(DispatchError::Authority)?;
+            let historical = held.authority::<Observation>();
+            let grant = held.authority::<Arc<Grant>>();
+            if let Some(p) = historical {
+                if !Arc::ptr_eq(&p.domain, &self.domain) || p.operation != operation {
+                    return Err(DispatchError::Authority);
                 }
-                (Captured::Unknown(_, old), Err(error)) => old == error && no_effect.is_none(),
-                (Captured::NoEffect(_, old), Err(error)) => old == error && no_effect.is_some(),
-                _ => false,
-            };
-            if !same || historical.is_some_and(|p| !Arc::ptr_eq(&p.recording, recording)) {
-                return Err(DispatchError::Authority);
-            }
-            if recording.done.load(Ordering::Acquire) {
-                // Recording uncertainty is not resolution. Keep the original
-                // captured error/operation and permit historical observation only.
-                if matches!(recording.captured, Captured::Unknown(..)) {
-                    return Err(DispatchError::SubmissionUnknown);
+            } else {
+                let p = grant.ok_or(DispatchError::Authority)?;
+                if !Arc::ptr_eq(&p.domain, &self.domain)
+                    || p.operation != operation
+                    || !Arc::ptr_eq(&p.scope.origin, &scope.origin)
+                {
+                    return Err(DispatchError::Authority);
                 }
-                *state = None;
-                return Ok(());
+                // Historical result custody may outlive the permission/deadline that
+                // allowed the possible effect. It confers no new media authority.
             }
-            return Err(DispatchError::SubmissionUnknown);
-        }
-        let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
-        let lease = attempt.lease.take().ok_or(DispatchError::Authority)?;
-        let captured = match result {
-            Ok(out) => Captured::Success(
-                Arc::new(
-                    lease
-                        .committed(
-                            out.revision,
-                            out.resources_changed,
-                            crate::canonical_native_streams::captured_projection(
-                                &runtime,
-                                &ConnectionId::from_string(
-                                    self.entry.origin.runtime_connection_id(),
-                                ),
+            let mut state = self
+                .attempt
+                .try_lock()
+                .map_err(|_| DispatchError::Capacity)?;
+            let attempt = state
+                .as_mut()
+                .filter(|a| a.operation == operation)
+                .ok_or(DispatchError::Authority)?;
+            if let Some(recording) = &attempt.captured {
+                let same = match (&recording.captured, result) {
+                    (Captured::Success(_, revision, resources), Ok(out)) => {
+                        *revision == out.revision && *resources == out.resources_changed
+                    }
+                    (Captured::Unknown(_, old), Err(error)) => old == error && no_effect.is_none(),
+                    (Captured::NoEffect(_, old), Err(error)) => old == error && no_effect.is_some(),
+                    _ => false,
+                };
+                if !same || historical.is_some_and(|p| !Arc::ptr_eq(&p.recording, recording)) {
+                    return Err(DispatchError::Authority);
+                }
+                if recording.done.load(Ordering::Acquire) {
+                    // Recording uncertainty is not resolution. Keep the original
+                    // captured error/operation and permit historical observation only.
+                    if matches!(recording.captured, Captured::Unknown(..)) {
+                        return Err(DispatchError::SubmissionUnknown);
+                    }
+                    *state = None;
+                    return Ok(());
+                }
+                return Err(DispatchError::SubmissionUnknown);
+            }
+            let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
+            let lease = attempt.lease.take().ok_or(DispatchError::Authority)?;
+            let captured = match result {
+                Ok(out) => Captured::Success(
+                    Arc::new(
+                        lease
+                            .committed(
                                 out.revision,
-                            ),
-                        )
-                        .map_err(|_| DispatchError::Authority)?,
+                                out.resources_changed,
+                                crate::canonical_native_streams::captured_projection(
+                                    &runtime,
+                                    &ConnectionId::from_string(
+                                        self.entry.origin.runtime_connection_id(),
+                                    ),
+                                    out.revision,
+                                ),
+                            )
+                            .map_err(|_| DispatchError::Authority)?,
+                    ),
+                    out.revision,
+                    out.resources_changed,
                 ),
-                out.revision,
-                out.resources_changed,
-            ),
-            Err(error) => {
-                if no_effect.is_some() {
-                    tracing::debug!(target:"connect_service::canonical_native_streams",?error,"Native routing reconciliation failed before graph commit");
-                    Captured::NoEffect(
-                        Arc::new(lease.without_effect(connect_protocol::Error::new(
-                            "native-reconciliation-no-effect",
-                            &error.to_string(),
-                        ))),
-                        *error,
-                    )
-                } else {
-                    tracing::debug!(target:"connect_service::canonical_native_streams",?error,"Native reconciliation engine outcome remains uncertain");
-                    Captured::Unknown(Arc::new(lease), *error)
+                Err(error) => {
+                    if no_effect.is_some() {
+                        tracing::debug!(target:"connect_service::canonical_native_streams",?error,"Native routing reconciliation failed before graph commit");
+                        Captured::NoEffect(
+                            Arc::new(lease.without_effect(connect_protocol::Error::new(
+                                "native-reconciliation-no-effect",
+                                &error.to_string(),
+                            ))),
+                            *error,
+                        )
+                    } else {
+                        tracing::debug!(target:"connect_service::canonical_native_streams",?error,"Native reconciliation engine outcome remains uncertain");
+                        Captured::Unknown(Arc::new(lease), *error)
+                    }
                 }
-            }
-        };
-        let recording = Arc::new(Recording {
-            captured,
-            done: AtomicBool::new(false),
-        });
-        attempt.captured = Some(recording.clone());
-        let store = runtime.media.store.clone();
-        let stop = runtime.stop.clone();
-        let listener = self.listener.clone();
-        let mut work = runtime.work.lock().map_err(|_| DispatchError::Authority)?;
-        while work.try_join_next().is_some() {}
-        // Retain the captured outcome, Store and metadata-only listener. Permission,
-        // signed exchange, proposal and original readers are not in this job.
-        work.spawn(async move {
+            };
+            let recording = Arc::new(Recording {
+                captured,
+                done: AtomicBool::new(false),
+            });
+            attempt.captured = Some(recording.clone());
+            let store = runtime.media.store.clone();
+            let stop = runtime.stop.clone();
+            let listener = self.listener.clone();
+            let mut work = runtime.work.lock().map_err(|_| DispatchError::Authority)?;
+            while work.try_join_next().is_some() {}
+            // Retain the captured outcome, Store and metadata-only listener. Permission,
+            // signed exchange, proposal and original readers are not in this job.
+            work.spawn(async move {
             loop {
                 let saved=match &recording.captured {
                     Captured::Success(receipt,_,_)=>store.complete_native_stream(receipt),
@@ -329,7 +333,30 @@ impl NativeSubscriptionPolicy for Policy {
                 tokio::select!{biased;_=stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(100))=>{}}
             }
         });
-        Err(DispatchError::SubmissionUnknown)
+            Err(DispatchError::SubmissionUnknown)
+        })
+    }
+}
+#[async_trait]
+impl NativeSubscriptionPolicy for Policy {
+    async fn reconcile(
+        &self,
+        scope: &NativeRequestScope,
+        plan: &NativeSubscriptionPlan,
+        pending: Option<&str>,
+    ) -> Result<NativeSubscriptionAuthority, DispatchError> {
+        self.reconcile_body(scope, plan, pending).await
+    }
+    async fn observe(
+        &self,
+        scope: &NativeRequestScope,
+        operation: &str,
+        result: &Result<NativeSubscriptionOutcome, NativeOfferError>,
+        held: Option<&AuthorityLease>,
+        no_effect: Option<&NativeSubscriptionNoEffect>,
+    ) -> Result<(), DispatchError> {
+        self.observe_body(scope, operation, result, held, no_effect)
+            .await
     }
 }
 #[async_trait]

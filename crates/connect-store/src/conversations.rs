@@ -4,7 +4,7 @@ pub(crate) struct AuthorizedConversation {
     pub participants: Vec<String>,
     pub closed: bool,
 }
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 impl Store {
     /// Execute one currently authorized operation and atomically retain its receipt.
@@ -238,23 +238,14 @@ pub(crate) fn authorized_conversation(
     id: &str,
 ) -> Result<AuthorizedConversation> {
     crate::audience::member(c, &actor.identity_id, id, true)?;
-    let closed: Option<bool> = c
-        .query_row("SELECT closed FROM conversations WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let closed: Option<bool> = crate::authority_facts::row(
+        c,
+        "SELECT closed FROM conversations WHERE id=?1",
+        rusqlite::params![id],
+        |r| r.get(0),
+    )?;
     let closed = closed.ok_or_else(Error::forbidden)?;
-    let mut stmt = c
-        .prepare(
-            "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.identity_id",
-        )
-        .map_err(|_| Error::storage())?;
-    let participants = stmt
-        .query_map([id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    let participants = crate::authority_facts::all(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.identity_id", rusqlite::params![id], |r| r.get::<_, String>(0))?;
     if !participants.contains(&actor.identity_id) {
         return Err(Error::forbidden());
     }
@@ -264,24 +255,16 @@ pub(crate) fn authorized_conversation(
     })
 }
 pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -> Result<bool> {
-    let stored_events: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let stored_bytes: u64 = c
-        .query_row(
-            "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    Ok(
-        crate::tasks::budget::journal(c, store.limits.journal_events, stored_events, events)?
-            && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes,
-    )
+    let fits = crate::authority_facts::journal_fits(c, |stored| {
+        crate::tasks::budget::journal(c, store.limits.journal_events, stored, events)
+    })?;
+    let stored_bytes: u64 = crate::authority_facts::one(
+        c,
+        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
+        &[],
+        |r| r.get(0),
+    )?;
+    Ok(fits && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes)
 }
 pub(crate) fn insert_event(
     c: &Connection,
@@ -290,18 +273,18 @@ pub(crate) fn insert_event(
     kind: &str,
     message: Option<&str>,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,message_id) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            conversation,
-            kind,
-            message
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            message_id: message,
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                conversation,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }
 pub(crate) fn insert_session_event(
     c: &Connection,
@@ -309,18 +292,18 @@ pub(crate) fn insert_session_event(
     session: &connect_protocol::Session,
     kind: &str,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,session_json) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            session.conversation_id,
-            kind,
-            serde_json::to_string(session).map_err(|_| Error::storage())?
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            session_json: Some(serde_json::to_string(session).map_err(|_| Error::storage())?),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                &session.conversation_id,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }
 pub(crate) fn insert_artifact_event(
     c: &Connection,
@@ -328,16 +311,16 @@ pub(crate) fn insert_artifact_event(
     artifact: &connect_protocol::Artifact,
     kind: &str,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,artifact_json) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            artifact.conversation_id,
-            kind,
-            serde_json::to_string(artifact).map_err(|_| Error::storage())?
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            artifact_json: Some(serde_json::to_string(artifact).map_err(|_| Error::storage())?),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                &artifact.conversation_id,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }

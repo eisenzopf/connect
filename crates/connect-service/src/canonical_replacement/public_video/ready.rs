@@ -165,6 +165,41 @@ impl Runtime {
                         expires_at:chrono::DateTime::from_timestamp(current.expires_at,0),revoked:false,
                     }).map_err(|_|Error::forbidden())?;
                 dispatch.bind_publication_receipt(&a,key,digest.clone()).map_err(admission::authority_error)?;
+                if physical.negotiated_receipts.overlap_selected() {
+                    // connect/receiver-overlap/2: freeze the takeover track set and the
+                    // bounded old receive-only drain in this original preparation.
+                    let stream=track.and_then(|track|track["stream_id"].as_str()).ok_or_else(Error::forbidden)?;
+                    dispatch.bind_presented_tracks(vec![stream.to_owned()]).map_err(admission::authority_error)?;
+                    // The drain runs after publication, so it is bounded by the signing
+                    // grant's expiry, not by the preparation deadline: capping it at the
+                    // deadline would shorten or erase the drain of a late but valid cut.
+                    let grant_left=u64::try_from(current.expires_at.saturating_sub(chrono::Utc::now().timestamp())).unwrap_or(0);
+                    let not_after=tokio::time::Instant::now()+std::time::Duration::from_secs(grant_left);
+                    let drain=root.handle.freeze_receive_drain(rvoip_core::staged_streams::receive_drain::ReceiveDrainLimit{
+                        duration:crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN,not_after,
+                    }).map_err(|_|Error::forbidden())?;
+                    let presented=dispatch.receipt().ok_or_else(Error::forbidden)?.presented_signal();
+                    // Publication cannot follow the preparation deadline, so no drain
+                    // outlives deadline+DRAIN; the watcher ends there or at the grant.
+                    let until=not_after.min(root.deadline+crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN);
+                    // Bounded watcher: a verified takeover ends only an ARMED drain.
+                    // Before publication stop() refuses, so the incumbent stays.
+                    tokio::spawn(async move {
+                        tokio::select!{
+                            _=presented.cancelled()=>{
+                                loop {
+                                    match drain.stop(rvoip_core::staged_streams::receive_drain::ReceiveDrainEnd::Takeover) {
+                                        Err(rvoip_core::staged_streams::receive_drain::ReceiveDrainError::NotPublished)
+                                            if tokio::time::Instant::now()<until=>tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                                        _=>break,
+                                    }
+                                }
+                            }
+                            _=drain.finished()=>{}
+                            _=tokio::time::sleep_until(until)=>{}
+                        }
+                    });
+                }
             }
             // Claim the physical peer's bounded queue before accepting the
             // Ready marker that can drive the original irreversible cut.

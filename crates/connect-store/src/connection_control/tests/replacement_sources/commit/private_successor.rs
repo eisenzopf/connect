@@ -860,7 +860,7 @@ fn lineage_cache_counts(m: &Movement) -> (u64, u64, u64, u64) {
 
 // Exact byte-for-byte hot-path SQL. Preparing this statement is not execution:
 // VmStep can rise only when floor() actually executes this compiled statement.
-const LINEAGE_ANCESTRY_STATEMENT: &str = "WITH RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)";
+const LINEAGE_ANCESTRY_STATEMENT: &str = "WITH /*completed replacements only*/ RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)";
 
 #[test]
 fn private_successor_floor_executes_the_original_cached_ancestry_statement() {
@@ -872,6 +872,17 @@ fn private_successor_floor_executes_the_original_cached_ancestry_statement() {
     seed.reset_status(StatementStatus::VmStep);
     assert_eq!(seed.get_status(StatementStatus::VmStep), 0);
     drop(seed);
+    // A remembered answer runs no SQL; forgetting it makes floor() read again.
+    let forget = || {
+        m.f.store
+            .runtime_ownership
+            .permit(m.f.store.path())
+            .unwrap()
+            .unwrap()
+            .facts()
+            .forget_for_test()
+    };
+    forget();
     assert!(replacement_lineage::floor(&c, m.sources[0].connection_id())
         .unwrap()
         .is_none());
@@ -881,6 +892,7 @@ fn private_successor_floor_executes_the_original_cached_ancestry_statement() {
     assert!(reused.reset_status(StatementStatus::VmStep) > 0);
     assert_eq!(reused.get_status(StatementStatus::VmStep), 0);
     drop(reused);
+    forget();
     // A second actual connection ID executes the same compiled query with fresh
     // bindings. Neither the compiled program nor its cache is a result cache.
     assert!(replacement_lineage::floor(&c, m.sources[1].connection_id())

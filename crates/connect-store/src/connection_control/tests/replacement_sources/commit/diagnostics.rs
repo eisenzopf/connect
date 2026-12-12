@@ -6,8 +6,9 @@ fn projection_diagnostics_distinguish_sql_mutex_authority_and_transaction_refusa
     let m = fixture(true);
     let capture = super::activation_barrier::captured(&m);
     let initial = capture.projection_diagnostics();
-    assert_eq!(initial["capture"]["attempts"], 1);
-    assert_eq!(initial["capture"]["admitted"], 1);
+    // Capture confirms the held commit in memory: no admission, no SQL.
+    assert_eq!(initial["capture"]["attempts"], 0);
+    assert_eq!(initial["capture"]["admitted"], 0);
     assert_eq!(initial["activation"]["attempts"], 0);
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
     let effects = m.f.count("operation_effects");
@@ -81,7 +82,8 @@ fn projection_diagnostics_distinguish_sql_mutex_authority_and_transaction_refusa
         .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
         .unwrap();
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), complete);
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     let metrics = capture.projection_diagnostics();
     assert_eq!(metrics["capture"], initial["capture"]);
     assert_eq!(metrics["activation"]["attempts"], 5);
@@ -169,7 +171,8 @@ fn captured_projection_drains_brief_primary_sql_exclusion_within_original_admiss
     );
     assert_eq!(established.generation(), recovered.generation());
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), complete);
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     assert!(
         elapsed < std::time::Duration::from_millis(50),
         "bounded original admission"
@@ -267,6 +270,7 @@ fn initial_projection_sql_wait_keeps_refusals_effect_free_and_current_installati
         .try_native_media_read(&origin, None)
         .unwrap()
         .current());
-    assert_eq!(m.f.count("operation_effects"), effects);
+    // The switch-over writes the held allocation, start and commit.
+    assert_eq!(m.f.count("operation_effects"), effects + 3);
     eprintln!("original projection SQL budget: sustained SQL/authority and foreign writer refused; no partial metadata, fresh packet authority restored, missing installation refused, exact capture activated once");
 }

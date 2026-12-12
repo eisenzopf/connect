@@ -144,7 +144,7 @@ fn stream_adoption_lookup_does_not_turn_missing_or_expired_targets_into_waits() 
         .replacement_targets
         .lock()
         .unwrap()
-        .insert(id.clone(), Weak::new());
+        .insert(id.clone(), Weak::new().into());
     assert!(matches!(
         policy.stream_entry(&id),
         Err(StreamControlError::Authority)

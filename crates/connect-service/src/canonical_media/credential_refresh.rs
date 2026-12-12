@@ -247,7 +247,7 @@ impl Policy {
             return Err(StreamControlError::Authority);
         }
         let next = Arc::new(Connection {
-            domain: Arc::downgrade(self),
+            domain: Arc::downgrade(self).into(),
             origin,
             principal,
             profile: old.profile.clone(),
@@ -273,6 +273,7 @@ impl Policy {
             preparation: Published::new(
                 old.preparation.snapshot().map_err(denied)?.as_ref().clone(),
             ),
+            owner_view: old.owner_view.clone(),
         });
         Ok(next)
     }

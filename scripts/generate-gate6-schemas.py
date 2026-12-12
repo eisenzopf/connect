@@ -42,13 +42,14 @@ def rust_type(t):
  if t.startswith('Vec<'):return array(rust_type(t[4:-1]))
  return ref(t)
 
-RECEIPT_FAMILIES = {'handoff.published': 'HandoffPublished', 'handoff.received': 'HandoffReceived'}
+RECEIPT_FAMILIES = {'handoff.published': 'HandoffPublished', 'handoff.received': 'HandoffReceived', 'handoff.presented': 'HandoffPresented'}
+OVERLAP_PROFILE = 'connect/receiver-overlap/2'
 
 def add_publication_receipt(definitions):
  # Use the reviewed logical profile verbatim, moving its discriminator to the
  # UCTP envelope. The canonical Identifier has the same ASCII length bounds.
  profile=json.loads((ROOT/'docs/developer/orchestration-readiness/wire-profiles.schema.json').read_text())['$defs']
- for logical,model in [('Notice','HandoffPublished'),('Receipt','HandoffReceived'),('Track','HandoffReceiptTrack')]:
+ for logical,model in [('Notice','HandoffPublished'),('Receipt','HandoffReceived'),('Takeover','HandoffPresented'),('Track','HandoffReceiptTrack')]:
   shape=copy.deepcopy(profile[logical])
   if 'type' in shape['properties']:
    del shape['properties']['type']
@@ -56,6 +57,8 @@ def add_publication_receipt(definitions):
   for field,constraint in shape['properties'].items():
    if constraint.get('pattern')=='^[A-Za-z0-9._~-]{1,128}$':
     shape['properties'][field]=ref('Identifier')
+   elif constraint.get('items',{}).get('pattern')=='^[A-Za-z0-9._~-]{1,128}$':
+    shape['properties'][field]['items']=ref('Identifier')
   definitions[model]=shape
  definitions['ConnectionOffer']['properties']['handoff_receipt_track']=ref('HandoffReceiptTrack')
  definitions['ConnectionOffer']['allOf'].append({'if':{'required':['handoff_receipt_track']},'then':{
@@ -63,7 +66,9 @@ def add_publication_receipt(definitions):
   'properties':{'substrate':{'const':'websocket+webrtc'},'replacement_preparation':ref('WebRtcPublicVideoReadyMarker'),
                 'handoff_receipt_track':{'properties':{'medium':{'const':'video'}}}}}})
  definitions['HandoffReceiptCapabilities']={
-  'type':'object','properties':{'handoff_profiles':array({'const':'connect/publication-receipt/1'},1,1)},
+  'type':'object','properties':{'handoff_profiles':{**array({'enum':['connect/publication-receipt/1',OVERLAP_PROFILE]},1,2),
+   # The bounded receiver overlap is only meaningful with signed publication custody.
+   'contains':{'const':'connect/publication-receipt/1'}}},
   'required':['handoff_profiles'],'additionalProperties':False}
  for name in ('AuthResponse','AuthSession'):
   definitions[name]['properties']['capabilities']=ref('HandoffReceiptCapabilities')
@@ -335,6 +340,7 @@ def main():
    value['connid']=value['payload']['target_connection_id']
    value['payload']['track_set_sha256']='d'*64
    if name=='handoff.received':value['in_reply_to']='accepted_notice_envelope'
+   if name=='handoff.presented':value['payload']['presented_track_ids']=['public-b']
   if name=='stream.active-speaker':value.pop('connid')
   if name=='recording.vcon-fetch':value['payload']['uuid']='00000000-0000-8000-8000-000000000001'
   if name=='recording.vcon-fetched':value['payload'].update(delivery='inline',vcon='{}',content_hash='sha512-fixture-projected-bytes')
@@ -363,6 +369,10 @@ def main():
    invalid_receipt('missing-reply',lambda v:v.pop('in_reply_to'))
   else:
    invalid_receipt('reply',lambda v:v.update(in_reply_to='unrelated'))
+  if name=='handoff.presented':
+   invalid_receipt('empty-takeover',lambda v:v['payload'].update(presented_track_ids=[]))
+   invalid_receipt('duplicate-track',lambda v:v['payload'].update(presented_track_ids=['public-b','public-b']))
+   invalid_receipt('missing-tracks',lambda v:v['payload'].pop('presented_track_ids'))
  speaker=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-stream.active-speaker')
  speaker['payload']['active_participant']=None
  vectors.append(dict(id='active-speaker-session-silence',scope='schema-only',valid=True,envelope=copy.deepcopy(speaker)))

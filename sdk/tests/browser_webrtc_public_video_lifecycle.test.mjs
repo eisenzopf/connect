@@ -1,5 +1,6 @@
 // Controlled original native APIs + real constructor/signaling/readiness/render.
 // No browser/Core/F/wire qualification is claimed by these component controls.
+import {OperationWatch} from '../typescript/dist/operation_watch.js';
 import {mock,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserRtcConnection} from '../typescript/dist/browser_sdk_webrtc.js';
@@ -98,7 +99,7 @@ async function scenario(run,options={}){
         ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
     },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
-    const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
+    const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
             eventListeners.add(fn);
             if(options.queuedPublication&&phaseName==='negotiated-never-fed')fn(envelope('connection.ready',{receiver_video_release:witness('connect-receiver-video-release-v1')},{cid:'room',sid:'session',connid:'target',operation_id:'move'}));
             return()=>eventListeners.delete(fn);

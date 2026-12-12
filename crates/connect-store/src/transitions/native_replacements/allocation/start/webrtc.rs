@@ -33,9 +33,16 @@ fn facts(
 )> {
     let prepared = &origin.allocated.attempt.prepared;
     let saved = allocated_current(store, c, &origin.allocated)?;
-    let exact: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND e.observation_json=?4 AND e.state IN ('submitting','confirmed'))",
-        params![prepared.record,origin.attempt,origin.effect,origin.target],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact = setup_step(
+        store,
+        c,
+        &prepared.record,
+        "start",
+        &origin.attempt,
+        &origin.effect,
+        &origin.target,
+        None,
+    )?;
     if !exact || crate::now() >= origin.expires_at {
         return Err(Error::forbidden());
     }

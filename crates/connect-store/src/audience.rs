@@ -30,7 +30,15 @@ pub(crate) fn member(
     conversation: &str,
     active: bool,
 ) -> Result<MemberView> {
-    let row:Option<(String,String,String,u64,bool,Option<String>)>=c.prepare_cached("SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.active,p.removal_reason FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id WHERE p.identity_id=?1 AND p.conversation_id=?2 AND i.revoked=0 AND (?3=0 OR p.active=1)").and_then(|mut statement| statement.query_row(params![identity,conversation,active], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))).optional().map_err(|_|Error::storage())?;
+    let row: Option<(String, String, String, u64, bool, Option<String>)> =
+        crate::authority_facts::read(
+            c,
+            if active { "active-member" } else { "member" },
+            &[identity, conversation],
+            || {
+                c.prepare_cached("SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.active,p.removal_reason FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id WHERE p.identity_id=?1 AND p.conversation_id=?2 AND i.revoked=0 AND (?3=0 OR p.active=1)").and_then(|mut statement| statement.query_row(params![identity,conversation,active], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))).optional().map_err(|_|Error::storage())
+            },
+        )?;
     let (id, kind, role, epoch, active, removal_reason) = row.ok_or_else(Error::forbidden)?;
     Ok(MemberView {
         participant_id: id,
@@ -50,13 +58,16 @@ pub(crate) fn source_owner(
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
-    c.query_row(
-        "SELECT owner_id FROM audience_resources WHERE id=?1 AND conversation_id=?2 AND kind=?3",
-        params![id, conversation, kind.as_str()],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| Error::storage())
+    let key = [conversation, kind.as_str(), id];
+    crate::authority_facts::read(c, "source-owner", &key, || {
+        c.query_row(
+            "SELECT owner_id FROM audience_resources WHERE id=?1 AND conversation_id=?2 AND kind=?3",
+            params![id, conversation, kind.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::storage())
+    })
 }
 
 pub(crate) fn visible_to_identity(
@@ -70,7 +81,7 @@ pub(crate) fn visible_to_identity(
 }
 // Boolean membership distributes over the audience UNIONs. Probe the exact
 // current member's indexed rows instead of building deduplicated temporary
-// tables. This is a fresh query, not a cached audience or authority grant.
+// tables. The answer is a committed fact, not an authority grant.
 fn identity_audience(
     c: &Connection,
     identity: &str,
@@ -79,7 +90,14 @@ fn identity_audience(
     id: &str,
     history: bool,
 ) -> Result<bool> {
-    c.prepare_cached(
+    let key = [identity, conversation, kind.as_str(), id];
+    let name = if history {
+        "visible"
+    } else {
+        "current-audience"
+    };
+    crate::authority_facts::read(c, name, &key, || {
+        c.prepare_cached(
         "SELECT EXISTS(
          SELECT 1 FROM participants p
          JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
@@ -95,6 +113,7 @@ fn identity_audience(
         query.query_row(params![kind.as_str(), id, conversation, identity, history], |r| r.get(0))
     })
     .map_err(|_| Error::storage())
+    })
 }
 
 pub(crate) fn visible(
@@ -110,7 +129,14 @@ pub(crate) fn visible(
     if !actor.permits_recipient(&owner) {
         return Ok(false);
     }
-    let same_tenant:bool = c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2)",params![owner,conversation],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let same_tenant: bool = crate::authority_facts::read(
+        c,
+        "same-tenant",
+        &[&owner, conversation],
+        || {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2)",params![owner,conversation],|r|r.get(0)).map_err(|_|Error::storage())
+        },
+    )?;
     if !same_tenant {
         return Ok(false);
     }

@@ -130,7 +130,7 @@ fn capture_media(
         Some((source.context(), source.scopes())),
     )?;
     if receiver {
-        receiver_epoch::require_current(c, origin, &saved)?;
+        receiver_epoch::require_current(store, c, origin, &saved)?;
     }
     let descriptor: serde_json::Value =
         serde_json::from_str(&start.target).map_err(|_| Error::storage())?;
@@ -252,17 +252,13 @@ fn scene_with_final_hook(
                     c, sources, &context.conversation_id, &context.session_id,
                 )?;
             scopes.extend(scene_scopes);
-            let reservation_expiry: i64 = c.query_row(
-                "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3",
-                params![prepared.record, prepared.runtime, prepared.reservation],
-                |row| row.get(0),
-            ).map_err(|_| Error::storage())?;
+            let reservation_expiry: i64 = crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ expires_at FROM native_replacements WHERE operation_record_id=?1 AND runtime_epoch=?2 AND reservation_id=?3", params![prepared.record, prepared.runtime, prepared.reservation], |row| row.get(0))?;
             store.native_replacement_scene_pairs(
                 c, sources, &mut reads, &context.source_runtime_connection_id,
                 None, &media.target,
                 origin.started.attempt.request.credentials.last().ok_or_else(Error::forbidden)?,
             )?;
-            let audience = audience::origins(c, sources, &media.target, &prepared.record)?;
+            let audience = audience::origins(store, c, sources, &media.target, &prepared.record)?;
             let facts = SceneFacts { media, reads, audience };
             let expiry = expiry.min(scene_expiry).min(reservation_expiry);
             Ok((facts, AuthorityScope::merged(&scopes)?, expiry))

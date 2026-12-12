@@ -217,7 +217,15 @@ def validate_traces(model, index, traces):
 
 
 def load():
-    model = read(DIRECTORY / "model.yaml")
+    # The production chart is authoritative. The reviewed reference copy must
+    # stay identical apart from the chart's model_version stamp.
+    model = read(ROOT / "orchestration" / "connect.yaml")
+    reference = read(DIRECTORY / "model.yaml")
+    check(
+        {k: v for k, v in model.items() if k != "model_version"} == reference,
+        "orchestration/connect.yaml and orchestration-readiness/model.yaml differ",
+    )
+    model = reference
     audit = read(DOCS / "connect-orchestration-contract-audit.json")
     ledger = read(DOCS / "connect-orchestration-state-machine-plan.json")
     return model, audit, {p["id"] for p in ledger["proof_specs"] + ledger["vision_proofs"]}

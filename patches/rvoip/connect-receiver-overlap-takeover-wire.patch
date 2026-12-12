@@ -1,0 +1,908 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_data.rs b/crates/uctp/rvoip-uctp/src/staged_data.rs
+index 26f72d0..a63425b 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_data.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_data.rs
+@@ -103,6 +103,9 @@ struct DataHandler {
+ #[async_trait]
+ impl AuthenticatedHandler for DataHandler {
+     fn supports_publication_receipts(&self) -> bool { self.app.supports_publication_receipts() }
++    // The staged data wrapper must forward every negotiated profile; a
++    // missing forward silently downgrades connect/receiver-overlap/2.
++    fn supports_receiver_overlap(&self) -> bool { self.app.supports_receiver_overlap() }
+     async fn admit_peer(
+         &self,
+         credential: &rvoip_auth_core::bearer::ValidatedBearer,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+index 181a1f4..e7bdb1c 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+@@ -487,6 +487,9 @@ impl fmt::Debug for HandlerReplies {
+ #[async_trait]
+ pub trait AuthenticatedHandler: Send + Sync {
+     fn supports_publication_receipts(&self) -> bool { false }
++    /// connect/receiver-overlap/2: a bounded old receive-only drain ended by a
++    /// signed handoff.presented takeover. Requires publication receipts.
++    fn supports_receiver_overlap(&self) -> bool { false }
+     /// Additional connection-specific admission under the verified credential,
+     /// Device, signed envelope and owned current lease. Runs before auth.accept
+     /// and before installing any refresh/step-up successor. The default adds no
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+index e712d63..2b7cf43 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+@@ -14,6 +14,10 @@ pub struct PublicationReceipt {
+     identity: OnceLock<Value>,
+     acknowledged: OnceLock<(String, String)>,
+     attempts: AtomicUsize,
++    // connect/receiver-overlap/2: the frozen required track IDs, ASCII-sorted.
++    presented_tracks: OnceLock<Vec<String>>,
++    presented: OnceLock<String>,
++    presented_signal: tokio_util::sync::CancellationToken,
+ }
+ 
+ impl ReceiverVideoReleaseOrigin {
+@@ -44,9 +48,27 @@ impl ReceiverVideoReleaseOrigin {
+                 identity: OnceLock::new(),
+                 acknowledged: OnceLock::new(),
+                 attempts: AtomicUsize::new(0),
++                presented_tracks: OnceLock::new(),
++                presented: OnceLock::new(),
++                presented_signal: tokio_util::sync::CancellationToken::new(),
+             }))
+             .map_err(|_| DispatchError::Authority)
+     }
++    /// Freeze the exact required track IDs a signed takeover must present.
++    /// Called once with the same verified readiness, before publication.
++    pub fn bind_presented_tracks(&self, ids: Vec<String>) -> Result<(), DispatchError> {
++        let receipt = self.receipt.get().ok_or(DispatchError::Authority)?;
++        if receipt.identity.get().is_some() || ids.is_empty() || ids.len() > 16 {
++            return Err(DispatchError::Authority);
++        }
++        let mut sorted = ids;
++        for id in &sorted {
++            Identifier::try_from(id.clone())?;
++        }
++        sorted.sort();
++        sorted.dedup();
++        receipt.presented_tracks.set(sorted).map_err(|_| DispatchError::Authority)
++    }
+     pub fn record_publication_effect(&self, effect: &str) -> Result<(), DispatchError> {
+         let Some(receipt) = self.receipt.get() else {
+             return Ok(());
+@@ -72,7 +94,15 @@ impl PublicationReceipt {
+     pub fn snapshot(&self) -> Value {
+         let ack = self.acknowledged.get();
+         json!({"acknowledged":ack.is_some(),"attempts":self.attempts.load(Ordering::Acquire),
+-            "notice":self.identity.get(),"reply_to":ack.map(|p|&p.0),"receipt_id":ack.map(|p|&p.1)})
++            "notice":self.identity.get(),"reply_to":ack.map(|p|&p.0),"receipt_id":ack.map(|p|&p.1),
++            "presented_id":self.presented.get()})
++    }
++    /// Cancelled once a verified handoff.presented covers every frozen track.
++    pub fn presented_signal(&self) -> tokio_util::sync::CancellationToken {
++        self.presented_signal.clone()
++    }
++    pub fn presented(&self) -> bool {
++        self.presented.get().is_some()
+     }
+ }
+ pub(in crate::v2) struct ReceiptAttempt {
+@@ -216,4 +246,105 @@ impl ReceiptAttempt {
+             .set((self.frame.id().to_owned(), reply.id().to_owned()));
+         Ok(())
+     }
++    /// A signed successor takeover for this exact publication. It is not a
++    /// reply: it names the publication and notice it presented. Its only effect
++    /// is to end the bounded old receive-only drain; it cannot publish.
++    pub(in crate::v2) fn matches_presented(&self, frame: &Envelope) -> bool {
++        frame.kind() == "handoff.presented"
++            && self.custody.identity.get().is_some_and(|identity| {
++                frame.original()["payload"]["publication_id"] == identity["publication_id"]
++            })
++    }
++    pub(in crate::v2) async fn accept_presented(
++        &self,
++        frame: &Envelope,
++        verifier: &Sig9421Verifier,
++        replay: &ReplayFence,
++    ) -> Result<(), DispatchError> {
++        let tracks = self.custody.presented_tracks.get().ok_or(DispatchError::Authority)?;
++        if !self.viable()
++            || !self.sent.load(Ordering::Acquire)
++            || frame.kind() != "handoff.presented"
++            || frame.scope(Scope::Reply).is_some()
++            || [
++                Scope::Conversation,
++                Scope::Session,
++                Scope::Connection,
++                Scope::Operation,
++            ]
++            .into_iter()
++            .any(|s| frame.scope(s) != self.frame.scope(s))
++        {
++            return Err(DispatchError::Authority);
++        }
++        let value = &frame.original()["payload"];
++        let identity = self
++            .custody
++            .identity
++            .get()
++            .ok_or(DispatchError::Authority)?;
++        if !presents_exactly(&value["presented_track_ids"], tracks)
++            || identity
++                .as_object()
++                .ok_or(DispatchError::ReplyMismatch)?
++                .iter()
++                .any(|(k, v)| value.get(k) != Some(v))
++        {
++            return Err(DispatchError::ReplyMismatch);
++        }
++        replay.preflight(frame.id())?;
++        verifier
++            .verify_with_current_key(frame.original(), &self.custody.principal, &self.custody.key)
++            .await?;
++        replay.consume(frame.id())?;
++        if !self.viable() {
++            return Err(DispatchError::Authority);
++        }
++        if self.custody.presented.set(frame.id().to_owned()).is_ok() {
++            self.custody.presented_signal.cancel();
++        }
++        Ok(())
++    }
++}
++
++/// Partial, extra, duplicated, foreign or non-string tracks never end the drain.
++fn presents_exactly(value: &Value, frozen: &[String]) -> bool {
++    let Some(ids) = value.as_array() else {
++        return false;
++    };
++    let Some(mut presented) = ids
++        .iter()
++        .map(|id| id.as_str().map(str::to_owned))
++        .collect::<Option<Vec<_>>>()
++    else {
++        return false;
++    };
++    let count = presented.len();
++    presented.sort();
++    presented.dedup();
++    count == presented.len() && presented == frozen
++}
++
++#[cfg(test)]
++mod tests {
++    use super::presents_exactly;
++    use serde_json::json;
++
++    #[test]
++    fn co_r043_takeover_must_present_exactly_the_frozen_track_set() {
++        let frozen = vec!["public-a".to_owned(), "public-b".to_owned()];
++        assert!(presents_exactly(&json!(["public-b", "public-a"]), &frozen));
++        for refused in [
++            json!(["public-a"]),
++            json!(["public-a", "public-b", "public-c"]),
++            json!(["public-a", "public-a", "public-b"]),
++            json!(["public-a", "foreign"]),
++            json!([]),
++            json!(["public-a", 7]),
++            json!("public-a"),
++            json!(null),
++        ] {
++            assert!(!presents_exactly(&refused, &frozen), "{refused}");
++        }
++    }
+ }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+index b185209..17ba56d 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+@@ -257,8 +257,19 @@ impl CurrentAuthority for BoundAuthority {
+     }
+ }
+ 
++const RECEIPT_PROFILE: &str = "connect/publication-receipt/1";
++const OVERLAP_PROFILE: &str = "connect/receiver-overlap/2";
++fn selected_handoff_profiles(receiver_overlap: bool) -> Value {
++    if receiver_overlap {
++        json!([RECEIPT_PROFILE, OVERLAP_PROFILE])
++    } else {
++        json!([RECEIPT_PROFILE])
++    }
++}
++
+ struct Challenge {
+     publication_receipts: bool,
++    receiver_overlap: bool,
+     id: String,
+     device: Device,
+     methods: Vec<String>,
+@@ -304,6 +315,7 @@ impl fmt::Debug for PeerOutput {
+ 
+ pub struct CanonicalPeer {
+     publication_receipts: bool,
++    receiver_overlap: bool,
+     peer_owner: Option<rvoip_core::peer_admission::PeerAdmissionOwner>,
+     config: Arc<PeerConfig>,
+     state: State,
+@@ -340,6 +352,7 @@ impl CanonicalPeer {
+         }
+         Ok(Self {
+             publication_receipts: false,
++            receiver_overlap: false,
+             peer_owner: None,
+             config,
+             state: State::Hello,
+@@ -522,16 +535,19 @@ impl CanonicalPeer {
+                 if methods.is_empty() {
+                     return Err(DispatchError::UnsupportedMethod);
+                 }
+-                let offered = hello.capabilities.as_ref().and_then(|c| c["handoff_profiles"].as_array())
+-                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/publication-receipt/1"));
+-                let publication_receipts = offered && handler.supports_publication_receipts();
++                let offered_profiles = hello.capabilities.as_ref().and_then(|c| c["handoff_profiles"].as_array());
++                let offered = |profile: &str| offered_profiles.is_some_and(|profiles| profiles.iter().any(|p| p == profile));
++                let publication_receipts = offered(RECEIPT_PROFILE) && handler.supports_publication_receipts();
++                // The bounded receiver overlap is selected only together with signed receipts.
++                let receiver_overlap = publication_receipts && offered(OVERLAP_PROFILE) && handler.supports_receiver_overlap();
+                 let mut payload = json!({"nonce":fresh_token(),"accepted_methods":methods,"server_capabilities":{"application_profiles":[APPLICATION_PROFILE],"envelope_versions":[2],"signing_algorithms":rvoip_auth_core::sig9421::SUPPORTED_SIGNATURE_ALGORITHMS,"signature_required":true,"identity_assurance_required":"identified","max_reply_envelopes":MAX_HANDLER_REPLIES,"max_reply_bytes":MAX_HANDLER_REPLY_BYTES,"peer_replay_capacity":self.replay.usage().1,"preauth_replay_capacity":self.preauth.usage().1,"default_scopes":{"session":super::scope_policy::SESSION,"data":super::scope_policy::DATA,"subscribe":super::scope_policy::SUBSCRIBE}}});
+                 if publication_receipts {
+-                    payload["server_capabilities"]["handoff_profiles"] = json!(["connect/publication-receipt/1"]);
++                    payload["server_capabilities"]["handoff_profiles"] = selected_handoff_profiles(receiver_overlap);
+                 }
+                 let challenge = self.reply("auth.challenge", payload, Some(&envelope))?;
+                 self.state = State::Challenge(Challenge {
+                     publication_receipts,
++                    receiver_overlap,
+                     id: challenge.id().into(),
+                     device: hello.device.clone(),
+                     methods,
+@@ -549,10 +565,15 @@ impl CanonicalPeer {
+                 if !challenge.methods.contains(&response.method) {
+                     return Err(DispatchError::UnsupportedMethod);
+                 }
+-                let publication_receipts = envelope.original()["payload"].get("capabilities").is_some();
+-                if publication_receipts != challenge.publication_receipts {
++                let echoed = envelope.original()["payload"].get("capabilities");
++                let publication_receipts = echoed.is_some();
++                // The client echoes exactly the selected intersection; it cannot add a profile.
++                if publication_receipts != challenge.publication_receipts
++                    || echoed.is_some_and(|c| c["handoff_profiles"] != selected_handoff_profiles(challenge.receiver_overlap))
++                {
+                     return Err(DispatchError::Authentication);
+                 }
++                let receiver_overlap = challenge.receiver_overlap;
+                 let device = challenge.device.clone();
+                 let credential = Arc::new(
+                     self.config
+@@ -583,6 +604,7 @@ impl CanonicalPeer {
+                 }
+                 let binding = self.binding(credential, device, identity, 1, &lease)?;
+                 self.publication_receipts = publication_receipts;
++                self.receiver_overlap = receiver_overlap;
+                 let session = self.session(&binding, &envelope)?;
+                 self.commit_binding(binding)?;
+                 Ok(output(vec![session], Some(lease)))
+@@ -931,7 +953,7 @@ impl CanonicalPeer {
+     fn session(&self, binding: &Binding, request: &Envelope) -> Result<Envelope, DispatchError> {
+         let mut payload = json!({"identity_id":binding.identity,"session_token":binding.token,"expires_at":effective_expiry(&binding.credential.principal)?,"assurance":binding.credential.principal.assurance.kind(),"application_profile":APPLICATION_PROFILE,"reachability":binding.route.as_ref().map(|route|vec![route.hint()]).unwrap_or_default()});
+         if self.publication_receipts {
+-            payload["capabilities"] = json!({"handoff_profiles":["connect/publication-receipt/1"]});
++            payload["capabilities"] = json!({"handoff_profiles":selected_handoff_profiles(self.receiver_overlap)});
+         }
+         self.reply("auth.session", payload, Some(request))
+     }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+index 7ec8377..7bd1c3b 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -1213,6 +1213,25 @@ where
+                let Some(frame)=frame else{break Ok(());};let frame=frame?;if frame.len()>super::super::MAX_ENVELOPE_BYTES{break Err(DispatchError::Wire(super::super::WireError::TooLarge));}
+                let parsed=Envelope::parse(&frame);
+                if let Ok(envelope)=&parsed {
++                   if envelope.kind()=="handoff.presented" {
++                       // Not a reply: find the original custody naming this publication.
++                       let alias=receipt_aliases.values().find(|a|a.matches_presented(envelope)).cloned();
++                       if let Some(alias)=alias.filter(|a|view.incarnation==Some(a.incarnation()) && a.viable()){
++                           if receipt_checks.len()<16 {
++                               let verifier=config.verifier.clone();
++                               let replay=peer_replay.clone();let envelope=envelope.clone();
++                               receipt_checks.push(async move{
++                                   let result=tokio::time::timeout_at(alias.deadline(),alias.accept_presented(&envelope,&verifier,&replay))
++                                       .await.unwrap_or(Err(DispatchError::Closed));
++                                   (envelope,result)
++                               }.boxed());
++                           }
++                       }else{
++                           let output=problem(&config,DispatchError::ReplyMismatch,Some(envelope))?;
++                           let _=write_tx.try_send(job(output,view.deadline,&physical,view.authority.clone(),None));
++                       }
++                       continue;
++                   }
+                    if envelope.kind()=="handoff.received" {
+                        let alias=envelope.scope(Scope::Reply).and_then(|id|receipt_aliases.get(id));
+                        if let Some(alias)=alias.filter(|a|view.incarnation==Some(a.incarnation()) && a.viable()){
+diff --git a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
+index 94c37bb..7308455 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
++++ b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
+@@ -78,7 +78,8 @@
+         "session.consult.return",
+         "stream.epoch",
+         "handoff.published",
+-        "handoff.received"
++        "handoff.received",
++        "handoff.presented"
+       ]
+     },
+     "id": {
+@@ -4910,6 +4911,64 @@
+       ],
+       "additionalProperties": false
+     },
++    "HandoffPresented": {
++      "type": "object",
++      "properties": {
++        "profile": {
++          "const": "connect/publication-receipt/1"
++        },
++        "operation_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "effect_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "publication_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "notice_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_connection_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_generation": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
++        "owner_incarnation": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "track_set_sha256": {
++          "type": "string",
++          "pattern": "^[a-f0-9]{64}$",
++          "maxLength": 64
++        },
++        "presented_track_ids": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/Identifier"
++          },
++          "minItems": 1,
++          "maxItems": 16,
++          "uniqueItems": true
++        }
++      },
++      "required": [
++        "profile",
++        "operation_id",
++        "effect_id",
++        "publication_id",
++        "notice_id",
++        "target_connection_id",
++        "target_generation",
++        "owner_incarnation",
++        "track_set_sha256",
++        "presented_track_ids"
++      ],
++      "additionalProperties": false
++    },
+     "HandoffReceiptTrack": {
+       "type": "object",
+       "properties": {
+@@ -4955,11 +5014,17 @@
+         "handoff_profiles": {
+           "type": "array",
+           "items": {
+-            "const": "connect/publication-receipt/1"
++            "enum": [
++              "connect/publication-receipt/1",
++              "connect/receiver-overlap/2"
++            ]
+           },
+           "minItems": 1,
+-          "maxItems": 1,
+-          "uniqueItems": true
++          "maxItems": 2,
++          "uniqueItems": true,
++          "contains": {
++            "const": "connect/publication-receipt/1"
++          }
+         }
+       },
+       "required": [
+@@ -6682,6 +6747,42 @@
+         }
+       }
+     },
++    {
++      "if": {
++        "properties": {
++          "type": {
++            "const": "handoff.presented"
++          }
++        }
++      },
++      "then": {
++        "properties": {
++          "payload": {
++            "$ref": "#/$defs/HandoffPresented"
++          }
++        },
++        "required": [
++          "cid",
++          "sid",
++          "connid",
++          "operation_id"
++        ],
++        "not": {
++          "anyOf": [
++            {
++              "required": [
++                "in_reply_to"
++              ]
++            },
++            {
++              "required": [
++                "expected_revision"
++              ]
++            }
++          ]
++        }
++      }
++    },
+     {
+       "if": {
+         "required": [
+diff --git a/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json b/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
+index 12f33e0..9d2bc7b 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
++++ b/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
+@@ -3413,6 +3413,64 @@
+         "in_reply_to": "accepted_notice_envelope"
+       }
+     },
++    {
++      "id": "schema-handoff.presented",
++      "scope": "schema-only",
++      "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "schema-unsupported-version-handoff.presented",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 1,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
+     {
+       "id": "handoff.published-refuses-missing-cid",
+       "scope": "schema-only",
+@@ -3792,6 +3850,290 @@
+         "operation_id": "example"
+       }
+     },
++    {
++      "id": "handoff.presented-refuses-missing-cid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-missing-sid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-missing-connid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-missing-operation_id",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        }
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-foreign-field",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ],
++          "presented": true
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-invalid-digest",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-reply",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b"
++          ]
++        },
++        "operation_id": "example",
++        "in_reply_to": "unrelated"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-empty-takeover",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": []
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-duplicate-track",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "presented_track_ids": [
++            "public-b",
++            "public-b"
++          ]
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.presented-refuses-missing-tracks",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.presented",
++        "id": "env_vector_69",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
++        },
++        "operation_id": "example"
++      }
++    },
+     {
+       "id": "active-speaker-session-silence",
+       "scope": "schema-only",
+diff --git a/crates/uctp/rvoip-uctp/src/v2/payloads.rs b/crates/uctp/rvoip-uctp/src/v2/payloads.rs
+index df67cd2..0205f4d 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/payloads.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/payloads.rs
+@@ -1662,6 +1662,27 @@ impl std::fmt::Debug for HandoffReceived {
+     }
+ }
+ 
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct HandoffPresented {
++    pub profile: HandoffPresentedProfile,
++    pub operation_id: Identifier,
++    pub effect_id: Identifier,
++    pub publication_id: Identifier,
++    pub notice_id: Identifier,
++    pub target_connection_id: Identifier,
++    pub target_generation: u64,
++    pub owner_incarnation: Identifier,
++    pub track_set_sha256: String,
++    pub presented_track_ids: Vec<Identifier>,
++}
++
++impl std::fmt::Debug for HandoffPresented {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("HandoffPresented(redacted)")
++    }
++}
++
+ #[derive(Clone, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct HandoffReceiptTrack {
+@@ -1721,6 +1742,14 @@ pub enum HandoffReceiptTrackMedium {
+ pub enum HandoffReceiptCapabilitiesHandoffProfilesItem {
+     #[serde(rename = "connect/publication-receipt/1")]
+     ConnectPublicationReceipt1,
++    #[serde(rename = "connect/receiver-overlap/2")]
++    ConnectReceiverOverlap2,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffPresentedProfile {
++    #[serde(rename = "connect/publication-receipt/1")]
++    ConnectPublicationReceipt1,
+ }
+ 
+ /// Checked typed wire payloads. Unknown optional fields are ignored for execution.
+@@ -1731,6 +1760,8 @@ pub enum Payload {
+     HandoffPublished(HandoffPublished),
+     #[serde(rename = "handoff.received")]
+     HandoffReceived(HandoffReceived),
++    #[serde(rename = "handoff.presented")]
++    HandoffPresented(HandoffPresented),
+     #[serde(rename = "auth.hello")]
+     AuthHello(AuthHello),
+     #[serde(rename = "auth.challenge")]
+@@ -1872,6 +1903,7 @@ impl Payload {
+         match self {
+             Self::HandoffPublished(_) => "handoff.published",
+             Self::HandoffReceived(_) => "handoff.received",
++            Self::HandoffPresented(_) => "handoff.presented",
+             Self::AuthHello(_) => "auth.hello",
+             Self::AuthChallenge(_) => "auth.challenge",
+             Self::AuthResponse(_) => "auth.response",
+@@ -2014,4 +2046,5 @@ pub const REGISTRY: &[(&str, bool, bool)] = &[
+     ("stream.epoch", false, false),
+     ("handoff.published", true, false),
+     ("handoff.received", true, false),
++    ("handoff.presented", true, false),
+ ];
+diff --git a/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs b/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs
+index 61239b7..64e70b8 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs
+@@ -46,6 +46,7 @@ pub fn required_scope(payload: &Payload) -> Option<&'static str> {
+         | ConnectionQuality(_)
+         | HandoffPublished(_)
+         | HandoffReceived(_)
++        | HandoffPresented(_)
+         | ConnectionReplace(_)
+         | StreamOpened(_)
+         | StreamEpoch(_)
