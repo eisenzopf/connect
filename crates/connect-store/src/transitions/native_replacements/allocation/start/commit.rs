@@ -776,6 +776,8 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let _snapshots =
+            crate::authority_writer_boundary::phase_ledger::scoped::snapshots::begin(&tx);
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::sql_begin();
         let facts = self.native_commit_preparation_facts(&tx, &origin, read, true, None)?;
@@ -1041,6 +1043,8 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let _snapshots =
+            crate::authority_writer_boundary::phase_ledger::scoped::snapshots::begin(&tx);
         timing.body();
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
@@ -1367,6 +1371,8 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let _snapshots =
+            crate::authority_writer_boundary::phase_ledger::scoped::snapshots::begin(&tx);
         timing.body();
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-body-start");

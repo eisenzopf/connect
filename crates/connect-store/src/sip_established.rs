@@ -11,7 +11,7 @@ use crate::{
     NativeReplacementActivation, Store, TelephoneMediaOrigin, TelephoneMediaRead,
 };
 use connect_protocol::{Error, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 mod credential_refresh;

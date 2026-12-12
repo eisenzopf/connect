@@ -144,6 +144,19 @@
         16,
         16
       ]
+    },
+    {
+      "build": "r079",
+      "source": "row snapshots remembered within each write transaction (forgotten on any write by the same connection)",
+      "to_completion": [
+        816,
+        809
+      ],
+      "live_replaces_passed": "2 of 2",
+      "projection_transaction": [
+        98,
+        98
+      ]
     }
   ],
   "breakdown_r072_run1": {

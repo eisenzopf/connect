@@ -6,6 +6,8 @@ use super::*;
 use encoding::typed;
 use rusqlite::types::Value;
 use std::collections::BTreeMap;
+
+pub(crate) mod snapshots;
 mod retirement;
 pub(crate) use retirement::retire_plan;
 mod initial_receive;
@@ -295,6 +297,14 @@ pub(crate) fn row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Resu
     if keys.len() != table.keys().len() {
         return Err(Error::forbidden());
     }
+    if let Some(row) = snapshots::recall(c, table, keys) {
+        return Ok(row);
+    }
+    let row = read_row_snapshot(c, table, keys)?;
+    snapshots::keep(c, table, keys, &row);
+    Ok(row)
+}
+fn read_row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Result<Option<Row>> {
     let columns = table
         .columns()
         .iter()
