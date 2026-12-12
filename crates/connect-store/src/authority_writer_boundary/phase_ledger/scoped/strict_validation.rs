@@ -19,13 +19,6 @@ fn jint(v: &serde_json::Value, key: &str) -> Result<i64> {
         .and_then(|n| i64::try_from(n).ok())
         .ok_or_else(Error::forbidden)
 }
-fn null(row: &Row, column: &str) -> Result<()> {
-    if row.get(column)? == &Value::Null {
-        Ok(())
-    } else {
-        refuse()
-    }
-}
 fn equal(row: &Row, column: &str, value: &Value) -> Result<()> {
     if row.get(column)? == value {
         Ok(())
@@ -49,9 +42,10 @@ fn exists(c: &Connection, table: Table, key: &str) -> Result<Row> {
 /// Check xinfo, including hidden/generated columns, against the closed tuple.
 fn complete_columns(store: &Store, c: &Connection, table: Table) -> Result<()> {
     let owner = store.require_runtime_owner().ok();
-    let checked = crate::authority_facts::schema_checked_by(owner.as_ref(), c, table.name(), || {
-        columns_match(c, table).is_ok()
-    });
+    let checked =
+        crate::authority_facts::schema_checked_by(owner.as_ref(), c, table.name(), || {
+            columns_match(c, table).is_ok()
+        });
     if checked {
         Ok(())
     } else {
@@ -87,7 +81,6 @@ fn columns_match(c: &Connection, table: Table) -> Result<()> {
 /// This witness is PRIVATE and assembled only from already-confirmed immutable
 /// phase rows under the original SQL Unit. No Plan-supplied JSON is authority.
 struct FinalWitness {
-    root: Row,
     source: Row,
     descriptor: serde_json::Value,
     capture: serde_json::Value,
@@ -100,7 +93,7 @@ struct FinalWitness {
     retained: String,
 }
 impl FinalWitness {
-    fn load(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<Self> {
+    fn load(c: &Connection, p: &Plan<'_>, f: &Facts, generation: i64) -> Result<Self> {
         let candidate = p.candidate.as_deref().ok_or_else(Error::forbidden)?;
         // Deliberately no retired-slot reuse/private/stopped/successor branch.
         if row_snapshot(c, Table::Connections, &[Value::Text(candidate.into())])?.is_some()
@@ -112,10 +105,30 @@ impl FinalWitness {
         if claimed {
             return refuse();
         }
-        let raw:Option<(String,String)>=c.query_row(
+        // Held in memory: the commit observation and the start descriptor
+        // the plan inserts. Else the rows the switch-over already wrote.
+        let held = |phase: &str| {
+            f.setup
+                .iter()
+                .find(|(name, _)| *name == phase)
+                .map(|(_, step)| step)
+        };
+        let raw: Option<(String, String)> = if let (Some(commit), Some(start)) =
+            (held("commit"), held("start"))
+        {
+            if !commit.begun(&p.key.attempt, &p.key.effect, &p.key.expected) {
+                return refuse();
+            }
+            commit
+                .observation
+                .clone()
+                .map(|observation| (observation, start.expected.clone()))
+        } else {
+            c.query_row(
             "SELECT s.observation_json,se.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id JOIN native_replacement_steps start ON start.operation_record_id=s.operation_record_id AND start.phase='start' JOIN operation_effects se ON se.id=start.effect_id AND se.operation_record_id=start.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NOT NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?4 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND start.started=1 AND start.observation_json IS NOT NULL AND se.provider='native-replacement-start' AND se.correlation_key=se.id AND se.idempotency_mode='none' AND se.state='confirmed' AND se.attempt=1 AND se.submission_generation=1 AND se.provider_ref IS NULL AND se.compensates_effect_id IS NULL",
             rusqlite::params![p.key.record,p.key.attempt,p.key.effect,p.key.expected],|r|Ok((r.get(0)?,r.get(1)?)))
-            .optional().map_err(|_|Error::storage())?;
+            .optional().map_err(|_|Error::storage())?
+        };
         let (capture, descriptor) = raw.ok_or_else(Error::forbidden)?;
         let capture: serde_json::Value =
             serde_json::from_str(&capture).map_err(|_| Error::forbidden())?;
@@ -139,7 +152,7 @@ impl FinalWitness {
             )
             .map_err(|_| Error::forbidden())?;
         if i64::try_from(target.generation).ok() != Some(planned_generation)
-            || source_generation(c, p)?.checked_add(1) != Some(planned_generation)
+            || generation.checked_add(1) != Some(planned_generation)
         {
             return refuse();
         }
@@ -206,7 +219,6 @@ impl FinalWitness {
         let resources = jtext(projection, "resources")?.to_owned();
         let source_until = jint(projection, "source_expires_at")?;
         Ok(Self {
-            root,
             source,
             descriptor,
             capture,
@@ -332,7 +344,7 @@ impl FinalWitness {
                 if text(r, "state")? == "completed"
                     && t.old
                         .as_ref()
-                        .is_some_and(|old| text(old, "state").is_ok_and(|s| s == "committing")) =>
+                        .is_some_and(|old| text(old, "state").is_ok_and(|s| s == "preparing")) =>
             {
                 let expected = serde_json::json!({"activation_state":"ready","retained_connection_ids":[self.retained],"admitted_connection_ids":[self.target.connection_id],"retired_connection_ids":[p.source],"conversation_revision":null,"connection_id":self.target.connection_id,"replaces":p.source,"generation":self.target.generation,"participant_id":self.target.participant_id,"membership_epoch":self.target.membership_epoch,"endpoint_id":self.target.endpoint_id,"device_id":self.device,"readiness":self.capture["readiness"],"physical_readiness":self.capture["readiness"],"native_activation":self.capture["native_activation"],"session_revision":topology});
                 equal(r, "result_json", &Value::Text(expected.to_string()))?;
@@ -384,9 +396,8 @@ fn root_sequence(c: &Connection, p: &Plan<'_>, at: i64) -> Result<()> {
         .filter(|t| t.table == Table::Operations)
         .collect::<Vec<_>>();
     let expected_count = match p.purpose {
-        Purpose::CommitBegin | Purpose::OriginalRetire => 1,
+        Purpose::OriginalRetire | Purpose::FinalReady => 1,
         Purpose::ReplacementRetire => 0,
-        Purpose::FinalReady => 4,
     };
     if rows.len() != expected_count {
         return refuse();
@@ -397,47 +408,30 @@ fn root_sequence(c: &Connection, p: &Plan<'_>, at: i64) -> Result<()> {
             return refuse();
         }
         let expected = match p.purpose {
-            Purpose::CommitBegin => expected_touch(old, at)?,
             Purpose::OriginalRetire => expected_worker_invalidation(old)?,
             Purpose::ReplacementRetire => return refuse(),
-            Purpose::FinalReady => match i {
-                0 => {
-                    if text(old, "state")? != "preparing" {
-                        return refuse();
-                    }
-                    let mut n = old.clone();
-                    n.set("state", Value::Text("committing".into()))?;
-                    n
+            // One update: preparing to completed, its worker released and
+            // its revision touched. The exact result is checked separately
+            // from the persisted witness.
+            Purpose::FinalReady => {
+                if text(old, "state")? != "preparing" || i != 0 {
+                    return refuse();
                 }
-                1 => {
-                    if text(old, "state")? != "committing" {
-                        return refuse();
-                    }
-                    let mut n = old.clone();
-                    n.set("state", Value::Text("completed".into()))?;
-                    n.set("result_json", t.new.get("result_json")?.clone())?;
-                    n
-                } // exact result checked separately from persisted witness
-                2 => {
-                    if text(old, "state")? != "completed" {
-                        return refuse();
-                    }
-                    expected_worker_invalidation(old)?
-                }
-                3 => expected_touch(old, at)?,
-                _ => return refuse(),
-            },
+                let mut n = expected_touch(&expected_worker_invalidation(old)?, at)?;
+                n.set("state", Value::Text("completed".into()))?;
+                n.set("result_json", t.new.get("result_json")?.clone())?;
+                n
+            }
         };
         same_row(c, &t.new, &expected)?;
     }
     Ok(())
 }
-fn exact_retirement(c: &Connection, p: &Plan<'_>, t: &Transition) -> Result<()> {
+fn exact_retirement(c: &Connection, p: &Plan<'_>, t: &Transition, generation: i64) -> Result<()> {
     let old = t.old.as_ref().ok_or_else(Error::forbidden)?;
     if text(old, "id")? != p.source || !["ready", "active", "held"].contains(&text(old, "state")?) {
         return refuse();
     }
-    let generation = source_generation(c, p)?;
     if integer(old, "generation")? != generation {
         return refuse();
     }
@@ -466,8 +460,7 @@ fn exact_retirement(c: &Connection, p: &Plan<'_>, t: &Transition) -> Result<()> 
 /// repeated-PK transition against its predecessor, then pin full actual scopes.
 ///
 /// Required callsite: strict_validation::validate(c,&plan,&facts)? before permit
-/// installation. Root additionally derives the CommitBegin expected movement
-/// from the checked opaque media read / immutable saved plan (not key.expected).
+/// installation.
 pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
     for table in [
         Table::Operations,
@@ -481,8 +474,21 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
     ] {
         complete_columns(store, c, table)?;
     }
+    if f.audience.is_some() {
+        complete_columns(store, c, Table::Audiences)?;
+    }
     let root = exists(c, Table::Operations, &p.key.record)?;
     let source = exists(c, Table::Connections, &p.source)?;
+    // The immutable plan's source generation, read at most once.
+    let remembered = std::cell::Cell::new(None);
+    let generation = || -> Result<i64> {
+        if let Some(value) = remembered.get() {
+            return Ok(value);
+        }
+        let value = source_generation(c, p)?;
+        remembered.set(Some(value));
+        Ok(value)
+    };
     let at = if p.purpose.cleanup() {
         crate::now()
     } else {
@@ -508,7 +514,7 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
         at
     };
     let final_witness = if p.purpose == Purpose::FinalReady {
-        Some(FinalWitness::load(c, p, f)?)
+        Some(FinalWitness::load(c, p, f, generation()?)?)
     } else {
         None
     };
@@ -529,74 +535,25 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
         .collect::<rusqlite::Result<Vec<_>>>().map_err(|_|Error::storage())?;
     let source_update = usize::from(text(&source, "state")? != "retired");
     let mut counts = BTreeMap::<Table, usize>::new();
+    let mut retained = 0;
     let mut seen_lives = BTreeSet::new();
     for t in &p.transitions {
         *counts.entry(t.table).or_default() += 1;
         match t.table {
-            Table::Effects => {
-                if p.purpose != Purpose::CommitBegin {
-                    return refuse();
-                }
-                let n = &t.new;
-                for k in ["provider_ref", "compensates_effect_id"] {
-                    null(n, k)?;
-                }
-                let setup = text(n, "id")? != p.key.effect;
-                if let Some(old) = &t.old {
-                    let mut expected = old.clone();
-                    if setup
-                        && text(old, "state")? == "submitting"
-                        && integer(old, "attempt")? == 1
-                        && integer(old, "submission_generation")? == 1
-                    {
-                        // A held setup step's confirmation (D4).
-                        expected.set("state", Value::Text("confirmed".into()))?;
-                    } else if text(old, "state")? != "prepared"
-                        || integer(old, "attempt")? != 0
-                        || integer(old, "submission_generation")? != 0
-                    {
-                        return refuse();
-                    } else {
-                        expected.set("state", Value::Text("submitting".into()))?;
-                        expected.set("attempt", Value::Integer(1))?;
-                        expected.set("submission_generation", Value::Integer(1))?;
-                    }
-                    same_row(c, n, &expected)?;
-                } else if text(n, "state")? != "prepared"
-                    || integer(n, "attempt")? != 0
-                    || integer(n, "submission_generation")? != 0
-                {
-                    return refuse();
-                }
-            }
-            Table::ReplacementSteps => {
-                if p.purpose != Purpose::CommitBegin {
-                    return refuse();
-                }
-                if let Some(old) = &t.old {
-                    let mut expected = old.clone();
-                    let observed = f
-                        .setup
-                        .iter()
-                        .find(|(phase, _)| text(old, "phase").is_ok_and(|p| p == *phase))
-                        .and_then(|(_, step)| step.observation.clone());
-                    match (integer(old, "started")?, observed) {
-                        (0, _) => expected.set("started", Value::Integer(1))?,
-                        (1, Some(observation)) if old.get("observation_json")? == &Value::Null => {
-                            expected.set("observation_json", Value::Text(observation))?
-                        }
-                        _ => return refuse(),
-                    }
-                    same_row(c, &t.new, &expected)?;
-                } else if integer(&t.new, "started")? != 0 {
+            Table::Effects | Table::ReplacementSteps | Table::Audiences => {
+                // Exact held rows, checked against memory by the constructor.
+                if p.purpose != Purpose::FinalReady || t.old.is_some() {
                     return refuse();
                 }
             }
             Table::Connections => {
-                if text(&t.new, "id")? == p.source {
-                    exact_retirement(c, p, t)?;
+                let id = text(&t.new, "id")?;
+                if id == p.source {
+                    exact_retirement(c, p, t, generation()?)?;
                 } else if final_witness.is_none() {
                     return refuse();
+                } else if p.candidate.as_deref() != Some(id) {
+                    retained += 1;
                 }
             }
             Table::Sessions => {
@@ -611,7 +568,7 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
                 let record = text(old, "operation_record_id")?;
                 if text(old, "connection_id")? != p.source
                     || text(old, "runtime_epoch")? != p.key.runtime
-                    || integer(old, "generation")? != source_generation(c, p)?
+                    || integer(old, "generation")? != generation()?
                     || integer(old, "retired")? != 0
                     || !life_keys.iter().any(|k| k == record)
                     || !seen_lives.insert(record.to_owned())
@@ -630,20 +587,21 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
     }
     let count = |table| counts.get(&table).copied().unwrap_or(0);
     let good = match p.purpose {
-        Purpose::CommitBegin => {
-            count(Table::Operations) == 1
-                && count(Table::Effects) == 2 + 3 * f.setup.len()
-                && count(Table::ReplacementSteps) == 2 + 3 * f.setup.len()
-                && p.transitions.len() == 5 + 6 * f.setup.len()
-        }
         Purpose::FinalReady => {
-            count(Table::Operations) == 4
-                && count(Table::Connections) == 1 + source_update
+            let audience = usize::from(f.audience.is_some());
+            let retained_expected = f.audience.as_ref().map_or(0, |a| a.connections.len());
+            count(Table::Operations) == 1
+                && count(Table::Effects) == f.setup.len()
+                && count(Table::ReplacementSteps) == f.setup.len()
+                && count(Table::Audiences) == audience
+                && retained == retained_expected
+                && count(Table::Connections) == 1 + source_update + retained
                 && count(Table::Offers) == 1
                 && count(Table::Sessions) == 1
                 && count(Table::NativeReplacementLifetimes) == 1
                 && count(Table::NativeConnectionLifetimes) == 1 + life_keys.len()
-                && p.transitions.len() == 9 + source_update + life_keys.len()
+                && p.transitions.len()
+                    == 6 + source_update + life_keys.len() + 2 * f.setup.len() + audience + retained
                 && seen_lives.len() == life_keys.len()
         }
         Purpose::OriginalRetire => {

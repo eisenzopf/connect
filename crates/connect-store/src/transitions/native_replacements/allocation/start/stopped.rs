@@ -64,7 +64,7 @@ impl Receipt<'_> {
                             .as_ref()
                             .is_none_or(|observed| observed == &receipt.observation)
                 }) && setup.step(&p.record, "start").is_none()
-                    && commit::not_submitted::permits_candidate_cleanup(c, &p.record)?;
+                    && commit::not_submitted::permits_candidate_cleanup(store, c, &p.record)?;
                 if !exact {
                     return Err(Error::new(
                         "reconciliation-required",
@@ -81,7 +81,8 @@ impl Receipt<'_> {
                             step.observation.as_deref() == Some(observation)
                         })
                 });
-                if !exact || !commit::not_submitted::permits_candidate_cleanup(c, &p.record)? {
+                if !exact || !commit::not_submitted::permits_candidate_cleanup(store, c, &p.record)?
+                {
                     return Err(Error::new(
                         "reconciliation-required",
                         "Replacement may have entered movement commit",

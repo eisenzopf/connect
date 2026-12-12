@@ -27,6 +27,30 @@ impl Store {
         let a = &captured.attempt;
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
+        // Held in memory: the negative is recorded there and nothing is
+        // written. The candidate cleanup that ends this replacement reads it.
+        if self.replacement_setup.step(&p.record, "commit").is_some() {
+            let first = self.replacement_setup.commit_not_submitted(
+                &p.record,
+                &a.attempt,
+                &a.effect,
+                &a.expected,
+                NOT_SUBMITTED,
+            )?;
+            let c = self.try_connection()?;
+            let row = rows::by_record(&c, &p.record)?;
+            // A replay of the same negative returns the operation as it now
+            // is, also after the candidate cleanup settled it.
+            if first
+                && !matches!(
+                    row.record.state,
+                    OperationState::Preparing | OperationState::Unknown
+                )
+            {
+                return Err(conflict());
+            }
+            return Ok(row.record);
+        }
         let (held, mut c) = self.try_replacement_capture_projection(None, |c| {
             let mut required = admission::row_scopes(&rows::by_record(c, &p.record)?)?;
             required.push(crate::AuthorityScope::record(
@@ -89,7 +113,14 @@ impl Store {
 
 /// A failed effect alone is insufficient: only our exact durable pre-Core
 /// observation permits the existing started-candidate cleanup path.
-pub(in super::super) fn permits_candidate_cleanup(c: &Connection, record: &str) -> Result<bool> {
+pub(in super::super) fn permits_candidate_cleanup(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+) -> Result<bool> {
+    if let Some(step) = store.replacement_setup.step(record, "commit") {
+        return Ok(step.observation.as_deref() == Some(NOT_SUBMITTED));
+    }
     c.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM native_replacement_steps s
          WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.started=1
@@ -261,6 +292,7 @@ impl NativeReplacementCommitNotSubmitted {
 impl NativeReplacementNotSubmittedLineage {
     pub(in crate::transitions::native_replacements) fn require_durable(
         &self,
+        store: &Store,
         c: &Connection,
         p: &NativeReplacementPrepared,
     ) -> Result<()> {
@@ -270,6 +302,18 @@ impl NativeReplacementNotSubmittedLineage {
             .is_some_and(|original| Arc::ptr_eq(&original, &p.capture_identity))
         {
             return Err(Error::forbidden());
+        }
+        // Held in memory: the exact same negative there.
+        if let Some(step) = store.replacement_setup.step(&p.record, "commit") {
+            return if step.attempt == self.attempt
+                && step.effect == self.effect
+                && step.expected == self.expected
+                && step.observation.as_deref() == Some(NOT_SUBMITTED)
+            {
+                Ok(())
+            } else {
+                Err(Error::forbidden())
+            };
         }
         // A failed effect alone, a persisted started marker or generic Unknown
         // is insufficient. This is the exact SAME captured pre-Core negative.

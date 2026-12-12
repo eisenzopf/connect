@@ -1,9 +1,16 @@
 //! What one device replacement costs the Store, from its first allocation to
-//! its published commit. The number only goes down.
+//! its projected switch-over. The number only goes down. Admission and
+//! capture write nothing; the switch-over writes the setup once.
 use super::*;
 use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
 
 const BUDGET: u64 = 320;
+/// Admission reads its fresh facts and holds the commit in memory.
+const ADMISSION: u64 = 8;
+/// Capture confirms the held commit in memory: no statement at all.
+const CAPTURE: u64 = 0;
+/// The switch-over: below the 92 it took when admission and capture wrote.
+const PROJECTION: u64 = 91;
 
 #[test]
 fn a_replacement_stays_within_its_statement_budget() {
@@ -11,16 +18,30 @@ fn a_replacement_stays_within_its_statement_budget() {
     // Another test that writes without an owner makes every Store here forget
     // its facts. Count a replacement that no such write fell into.
     for _ in 0..8 {
-        if let Some(statements) = statements_of_one_replacement() {
-            println!("total {statements}");
-            assert!(statements <= BUDGET, "{statements} statements");
+        if let Some(counted) = statements_of_one_replacement() {
+            println!(
+                "admission {} capture {} projection {} total {}",
+                counted.admission, counted.capture, counted.projection, counted.total
+            );
+            assert!(counted.total <= BUDGET, "{} statements", counted.total);
+            assert!(counted.admission <= ADMISSION, "{counted:?}");
+            assert!(counted.capture <= CAPTURE, "{counted:?}");
+            assert!(counted.projection <= PROJECTION, "{counted:?}");
             return;
         }
     }
     panic!("not counted: other tests kept writing; run this test alone");
 }
 
-fn statements_of_one_replacement() -> Option<u64> {
+#[derive(Debug)]
+struct Counted {
+    admission: u64,
+    capture: u64,
+    projection: u64,
+    total: u64,
+}
+
+fn statements_of_one_replacement() -> Option<Counted> {
     let scene = prepared_target_scene_scoped(&[]);
     let pilot = PilotRun::start();
     scene
@@ -41,17 +62,26 @@ fn statements_of_one_replacement() -> Option<u64> {
         None,
     )
     .unwrap();
+    let admitted = thread_snapshot();
     let attempt =
         m.f.store
             .begin_native_replacement_commit(m.origin.clone(), &read)
             .unwrap();
+    let admission = thread_snapshot().since(admitted).statements;
     let expected = attempt.expected().unwrap();
     let observed = ready(&read, &expected);
     let capture = attempt.committed(expected, &observed).unwrap();
     drop(read);
+    let captured = thread_snapshot();
     m.f.store
         .record_native_replacement_committed(&capture)
         .unwrap();
+    let capture_statements = thread_snapshot().since(captured).statements;
+    let projected = thread_snapshot();
+    m.f.store
+        .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+        .unwrap();
+    let projection = thread_snapshot().since(projected).statements;
     let statements = thread_snapshot().since(before).statements;
     let undisturbed = crate::authority_facts::unowned_writes() == unowned;
     let report = pilot.report();
@@ -69,7 +99,12 @@ fn statements_of_one_replacement() -> Option<u64> {
         }
         println!("{count:5} {shape}");
     }
-    undisturbed.then_some(statements)
+    undisturbed.then_some(Counted {
+        admission,
+        capture: capture_statements,
+        projection,
+        total: statements,
+    })
 }
 
 /// So that a test may change any row.

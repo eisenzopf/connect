@@ -396,11 +396,8 @@ fn phase_ledger_effect_update() -> String {
     let resource_begin = format!(
         "NEW.provider IN ('native-replacement-allocate','native-replacement-start') AND NEW.correlation_key=NEW.id AND OLD.state='prepared' AND NEW.state='submitting' AND OLD.attempt=0 AND NEW.attempt=1 AND OLD.submission_generation=0 AND NEW.submission_generation=1 AND EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=NEW.operation_record_id AND s.effect_id=NEW.id AND s.phase IN ('allocate','start') AND NEW.provider='native-replacement-'||s.phase AND s.started=1 AND s.observation_json IS NULL AND {function}('effect-submit',NEW.operation_record_id,NEW.id,s.phase,NEW.observation_json,s.attempt_id,NULL))"
     );
-    let commit = format!(
-        "NEW.provider='native-replacement-commit' AND NEW.correlation_key=NEW.id AND OLD.state='submitting' AND NEW.state='confirmed' AND OLD.attempt=1 AND NEW.attempt=1 AND OLD.submission_generation=1 AND NEW.submission_generation=1 AND EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=NEW.operation_record_id AND s.effect_id=NEW.id AND s.phase='commit' AND s.started=1 AND s.observation_json IS NOT NULL AND {function}('commit-effect-confirm',NEW.operation_record_id,NEW.id,s.phase,s.observation_json,s.attempt_id,NULL))"
-    );
     format!(
-        "({immutable}) AND NEW.idempotency_mode='none' AND NEW.provider_ref IS NULL AND NEW.compensates_effect_id IS NULL AND (({scene}) OR ({prepare}) OR ({resource}) OR ({resource_begin}) OR ({commit}))"
+        "({immutable}) AND NEW.idempotency_mode='none' AND NEW.provider_ref IS NULL AND NEW.compensates_effect_id IS NULL AND (({scene}) OR ({prepare}) OR ({resource}) OR ({resource_begin}))"
     )
 }
 fn resource_step_confirm() -> String {
@@ -414,43 +411,6 @@ fn resource_step_confirm() -> String {
     ]);
     format!(
         "({immutable}) AND NEW.phase IN ('prepare','allocate','start') AND NEW.started=1 AND OLD.observation_json IS NULL AND NEW.observation_json IS NOT NULL AND {function}('resource-step-confirm',NEW.operation_record_id,NEW.effect_id,NEW.phase,NEW.observation_json,NEW.attempt_id,NULL) AND EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=NEW.effect_id AND e.operation_record_id=NEW.operation_record_id AND e.provider='native-replacement-'||NEW.phase AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1)"
-    )
-}
-fn commit_step_confirm() -> String {
-    let immutable = same_columns(&[
-        "operation_record_id",
-        "phase",
-        "attempt_id",
-        "effect_id",
-        "started",
-    ]);
-    let f = phase_ledger::FUNCTION;
-    format!(
-        "({immutable}) AND NEW.phase='commit' AND NEW.started=1 AND OLD.observation_json IS NULL AND NEW.observation_json IS NOT NULL AND {f}('commit-step-confirm',NEW.operation_record_id,NEW.effect_id,NEW.phase,NEW.observation_json,NEW.attempt_id,NULL) AND EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=NEW.effect_id AND e.operation_record_id=NEW.operation_record_id AND e.provider='native-replacement-commit' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1)"
-    )
-}
-fn commit_connection_revision() -> String {
-    let immutable = same_columns(&[
-        "id",
-        "session_id",
-        "participant_id",
-        "membership_epoch",
-        "identity_id",
-        "tenant_id",
-        "endpoint_id",
-        "generation",
-        "replaces",
-        "state",
-        "revision",
-        "observed_runtime_id",
-        "observed_at",
-    ]);
-    let f = phase_ledger::FUNCTION;
-    // json_set preserves an ephemeral SQLite JSON subtype in NEW. The permit
-    // pins exact stored TEXT bytes, not JSON semantic equality; concatenating
-    // an empty string erases only that subtype without rewriting either value.
-    format!(
-        "({immutable}) AND OLD.state IN ('ready','active') AND EXISTS(SELECT 1 FROM native_replacement_audiences a WHERE a.phase='commit' AND a.runtime_epoch=OLD.observed_runtime_id AND {f}('commit-connection-revision',a.operation_record_id,a.effect_id,a.phase,json_array(OLD.id,OLD.generation,OLD.observed_runtime_id,OLD.readiness_json || '',NEW.readiness_json || ''),NULL,NULL))"
     )
 }
 fn preparation_step_start() -> String {
@@ -509,11 +469,8 @@ fn phase_ledger_touch() -> String {
     let resource_begin = format!(
         "EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=NEW.record_id AND s.phase IN ('allocate','start') AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-'||s.phase AND e.correlation_key=e.id AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND {function}('root-touch-begin',NEW.record_id,s.effect_id,s.phase,e.observation_json,s.attempt_id,NEW.revision))"
     );
-    let commit = format!(
-        "EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=NEW.record_id AND s.phase='commit' AND s.started=1 AND s.observation_json IS NOT NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND {function}('commit-root-touch',NEW.record_id,s.effect_id,s.phase,json_array(s.observation_json,NEW.updated_at),s.attempt_id,NEW.revision))"
-    );
     format!(
-        "({immutable}) AND OLD.state='preparing' AND NEW.cancel_requested=0 AND NEW.tombstoned=0 AND OLD.revision<9007199254740990 AND NEW.revision=OLD.revision+1 AND (({scene}) OR ({prepare}) OR ({resource}) OR ({reserve}) OR ({resource_begin}) OR ({commit}))"
+        "({immutable}) AND OLD.state='preparing' AND NEW.cancel_requested=0 AND NEW.tombstoned=0 AND OLD.revision<9007199254740990 AND NEW.revision=OLD.revision+1 AND (({scene}) OR ({prepare}) OR ({resource}) OR ({reserve}) OR ({resource_begin}))"
     )
 }
 
@@ -637,7 +594,7 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
             "native_offer_operations" => format!("NEW.effect_started=0 AND {}", initial_slot("NEW.operation_record_id")),
             "operation_members" => format!("({} AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=NEW.operation_record_id AND n.effect_started=0)) OR ({}) OR ({} AND EXISTS(SELECT 1 FROM native_stream_operations ns JOIN operations sub ON sub.record_id=ns.operation_record_id WHERE sub.record_id=NEW.operation_record_id AND NEW.participant_id=ns.participant_id AND NEW.identity_id=sub.owner_id AND NEW.membership_epoch=ns.membership_epoch)) OR ({root} AND {function}('intent-member-birth',NEW.operation_record_id,NULL,'intent-birth',json_array(NEW.operation_record_id,NEW.participant_id,NEW.identity_id,NEW.membership_epoch),NULL,NULL))", initial_slot("NEW.operation_record_id"), rejected_native_member_birth(), native_stream_birth("NEW.operation_record_id"), function=phase_ledger::FUNCTION, root=intent_birth_root()),
             "operation_effects" => format!("({} AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=NEW.operation_record_id AND n.effect_started=0)) OR ({} AND NEW.provider='native-stream' AND NEW.correlation_key=NEW.operation_record_id AND NEW.idempotency_mode='none' AND NEW.state='submitting' AND NEW.attempt=1 AND NEW.submission_generation=1 AND NEW.provider_ref IS NULL AND NEW.observation_json IS NULL AND NEW.compensates_effect_id IS NULL AND NOT EXISTS(SELECT 1 FROM operation_effects prior WHERE prior.operation_record_id=NEW.operation_record_id)) OR ({})", initial_slot("NEW.operation_record_id"), native_stream_birth("NEW.operation_record_id"), phase_ledger_effect_insert()),
-            "native_replacement_audiences" => format!("((NEW.phase='activate' AND json_extract(NEW.capture_json,'$.candidate_only')=1 AND {function}('candidate-activation-audience',NEW.operation_record_id,NEW.effect_id,NEW.phase,NEW.capture_json,NULL,NULL)) OR (NEW.phase='commit' AND {function}('commit-audience',NEW.operation_record_id,NEW.effect_id,NEW.phase,NEW.capture_json,NULL,NULL))) AND EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=NEW.operation_record_id AND n.runtime_epoch=NEW.runtime_epoch)", function=phase_ledger::FUNCTION),
+            "native_replacement_audiences" => format!("((NEW.phase='activate' AND json_extract(NEW.capture_json,'$.candidate_only')=1 AND {function}('candidate-activation-audience',NEW.operation_record_id,NEW.effect_id,NEW.phase,NEW.capture_json,NULL,NULL))) AND EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=NEW.operation_record_id AND n.runtime_epoch=NEW.runtime_epoch)", function=phase_ledger::FUNCTION),
             "native_replacements" => fresh_reservation_row(),
             "native_replacement_steps" => format!("({}) OR ({})", fresh_reservation_step(), resource_step_birth()),
             "operation_endpoints" => format!("({} AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=NEW.operation_record_id AND n.effect_started=0)) OR ({root} AND {function}('intent-endpoint-birth',NEW.operation_record_id,NULL,'intent-birth',json_array(NEW.operation_record_id,NEW.endpoint_id,NEW.revision),NULL,NULL))", initial_slot("NEW.operation_record_id"), function=phase_ledger::FUNCTION, root=intent_birth_root()),
@@ -660,15 +617,11 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
     }
     if action == "update" && table == "native_replacement_steps" {
         return format!(
-            "({}) OR ({}) OR ({}) OR ({})",
+            "({}) OR ({}) OR ({})",
             preparation_step_start(),
             resource_step_confirm(),
-            resource_step_start(),
-            commit_step_confirm()
+            resource_step_start()
         );
-    }
-    if action == "update" && table == "connections" {
-        return commit_connection_revision();
     }
     if action == "update" && table == "messages" {
         // explicit_message_metadata performs a same-value UPDATE after INSERT.

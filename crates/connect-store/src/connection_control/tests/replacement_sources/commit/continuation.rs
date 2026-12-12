@@ -193,7 +193,9 @@ fn exact_started_commit_can_read_current_public_pair_before_journal_projection()
                 .unwrap();
         }
     }
-    assert_ne!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    // Admission and capture hold the commit in memory: nothing is written
+    // before the switch-over.
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
     assert!(m
         .f
         .store
@@ -274,14 +276,10 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
                 c.execute(sql, [record]).unwrap();
             }
             "foreign-attempt" => {
-                let sql = "UPDATE native_replacement_steps SET attempt_id='another-attempt' WHERE operation_record_id=?1 AND phase='commit'";
-                immutable(
-                    c.execute(sql, [record]).unwrap_err(),
-                    "native replacement step is immutable",
-                );
-                c.execute_batch("DROP TRIGGER native_replacement_step_immutable")
-                    .unwrap();
-                c.execute(sql, [record]).unwrap();
+                // The begun commit is held in memory until the switch-over.
+                m.f.store
+                    .replacement_setup
+                    .foreign_commit_attempt_for_test(record, "another-attempt");
             }
             "cancelled" => {
                 c.execute(

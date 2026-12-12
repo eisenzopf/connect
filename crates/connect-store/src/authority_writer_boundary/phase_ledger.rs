@@ -1,7 +1,6 @@
 //! Exact same-Unit positive native phase metadata; never an IO authorization.
 use super::*;
 use rusqlite::OptionalExtension;
-pub(crate) mod commit;
 pub(crate) mod data_control;
 mod encoding;
 mod intent;
@@ -35,7 +34,6 @@ pub(super) struct Active {
     root_revision: i64,
     reservation_root: Option<String>,
     candidate_audience: Option<String>,
-    commit_capture: Option<commit::Capture>,
     scoped_capture: Option<scoped::Capture>,
     data_control_capture: Option<data_control::Capture>,
     // Pins the original complete Read until this transaction permit ends.
@@ -126,11 +124,6 @@ impl State {
             }
             if active.scoped_capture.is_some() {
                 return scoped::matches(
-                    active, action, record, effect, phase, expected, attempt, revision,
-                );
-            }
-            if key.phase == "commit" {
-                return commit::matches(
                     active, action, record, effect, phase, expected, attempt, revision,
                 );
             }
@@ -336,6 +329,14 @@ impl State {
             rusqlite::params![key.record,key.runtime,key.reservation,key.digest], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
         let (owner, cid, candidate, generation, root_revision) =
             root.ok_or_else(Error::forbidden)?;
+        // A commit held in memory has no row yet; no earlier phase follows it.
+        if store
+            .replacement_setup
+            .step(&key.record, "commit")
+            .is_some()
+        {
+            return Err(Error::forbidden());
+        }
         if !store.authority_covers(
             proof,
             &[
@@ -473,7 +474,6 @@ impl State {
             root_revision,
             reservation_root: None,
             candidate_audience,
-            commit_capture: None,
             scoped_capture: None,
             data_control_capture: None,
             _proof: proof.clone(),

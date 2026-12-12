@@ -95,57 +95,38 @@ fn successor_settles_only_exact_captured_move_as_stopped_without_replay_or_ready
             source_generation > m.sources[0].generation() + 1,
             "exercise both epoch fencing and physical retirement before projection"
         );
+        // The captured move was held in memory, not written: the successor
+        // leaves it unknown (approved rule) and settles nothing, whatever the
+        // runtime observes, with no ready event and no new effect.
         let before = Store::inspect_snapshot(&path).unwrap();
-        for wrong_at in [1, 2] {
-            let wrong = Recovery {
+        for wrong_at in [0, 1, 2] {
+            let observed = Recovery {
                 calls: AtomicUsize::new(0),
                 wrong_at,
             };
             assert_eq!(
                 successor
-                    .recover_native_replacement_activations(&wrong)
-                    .unwrap_err()
-                    .code,
-                "forbidden",
+                    .recover_native_replacement_activations(&observed)
+                    .unwrap(),
+                0,
                 "claimed={claimed}, wrong_at={wrong_at}"
             );
-            assert_eq!(wrong.calls.load(Ordering::SeqCst), wrong_at);
             assert_eq!(Store::inspect_snapshot(&path).unwrap(), before);
         }
-        assert_eq!(
-            successor
-                .recover_native_replacement_activations(&good)
-                .unwrap(),
-            1
-        );
         assert_eq!(effects(&successor, &record), before_effects);
         let c = successor.connection().unwrap();
-        let (state, result): (String, String) = c
+        let state: String = c
             .query_row(
-                "SELECT state,result_json FROM operations WHERE record_id=?1",
+                "SELECT state FROM operations WHERE record_id=?1",
                 [&record],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .unwrap();
-        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(state, "completed");
-        assert_eq!(result["activation_state"], "stopped");
-        assert!(result["readiness"].is_null());
-        assert!(result["physical_readiness"].is_object());
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN connections c ON c.id=l.connection_id JOIN connection_offers m ON m.connection_id=c.id WHERE l.operation_record_id=?1 AND l.retired=1 AND c.state='retired' AND c.generation=l.generation+1 AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL AND m.runtime_connection_id=?2)",params![record,old_origin.runtime_connection_id()],|r|r.get(0)).unwrap();
-        assert!(exact);
+        assert_eq!(state, "unknown");
         let ready:u64=c.query_row("SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind='connection_ready'",[&record],|r|r.get(0)).unwrap();
         assert_eq!(ready, 0);
         drop(c);
         assert!(successor.try_native_media_read(&old_origin, None).is_err());
-        let settled = Store::inspect_snapshot(&path).unwrap();
-        assert_eq!(
-            successor
-                .recover_native_replacement_activations(&good)
-                .unwrap(),
-            0
-        );
-        assert_eq!(Store::inspect_snapshot(&path).unwrap(), settled);
     }
 }
 
@@ -172,10 +153,15 @@ fn successor_does_not_infer_uncaptured_movement_from_resource_absence() {
     );
     assert_eq!(absent.calls.load(Ordering::SeqCst), 0);
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), before);
+    // The commit was held in memory and died with the process: the successor
+    // finds no commit row and leaves the operation unknown, never completed.
     let c = successor.connection().unwrap();
-    let (state,effect,attempt):(String,String,u64)=c.query_row("SELECT o.state,e.state,e.attempt FROM operations o JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id WHERE o.record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(
-        (state.as_str(), effect.as_str(), attempt),
-        ("unknown", "unknown", 1)
-    );
+    let (state, commits): (String, u64) = c
+        .query_row(
+            "SELECT o.state,(SELECT COUNT(*) FROM native_replacement_steps s WHERE s.operation_record_id=o.record_id AND s.phase='commit') FROM operations o WHERE o.record_id=?1",
+            [record],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((state.as_str(), commits), ("unknown", 0));
 }

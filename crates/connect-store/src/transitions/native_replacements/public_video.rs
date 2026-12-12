@@ -471,6 +471,10 @@ fn historical(
     p: &NativeReplacementPrepared,
 ) -> Result<(serde_json::Value, Vec<AuthorityScope>)> {
     local_owner(store, &p.owner, &p.runtime)?;
+    // A commit begun and held in memory excludes this read as its row would.
+    if store.replacement_setup.step(&p.record, "commit").is_some() {
+        return Err(Error::forbidden());
+    }
     let raw:Option<(String,String,String)>=c.query_row("SELECT n.plan_json,o.owner_id,o.conversation_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.state='confirmed' AND o.command_type='connection.replace' AND (o.state IN ('preparing','cancelled','failed') OR (o.state='unknown' AND o.cancel_requested=1)) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps k WHERE k.operation_record_id=n.operation_record_id AND k.phase='commit') AND NOT EXISTS(SELECT 1 FROM operation_effects ce WHERE ce.operation_record_id=n.operation_record_id AND ce.provider='native-replacement-commit')",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     let (raw, owner, cid) = raw.ok_or_else(Error::forbidden)?;
     let saved: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;

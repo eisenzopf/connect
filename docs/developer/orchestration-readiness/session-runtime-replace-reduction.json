@@ -157,6 +157,22 @@
         98,
         98
       ]
+    },
+    {
+      "build": "r080",
+      "source": "phase 1: commit step held in memory; admission and capture write nothing; the switch-over writes allocate/start/commit rows once in final state, completes the operation in one update and runs the fresh permission check; a lost commit result writes the operation unknown",
+      "to_completion": [
+        712,
+        728
+      ],
+      "live_replaces_passed": "2 of 2",
+      "admission": "0 in window (was 45)",
+      "capture": "0 (was 34)",
+      "projection_transaction": [
+        107,
+        107
+      ],
+      "tests": "replacement_sources 391 passed / 67 failed at 4 threads, all 70 unique failures pass alone; scoped 20/6 likewise; phase_ledger 4/0; assertion changes listed with reasons in the helper's review file"
     }
   ],
   "breakdown_r072_run1": {

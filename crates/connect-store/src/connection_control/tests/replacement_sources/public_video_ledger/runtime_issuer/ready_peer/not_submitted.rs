@@ -97,13 +97,22 @@ fn typed_cleanup_requires_actual_same_owned_negative_durable_fact_and_preserves_
     );
     let recorded = record_negative(&m, &captured);
     assert_eq!(recorded.state, OperationState::Preparing);
+    // The negative is held in memory with the commit: no failed effect row.
     assert_eq!(
         recorded
             .effects
             .iter()
-            .filter(|e| e.provider == "native-replacement-commit"
-                && e.state == connect_protocol::transitions::EffectState::Failed)
+            .filter(|e| e.provider == "native-replacement-commit")
             .count(),
+        0
+    );
+    assert_eq!(
+        m.scene
+            .f
+            .store
+            .replacement_setup
+            .held_for_test("commit")
+            .len(),
         1
     );
     // Acquire cleanup custody AFTER the durable metadata recorder settles;

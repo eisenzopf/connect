@@ -1122,8 +1122,6 @@ fn adopted_return_cleanup_preserves_current_pending_handoff_presence_and_unaffec
 
 mod negatives;
 
-mod sql_controls;
-
 mod sql_ready_controls;
 
 mod admission_trace;

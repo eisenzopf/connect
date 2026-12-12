@@ -102,28 +102,27 @@ impl NativeReplacementSceneRead {
     }
 }
 impl NativeReplacementAudienceCapture {
-    /// Exact current live-original deltas for a sealed historical Commit. The
-    /// fresh target is still absent and is not an original Connection UPDATE.
-    /// Existing/claimed/retired slots keep Writer custody; a descriptor alone
-    /// cannot prove a subsequently appearing candidate row is the same slot.
-    pub(crate) fn positive_commit_json(
+    /// Exact current live-original deltas for a sealed historical Commit:
+    /// the capture and each retained connection's readiness before and after.
+    /// None when the capture cannot be recorded by the scoped switch-over
+    /// (claimed, existing or retired slots keep the broad writer).
+    pub(crate) fn final_ready(
         &self,
         store: &Store,
         c: &Connection,
-        record: &str,
-        runtime: &str,
         candidate_connection: &str,
         candidate_runtime: &str,
         candidate_generation: u64,
-    ) -> Result<Option<(String, Vec<String>)>> {
-        self.require(record, runtime, "commit")?;
-        if self.candidate_only.is_some() || runtime != store.runtime_epoch() {
+        source_connection: &str,
+    ) -> Result<Option<crate::transitions::native_replacements::setup_memory::FinalAudience>> {
+        self.require(&self.record, store.runtime_epoch(), "commit")?;
+        if self.candidate_only.is_some() {
             return Ok(None);
         }
         let Some((id, generation, before, after)) = self.values.get(candidate_runtime) else {
             return Ok(None);
         };
-        let dormant:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1) AND NOT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id=?1 AND retired=0)",params![candidate_connection,record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let dormant:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1) AND NOT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id=?1 AND retired=0)",params![candidate_connection,self.record],|r|r.get(0)).map_err(|_|Error::storage())?;
         if id != candidate_connection
             || *generation != candidate_generation
             || before.checked_add(1) != Some(*after)
@@ -137,30 +136,30 @@ impl NativeReplacementAudienceCapture {
             if !unique.insert(id) || before.checked_add(1) != Some(*after) {
                 return Ok(None);
             }
-            if source == candidate_runtime {
+            // The switch-over retires the source, clearing its readiness.
+            if source == candidate_runtime || id == source_connection {
                 continue;
             }
-            let row:Option<String>=c.query_row("SELECT readiness_json FROM connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?4 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM initial_telephone_answers a JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![id,generation,runtime,before],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            let Some(old) = row else {
+            let row:Option<(String,String)>=c.query_row("SELECT readiness_json,json_set(readiness_json,'$.stream_revision',?5) FROM connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?4 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM initial_telephone_answers a JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![id,generation,self.runtime,before,after],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+            let Some((old, next)) = row else {
                 return Ok(None);
             };
-            let next: String = c
-                .query_row(
-                    "SELECT json_set(?1,'$.stream_revision',?2)",
-                    params![old, after],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            let exact: String = c
-                .query_row(
-                    "SELECT json_array(?1,?2,?3,?4,?5)",
-                    params![id, generation, runtime, old, next],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            connections.push(exact);
+            connections.push((id.clone(), old, next));
         }
-        Ok(Some((self.json()?, connections)))
+        Ok(Some(
+            crate::transitions::native_replacements::setup_memory::FinalAudience {
+                json: self.json()?,
+                connections,
+            },
+        ))
+    }
+    /// The capture body the switch-over records, for memory's idempotence
+    /// check at capture time. Writes nothing.
+    pub(super) fn commit_json(&self) -> Result<String> {
+        if self.phase != "commit" {
+            return Err(Error::forbidden());
+        }
+        self.json()
     }
     pub(super) fn require(&self, record: &str, runtime: &str, phase: &str) -> Result<()> {
         if self.record != record || self.runtime != runtime || self.phase != phase {
@@ -221,16 +220,6 @@ impl NativeReplacementAudienceCapture {
     }
     pub(super) fn record(&self, c: &Connection, store: &Store, effect: &str) -> Result<()> {
         self.record_in(c, store, effect, None)
-    }
-    pub(super) fn record_positive_commit(
-        &self,
-        c: &Connection,
-        store: &Store,
-        effect: &str,
-    ) -> Result<()> {
-        self.require(&self.record, store.runtime_epoch(), "commit")?;
-        let candidate:String=c.query_row("SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",[&self.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-        self.record_in(c, store, effect, Some(&candidate))
     }
     /// A candidate-only activation's capture, kept in memory until the commit.
     pub(super) fn activation_capture(&self, c: &Connection, store: &Store) -> Result<String> {

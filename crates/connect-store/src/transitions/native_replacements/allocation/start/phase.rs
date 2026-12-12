@@ -158,11 +158,10 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let committing: bool = crate::authority_facts::one(
-            &c,
-            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1)",
-            params![p.record],
-            |r| r.get(0),
+        // Held in memory while the setup is; begin_media repeats this check
+        // atomically under the setup mutex.
+        let committing = crate::transitions::native_replacements::setup_steps::commit_begun(
+            self, &c, &p.record,
         )?;
         drop(c);
         if committing {

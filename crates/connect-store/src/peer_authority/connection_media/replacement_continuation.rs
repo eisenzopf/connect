@@ -75,7 +75,22 @@ fn pending_facts(
     // original commit and local runtime, before any durable ordinary lifetime.
     // The installation epoch identifies native resources. The transition worker
     // also pins this database's filesystem identity; validate both exact owners.
-    let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND s.attempt_id=?2 AND s.effect_id=?3 AND r.runtime_epoch=?4 AND r.candidate_connection_id=?5 AND r.candidate_runtime_id=?6 AND r.generation=?7 AND s.started=1 AND e.provider='native-replacement-commit' AND e.attempt=1 AND e.submission_generation=1 AND e.state IN ('submitting','confirmed') AND o.state='preparing' AND o.cancel_requested=0 AND o.expires_at>?8 AND r.expires_at>?8 AND o.worker_runtime=?9 AND o.lease_owner=r.reservation_id AND o.lease_expires_at=r.expires_at AND json_extract(e.observation_json,'$.candidate')=?6 AND json_extract(e.observation_json,'$.generation')=?7 AND (s.observation_json IS NULL OR (json_extract(s.observation_json,'$.movement.candidate')=?6 AND json_extract(s.observation_json,'$.movement.generation')=?7)) AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",params![record,attempt,effect,runtime,connection,core,generation,crate::now(),store.transition_runtime],|r|r.get(0)).map_err(|_| Error::storage())?;
+    // A commit held in memory is read from its lock-free view, never a lock.
+    let exact: bool = if let Some(step) = store.replacement_setup.commit_view(record) {
+        !step.unknown
+            && step.attempt == *attempt
+            && step.effect == *effect
+            && step
+                .expected_movement()
+                .is_some_and(|(candidate, moved)| candidate == *core && moved == *generation)
+            && (step.observation.is_none()
+                || step
+                    .movement()
+                    .is_some_and(|(candidate, moved)| candidate == *core && moved == *generation))
+            && c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id WHERE o.record_id=?1 AND r.runtime_epoch=?2 AND r.candidate_connection_id=?3 AND r.candidate_runtime_id=?4 AND r.generation=?5 AND o.state='preparing' AND o.cancel_requested=0 AND o.expires_at>?6 AND r.expires_at>?6 AND o.worker_runtime=?7 AND o.lease_owner=r.reservation_id AND o.lease_expires_at=r.expires_at AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",params![record,runtime,connection,core,generation,crate::now(),store.transition_runtime],|r|r.get(0)).map_err(|_| Error::storage())?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements r JOIN operations o ON o.record_id=r.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND s.attempt_id=?2 AND s.effect_id=?3 AND r.runtime_epoch=?4 AND r.candidate_connection_id=?5 AND r.candidate_runtime_id=?6 AND r.generation=?7 AND s.started=1 AND e.provider='native-replacement-commit' AND e.attempt=1 AND e.submission_generation=1 AND e.state IN ('submitting','confirmed') AND o.state='preparing' AND o.cancel_requested=0 AND o.expires_at>?8 AND r.expires_at>?8 AND o.worker_runtime=?9 AND o.lease_owner=r.reservation_id AND o.lease_expires_at=r.expires_at AND json_extract(e.observation_json,'$.candidate')=?6 AND json_extract(e.observation_json,'$.generation')=?7 AND (s.observation_json IS NULL OR (json_extract(s.observation_json,'$.movement.candidate')=?6 AND json_extract(s.observation_json,'$.movement.generation')=?7)) AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",params![record,attempt,effect,runtime,connection,core,generation,crate::now(),store.transition_runtime],|r|r.get(0)).map_err(|_| Error::storage())?
+    };
     if !exact {
         // An in-flight packet can straddle the exact final SQL publication.
         // Signal only this known phase edge as retryable. The caller starts a

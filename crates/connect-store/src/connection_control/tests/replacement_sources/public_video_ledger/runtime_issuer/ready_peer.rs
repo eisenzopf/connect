@@ -748,7 +748,8 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
         Store::inspect_snapshot(m.scene.f.store.path()).unwrap(),
         before
     );
-    assert_eq!(readiness_rows(&m), 1);
+    // The switch-over released the held setup; replay never recreates it.
+    assert_eq!(readiness_rows(&m), 0);
     assert_eq!(m.scene.f.count("native_replacement_public_video_phases"), 4);
     assert_eq!(
         snapshot(&m.scene.f, &m.scene.key, &m.scene.command),

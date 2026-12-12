@@ -228,7 +228,8 @@ fn scoped_final_ready_constructor_rejects_forged_future_rows_under_actual_curren
                     }
                     *transition = Transition::new(&tx, old.as_ref(), Some(&new)).unwrap();
                 }
-                assert!(count>=5,"forged result must remain coherent through completed/invalidate/touch row chain");
+                // One operations update completes, invalidates and touches.
+                assert_eq!(count, 1, "forged result must remain coherent through the single completing operations row");
             }
             "extra-scope" => p.required.push(
                 crate::AuthorityScope::connection(
@@ -478,7 +479,10 @@ fn actual_ready_publisher_cannot_commit_after_original_short_operator_expiry() {
         .unwrap(),
         0
     );
-    assert_eq!(c.query_row("SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&captured.commit_ledger_key().record],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // The refused switch-over rolled back: the confirmed commit stays held
+    // in memory, with no commit effect row.
+    assert_eq!(c.query_row("SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&captured.commit_ledger_key().record],|r|r.get::<_,u64>(0)).unwrap(),0);
+    assert_eq!(m.f.store.replacement_setup.held_for_test("commit").len(), 1);
 }
 
 #[test]

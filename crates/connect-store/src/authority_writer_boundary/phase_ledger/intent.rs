@@ -83,7 +83,6 @@ impl State {
             root_revision: 0,
             reservation_root: Some(root),
             candidate_audience: None,
-            commit_capture: None,
             scoped_capture: None,
             data_control_capture: None,
             _proof: proof.clone(),

@@ -23,7 +23,12 @@ pub(super) fn require_current(
         "SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1) OR EXISTS(SELECT 1 FROM native_replacement_lifetimes WHERE operation_record_id=?1)",
         [&prepared.record], |row| row.get(0),
     ).map_err(|_| Error::storage())?;
-    if advanced {
+    if advanced
+        || store
+            .replacement_setup
+            .step(&prepared.record, "commit")
+            .is_some()
+    {
         // This exact private capability has ended. The same original writer
         // may wait for its ordinary policy; it cannot reuse this private read.
         return Err(Error::new(

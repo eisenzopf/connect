@@ -443,7 +443,22 @@ pub(super) fn pending_candidate(
     // Exact durable Started owner or its original captured observation. Once
     // Core selects this generation, the temporary reservation clock cannot
     // stop it while the same operation's status or Ready recording is delayed.
-    let pending: bool = c.query_row(
+    // A commit held in memory is read from its lock-free view, never a lock.
+    let pending: bool = if let Some(step) = store.replacement_setup.commit_view(record) {
+        !step.unknown
+            && step.attempt == *attempt
+            && step.effect == *effect
+            && (step.observation.is_none()
+                || step.movement().is_some_and(|(_, moved)| moved == *generation))
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
+                 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.candidate_connection_id=?3
+                   AND n.candidate_runtime_id=?4 AND o.state IN ('preparing','unknown','committing'))",
+                params![record, runtime, connection, core],
+                |row| row.get(0),
+            ).map_err(|_| Error::storage())?
+    } else {
+        c.query_row(
         "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
          JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit'
          JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id
@@ -454,7 +469,8 @@ pub(super) fn pending_candidate(
                 OR (json_extract(s.observation_json,'$.movement.generation')=?7 AND e.state='confirmed')))",
         params![record, runtime, connection, core, attempt, effect, generation],
         |row| row.get(0),
-    ).map_err(|_| Error::storage())?;
+    ).map_err(|_| Error::storage())?
+    };
     if !pending || runtime != store.runtime_epoch() {
         return Err(Error::forbidden());
     }
@@ -480,25 +496,25 @@ pub(super) fn pending_candidate(
         return Err(Error::forbidden());
     }
     let fields: Option<(String, String, String, String)> = crate::authority_facts::row(
-            c,
-            "SELECT e.address,e.capabilities_json,cap.capabilities_json,sp.role
+        c,
+        "SELECT e.address,e.capabilities_json,cap.capabilities_json,sp.role
          FROM endpoints e JOIN session_participants sp ON sp.session_id=?1
           AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'
          JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
           AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
          WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6
           AND e.verification_state='verified' AND e.transport=?7",
-            params![
-                origin.session_id(),
-                origin.participant_id(),
-                origin.membership_epoch(),
-                origin.endpoint_id,
-                origin.binding.device.id,
-                meta.actor.identity_id,
-                activation.target().endpoint_transport.as_str()
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+        params![
+            origin.session_id(),
+            origin.participant_id(),
+            origin.membership_epoch(),
+            origin.endpoint_id,
+            origin.binding.device.id,
+            meta.actor.identity_id,
+            activation.target().endpoint_transport.as_str()
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
     let (address, endpoint_capabilities, accepted, role) = fields.ok_or_else(Error::forbidden)?;
     let mut view = activation.target().clone();
     view.session.actor = member;

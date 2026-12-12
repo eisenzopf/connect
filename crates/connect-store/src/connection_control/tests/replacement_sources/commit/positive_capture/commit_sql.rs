@@ -271,6 +271,7 @@ fn commit_begin_sql_reacquire_defers_without_parking_full_scene_writer() {
         }
     };
     let once = counts(&store, &operation);
+    let held = store.replacement_setup.held_for_test("commit").len();
     let healthy_original = healthy_snapshot.admit_original(healthy_stamp);
     let healthy_before_negative_cleanup = healthy_io.current()
         && healthy_epoch.current()
@@ -295,9 +296,11 @@ fn commit_begin_sql_reacquire_defers_without_parking_full_scene_writer() {
         old_epoch_revoked && old_epoch_still_revoked,
         "a real Writer announcement must never revive the original queued stamp"
     );
+    // The begun commit is held in memory until the switch-over: exactly one,
+    // and no commit row.
     assert_eq!(
-        once.unwrap(),
-        (1, 1),
+        (once.unwrap(), held),
+        ((0, 0), 1),
         "same original root begins exactly one Commit attempt"
     );
     assert!(returned_while_sql_held && writer_released,
@@ -335,25 +338,30 @@ fn read_only_commit_refusal_cannot_masquerade_as_definite_sql_deferral() {
 
 #[test]
 fn commit_begin_sql_body_error_is_terminal_and_rolls_back_original_attempt() {
+    // The commit step is written once, by the switch-over. A body fault there
+    // rolls the whole switch-over back; the same held capture then projects
+    // exactly once after the fault is removed.
     let m = fixture(true);
+    let captured = capture(&m);
+    m.f.store
+        .record_native_replacement_committed(&captured)
+        .unwrap();
+    assert_eq!(counts(&m.f.store, &m.command.operation_id).unwrap(), (0, 0));
     m.f.store
         .connection()
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER commit_begin_body_fault BEFORE INSERT ON native_replacement_steps
-         WHEN NEW.phase='commit' BEGIN SELECT RAISE(ABORT,'actual Commit begin body fault'); END;",
+         WHEN NEW.phase='commit' BEGIN SELECT RAISE(ABORT,'actual Commit body fault'); END;",
         )
         .unwrap();
-    let until = Instant::now() + Duration::from_secs(2);
-    let read = scene(&m.f.store, &m.origin, &m.sources, until).unwrap();
-    let result =
+    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    let code = metadata(|| {
         m.f.store
-            .try_begin_native_replacement_commit(m.origin.clone(), &read);
-    let code = result.as_ref().err().map(|e| e.code.clone());
-    drop(result);
-    drop(read);
-    // This error happened AFTER the Unit, transaction and effect INSERT. Its
-    // exact original transaction rolls back; it must NEVER be typed None.
+            .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
+    })
+    .err()
+    .map(|e| e.code);
     let rolled_back = counts(&m.f.store, &m.command.operation_id).unwrap();
     m.f.store
         .connection()
@@ -362,17 +370,11 @@ fn commit_begin_sql_body_error_is_terminal_and_rolls_back_original_attempt() {
         .unwrap();
     assert_eq!(code.as_deref(), Some("storage-unavailable"));
     assert_eq!(rolled_back, (0, 0));
-    // A separate explicit caller action can begin the same root after the
-    // injected fault is removed; the admission loop itself never retries Err.
-    let read = scene(&m.f.store, &m.origin, &m.sources, until).unwrap();
-    let attempt =
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    metadata(|| {
         m.f.store
-            .try_begin_native_replacement_commit(m.origin.clone(), &read)
-            .unwrap()
-            .expect("SQL is free");
-    drop(read);
-    let once = counts(&m.f.store, &m.command.operation_id).unwrap();
-    let settled = settle_not_submitted(&m.f.store, &m.started, attempt);
-    settled.unwrap();
-    assert_eq!(once, (1, 1));
+            .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
+    })
+    .unwrap();
+    assert_eq!(counts(&m.f.store, &m.command.operation_id).unwrap(), (1, 1));
 }

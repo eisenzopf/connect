@@ -27,19 +27,19 @@ fn append(c: &Connection, all: &mut Vec<Transition>, old: Option<&Row>, new: &Ro
     all.push(Transition::new(c, old, Some(new))?);
     Ok(())
 }
-/// The exact rows the switch-over writes for the allocation and start held in
-/// memory, in order: begun, started, submitted, observed and confirmed.
-pub(crate) fn switch_over_setup(
+/// The held allocation, start and commit, each as one confirmed effect and
+/// one observed step: exactly what `write_confirmed_setup` inserts.
+fn switch_over_setup(
     store: &Store,
     c: &Connection,
     record: &str,
-) -> Result<Vec<Transition>> {
-    let mut all = Vec::new();
+    all: &mut Vec<Transition>,
+) -> Result<()> {
     for (phase, step) in
         crate::transitions::native_replacements::setup_steps::setup_for_switch_over(store, record)?
     {
         let observation = step.observation.clone().ok_or_else(Error::forbidden)?;
-        let prepared = Row::new(
+        let effect = Row::new(
             Table::Effects,
             vec![
                 text(&step.effect),
@@ -47,137 +47,36 @@ pub(crate) fn switch_over_setup(
                 text(format!("native-replacement-{phase}")),
                 text(&step.effect),
                 text("none"),
-                text("prepared"),
-                Value::Integer(0),
+                text("confirmed"),
+                Value::Integer(1),
                 Value::Null,
                 text(&step.expected),
-                Value::Integer(0),
+                Value::Integer(1),
                 Value::Null,
             ],
         )?;
-        append(c, &mut all, None, &prepared)?;
-        let begun = Row::new(
+        append(c, all, None, &effect)?;
+        let observed = Row::new(
             Table::ReplacementSteps,
             vec![
                 text(record),
                 text(phase),
                 text(&step.attempt),
                 text(&step.effect),
-                Value::Integer(0),
-                Value::Null,
+                Value::Integer(1),
+                text(observation),
             ],
         )?;
-        append(c, &mut all, None, &begun)?;
-        let mut started = begun.clone();
-        started.set("started", Value::Integer(1))?;
-        append(c, &mut all, Some(&begun), &started)?;
-        let mut submitting = prepared.clone();
-        submitting.set("state", text("submitting"))?;
-        submitting.set("attempt", Value::Integer(1))?;
-        submitting.set("submission_generation", Value::Integer(1))?;
-        append(c, &mut all, Some(&prepared), &submitting)?;
-        let mut observed = started.clone();
-        observed.set("observation_json", text(observation))?;
-        append(c, &mut all, Some(&started), &observed)?;
-        let mut confirmed = submitting.clone();
-        confirmed.set("state", text("confirmed"))?;
-        append(c, &mut all, Some(&submitting), &confirmed)?;
+        append(c, all, None, &observed)?;
     }
-    Ok(all)
-}
-pub(super) fn begin_plan<'a>(
-    store: &Store,
-    c: &Connection,
-    origin: &'a NativeReplacementMediaOrigin,
-    read: &'a NativeReplacementSceneRead,
-    attempt: &str,
-    effect: &str,
-    expected: &str,
-    at: i64,
-) -> Result<Plan<'a>> {
-    let p = &origin.started.attempt.allocated.attempt.prepared;
-    let context = read.media.source.context();
-    // Allocation and start were held in memory (D4); they are written here.
-    let mut all = switch_over_setup(store, c, &p.record)?;
-    let effect_prepared = Row::new(
-        Table::Effects,
-        vec![
-            text(effect),
-            text(&p.record),
-            text("native-replacement-commit"),
-            text(effect),
-            text("none"),
-            text("prepared"),
-            Value::Integer(0),
-            Value::Null,
-            text(expected),
-            Value::Integer(0),
-            Value::Null,
-        ],
-    )?;
-    append(c, &mut all, None, &effect_prepared)?;
-    let step = Row::new(
-        Table::ReplacementSteps,
-        vec![
-            text(&p.record),
-            text("commit"),
-            text(attempt),
-            text(effect),
-            Value::Integer(0),
-            Value::Null,
-        ],
-    )?;
-    append(c, &mut all, None, &step)?;
-    let mut started = step.clone();
-    started.set("started", Value::Integer(1))?;
-    append(c, &mut all, Some(&step), &started)?;
-    let mut submitting = effect_prepared.clone();
-    submitting.set("state", text("submitting"))?;
-    submitting.set("attempt", Value::Integer(1))?;
-    submitting.set("submission_generation", Value::Integer(1))?;
-    append(c, &mut all, Some(&effect_prepared), &submitting)?;
-    let old = row(c, Table::Operations, &p.record)?;
-    let mut touched = old.clone();
-    touched.set(
-        "revision",
-        Value::Integer(
-            integer(&old, "revision")?
-                .checked_add(1)
-                .ok_or_else(Error::forbidden)?,
-        ),
-    )?;
-    touched.set("updated_at", Value::Integer(at))?;
-    append(c, &mut all, Some(&old), &touched)?;
-    let until:i64=c.query_row("SELECT min(o.expires_at,n.expires_at) FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !read.current() || p.runtime != store.runtime_epoch() {
-        return Err(Error::forbidden());
-    }
-    Ok(Plan {
-        key: Key {
-            record: p.record.clone(),
-            phase: "scoped-commit-begin",
-            attempt: attempt.into(),
-            effect: effect.into(),
-            expected: expected.into(),
-            runtime: p.runtime.clone(),
-            reservation: p.reservation.clone(),
-            digest: p.hash.clone(),
-            stage: Stage::Begin,
-        },
-        witness: Witness::Begin { origin, read },
-        purpose: Purpose::CommitBegin,
-        source: context.source_connection_id.clone(),
-        candidate: Some(read.media.target.connection.connection_id.clone()),
-        required: read.journal_begin_scopes()?,
-        until: Some(until.min(read.media.source.expires_at())),
-        transitions: all,
-    })
+    Ok(())
 }
 
 /// Only current known public Ready with a fresh absent candidate enters this
 /// plan. Claimed/private/stopped/successor/Unknown cases keep the original broad
 /// metadata Writer; actual Core work is never repeated by either path.
 pub(super) fn ready_plan<'a>(
+    store: &Store,
     c: &Connection,
     p: &Projection,
     captured: &'a NativeReplacementCommitted,
@@ -291,13 +190,55 @@ pub(super) fn ready_plan<'a>(
     revised.set("topology_revision", number(topology)?)?;
     revised.set("updated_at", Value::Integer(at))?;
     append(c, &mut all, Some(&session), &revised)?;
-    let mut committing = root.clone();
-    committing.set("state", text("committing"))?;
-    append(c, &mut all, Some(&root), &committing)?;
-    let mut completed = committing.clone();
+    // The held setup and commit, then the commit's audience capture and each
+    // retained connection's recorded stream revision, as the capture saw them.
+    switch_over_setup(store, c, &p.record, &mut all)?;
+    if let Some(audience) = captured.final_ready_audience(store, c)? {
+        let captured_row = Row::new(
+            Table::Audiences,
+            vec![
+                text(&p.record),
+                text("commit"),
+                text(&p.effect),
+                text(&p.runtime),
+                text(&audience.json),
+            ],
+        )?;
+        append(c, &mut all, None, &captured_row)?;
+        for (id, before, after) in &audience.connections {
+            let old = row(c, Table::Connections, id)?;
+            if old.get("readiness_json")? != &text(before) {
+                return Err(Error::forbidden());
+            }
+            let mut new = old.clone();
+            new.set("readiness_json", text(after))?;
+            append(c, &mut all, Some(&old), &new)?;
+        }
+    }
+    let mut completed = root.clone();
+    for column in ["lease_owner", "lease_expires_at", "worker_runtime"] {
+        completed.set(column, Value::Null)?;
+    }
+    completed.set(
+        "worker_generation",
+        Value::Integer(
+            integer(&root, "worker_generation")?
+                .saturating_add(1)
+                .min(9_007_199_254_740_991),
+        ),
+    )?;
+    completed.set(
+        "revision",
+        Value::Integer(
+            integer(&root, "revision")?
+                .checked_add(1)
+                .ok_or_else(Error::forbidden)?,
+        ),
+    )?;
+    completed.set("updated_at", Value::Integer(at))?;
     completed.set("state", text("completed"))?;
     completed.set("result_json", text(result.to_string()))?;
-    append(c, &mut all, Some(&committing), &completed)?;
+    append(c, &mut all, Some(&root), &completed)?;
     let replacement_lifetime = Row::new(
         Table::NativeReplacementLifetimes,
         vec![
@@ -332,30 +273,6 @@ pub(super) fn ready_plan<'a>(
         ],
     )?;
     append(c, &mut all, None, &native_lifetime)?;
-    let mut invalidated = completed.clone();
-    for column in ["lease_owner", "lease_expires_at", "worker_runtime"] {
-        invalidated.set(column, Value::Null)?;
-    }
-    invalidated.set(
-        "worker_generation",
-        Value::Integer(
-            integer(&completed, "worker_generation")?
-                .saturating_add(1)
-                .min(9_007_199_254_740_991),
-        ),
-    )?;
-    append(c, &mut all, Some(&completed), &invalidated)?;
-    let mut touched = invalidated.clone();
-    touched.set(
-        "revision",
-        Value::Integer(
-            integer(&invalidated, "revision")?
-                .checked_add(1)
-                .ok_or_else(Error::forbidden)?,
-        ),
-    )?;
-    touched.set("updated_at", Value::Integer(at))?;
-    append(c, &mut all, Some(&invalidated), &touched)?;
     Ok(Plan {
         key: Key {
             record: p.record.clone(),
@@ -396,22 +313,4 @@ pub(super) fn publication_result(
     Ok(
         serde_json::json!({"activation_state":if stopped{"stopped"}else{"ready"},"retained_connection_ids":[retained],"admitted_connection_ids":[target.connection.connection_id],"retired_connection_ids":retired,"conversation_revision":null,"connection_id":target.connection.connection_id,"replaces":source,"generation":target.connection.generation,"participant_id":target.connection.participant_id,"membership_epoch":target.connection.membership_epoch,"endpoint_id":target.connection.endpoint_id,"device_id":target.device_id,"readiness":if stopped {serde_json::Value::Null}else{ready["readiness"].clone()},"physical_readiness":ready["readiness"],"native_activation":ready["native_activation"],"session_revision":topology}),
     )
-}
-
-#[cfg(test)]
-impl Store {
-    /// The production setup rows, for tests that rebuild the begin plan.
-    pub(crate) fn switch_over_setup_for_test(
-        &self,
-        c: &Connection,
-        record: &str,
-    ) -> Result<Vec<Transition>> {
-        switch_over_setup(self, c, record)
-    }
-    /// The production setup writes, in the same order.
-    pub(crate) fn write_switch_over_setup_for_test(&self, c: &Connection, record: &str) -> Result<()> {
-        let setup =
-            crate::transitions::native_replacements::setup_steps::setup_for_switch_over(self, record)?;
-        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(c, record, &setup)
-    }
 }

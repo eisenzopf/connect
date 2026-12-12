@@ -34,8 +34,8 @@ pub(super) fn setup_step(
     )
 }
 
-/// The switch-over writes the allocation and start held in memory, each as
-/// the begun, submitted and confirmed rows the scoped plan lists, in order.
+/// The switch-over writes the allocation, start and commit held in memory,
+/// each as one confirmed effect and one observed step, in that order.
 pub(crate) fn write_confirmed_setup(
     c: &Connection,
     record: &str,
@@ -43,22 +43,15 @@ pub(crate) fn write_confirmed_setup(
 ) -> Result<()> {
     for (phase, step) in steps {
         let observation = step.observation.as_deref().ok_or_else(Error::forbidden)?;
-        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-'||?3,?1,'none','prepared',?4)",params![step.effect,record,phase,step.expected]).map_err(|_|Error::storage())?;
-        c.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,?2,?3,?4)",params![record,phase,step.attempt,step.effect]).map_err(|_|Error::storage())?;
-        c.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase=?2",params![record,phase]).map_err(|_|Error::storage())?;
-        c.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1",[&step.effect]).map_err(|_|Error::storage())?;
-        c.execute("UPDATE native_replacement_steps SET observation_json=?3 WHERE operation_record_id=?1 AND phase=?2",params![record,phase,observation]).map_err(|_|Error::storage())?;
-        c.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [&step.effect],
-        )
-        .map_err(|_| Error::storage())?;
+        c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-'||?3,?1,'none','confirmed',1,1,?4)",params![step.effect,record,phase,step.expected]).map_err(|_|Error::storage())?;
+        c.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started,observation_json) VALUES(?1,?2,?3,?4,1,?5)",params![record,phase,step.attempt,step.effect,observation]).map_err(|_|Error::storage())?;
     }
     Ok(())
 }
 
 /// What the switch-over must write: nothing when the setup is not held here
-/// (its rows must already exist), else both confirmed steps.
+/// (its rows must already exist), else the confirmed allocation, start and
+/// commit.
 pub(crate) fn setup_for_switch_over(
     store: &Store,
     record: &str,
@@ -70,6 +63,19 @@ pub(crate) fn setup_for_switch_over(
         .replacement_setup
         .confirmed_setup(record)
         .ok_or_else(Error::forbidden)
+}
+
+/// Whether a commit was begun for `record`, in memory or in its rows.
+pub(crate) fn commit_begun(store: &Store, c: &Connection, record: &str) -> Result<bool> {
+    if store.replacement_setup.step(record, "commit").is_some() {
+        return Ok(true);
+    }
+    crate::authority_facts::one(
+        c,
+        "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1)",
+        params![record],
+        |r| r.get(0),
+    )
 }
 
 impl Store {

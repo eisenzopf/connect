@@ -4,9 +4,11 @@
 //! with the process, so after a restart there is nothing to resume: the client
 //! retries with the same operation ID. Only acceptance, the switch-over and the
 //! end of a replacement are written to the database.
+use arc_swap::ArcSwap;
 use connect_protocol::{Error, Result};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Replacements in setup at once. A full map refuses new setup.
@@ -14,14 +16,30 @@ const MAX_SETUPS: usize = 4_096;
 /// Far beyond any replacement's own deadline: a setup this old was abandoned.
 const ABANDONED: Duration = Duration::from_secs(600);
 
+/// Changes whenever any held commit step changes, so a memo keyed by the
+/// database version also notices a change that wrote nothing.
+static COMMIT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The current commit epoch, without a lock.
+pub(crate) fn commit_epoch() -> u64 {
+    COMMIT_EPOCH.load(Ordering::Acquire)
+}
+
 #[derive(Default)]
-pub(crate) struct SetupMemory(Mutex<HashMap<String, Setup>>);
+pub(crate) struct SetupMemory {
+    setups: Mutex<HashMap<String, Setup>>,
+    /// Each held commit step, published for packet readers. Reading it takes
+    /// no lock; it is replaced, under the setup mutex, on every change.
+    commits: ArcSwap<HashMap<String, Arc<Step>>>,
+}
 
 struct Setup {
     began: Instant,
     media: HashMap<&'static str, Media>,
     /// The activation's audience capture, as the commit reads it.
     activation_audience: Option<(String, String)>,
+    /// The commit's audience capture, once the commit is confirmed.
+    commit_audience: Option<String>,
 }
 
 /// One setup step: a media phase, or the allocation or start of the
@@ -37,6 +55,26 @@ struct Media {
 }
 
 const MEDIA_PHASES: [&str; 3] = ["attach", "activate", "readiness"];
+
+impl Media {
+    fn step(&self) -> Step {
+        Step {
+            attempt: self.attempt.clone(),
+            effect: self.effect.clone(),
+            expected: self.expected.clone(),
+            observation: self.observation.clone(),
+            unknown: self.unknown,
+        }
+    }
+}
+
+/// The commit's audience capture as the switch-over records it, and each
+/// retained connection's readiness before and after its stream revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FinalAudience {
+    pub(crate) json: String,
+    pub(crate) connections: Vec<(String, String, String)>,
+}
 
 /// A setup step as readers see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +93,23 @@ impl Step {
             && self.effect == effect
             && self.expected == expected
     }
+    /// For a commit: the observed movement's candidate and generation, if
+    /// confirmed. Parsed in memory; no lock or SQL.
+    pub(crate) fn movement(&self) -> Option<(String, u64)> {
+        let value: serde_json::Value = serde_json::from_str(self.observation.as_deref()?).ok()?;
+        Some((
+            value["movement"]["candidate"].as_str()?.to_owned(),
+            value["movement"]["generation"].as_u64()?,
+        ))
+    }
+    /// For a commit: the expected candidate and generation it was begun for.
+    pub(crate) fn expected_movement(&self) -> Option<(String, u64)> {
+        let value: serde_json::Value = serde_json::from_str(&self.expected).ok()?;
+        Some((
+            value["candidate"].as_str()?.to_owned(),
+            value["generation"].as_u64()?,
+        ))
+    }
     /// The same, and confirmed with this observation.
     pub(crate) fn confirmed(
         &self,
@@ -69,8 +124,151 @@ impl Step {
 
 impl SetupMemory {
     fn with<T>(&self, act: impl FnOnce(&mut HashMap<String, Setup>) -> Result<T>) -> Result<T> {
-        let mut setups = self.0.lock().map_err(|_| Error::storage())?;
+        let mut setups = self.setups.lock().map_err(|_| Error::storage())?;
         act(&mut setups)
+    }
+    /// Publish `record`'s commit step as it now stands. Called with the setup
+    /// mutex held, so publications follow the order of the changes.
+    fn publish_commit(&self, setups: &HashMap<String, Setup>, record: &str) {
+        let step = setups
+            .get(record)
+            .and_then(|setup| setup.media.get("commit"))
+            .map(Media::step);
+        let mut commits = HashMap::clone(&self.commits.load());
+        match step {
+            Some(step) => commits.insert(record.to_owned(), Arc::new(step)),
+            None => commits.remove(record),
+        };
+        self.commits.store(Arc::new(commits));
+        COMMIT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+    /// The commit step held for `record`, without a lock. For packet readers.
+    pub(crate) fn commit_view(&self, record: &str) -> Option<Arc<Step>> {
+        self.commits.load().get(record).cloned()
+    }
+    /// Begin the commit step once, after the allocation and start and every
+    /// media phase are confirmed. Only a held setup can begin it.
+    pub(crate) fn begin_commit(
+        &self,
+        record: &str,
+        attempt: &str,
+        effect: &str,
+        expected: &str,
+    ) -> Result<()> {
+        self.with(|setups| {
+            let setup = setups.get_mut(record).ok_or_else(Error::forbidden)?;
+            if setup.media.contains_key("commit") {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Replacement movement was already attempted",
+                ));
+            }
+            let confirmed = |phase: &str| {
+                setup
+                    .media
+                    .get(phase)
+                    .is_some_and(|step| !step.unknown && step.observation.is_some())
+            };
+            if !["allocate", "start"].into_iter().all(confirmed)
+                || !MEDIA_PHASES.into_iter().all(confirmed)
+            {
+                return Err(Error::new(
+                    "not-ready",
+                    "Replacement setup is not confirmed",
+                ));
+            }
+            setup.media.insert(
+                "commit",
+                Media {
+                    attempt: attempt.to_owned(),
+                    effect: effect.to_owned(),
+                    expected: expected.to_owned(),
+                    observation: None,
+                    unknown: false,
+                },
+            );
+            self.publish_commit(setups, record);
+            Ok(())
+        })
+    }
+    /// Confirm the begun commit with its observation and audience capture.
+    /// The same confirmation again changes nothing and returns false; a
+    /// different one is a conflict; a lost or foreign step is refused.
+    pub(crate) fn confirm_commit(
+        &self,
+        record: &str,
+        attempt: &str,
+        effect: &str,
+        expected: &str,
+        observation: &str,
+        audience: Option<&str>,
+    ) -> Result<bool> {
+        self.with(|setups| {
+            let setup = setups.get_mut(record).ok_or_else(Error::forbidden)?;
+            let step = setup
+                .media
+                .get_mut("commit")
+                .filter(|step| {
+                    !step.unknown
+                        && step.attempt == attempt
+                        && step.effect == effect
+                        && step.expected == expected
+                })
+                .ok_or_else(Error::forbidden)?;
+            match &step.observation {
+                Some(old) if old == observation && setup.commit_audience.as_deref() == audience => {
+                    Ok(false)
+                }
+                Some(_) => Err(Error::new("conflict", "Replacement commit differs")),
+                None => {
+                    step.observation = Some(observation.to_owned());
+                    setup.commit_audience = audience.map(str::to_owned);
+                    self.publish_commit(setups, record);
+                    Ok(true)
+                }
+            }
+        })
+    }
+    /// Record that the begun commit was never submitted to Core, with the
+    /// given negative observation. Repeating it changes nothing; any other
+    /// recorded outcome is a conflict.
+    pub(crate) fn commit_not_submitted(
+        &self,
+        record: &str,
+        attempt: &str,
+        effect: &str,
+        expected: &str,
+        observation: &str,
+    ) -> Result<bool> {
+        self.with(|setups| {
+            let step = setups
+                .get_mut(record)
+                .and_then(|setup| setup.media.get_mut("commit"))
+                .filter(|step| {
+                    step.attempt == attempt && step.effect == effect && step.expected == expected
+                })
+                .ok_or_else(Error::forbidden)?;
+            match &step.observation {
+                Some(old) if old == observation => Ok(false),
+                Some(_) => Err(Error::new("conflict", "Replacement commit differs")),
+                None => {
+                    step.observation = Some(observation.to_owned());
+                    step.unknown = false;
+                    self.publish_commit(setups, record);
+                    Ok(true)
+                }
+            }
+        })
+    }
+    /// The commit's audience capture, if confirmed with one.
+    pub(crate) fn commit_audience(&self, record: &str) -> Option<String> {
+        self.with(|setups| {
+            Ok(setups
+                .get(record)
+                .and_then(|setup| setup.commit_audience.clone()))
+        })
+        .ok()
+        .flatten()
     }
     /// Begin a media step once, after its previous step is confirmed.
     pub(crate) fn begin_media(
@@ -82,6 +280,9 @@ impl SetupMemory {
         effect: &str,
         expected: &str,
     ) -> Result<()> {
+        if phase == "commit" {
+            return Err(Error::forbidden());
+        }
         self.with(|setups| {
             if !setups.contains_key(record) && setups.len() >= MAX_SETUPS {
                 setups.retain(|_, setup| setup.began.elapsed() < ABANDONED);
@@ -96,6 +297,7 @@ impl SetupMemory {
                 began: Instant::now(),
                 media: HashMap::new(),
                 activation_audience: None,
+                commit_audience: None,
             });
             if let Some(previous) = previous {
                 if setup
@@ -113,6 +315,12 @@ impl SetupMemory {
                 return Err(Error::new(
                     "reconciliation-required",
                     "Replacement media phase was already attempted",
+                ));
+            }
+            if setup.media.contains_key("commit") {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Replacement may have entered movement commit",
                 ));
             }
             setup.media.insert(
@@ -209,7 +417,7 @@ impl SetupMemory {
         effect: &str,
     ) -> bool {
         self.with(|setups| {
-            Ok(setups
+            let pending = setups
                 .get_mut(record)
                 .and_then(|setup| setup.media.get_mut(phase))
                 .filter(|step| step.attempt == attempt && step.effect == effect)
@@ -217,16 +425,18 @@ impl SetupMemory {
                     let pending = !step.unknown && step.observation.is_none();
                     step.unknown |= pending;
                     pending
-                }))
+                });
+            if pending && phase == "commit" {
+                self.publish_commit(setups, record);
+            }
+            Ok(pending)
         })
         .unwrap_or(false)
     }
-    /// Whether this setup is held here. Without it, readers use the rows the
-    /// switch-over wrote.
-    /// The allocation and start the switch-over writes, in that order: only
-    /// when both were confirmed and neither result was lost.
+    /// The allocation, start and commit the switch-over writes, in that
+    /// order: only when all were confirmed and no result was lost.
     pub(crate) fn confirmed_setup(&self, record: &str) -> Option<Vec<(&'static str, Step)>> {
-        ["allocate", "start"]
+        ["allocate", "start", "commit"]
             .into_iter()
             .map(|phase| {
                 self.step(record, phase)
@@ -235,6 +445,8 @@ impl SetupMemory {
             })
             .collect()
     }
+    /// Whether this setup is held here. Without it, readers use the rows the
+    /// switch-over wrote.
     pub(crate) fn holds(&self, record: &str) -> bool {
         self.with(|setups| Ok(setups.contains_key(record)))
             .unwrap_or(false)
@@ -245,13 +457,7 @@ impl SetupMemory {
             Ok(setups
                 .get(record)
                 .and_then(|setup| setup.media.get(phase))
-                .map(|step| Step {
-                    attempt: step.attempt.clone(),
-                    effect: step.effect.clone(),
-                    expected: step.expected.clone(),
-                    observation: step.observation.clone(),
-                    unknown: step.unknown,
-                }))
+                .map(Media::step))
         })
         .ok()
         .flatten()
@@ -309,7 +515,12 @@ impl SetupMemory {
     }
     /// Forget a setup that ended, whichever way.
     pub(crate) fn end(&self, record: &str) {
-        let _ = self.with(|setups| Ok(setups.remove(record)));
+        let _ = self.with(|setups| {
+            if setups.remove(record).is_some() {
+                self.publish_commit(setups, record);
+            }
+            Ok(())
+        });
     }
 }
 
@@ -352,23 +563,99 @@ mod tests {
         m.end("r");
         assert_eq!(m.confirmed_media("r", &["attach"]), 0);
     }
+
+    #[test]
+    fn the_commit_is_held_once_confirmed_once_and_seen_without_a_lock() {
+        let m = SetupMemory::default();
+        let mut previous = None;
+        for phase in ["allocate", "start", "attach", "activate", "readiness"] {
+            assert_eq!(
+                m.begin_commit("r", "c", "ec", "x").unwrap_err().code,
+                if previous.is_none() {
+                    "forbidden"
+                } else {
+                    "not-ready"
+                }
+            );
+            m.begin_media("r", phase, previous, phase, phase, "x")
+                .unwrap();
+            m.confirm_media("r", phase, phase, phase, "x", "o").unwrap();
+            previous = Some(phase);
+        }
+        let epoch = commit_epoch();
+        m.begin_commit("r", "c", "ec", "x").unwrap();
+        assert!(commit_epoch() > epoch);
+        assert!(m
+            .commit_view("r")
+            .is_some_and(|step| step.observation.is_none()));
+        assert_eq!(
+            m.begin_commit("r", "c", "ec", "x").unwrap_err().code,
+            "reconciliation-required"
+        );
+        assert!(m
+            .confirm_commit("r", "c", "ec", "x", "moved", Some("audience"))
+            .unwrap());
+        // A late capture replays: the same changes nothing, another conflicts.
+        assert!(!m
+            .confirm_commit("r", "c", "ec", "x", "moved", Some("audience"))
+            .unwrap());
+        assert!(m
+            .confirm_commit("r", "c", "ec", "x", "other", None)
+            .is_err());
+        assert!(m
+            .confirm_commit("r", "c", "e9", "x", "moved", None)
+            .is_err());
+        assert_eq!(m.commit_audience("r").as_deref(), Some("audience"));
+        assert_eq!(
+            m.commit_view("r")
+                .and_then(|step| step.observation.clone())
+                .as_deref(),
+            Some("moved")
+        );
+        assert_eq!(m.confirmed_setup("r").map(|setup| setup.len()), Some(3));
+        m.end("r");
+        assert!(m.commit_view("r").is_none());
+    }
 }
 
 #[cfg(test)]
 impl SetupMemory {
+    /// Change the held commit (attempt, observation, lost outcome) as a
+    /// foreign or changed ledger would, for tests of readers that must refuse it.
+    pub(crate) fn change_commit_for_test(
+        &self,
+        record: &str,
+        attempt: Option<&str>,
+        observation: Option<&str>,
+        unknown: bool,
+    ) {
+        let _ = self.with(|setups| {
+            if let Some(step) = setups
+                .get_mut(record)
+                .and_then(|setup| setup.media.get_mut("commit"))
+            {
+                if let Some(attempt) = attempt {
+                    step.attempt = attempt.to_owned();
+                }
+                if let Some(observation) = observation {
+                    step.observation = Some(observation.to_owned());
+                }
+                step.unknown |= unknown;
+            }
+            self.publish_commit(setups, record);
+            Ok(())
+        });
+    }
+    pub(crate) fn foreign_commit_attempt_for_test(&self, record: &str, attempt: &str) {
+        self.change_commit_for_test(record, Some(attempt), None, false);
+    }
     /// Every held step of `phase`, over all setups, for tests.
     pub(crate) fn held_for_test(&self, phase: &str) -> Vec<Step> {
         self.with(|setups| {
             Ok(setups
                 .values()
                 .filter_map(|setup| setup.media.get(phase))
-                .map(|step| Step {
-                    attempt: step.attempt.clone(),
-                    effect: step.effect.clone(),
-                    expected: step.expected.clone(),
-                    observation: step.observation.clone(),
-                    unknown: step.unknown,
-                })
+                .map(Media::step)
                 .collect())
         })
         .unwrap_or_default()

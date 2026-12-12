@@ -246,6 +246,7 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')",
             [&p.record], |r| r.get(0),
         ).map_err(|_| Error::storage())?;
+        let exists = exists || self.replacement_setup.step(&p.record, "commit").is_some();
         if exists && purpose.is_none() {
             return Err(Error::new(
                 "reconciliation-required",
@@ -341,6 +342,22 @@ impl Store {
     ) -> Result<()> {
         let p = &attempt.origin.started.attempt.allocated.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
+        // Held in memory until the switch-over: the exact begun attempt there,
+        // with the same current operation and reservation facts.
+        if let Some(step) = self.replacement_setup.step(&p.record, "commit") {
+            let current: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?5 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?6 AND n.expires_at>?6)",
+                params![p.record,p.runtime,p.reservation,p.hash,self.transition_runtime,crate::now()], |row| row.get(0)
+            ).map_err(|_| Error::storage())?;
+            if !current
+                || !step.begun(&attempt.attempt, &attempt.effect, &attempt.expected)
+                || step.observation.is_some()
+                || crate::now() >= attempt.original_until
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(());
+        }
         let exact: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='submitting' AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?7 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?8 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?9 AND n.expires_at>?9)",
             params![p.record,p.runtime,p.reservation,p.hash,attempt.attempt,attempt.effect,attempt.expected,self.transition_runtime,crate::now()], |row| row.get(0)
@@ -358,7 +375,13 @@ impl Store {
         sources: &[Arc<crate::NativeMediaOrigin>],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeReplacementSceneRead> {
-        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, false, &[])
+        self.try_native_replacement_commit_attempt_cut_with_scope(
+            attempt,
+            sources,
+            wait,
+            false,
+            &[],
+        )
     }
 
     /// Re-admit only the exact started attempt for its physical Core cut.
@@ -415,7 +438,9 @@ impl Store {
         if !read.current() || !self.authority.owns(read.snapshot_interval()) {
             return Err(Error::forbidden());
         }
-        read.cut_routes.as_ref().ok_or_else(Error::forbidden)?
+        read.cut_routes
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
             .stage_sip(self, attempt.activation(), request)
     }
 
@@ -431,11 +456,19 @@ impl Store {
         if !read.current() || !self.authority.owns(read.snapshot_interval()) {
             return Err(Error::forbidden());
         }
-        let lineage = attempt.private_successor.clone().ok_or_else(Error::forbidden)?;
+        let lineage = attempt
+            .private_successor
+            .clone()
+            .ok_or_else(Error::forbidden)?;
         let c = self.try_connection()?;
         self.require_unpublished_native_commit_attempt(&c, &attempt.admission())?;
         self.build_native_private_replacement_rtp(
-            &c, read, prior, attempt.activation().clone(), lineage, requests,
+            &c,
+            read,
+            prior,
+            attempt.activation().clone(),
+            lineage,
+            requests,
         )
     }
 
@@ -468,7 +501,11 @@ impl Store {
         wait.check()?;
         self.require_unpublished_native_commit_attempt(&connection, attempt)?;
         for request in sip {
-            scopes.extend(crate::sip_established::SipCutSeal::scopes_for(self, &connection, request)?);
+            scopes.extend(crate::sip_established::SipCutSeal::scopes_for(
+                self,
+                &connection,
+                request,
+            )?);
         }
         let scopes = AuthorityScope::merged(&scopes)?;
         let held = self.try_acquire_authority(&scopes)?;
@@ -512,7 +549,11 @@ impl Store {
                 sip,
             )?);
             for request in sip {
-                super::super::audience::sip_cut_origin(&connection, &request.phone, &mut read.audience_sources)?;
+                super::super::audience::sip_cut_origin(
+                    &connection,
+                    &request.phone,
+                    &mut read.audience_sources,
+                )?;
             }
         }
         drop(connection);

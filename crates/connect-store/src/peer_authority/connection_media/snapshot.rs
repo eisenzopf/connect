@@ -21,6 +21,8 @@ struct Version {
     /// time. This does not end an interval, but no later read uses such a fact.
     recent: bool,
     changes: u64,
+    /// Commit steps held in memory change without a database write.
+    setup: u64,
     second: i64,
 }
 impl PartialEq for Version {
@@ -33,6 +35,7 @@ impl Version {
         self.connection == other.connection
             && self.database == other.database
             && self.changes == other.changes
+            && self.setup == other.setup
     }
 }
 
@@ -43,6 +46,7 @@ fn version(c: &Connection, observer: ObserverId) -> Result<Version> {
         database,
         recent,
         changes: c.total_changes(),
+        setup: crate::transitions::native_replacements::setup_memory::commit_epoch(),
         second: crate::now(),
     })
 }
