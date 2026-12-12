@@ -264,9 +264,11 @@ fn with<T>(act: impl FnOnce(&mut Thread) -> T) -> Option<T> {
 }
 
 /// Called by SQLite when a statement has finished.
-fn finished(text: &str, _: Duration) {
+fn finished(text: &str, _elapsed: Duration) {
     #[cfg(feature = "test-support")]
     crate::native_handoff_pilot_for_test::observe(text);
+    #[cfg(feature = "test-support")]
+    crate::native_handoff_pilot_for_test::observe_time(text, _elapsed);
     with(|thread| {
         thread.clock += 1;
         if text.len() >= 8 && text.as_bytes()[..8].eq_ignore_ascii_case(b"rollback") {

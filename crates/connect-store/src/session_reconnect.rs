@@ -1,5 +1,6 @@
 //! Durable loss deadlines. Confirmed Connection state, never packet silence,
 //! drives the boundary; only current permitted native negotiations extend it.
+use crate::cached_sql::CachedSql as _;
 use crate::Store;
 use connect_protocol::{
     connection_control::OfferIntent,
@@ -17,12 +18,12 @@ pub(crate) fn connected_now(c: &Connection, store: &Store, sid: &str) -> Result<
         .map_err(|_| Error::storage())
 }
 pub(crate) fn connected(c: &Connection, sid: &str) -> Result<()> {
-    c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=NULL,deadline_millis=NULL WHERE session_id=?1 AND lost_at_millis IS NOT NULL",[sid]).map_err(|_|Error::storage())?;
+    c.execute_cached("UPDATE session_reconnect_boundaries SET lost_at_millis=NULL,deadline_millis=NULL WHERE session_id=?1 AND lost_at_millis IS NOT NULL", [sid]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(crate) fn observe_loss(c: &Connection, store: &Store, sid: &str, at: i64) -> Result<()> {
     if !connected_now(c, store, sid)? {
-        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+grace_seconds*1000 WHERE session_id=?1 AND lost_at_millis IS NULL AND EXISTS(SELECT 1 FROM session_started_facts f JOIN sessions s ON s.id=f.session_id WHERE s.id=?1 AND s.state='active')",params![sid,at]).map_err(|_|Error::storage())?;
+        c.execute_cached("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+grace_seconds*1000 WHERE session_id=?1 AND lost_at_millis IS NULL AND EXISTS(SELECT 1 FROM session_started_facts f JOIN sessions s ON s.id=f.session_id WHERE s.id=?1 AND s.state='active')", params![sid,at]).map_err(|_|Error::storage())?;
     }
     Ok(())
 }
@@ -72,7 +73,7 @@ fn permitted_negotiation(c: &Connection, store: &Store, sid: &str) -> Result<boo
                     Err(e) if e.code == "forbidden" => continue,
                     Err(e) => return Err(e),
                 }
-                let resources:String=c.query_row("SELECT n.resources_json FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.owner_id=?1 AND o.operation_id=?2",params![actor.identity_id,intent.operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let resources:String=c.query_row_cached("SELECT n.resources_json FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor.identity_id,intent.operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
                 let resources: Vec<String> =
                     serde_json::from_str(&resources).map_err(|_| Error::storage())?;
                 if resources.iter().all(|id| actor.permits_recipient(id)) {
@@ -87,7 +88,7 @@ fn permitted_negotiation(c: &Connection, store: &Store, sid: &str) -> Result<boo
 }
 pub(crate) fn permit_offer(c: &Connection, store: &Store, sid: &str) -> Result<()> {
     let deadline: Option<i64> = c
-        .query_row(
+        .query_row_cached(
             "SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1",
             [sid],
             |r| r.get(0),
@@ -118,7 +119,7 @@ impl Store {
             ));
         }
         self.connection()?
-            .execute(
+            .execute_cached(
                 "UPDATE session_reconnect_policy SET grace_seconds=?1 WHERE singleton=1",
                 [seconds],
             )
@@ -185,7 +186,7 @@ impl Store {
             // packet readers or repeat the same view inside a write transaction.
             if phase == "active"
                 && connected_now(&c, self, sid)?
-                && c.query_row("SELECT EXISTS(SELECT 1 FROM session_reconnect_boundaries WHERE session_id=?1 AND lost_at_millis IS NULL AND deadline_millis IS NULL)", [sid], |r| r.get::<_, bool>(0)).map_err(|_| Error::storage())?
+                && c.query_row_cached("SELECT EXISTS(SELECT 1 FROM session_reconnect_boundaries WHERE session_id=?1 AND lost_at_millis IS NULL AND deadline_millis IS NULL)", [sid], |r| r.get::<_, bool>(0)).map_err(|_| Error::storage())?
                 && !crate::session_participant_lifecycle::has_departed_presence(&c,self,sid)?
             {
                 return Ok(false);
@@ -217,7 +218,7 @@ impl Store {
             // its prior joined fact; expiry/cancel cannot preserve a ghost.
             crate::session_participant_lifecycle::reconcile(&tx, self, cid, sid, None)?;
             let deadline: i64 = tx
-                .query_row(
+                .query_row_cached(
                     "SELECT deadline_millis FROM session_reconnect_boundaries WHERE session_id=?1",
                     [sid],
                     |r| r.get(0),
@@ -226,7 +227,7 @@ impl Store {
             if deadline <= now && !permitted_negotiation(&tx, self, sid)? {
                 // No caller correlation is inherited by this server observation.
                 let context: bool = tx
-                    .query_row("SELECT EXISTS(SELECT 1 FROM journal_context)", [], |r| {
+                    .query_row_cached("SELECT EXISTS(SELECT 1 FROM journal_context)", [], |r| {
                         r.get(0)
                     })
                     .map_err(|_| Error::storage())?;
@@ -250,7 +251,7 @@ impl Store {
                     "ended",
                     "reconnect-grace-expired",
                 )?;
-                tx.execute("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1",params![sid,crate::now()]).map_err(|_|Error::storage())?;
+                tx.execute_cached("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1", params![sid,crate::now()]).map_err(|_|Error::storage())?;
                 crate::session_participant_lifecycle::reconcile(&tx, self, cid, sid, None)?;
                 let fact = crate::session_control::view(&tx, cid, sid)?;
                 crate::session_control::emit_invitation_decision(

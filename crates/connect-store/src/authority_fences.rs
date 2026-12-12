@@ -134,6 +134,8 @@ impl std::fmt::Debug for AuthorityScope {
 pub struct AuthorityWait {
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
+    /// Signals this wait is blocked on, so `cancel` can wake it.
+    parked: Arc<std::sync::Mutex<Vec<Arc<crate::wake::Signal>>>>,
     poll_interval: Duration,
     projection_diagnostic: bool,
     #[cfg(feature = "test-support")]
@@ -159,6 +161,7 @@ impl AuthorityWait {
         Self {
             deadline: Instant::now() + timeout.min(MAX_WAIT),
             cancelled: Arc::new(AtomicBool::new(false)),
+            parked: Arc::default(),
             poll_interval: Duration::from_millis(2),
             projection_diagnostic: false,
             #[cfg(feature = "test-support")]
@@ -178,6 +181,7 @@ impl AuthorityWait {
                 .deadline
                 .min(Instant::now().checked_add(timeout).unwrap_or(self.deadline)),
             cancelled: self.cancelled.clone(),
+            parked: self.parked.clone(),
             poll_interval: self.poll_interval,
             projection_diagnostic: self.projection_diagnostic,
             #[cfg(feature = "test-support")]
@@ -194,6 +198,8 @@ impl AuthorityWait {
         self.projection_diagnostic = true;
         self
     }
+    /// Test helper: sleep one poll interval within the deadline.
+    #[cfg(test)]
     pub(crate) fn pause(&self) -> Result<()> {
         self.check()?;
         std::thread::sleep(
@@ -202,8 +208,47 @@ impl AuthorityWait {
         );
         self.check()
     }
+    /// After a busy nonblocking attempt: block until `signal` reports a
+    /// release after `seen`, this wait is cancelled, or its deadline passes
+    /// (then `authority-busy`). `cross_process` bounds one block by the poll
+    /// interval for a holder in another process, which cannot notify.
+    #[track_caller]
+    pub(crate) fn block(
+        &self,
+        signal: &Arc<crate::wake::Signal>,
+        seen: u64,
+        cross_process: bool,
+    ) -> Result<()> {
+        self.check()?;
+        #[cfg(feature = "test-support")]
+        let began = Instant::now();
+        if let Ok(mut parked) = self.parked.lock() {
+            parked.push(signal.clone());
+        }
+        signal.wait_past(
+            seen,
+            self.deadline,
+            cross_process.then_some(self.poll_interval),
+            || self.cancelled.load(Ordering::Acquire),
+        );
+        if let Ok(mut parked) = self.parked.lock() {
+            if let Some(index) = parked.iter().position(|one| Arc::ptr_eq(one, signal)) {
+                parked.swap_remove(index);
+            }
+        }
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::observe_wait(
+            std::panic::Location::caller(),
+            began.elapsed(),
+        );
+        self.check()
+    }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        let parked = self.parked.lock().map(|parked| parked.clone());
+        for signal in parked.into_iter().flatten() {
+            signal.notify();
+        }
     }
     pub fn cancel_on_drop(&self) -> CancelAuthorityWait {
         CancelAuthorityWait(self.clone())
@@ -272,6 +317,8 @@ impl Drop for LockFile {
 pub struct AuthorityGuardSet {
     scopes: BTreeMap<(Kind, String), AuthorityMode>,
     _held: Vec<Held>,
+    // Wakes this process's waiters once the file guards above are released.
+    _released: crate::wake::Released,
     // Report only after the original file guards have been released. Disabled
     // in normal operation; this owns no resource, permission or extra reader.
     _timing: Option<AuthorityTiming>,
@@ -404,6 +451,8 @@ impl std::fmt::Debug for AuthorityGuardSet {
 type Readers = ArcSwap<BTreeMap<String, Weak<LockFile>>>;
 
 pub(crate) struct Manager {
+    /// Notified after any guard set of this process released its files.
+    released: Arc<crate::wake::Signal>,
     database: PathBuf,
     directory: PathBuf,
     _ephemeral_directory: Option<tempfile::TempDir>,
@@ -417,7 +466,7 @@ pub(crate) struct Manager {
     // publish a new shard without excluding any existing reader or writer.
     readers: [Readers; READER_SHARDS],
     // Bounded inode knowledge preserves path-replacement refusal without FDs.
-    file_identities: RwLock<BTreeMap<String, RememberedLockFile>>,
+    file_identities: crate::wake::NotifyingRwLock<BTreeMap<String, RememberedLockFile>>,
     file_identity_epoch: Instant,
     #[cfg(test)]
     file_identity_probe: Mutex<Option<FileIdentityProbe>>,
@@ -498,6 +547,7 @@ impl Manager {
         );
         create_directory(&directory, fingerprint.2)?;
         let manager = Arc::new(Self {
+            released: crate::wake::Signal::new(),
             database,
             state_identity: name.clone(),
             media_snapshots: Mutex::new(Weak::new()),
@@ -507,7 +557,7 @@ impl Manager {
             fingerprint,
             names: Mutex::new(BTreeMap::new()),
             readers: std::array::from_fn(|_| ArcSwap::from_pointee(BTreeMap::new())),
-            file_identities: RwLock::new(BTreeMap::new()),
+            file_identities: crate::wake::NotifyingRwLock::new(BTreeMap::new()),
             file_identity_epoch: Instant::now(),
             #[cfg(test)]
             file_identity_probe: Mutex::new(None),
@@ -556,7 +606,7 @@ impl Manager {
         lock_admission(
             &file,
             AuthorityMode::Write,
-            Some(&AuthorityWait::new(Duration::from_secs(1))),
+            Some((&AuthorityWait::new(Duration::from_secs(1)), &self.released)),
         )
         .unwrap();
         // A distinct actual kernel description, with no local WriterNotice.
@@ -709,8 +759,12 @@ impl Manager {
             let admission =
                 self.lock_file_with_wait(&format!("{name}.admission"), wait, diagnostic)?;
             diagnostic.stage = "lock-admission";
-            lock_admission(admission.file(), *mode, wait)
-                .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelAdmission, error))?;
+            lock_admission(
+                admission.file(),
+                *mode,
+                wait.map(|wait| (wait, &self.released)),
+            )
+            .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelAdmission, error))?;
             if *mode == AuthorityMode::Write {
                 // Only withdraw this scope after the writer has reserved its
                 // admission. A writer parked at an earlier signaling scope
@@ -737,7 +791,7 @@ impl Manager {
                     live_reader_identity,
                 )?;
                 diagnostic.stage = "lock-resource";
-                lock_with(&resource, wait)
+                lock_with(&resource, wait.map(|wait| (wait, &self.released)))
                     .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelResource, error))?;
                 held.push(Held::Write {
                     _resource: resource,
@@ -772,6 +826,7 @@ impl Manager {
             manager: self.clone(),
             scopes: ordered,
             _held: held,
+            _released: crate::wake::Released(self.released.clone()),
             _timing: AuthorityTiming::capture(wait.is_some()),
             _media_writers: media_writers,
         }))
@@ -822,8 +877,10 @@ impl Manager {
             if Arc::ptr_eq(&previous, &actual) {
                 return Ok(resource);
             }
-            if let Some(wait) = wait {
-                wait.pause()?;
+            if wait.is_some() {
+                // Another reader published this shard first: retry at once
+                // (lock-free; its deadline is checked at the loop head).
+                std::hint::spin_loop();
             } else {
                 collisions += 1;
                 if collisions == IMMEDIATE_READER_PUBLICATION_ATTEMPTS {
@@ -910,6 +967,7 @@ impl Manager {
             if let Some(wait) = wait {
                 wait.check()?;
             }
+            let seen = self.file_identities.released.seen();
             match try_access() {
                 Ok(identities) => {
                     if let Some(wait) = wait {
@@ -920,8 +978,9 @@ impl Manager {
                 Err(std::sync::TryLockError::WouldBlock) => {
                     #[cfg(test)]
                     self.observe_file_identity(_name, _stage + 2);
+                    // Every guard of this map notifies when released.
                     match wait {
-                        Some(wait) => wait.pause()?,
+                        Some(wait) => wait.block(&self.file_identities.released, seen, false)?,
                         None => return Err(authority_busy()),
                     }
                 }
@@ -1155,25 +1214,31 @@ fn authority_busy() -> Error {
 // Readers only exclude a reserved writer during this short admission phase.
 // Writers still reserve the gate exclusively before waiting on the resource;
 // once reserved, they exclude every subsequent reader, including readers sharing a live resource.
-fn lock_admission(file: &File, mode: AuthorityMode, wait: Option<&AuthorityWait>) -> Result<()> {
+fn lock_admission(
+    file: &File,
+    mode: AuthorityMode,
+    wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>,
+) -> Result<()> {
     if mode == AuthorityMode::Write {
         return lock_with(file, wait);
     }
     loop {
-        if let Some(wait) = wait {
+        if let Some((wait, _)) = wait {
             wait.check()?;
         }
+        let seen = wait.map(|(_, released)| released.seen());
         match FileExt::try_lock_shared(file) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => match wait {
-                Some(wait) => {
+                Some((wait, released)) => {
                     #[cfg(test)]
                     observe_waited_lock();
                     #[cfg(feature = "test-support")]
                     if let Some(signal) = &wait.read_wait_signal {
                         signal.notify();
                     }
-                    wait.pause()?;
+                    // The holder may be another process, which cannot notify.
+                    wait.block(released, seen.unwrap_or_default(), true)?;
                 }
                 None => return Err(authority_busy()),
             },
@@ -1181,9 +1246,9 @@ fn lock_admission(file: &File, mode: AuthorityMode, wait: Option<&AuthorityWait>
         }
     }
 }
-fn lock_with(file: &File, wait: Option<&AuthorityWait>) -> Result<()> {
-    if let Some(wait) = wait {
-        return lock(file, wait);
+fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>) -> Result<()> {
+    if let Some((wait, released)) = wait {
+        return lock(file, wait, released);
     }
     FileExt::try_lock_exclusive(file).map_err(|error| {
         if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -1193,15 +1258,17 @@ fn lock_with(file: &File, wait: Option<&AuthorityWait>) -> Result<()> {
         }
     })
 }
-fn lock(file: &File, wait: &AuthorityWait) -> Result<()> {
+fn lock(file: &File, wait: &AuthorityWait, released: &Arc<crate::wake::Signal>) -> Result<()> {
     loop {
         wait.check()?;
+        let seen = released.seen();
         match FileExt::try_lock_exclusive(file) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 #[cfg(test)]
                 observe_waited_lock();
-                wait.pause()?;
+                // The holder may be another process, which cannot notify.
+                wait.block(released, seen, true)?;
             }
             Err(_) => return Err(Error::new("authority-unavailable", "Authority lock failed")),
         }

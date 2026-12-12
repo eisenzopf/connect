@@ -1,5 +1,6 @@
 //! Resolve this authenticated Device's already verified native endpoint.
 use super::*;
+use crate::cached_sql::CachedSql as _;
 use connect_protocol::connection_control::PrepareRequest;
 impl Store {
     /// No address or endpoint ID comes from the offer payload. Selection does
@@ -35,7 +36,7 @@ impl Store {
             }
             self.require_peer_control(&c, proof, credential, &saved.operation)?;
             let matches: bool = c
-                .query_row(
+                .query_row_cached(
                     "SELECT transport=?2 FROM endpoints WHERE id=?1",
                     params![request.endpoint_id, transport.as_str()],
                     |r| r.get(0),

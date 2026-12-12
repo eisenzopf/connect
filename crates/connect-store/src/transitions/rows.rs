@@ -1,4 +1,5 @@
 use super::*;
+use crate::cached_sql::CachedSql as _;
 mod authority_row;
 pub(super) use authority_row::{
     operation_source_scopes as authority_operation_scopes, AuthoritySaved,
@@ -437,7 +438,7 @@ pub(super) fn change(
     let result = result
         .map(|v| serde_json::to_string(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    c.execute("UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1",params![row.record.record_id,next.as_str(),result,crate::now()]).map_err(|_|Error::storage())?;
+    c.execute_cached("UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1", params![row.record.record_id,next.as_str(),result,crate::now()]).map_err(|_|Error::storage())?;
     event(c, &row.record.record_id, "operation_updated", store)
 }
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {
@@ -493,7 +494,7 @@ pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> 
     Ok(())
 }
 pub(super) fn unsettled(c: &Connection, record: &str) -> Result<bool> {
-    c.query_row(
+    c.query_row_cached(
         "SELECT EXISTS(SELECT 1 FROM unsettled_transition_operations WHERE operation_record_id=?1)",
         [record],
         |r| r.get(0),

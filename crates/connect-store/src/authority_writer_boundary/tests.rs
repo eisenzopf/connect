@@ -433,3 +433,123 @@ fn native_flow_phase_and_join_projection_preserve_permissions_but_control_mutati
 mod message_birth;
 
 mod parent_birth;
+
+thread_local! {
+    static WRITER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Keeps whether each traced line begins a trigger program, ran a body
+/// statement, or is a top-level statement; never values.
+fn writer_trace(sql: &str) {
+    let text = sql.trim_start();
+    let line = match text.strip_prefix("-- TRIGGER ") {
+        Some(name) => format!("trigger {}", name.trim()),
+        None if text.starts_with("--") => "body".to_owned(),
+        None => "statement".to_owned(),
+    };
+    WRITER_TRACE.with(|t| t.borrow_mut().push(line));
+}
+
+/// Insert, update and delete without a permit are refused by the writer
+/// guard itself; with the exact permit each passes.
+#[test]
+fn writer_guards_refuse_without_a_permit_and_pass_with_one() {
+    let fixture = Fixture::new("boundary-when");
+    let insert = "INSERT INTO credentials(id,identity_id,verifier,operations,recipients,expires_at)
+                  VALUES('credential_when',?1,'verifier_when','[]','[]',?2)";
+    let update = "UPDATE credentials SET expires_at=expires_at+1 WHERE id='credential_when'";
+    let delete = "DELETE FROM credentials WHERE id='credential_when'";
+    // A new credential row is a dormant birth that needs no permit; one that
+    // replaces an existing credential must hold its identity's permit.
+    let replace = "INSERT OR REPLACE INTO credentials(id,identity_id,verifier,operations,recipients,expires_at)
+                   SELECT id,identity_id,verifier,operations,recipients,?2 FROM credentials WHERE id=?1";
+    let expires = crate::now() + 600;
+    let refused = |result: rusqlite::Result<usize>, action: &str| {
+        let error = result.unwrap_err().to_string();
+        // A raw connection lacks the guard; a Store connection's guard refuses.
+        assert!(
+            error.contains(FUNCTION) || error.contains("Coordinated Store mutation required"),
+            "{action}: wrong refusal: {error}"
+        );
+    };
+    // No permit: a raw connection and a Store connection without a writer.
+    let raw = Connection::open(fixture.store.path()).unwrap();
+    refused(
+        raw.execute(replace, rusqlite::params![fixture.credential, expires]),
+        "raw insert",
+    );
+    refused(
+        raw.execute(
+            "UPDATE credentials SET expires_at=expires_at+1 WHERE id=?1",
+            [&fixture.credential],
+        ),
+        "raw update",
+    );
+    refused(
+        raw.execute("DELETE FROM credentials WHERE id=?1", [&fixture.credential]),
+        "raw delete",
+    );
+    {
+        let c = fixture.store.connection().unwrap();
+        refused(
+            c.execute(replace, rusqlite::params![fixture.credential, expires]),
+            "insert",
+        );
+        refused(
+            c.execute(
+                "UPDATE credentials SET expires_at=expires_at+1 WHERE id=?1",
+                [&fixture.credential],
+            ),
+            "update",
+        );
+        refused(
+            c.execute("DELETE FROM credentials WHERE id=?1", [&fixture.credential]),
+            "delete",
+        );
+    }
+    // A Read permit is no Write permit.
+    {
+        let read = fixture
+            .store
+            .try_acquire_authority(&[fixture.scope(AuthorityMode::Read)])
+            .unwrap();
+        let c = fixture.store.connection_with_authority(&read).unwrap();
+        refused(
+            c.execute(replace, rusqlite::params![fixture.credential, expires]),
+            "read insert",
+        );
+        refused(
+            c.execute(
+                "UPDATE credentials SET expires_at=expires_at+1 WHERE id=?1",
+                [&fixture.credential],
+            ),
+            "read update",
+        );
+        refused(
+            c.execute("DELETE FROM credentials WHERE id=?1", [&fixture.credential]),
+            "read delete",
+        );
+    }
+    // The exact Write permit: each write passes through its guard program.
+    let writer = fixture.writer();
+    let mut c = fixture.store.connection_with_authority(&writer).unwrap();
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (action, sql) in [("insert", insert), ("update", update), ("delete", delete)] {
+        WRITER_TRACE.with(|t| t.borrow_mut().clear());
+        c.trace(Some(writer_trace));
+        let result = if action == "insert" {
+            c.execute(sql, rusqlite::params![fixture.identity, expires])
+        } else {
+            c.execute(sql, [])
+        };
+        c.trace(None);
+        crate::authority_facts::footprint::watch(&mut c);
+        assert_eq!(result.unwrap(), 1, "{action}");
+        let lines = WRITER_TRACE.with(|t| t.borrow().clone());
+        let guard = format!("trigger connect_writer_credentials_{action}");
+        assert!(lines.contains(&guard), "{action}: {lines:?}");
+    }
+    c.execute_batch("ROLLBACK").unwrap();
+    drop(c);
+    drop(writer);
+    assert!(fixture.store.revalidate(&fixture.credential).is_ok());
+}

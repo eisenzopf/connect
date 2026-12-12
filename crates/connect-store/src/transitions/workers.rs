@@ -1,4 +1,5 @@
 use super::*;
+use crate::cached_sql::CachedSql as _;
 impl Store {
     /// Trusted worker composition only. Claims never submit a remote effect.
     pub fn claim_transition(
@@ -34,7 +35,7 @@ impl Store {
         row = rows::by_record(&tx, &row.record.record_id)?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider) || (row.native_return || row.native_handoff || row.native_replacement || admission::candidate_row(&row)?)
-            || tx.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+            || tx.query_row_cached("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)", [&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
             || !matches!(
                 row.record.state,
                 OperationState::Accepted | OperationState::Interrupted
@@ -51,7 +52,7 @@ impl Store {
         }
         let worker = uuid::Uuid::new_v4().to_string();
         let generation = row.generation + 1;
-        tx.execute("UPDATE operations SET lease_owner=?2,lease_expires_at=?3,worker_generation=?4,worker_runtime=?5,worker_cleanup=0 WHERE record_id=?1",params![row.record.record_id,worker,(crate::now()+i64::from(ttl)).min(row.record.expires_at.ok_or_else(Error::storage)?),generation,self.transition_runtime]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE operations SET lease_owner=?2,lease_expires_at=?3,worker_generation=?4,worker_runtime=?5,worker_cleanup=0 WHERE record_id=?1", params![row.record.record_id,worker,(crate::now()+i64::from(ttl)).min(row.record.expires_at.ok_or_else(Error::storage)?),generation,self.transition_runtime]).map_err(|_|Error::storage())?;
         rows::change(&tx, &row, OperationState::Preparing, None, self)?;
         actor_from_connection(&tx, credential)?;
         let record = rows::by_record(&tx, &row.record.record_id)?.record;
@@ -86,7 +87,7 @@ impl Store {
         let actor = actor_from_connection(&tx, credential)?;
         let row = lease_authority(&tx, &actor, lease, self, true)?;
         admission::require_row(self, &authority, &row)?;
-        tx.execute(
+        tx.execute_cached(
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
             params![
                 lease.record_id,
@@ -247,7 +248,7 @@ impl Store {
     }
 }
 pub(crate) fn invalidate(c: &Connection, record: &str) -> Result<()> {
-    c.execute("UPDATE operations SET lease_owner=NULL,lease_expires_at=NULL,worker_runtime=NULL,worker_generation=MIN(worker_generation+1,9007199254740991) WHERE record_id=?1",[record]).map_err(|_|Error::storage())?;
+    c.execute_cached("UPDATE operations SET lease_owner=NULL,lease_expires_at=NULL,worker_runtime=NULL,worker_generation=MIN(worker_generation+1,9007199254740991) WHERE record_id=?1", [record]).map_err(|_|Error::storage())?;
     Ok(())
 }
 fn reservations(c: &Connection, row: &rows::Saved) -> Result<Vec<(String, String, u64)>> {
@@ -267,7 +268,7 @@ fn reservations(c: &Connection, row: &rows::Saved) -> Result<Vec<(String, String
         needed.push(("conversation", &request.conversation_id));
     }
     needed.into_iter().map(|(kind,id)|{
-  let generation:Option<u64>=c.query_row("SELECT fencing_generation FROM operation_resources WHERE tenant_id=?1 AND resource_kind=?2 AND resource_id=?3 AND operation_record_id=?4",params![row.tenant,kind,id,row.record.record_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+  let generation:Option<u64>=c.query_row_cached("SELECT fencing_generation FROM operation_resources WHERE tenant_id=?1 AND resource_kind=?2 AND resource_id=?3 AND operation_record_id=?4", params![row.tenant,kind,id,row.record.record_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
   Ok((kind.to_owned(),id.to_owned(),generation.ok_or_else(conflict)?))
  }).collect()
 }
@@ -424,7 +425,7 @@ pub(super) fn recover_one(
     } else {
         row
     };
-    c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
+    c.execute_cached("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
     crate::external_effects::reconcile_at_start(c, Some(&row.record.record_id), |_| Ok(None))?;
     rows::change(c, row, next, None, store)?;
     invalidate(c, &row.record.record_id)?;
@@ -446,12 +447,12 @@ pub(super) fn completion_scope(
     store: &Store,
 ) -> Result<()> {
     let request = rows::request(row)?;
-    let changed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id JOIN identities i ON i.id=p.identity_id WHERE m.operation_record_id=?1 AND (p.active=0 OR p.identity_id!=m.identity_id OR p.membership_epoch!=m.membership_epoch OR i.revoked=1)) OR EXISTS(SELECT 1 FROM sessions s JOIN conversations v ON v.id=s.conversation_id WHERE s.id=?2 AND (v.closed=1 OR s.state NOT IN ('active','accepted','ready')))",params![row.record.record_id,request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let changed:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id JOIN identities i ON i.id=p.identity_id WHERE m.operation_record_id=?1 AND (p.active=0 OR p.identity_id!=m.identity_id OR p.membership_epoch!=m.membership_epoch OR i.revoked=1)) OR EXISTS(SELECT 1 FROM sessions s JOIN conversations v ON v.id=s.conversation_id WHERE s.id=?2 AND (v.closed=1 OR s.state NOT IN ('active','accepted','ready')))", params![row.record.record_id,request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if changed {
         return Err(Error::forbidden());
     }
     let revision: u64 = c
-        .query_row(
+        .query_row_cached(
             "SELECT topology_revision FROM sessions WHERE id=?1",
             [&request.session_id],
             |r| r.get(0),
@@ -485,12 +486,12 @@ pub(super) fn completion_scope(
         if !all.insert(id) {
             return Err(invalid());
         }
-        let allowed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN operation_members m ON m.participant_id=v.participant_id AND m.membership_epoch=v.membership_epoch AND m.identity_id=v.identity_id WHERE v.id=?1 AND v.session_id=?2 AND m.operation_record_id=?3)",params![id,request.session_id,row.record.record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let allowed:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections v JOIN operation_members m ON m.participant_id=v.participant_id AND m.membership_epoch=v.membership_epoch AND m.identity_id=v.identity_id WHERE v.id=?1 AND v.session_id=?2 AND m.operation_record_id=?3)", params![id,request.session_id,row.record.record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !allowed {
             return Err(Error::forbidden());
         }
         let (state, runtime, endpoint): (String, Option<String>, String) = c
-            .query_row(
+            .query_row_cached(
                 "SELECT state,observed_runtime_id,endpoint_id FROM connections WHERE id=?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -518,7 +519,7 @@ pub(super) fn completion_scope(
             {
                 return Err(conflict());
             }
-            let verified:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id WHERE e.id=?1 AND e.verification_state='verified' AND d.revoked=0)",[endpoint],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let verified:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id WHERE e.id=?1 AND e.verification_state='verified' AND d.revoked=0)", [endpoint],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !verified {
                 return Err(Error::forbidden());
             }
@@ -534,7 +535,7 @@ pub(super) fn completion_scope(
     } = request.intent
     {
         let actual: u64 = c
-            .query_row(
+            .query_row_cached(
                 "SELECT revision FROM conversations WHERE id=?1",
                 [request.conversation_id],
                 |r| r.get(0),
@@ -588,7 +589,7 @@ impl Store {
         row.require_handoff_model()?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider) || (row.native_return || row.native_handoff || row.native_replacement || admission::candidate_row(&row)?)
-            || tx.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+            || tx.query_row_cached("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)", [&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
             || row.tombstoned
             || !matches!(
                 row.record.state,
@@ -608,13 +609,13 @@ impl Store {
         if row.generation >= 9007199254740990 {
             return Err(conflict());
         }
-        tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
         crate::external_effects::reconcile_at_start(&tx, Some(&row.record.record_id), |_| {
             Ok(None)
         })?;
         let worker = uuid::Uuid::new_v4().to_string();
         let generation = row.generation + 1;
-        tx.execute("UPDATE operations SET worker_generation=?2,worker_runtime=?3,worker_cleanup=1,lease_owner=?4,lease_expires_at=?5 WHERE record_id=?1",params![row.record.record_id,generation,self.transition_runtime,worker,(crate::now()+i64::from(ttl)).min(actor.expires_at)]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE operations SET worker_generation=?2,worker_runtime=?3,worker_cleanup=1,lease_owner=?4,lease_expires_at=?5 WHERE record_id=?1", params![row.record.record_id,generation,self.transition_runtime,worker,(crate::now()+i64::from(ttl)).min(actor.expires_at)]).map_err(|_|Error::storage())?;
         effects::touch(&tx, &row.record.record_id, self)?;
         actor_from_connection(&tx, credential)?;
         let lease = TransitionLease {
@@ -649,7 +650,7 @@ impl Store {
             let generation = row.generation;
             let value = serde_json::json!({"record_id":record,"previous_worker_generation":generation,"fenced_worker_generation":generation.saturating_add(1).min(9007199254740991),"runtime":self.transition_runtime});
             let (hash, data) = digest(&value)?;
-            tx.execute(
+            tx.execute_cached(
                 "INSERT INTO operation_observations VALUES(?1,?2,'worker-fence',?3,?4,NULL,?5,?6)",
                 params![
                     format!("obs_{}", uuid::Uuid::new_v4()),
@@ -661,7 +662,7 @@ impl Store {
                 ],
             )
             .map_err(|_| Error::storage())?;
-            tx.execute("UPDATE operations SET worker_runtime='fenced',lease_expires_at=?2,worker_generation=MIN(worker_generation+1,9007199254740991) WHERE record_id=?1",params![record,crate::now()-1]).map_err(|_|Error::storage())?;
+            tx.execute_cached("UPDATE operations SET worker_runtime='fenced',lease_expires_at=?2,worker_generation=MIN(worker_generation+1,9007199254740991) WHERE record_id=?1", params![record,crate::now()-1]).map_err(|_|Error::storage())?;
         }
         tx.commit().map_err(|_| Error::storage())?;
         Ok(selected.len() as u32)
@@ -763,7 +764,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        let proof:Option<(u64,u64,String)>=tx.query_row("SELECT operation_revision,worker_generation,completion_json FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND source_kind='local-state' AND outcome='completed'",params![evidence,row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let proof:Option<(u64,u64,String)>=tx.query_row_cached("SELECT operation_revision,worker_generation,completion_json FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND source_kind='local-state' AND outcome='completed'", params![evidence,row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let (revision, generation, expected) = proof.ok_or_else(Error::forbidden)?;
         if revision != row.record.revision || generation != row.generation {
             return Err(conflict());
@@ -789,13 +790,13 @@ impl Store {
         super::capacity(&tx, self, 1)?;
         let record = format!("opr_{}", uuid::Uuid::new_v4());
         let result = serde_json::json!({"target_operation_id":operation,"state_at_decision":"completed","disposition":"reconciled","evidence_id":evidence});
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'operation.reconcile',?6,?7,?8,'completed',?9,?10,?10)",params![record,tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()]).map_err(|_|Error::storage())?;
-        tx.execute(
+        tx.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,intent_json,state,result_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'operation.reconcile',?6,?7,?8,'completed',?9,?10,?10)", params![record,tenant,actor.identity_id,decision,hash,row.record.conversation_id,row.record.session_id,intent,result.to_string(),crate::now()]).map_err(|_|Error::storage())?;
+        tx.execute_cached(
             "INSERT INTO operation_decisions VALUES(?1,?2,'reconcile')",
             params![record, row.record.record_id],
         )
         .map_err(|_| Error::storage())?;
-        tx.execute("UPDATE journal SET data_json=json_set(data_json,'$.decision_record_id',?2) WHERE operation_record_id=?1 AND resource_revision=?3",params![row.record.record_id,record,row.record.revision+1]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE journal SET data_json=json_set(data_json,'$.decision_record_id',?2) WHERE operation_record_id=?1 AND resource_revision=?3", params![row.record.record_id,record,row.record.revision+1]).map_err(|_|Error::storage())?;
         let result = rows::by_record(&tx, &record)?.record;
         fault("reconcile-local:before-commit", operation);
         tx.commit().map_err(|_| Error::storage())?;

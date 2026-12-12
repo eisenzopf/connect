@@ -216,7 +216,7 @@ impl crate::Store {
     pub(crate) fn native_prepared_admission_exclusion_for_test(
         &self,
         wait: &crate::AuthorityWait,
-    ) -> crate::Result<Option<std::sync::MutexGuard<'_, rusqlite::Connection>>> {
+    ) -> crate::Result<Option<PrimaryExclusionForTest<'_>>> {
         let observation = ACTIVE.with(|slot| {
             slot.borrow()
                 .as_ref()
@@ -232,7 +232,7 @@ impl crate::Store {
         &self,
         observation: &NativePreparedBeginObservationForTest,
         wait: &crate::AuthorityWait,
-    ) -> crate::Result<Option<std::sync::MutexGuard<'_, rusqlite::Connection>>> {
+    ) -> crate::Result<Option<PrimaryExclusionForTest<'_>>> {
         let held = if observation.exclude_once.load(Ordering::Acquire) {
             loop {
                 // The fixture must actually own the exclusion before invoking
@@ -246,7 +246,9 @@ impl crate::Store {
                     Ok(guard) => {
                         observation.exclude_once.store(false, Ordering::Release);
                         observation.increment(9);
-                        break Some(guard);
+                        // The guard drops before its notice, so a waiting
+                        // primary admission wakes when the exclusion ends.
+                        break Some((guard, crate::wake::Released(self.sql_released.clone())));
                     }
                     Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
                     Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -261,3 +263,9 @@ impl crate::Store {
         Ok(held)
     }
 }
+
+/// The fixture's primary exclusion; its release notifies primary SQL waiters.
+pub(crate) type PrimaryExclusionForTest<'a> = (
+    std::sync::MutexGuard<'a, rusqlite::Connection>,
+    crate::wake::Released,
+);

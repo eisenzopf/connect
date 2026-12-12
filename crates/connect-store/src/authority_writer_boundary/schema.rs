@@ -907,7 +907,14 @@ fn definitions(
                 } else {
                     &["OLD"]
                 };
-                body.push_str(&footprint_many(policy, rows, &skip)?);
+                let footprint_body = footprint_many(policy, rows, &skip)?;
+                #[cfg(test)]
+                let footprint_body = if without_footprint(&name) {
+                    String::new()
+                } else {
+                    footprint_body
+                };
+                body.push_str(&footprint_body);
                 if action == "insert" || action == "update" {
                     let collision_rows = if action == "update" {
                         format!(
@@ -921,6 +928,12 @@ fn definitions(
                     // entire dependency footprint, before REPLACE can erase it.
                     let old = footprint(policy, "existing", "0")?;
                     replacement_victims = Some(collision_rows.clone());
+                    #[cfg(test)]
+                    let old = if without_footprint(&name) {
+                        String::new()
+                    } else {
+                        old
+                    };
                     for statement in old.split(';').filter(|s| !s.is_empty()) {
                         body.push_str(&format!(
                             "SELECT ({statement}) FROM {quoted} existing WHERE {collision_rows};"
@@ -1048,6 +1061,30 @@ fn definitions(
         }
     }
     Ok(definitions)
+}
+#[cfg(test)]
+thread_local! {
+    static WITHOUT_FOOTPRINT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn without_footprint(name: &str) -> bool {
+    WITHOUT_FOOTPRINT.with(|w| w.borrow().as_deref() == Some(name))
+}
+/// For measurement: the Current program `name`, with or without its row
+/// footprint and collision-victim checks (guard, phase and change calls kept).
+#[cfg(test)]
+pub(crate) fn current_program(
+    connection: &Connection,
+    name: &str,
+    footprint: bool,
+) -> Result<String> {
+    WITHOUT_FOOTPRINT.with(|w| *w.borrow_mut() = (!footprint).then(|| name.to_owned()));
+    let all = definitions(connection, WriterPrograms::Current);
+    WITHOUT_FOOTPRINT.with(|w| *w.borrow_mut() = None);
+    all?.into_iter()
+        .find(|p| p.0 == name)
+        .map(|p| p.2)
+        .ok_or_else(Error::storage)
 }
 pub(crate) fn install(connection: &Connection) -> Result<()> {
     for (_, _, sql) in definitions(connection, WriterPrograms::Current)? {

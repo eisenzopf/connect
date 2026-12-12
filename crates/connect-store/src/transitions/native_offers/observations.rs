@@ -1,5 +1,6 @@
 //! Trusted runtime observations; these are not deserializable wire commands.
 use super::*;
+use crate::cached_sql::CachedSql as _;
 #[derive(Clone, PartialEq, Eq)]
 pub struct NativeReadyObservation {
     pub private_consultation: Option<String>,
@@ -37,7 +38,7 @@ pub trait NativeOfferRuntimeObservation: Send + Sync {
 }
 fn bound(c: &Connection, lease: &NativeOfferLease) -> Result<rows::Saved> {
     let row = rows::by_record(c, &lease.record)?;
-    let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_offer_operations n JOIN connection_offers mapping ON mapping.connection_id=?2 WHERE n.operation_record_id=?1 AND n.attempt_id=?3 AND n.attempt_runtime=?4 AND n.effect_id=?5 AND n.generation=?6 AND mapping.runtime_connection_id=?7)",params![lease.record,lease.connection,lease.attempt,lease.runtime,lease.effect,lease.generation,lease.core_connection],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let matches:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM native_offer_operations n JOIN connection_offers mapping ON mapping.connection_id=?2 WHERE n.operation_record_id=?1 AND n.attempt_id=?3 AND n.attempt_runtime=?4 AND n.effect_id=?5 AND n.generation=?6 AND mapping.runtime_connection_id=?7)", params![lease.record,lease.connection,lease.attempt,lease.runtime,lease.effect,lease.generation,lease.core_connection],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches || row.record.connection_id.as_deref() != Some(lease.connection.as_str()) {
         return Err(Error::forbidden());
     }
@@ -49,9 +50,9 @@ fn fact(
     row: &rows::Saved,
     kind: &str,
 ) -> Result<connect_protocol::events::ConnectionState> {
-    let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
+    let value=c.query_row_cached("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1", [&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
     let resources: String = c
-        .query_row(
+        .query_row_cached(
             "SELECT resources_json FROM native_offer_operations WHERE operation_record_id=?1",
             [&row.record.record_id],
             |r| r.get(0),
@@ -189,19 +190,19 @@ impl Store {
         let permit = self
             .authority_writer_boundary
             .native_offer_ready_ledger(self, &tx, proof, lease, &details, now)?;
-        let changed=tx.execute("UPDATE connections SET state='ready',revision=revision+1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1 AND state='preparing' AND generation=?5 AND observed_runtime_id IS NULL",params![lease.connection,self.runtime_epoch(),now,details,lease.generation]).map_err(|_|Error::storage())?;
+        let changed=tx.execute_cached("UPDATE connections SET state='ready',revision=revision+1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1 AND state='preparing' AND generation=?5 AND observed_runtime_id IS NULL", params![lease.connection,self.runtime_epoch(),now,details,lease.generation]).map_err(|_|Error::storage())?;
         if changed != 1 {
             return Err(Error::forbidden());
         }
-        tx.execute(
+        tx.execute_cached(
             "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
             [&lease.effect],
         )
         .map_err(|_| Error::storage())?;
         // Release pending reservations and replace them with active cleanup room
         // before inserting the completed fact and ready audience fanout.
-        tx.execute("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1",params![lease.record,now,details]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record,lease.connection,self.runtime_epoch(),lease.generation]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1", params![lease.record,now,details]).map_err(|_|Error::storage())?;
+        tx.execute_cached("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)", params![lease.record,lease.connection,self.runtime_epoch(),lease.generation]).map_err(|_|Error::storage())?;
         rows::event(&tx, &lease.record, "operation_updated", self)?;
         fact(&tx, self, &row, "connection_ready")?;
         if observation.observe()? != observed || observation.bindings()? != bindings {
@@ -341,14 +342,14 @@ impl Store {
         let row = bound(&tx, lease)?;
         admission::require_row(self, &held, &row)?;
         let retired: bool = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT state='retired' FROM connections WHERE id=?1",
                 [&lease.connection],
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
         if !row.record.state.terminal() {
-            tx.execute("UPDATE operation_effects SET state='failed' WHERE id=?1 AND state IN ('submitting','unknown')",[&lease.effect]).map_err(|_|Error::storage())?;
+            tx.execute_cached("UPDATE operation_effects SET state='failed' WHERE id=?1 AND state IN ('submitting','unknown')", [&lease.effect]).map_err(|_|Error::storage())?;
             let mut current = row;
             if current.record.state == OperationState::Ready {
                 rows::change(&tx, &current, OperationState::Interrupted, None, self)?;
@@ -366,7 +367,7 @@ impl Store {
                 self,
             )?;
         }
-        tx.execute(
+        tx.execute_cached(
             "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
             [&lease.record],
         )
@@ -379,7 +380,7 @@ impl Store {
             // settles its prior epoch's interrupted original; the exact old
             // mapping and absence observation remain required. No branch
             // grants new execution authority.
-            let changed=tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND ((generation=?2 AND (observed_runtime_id IS NULL OR observed_runtime_id=?3)) OR (observed_runtime_id IS NULL AND readiness_json IS NULL AND ((state='retiring' AND (generation=?2+1 OR (?3!=?4 AND generation>?2)) AND (EXISTS(SELECT 1 FROM sessions s WHERE s.id=connections.session_id AND s.state IN ('ended','cancelled','rejected','failed')) OR EXISTS(SELECT 1 FROM session_participants sp WHERE sp.session_id=connections.session_id AND sp.participant_id=connections.participant_id AND sp.membership_epoch=connections.membership_epoch AND sp.state IN ('left','removed')))) OR (state='interrupted' AND ?3!=?4 AND generation>?2))))",params![lease.connection,lease.generation,lease.runtime,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+            let changed=tx.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND ((generation=?2 AND (observed_runtime_id IS NULL OR observed_runtime_id=?3)) OR (observed_runtime_id IS NULL AND readiness_json IS NULL AND ((state='retiring' AND (generation=?2+1 OR (?3!=?4 AND generation>?2)) AND (EXISTS(SELECT 1 FROM sessions s WHERE s.id=connections.session_id AND s.state IN ('ended','cancelled','rejected','failed')) OR EXISTS(SELECT 1 FROM session_participants sp WHERE sp.session_id=connections.session_id AND sp.participant_id=connections.participant_id AND sp.membership_epoch=connections.membership_epoch AND sp.state IN ('left','removed')))) OR (state='interrupted' AND ?3!=?4 AND generation>?2))))", params![lease.connection,lease.generation,lease.runtime,self.runtime_epoch()]).map_err(|_|Error::storage())?;
             if changed != 1 {
                 return Err(Error::forbidden());
             }
@@ -420,11 +421,8 @@ impl NativeOfferLease {
         // Narrow retirement is proved only for an ordinary public source;
         // inherited private floors also exclude a formerly public primary.
         let public_offer: bool = c
-            .query_row(
-                "SELECT json_type(offer_json,'$.private_consultation') IS NULL AND json_type(offer_json,'$.handoff_preparation') IS NULL FROM connection_offers WHERE connection_id=?1",
-                [&self.connection],
-                |r| r.get(0),
-            )
+            .query_row_cached("SELECT json_type(offer_json,'$.private_consultation') IS NULL AND json_type(offer_json,'$.handoff_preparation') IS NULL FROM connection_offers WHERE connection_id=?1", [&self.connection],
+                |r| r.get(0))
             .map_err(|_| Error::storage())?;
         if !public_offer
             || crate::connection_control::private_consultation::replacement_lineage::floor(
@@ -442,7 +440,7 @@ impl NativeOfferLease {
         {
             return Err(Error::forbidden());
         }
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life JOIN connections v ON v.id=life.connection_id WHERE life.operation_record_id=?1 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))",params![self.record,self.connection,self.runtime,self.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life JOIN connections v ON v.id=life.connection_id WHERE life.operation_record_id=?1 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))", params![self.record,self.connection,self.runtime,self.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -542,16 +540,16 @@ impl Store {
         let permit = self
             .authority_writer_boundary
             .native_scoped_mutation_ledger(self, &tx, &held, plan)?;
-        tx.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND retired=0",[&lease.record]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND retired=0", [&lease.record]).map_err(|_|Error::storage())?;
         let retired: bool = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT state='retired' FROM connections WHERE id=?1",
                 [&lease.connection],
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
         if !retired {
-            let changed=tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active','held')",params![lease.connection,lease.generation,lease.runtime]).map_err(|_|Error::storage())?;
+            let changed=tx.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active','held')", params![lease.connection,lease.generation,lease.runtime]).map_err(|_|Error::storage())?;
             if changed != 1 {
                 return Err(Error::forbidden());
             }

@@ -53,6 +53,9 @@ struct State {
 // Store cannot make its Drop close a SQLite handle under a caller's guard.
 struct Ownership {
     id: u64,
+    /// Notified after a scope, observation, slot or phase change, for
+    /// admissions waiting on `retain_packet_observers_until`.
+    changed: Arc<crate::wake::Signal>,
     state: Mutex<State>,
     failed: AtomicBool,
     // Resource-free claims only. A transaction may release SQL while retaining
@@ -85,6 +88,7 @@ struct Scope {
 impl Drop for Scope {
     fn drop(&mut self) {
         self.ownership.release(self.generation, true);
+        self.ownership.changed.notify();
     }
 }
 pub(crate) struct Observation {
@@ -99,6 +103,7 @@ impl Observation {
 impl Drop for Observation {
     fn drop(&mut self) {
         self.ownership.release(self.generation, false);
+        self.ownership.changed.notify();
     }
 }
 // Separate claim availability from actual SQL mutex custody. No IO or logs
@@ -280,6 +285,8 @@ impl Reservation<'_> {
 }
 pub(crate) struct Guard<'a> {
     slot: MutexGuard<'a, Slot>,
+    // Declared after the slot: reports its unlock to waiting admissions.
+    _released: crate::wake::Released,
     id: ObserverId,
     _observation: &'a Observation,
     _reservation: Option<&'a Reservation<'a>>,
@@ -337,6 +344,7 @@ impl Observers {
                 }),
                 failed: AtomicBool::new(false),
                 claims: std::array::from_fn(|_| AtomicU64::new(0)),
+                changed: crate::wake::Signal::new(),
                 claim_clock: std::time::Instant::now(),
                 claim_diagnostics: ClaimDiagnostics::default(),
             }),
@@ -404,6 +412,8 @@ impl Observers {
         match opened {
             Err(e) => {
                 s.phase = Phase::Idle;
+                drop(s);
+                self.0.ownership.changed.notify();
                 Err(e)
             }
             Ok(connections) => {
@@ -429,6 +439,8 @@ impl Observers {
                     scopes: 1,
                     observations: 0,
                 };
+                drop(s);
+                self.0.ownership.changed.notify();
                 Ok(PacketObserverScope {
                     _scope: Arc::new(Scope {
                         ownership: self.0.ownership.clone(),
@@ -437,6 +449,11 @@ impl Observers {
                 })
             }
         }
+    }
+    /// Notifications so far, read before a nonblocking admission attempt.
+    pub(crate) fn changed(&self) -> (&Arc<crate::wake::Signal>, u64) {
+        let signal = &self.0.ownership.changed;
+        (signal, signal.seen())
     }
     pub(crate) fn observe(&self) -> Result<Observation> {
         let mut s = self.0.ownership.try_state()?;
@@ -491,6 +508,7 @@ impl Observers {
             }
             return Ok(Guard {
                 slot: g,
+                _released: crate::wake::Released(self.0.ownership.changed.clone()),
                 id: ObserverId {
                     pool: self.0.ownership.id,
                     generation: observation.generation,
@@ -611,6 +629,7 @@ impl Observers {
         }
         Ok(Guard {
             slot: sql,
+            _released: crate::wake::Released(self.0.ownership.changed.clone()),
             id: reservation.id,
             _observation: observation,
             _reservation: Some(reservation),
@@ -719,6 +738,8 @@ impl Observers {
         }
         if failed.is_empty() {
             s.phase = Phase::Idle;
+            drop(s);
+            self.0.ownership.changed.notify();
             Ok(true)
         } else {
             s.phase = Phase::Failed;

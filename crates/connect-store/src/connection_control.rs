@@ -1,5 +1,6 @@
 //! Durable local preparation. Native transport/negotiation commits follow this
 //! immutable intent; a preparing row never proves media readiness.
+use crate::cached_sql::CachedSql as _;
 use crate::{Actor, Store};
 use connect_protocol::{connection_control::*, membership::ContentKind, Error, Outcome, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -97,11 +98,8 @@ pub(crate) fn apply(
     handoff_preparation::current(c, actor, &r.intent)?;
     private_consultation::current(store, c, &r.intent, Some(&r.endpoint_id))?;
     let exists: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)",
-            [&r.intent.connection_id],
-            |row| row.get(0),
-        )
+        .query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [&r.intent.connection_id],
+            |row| row.get(0))
         .map_err(|_| Error::storage())?;
     if exists
         || r.intent
@@ -117,11 +115,11 @@ pub(crate) fn apply(
             "Session has not accepted its media intent",
         ));
     }
-    let accepted:Option<String>=c.query_row("SELECT cap.capabilities_json FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'",params![r.intent.session_id,member.participant_id,member.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
+    let accepted:Option<String>=c.query_row_cached("SELECT cap.capabilities_json FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'", params![r.intent.session_id,member.participant_id,member.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
     let accepted: Value = serde_json::from_str(&accepted.ok_or_else(Error::forbidden)?)
         .map_err(|_| Error::storage())?;
     let transport = r.intent.endpoint_transport()?;
-    let endpoint:Option<(String,String)>=c.query_row("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'",params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
+    let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
     let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
     let endpoint_caps: Vec<String> =
         serde_json::from_str(&endpoint_caps).map_err(|_| Error::storage())?;
@@ -173,7 +171,7 @@ pub(crate) fn apply(
             ));
         }
     }
-    let count:u64=c.query_row("SELECT COUNT(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')",[],|row|row.get(0)).map_err(|_|Error::storage())?;
+    let count:u64=c.query_row_cached("SELECT COUNT(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')", [],|row|row.get(0)).map_err(|_|Error::storage())?;
     if count >= store.limits.connections as u64 {
         return Err(Error::new(
             "capacity-exceeded",
@@ -185,7 +183,7 @@ pub(crate) fn apply(
         return Err(Error::forbidden());
     }
     let journal: u64 = c
-        .query_row("SELECT COUNT(*) FROM journal", [], |row| row.get(0))
+        .query_row_cached("SELECT COUNT(*) FROM journal", [], |row| row.get(0))
         .map_err(|_| Error::storage())?;
     if !crate::tasks::budget::journal(
         c,
@@ -199,8 +197,8 @@ pub(crate) fn apply(
         ));
     }
     crate::session_reconnect::permit_offer(c, store, &r.intent.session_id)?;
-    c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![r.intent.connection_id,r.intent.session_id,member.participant_id,member.membership_epoch,actor.identity_id,tenant,r.endpoint_id]).map_err(|_|Error::storage())?;
-    c.execute(
+    c.execute_cached("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')", params![r.intent.connection_id,r.intent.session_id,member.participant_id,member.membership_epoch,actor.identity_id,tenant,r.endpoint_id]).map_err(|_|Error::storage())?;
+    c.execute_cached(
         "INSERT INTO connection_offers VALUES(?1,?2,?3,?4,?5,?6)",
         params![
             r.intent.connection_id,

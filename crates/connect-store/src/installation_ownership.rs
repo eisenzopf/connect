@@ -322,6 +322,8 @@ impl Binding {
 pub(crate) struct ConnectionGuard<'a> {
     store: &'a Store,
     connection: MutexGuard<'a, rusqlite::Connection>,
+    // Wakes in-process waiters for this connection once it is unlocked.
+    _released: crate::wake::Released,
     _facts: Option<crate::authority_facts::Interval>,
     _owner: Option<Arc<InstallationOwnership>>,
     immediate: bool,
@@ -555,6 +557,8 @@ impl Store {
         };
         loop {
             check()?;
+            let (changed, seen) = self.packet_connections.changed();
+            let changed = changed.clone();
             match self.retain_packet_observers() {
                 Ok(scope) => {
                     // A cancelled/late opener drops only its resource lease;
@@ -568,11 +572,23 @@ impl Store {
                 }
                 Err(error) if error.code == "authority-busy" => {
                     check()?;
-                    // No mutex/file/SQL guard survives this bounded pause. The
-                    // next attempt drives a pending close itself if necessary.
-                    std::thread::sleep(
-                        std::time::Duration::from_millis(2)
-                            .min(deadline.saturating_duration_since(std::time::Instant::now())),
+                    // No mutex/file/SQL guard survives this wait. A scope,
+                    // observation, slot or phase change wakes it; the caller's
+                    // cancellation predicate cannot notify, so one block is
+                    // bounded by the former 2 ms period only to re-check it.
+                    // The next attempt drives a pending close itself.
+                    #[cfg(feature = "test-support")]
+                    let began = std::time::Instant::now();
+                    changed.wait_past(
+                        seen,
+                        deadline,
+                        Some(std::time::Duration::from_millis(2)),
+                        &cancelled,
+                    );
+                    #[cfg(feature = "test-support")]
+                    crate::native_handoff_pilot_for_test::observe_wait(
+                        std::panic::Location::caller(),
+                        began.elapsed(),
                     );
                 }
                 Err(error) => return Err(error),
@@ -767,6 +783,7 @@ impl Store {
             writer,
             store: self,
             connection,
+            _released: crate::wake::Released(self.sql_released.clone()),
             _owner: owner,
             immediate: false,
             _timing: timing,
@@ -804,6 +821,7 @@ impl Store {
             writer,
             store: self,
             connection,
+            _released: crate::wake::Released(self.sql_released.clone()),
             _owner: owner,
             immediate: true,
             _timing: timing,
@@ -821,6 +839,7 @@ impl Store {
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         loop {
             wait.check()?;
+            let seen = self.sql_released.seen();
             match self.try_connection() {
                 Ok(connection) => {
                     wait.check()?;
@@ -829,7 +848,9 @@ impl Store {
                 Err(error) if error.code == "authority-busy" => {
                     #[cfg(test)]
                     crate::authority_admission::observe_primary_sql_wait();
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    // Only this process locks this connection; its guard
+                    // notifies on release.
+                    wait.block(&self.sql_released, seen, false)?;
                 }
                 Err(error) => return Err(error),
             }

@@ -1,4 +1,5 @@
 //! Ordinary mutations retain typed intent and origin in the shared operation ledger.
+use crate::cached_sql::CachedSql as _;
 use crate::{artifact_links::TaskLinkContext, Actor, AuthorityMode, AuthorityScope};
 use connect_protocol::{membership::ContentKind, Error, Operation, Outcome, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -176,7 +177,7 @@ pub(crate) fn projection_scopes(c: &Connection, record: &str) -> Result<Vec<Auth
         | connect_protocol::membership::MembershipAction::CancelInvitation { invitation_id } =
             &request.change
         {
-            let issuer:String=c.query_row("SELECT inviter_id FROM membership_invitations WHERE id=?1 AND conversation_id=?2",params![invitation_id,request.conversation_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+            let issuer:String=c.query_row_cached("SELECT inviter_id FROM membership_invitations WHERE id=?1 AND conversation_id=?2", params![invitation_id,request.conversation_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
             result.push(AuthorityScope::identity(&issuer, AuthorityMode::Read)?);
         }
     }
@@ -251,7 +252,7 @@ pub(super) fn save(
     // A failed creation has an asserted target in its immutable intent, but
     // cannot manufacture a foreign-key reference to a Session that never existed.
     let sid = if let Some(id) = sid {
-        c.query_row(
+        c.query_row_cached(
             "SELECT id FROM sessions WHERE id=?1 AND conversation_id=?2",
             params![id, cid],
             |row| row.get::<_, String>(0),
@@ -298,7 +299,7 @@ pub(super) fn save(
         origin.map(|o| o.authority).unwrap_or("unbound")
     };
     let tenant: String = c
-        .query_row(
+        .query_row_cached(
             "SELECT tenant_id FROM identities WHERE id=?1",
             [&actor.identity_id],
             |r| r.get(0),
@@ -317,7 +318,7 @@ pub(super) fn save(
         ),
     };
     let connid = if let Operation::ConnectionPrepare { request } = operation {
-        c.query_row(
+        c.query_row_cached(
             "SELECT id FROM connections WHERE id=?1 AND session_id=?2",
             params![request.intent.connection_id, sid],
             |r| r.get::<_, String>(0),
@@ -331,8 +332,8 @@ pub(super) fn save(
         Operation::ConnectionPrepare { .. } => "connection.prepare",
         _ => operation.required_scope(),
     };
-    c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,result_json,problem_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15)",params![record,tenant,actor.identity_id,operation.request_id().ok_or_else(Error::storage)?,digest,command_type,cid,sid,connid,expected_revision,crate::provisioning::canonical_json(&intent)?,state,value,problem,crate::now()]).map_err(|_|Error::storage())?;
-    c.execute(
+    c.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,result_json,problem_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15)", params![record,tenant,actor.identity_id,operation.request_id().ok_or_else(Error::storage)?,digest,command_type,cid,sid,connid,expected_revision,crate::provisioning::canonical_json(&intent)?,state,value,problem,crate::now()]).map_err(|_|Error::storage())?;
+    c.execute_cached(
         "INSERT INTO operation_control_receipts VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
             record,

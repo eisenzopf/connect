@@ -1,6 +1,7 @@
 //! Native wire exchanges share operation identity, journal and recovery state.
 //! These methods allocate no transport and never infer media readiness.
 use super::*;
+use crate::cached_sql::CachedSql as _;
 use crate::{PeerAuthorityGuard, PeerCommand};
 use connect_protocol::connection_control::OfferIntent;
 mod observations;
@@ -43,7 +44,7 @@ pub(crate) struct NativeOfferMediaBinding {
 impl NativeOfferMediaBinding {
     /// Immutable attribution only, including after expiry or actual retirement.
     pub(crate) fn historical(&self, c: &Connection, store: &Store) -> Result<()> {
-        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN connection_offers m ON m.connection_id=o.connection_id WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3 AND m.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5 AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.expires_at=?8)", params![self.record,self.connection,self.generation,self.core_connection,self.attempt,self.runtime,self.effect,self.expires_at], |r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = c.query_row_cached("SELECT EXISTS(SELECT 1 FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN connection_offers m ON m.connection_id=o.connection_id WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3 AND m.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5 AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.expires_at=?8)", params![self.record,self.connection,self.generation,self.core_connection,self.attempt,self.runtime,self.effect,self.expires_at], |r|r.get(0)).map_err(|_|Error::storage())?;
         if self.runtime != store.runtime_epoch() || !exact {
             return Err(Error::forbidden());
         }
@@ -119,18 +120,18 @@ fn intent(proof: &PeerAuthorityGuard) -> Result<&OfferIntent> {
 /// The durable, never-started effect marker proves absence for this dormant
 /// slot. An attempted effect must use actual attributed runtime cleanup instead.
 fn retire_dormant(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
-    let changed = c.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1 WHERE id=?1 AND state IN ('preparing','retiring') AND observed_runtime_id IS NULL AND readiness_json IS NULL AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=?2 AND n.effect_started=0 AND n.generation<=connections.generation)",params![row.record.connection_id,row.record.record_id]).map_err(|_|Error::storage())?;
+    let changed = c.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1 WHERE id=?1 AND state IN ('preparing','retiring') AND observed_runtime_id IS NULL AND readiness_json IS NULL AND EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=?2 AND n.effect_started=0 AND n.generation<=connections.generation)", params![row.record.connection_id,row.record.record_id]).map_err(|_|Error::storage())?;
     if changed != 1 {
         return Err(Error::new(
             "reconciliation-required",
             "Dormant native slot requires attributed cleanup",
         ));
     }
-    let value = c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState {
+    let value = c.query_row_cached("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1", [&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState {
         connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?,
     })).map_err(|_|Error::storage())?;
     let resources: String = c
-        .query_row(
+        .query_row_cached(
             "SELECT resources_json FROM native_offer_operations WHERE operation_record_id=?1",
             [&row.record.record_id],
             |r| r.get(0),
@@ -192,10 +193,7 @@ pub(super) fn recovery_disposition(
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
-    let (started,runtime):(bool,Option<String>)=c.query_row(
-        "SELECT effect_started,attempt_runtime FROM native_offer_operations WHERE operation_record_id=?1",
-        [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?)),
-    ).map_err(|_|Error::storage())?;
+    let (started,runtime):(bool,Option<String>)=c.query_row_cached("SELECT effect_started,attempt_runtime FROM native_offer_operations WHERE operation_record_id=?1", [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let expired = row.record.expires_at.is_none_or(|v| v <= crate::now());
     let abandoned = started
         && (runtime.as_deref() != Some(store.runtime_epoch())
@@ -217,7 +215,7 @@ pub(super) fn recover_one(
     };
     admission::require_native_recovery(store, authority, row)?;
     if next == OperationState::Unknown {
-        c.execute("UPDATE operation_effects SET state='unknown' WHERE id=(SELECT effect_id FROM native_offer_operations WHERE operation_record_id=?1) AND state='submitting'", [&row.record.record_id]).map_err(|_|Error::storage())?;
+        c.execute_cached("UPDATE operation_effects SET state='unknown' WHERE id=(SELECT effect_id FROM native_offer_operations WHERE operation_record_id=?1) AND state='submitting'", [&row.record.record_id]).map_err(|_|Error::storage())?;
     }
     rows::change(c, row, next, None, store)?;
     if next == OperationState::Failed {
@@ -255,26 +253,26 @@ pub(crate) fn replay_scopes(
 }
 pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result<&'static str> {
     let started: bool = c
-        .query_row(
+        .query_row_cached(
             "SELECT effect_started FROM native_offer_operations WHERE operation_record_id=?1",
             [&row.record.record_id],
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    c.execute(
+    c.execute_cached(
         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
         [&row.record.record_id],
     )
     .map_err(|_| Error::storage())?;
     if started {
-        c.execute("UPDATE operation_effects SET state='unknown' WHERE id=(SELECT effect_id FROM native_offer_operations WHERE operation_record_id=?1) AND state='submitting'", [&row.record.record_id]).map_err(|_|Error::storage())?;
+        c.execute_cached("UPDATE operation_effects SET state='unknown' WHERE id=(SELECT effect_id FROM native_offer_operations WHERE operation_record_id=?1) AND state='submitting'", [&row.record.record_id]).map_err(|_|Error::storage())?;
         let mut row = rows::by_record(c, &row.record.record_id)?;
         if row.record.state == OperationState::Ready {
             rows::change(c, &row, OperationState::Interrupted, None, store)?;
             row = rows::by_record(c, &row.record.record_id)?;
         }
         if row.record.state == OperationState::Unknown {
-            c.execute(
+            c.execute_cached(
                 "UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1",
                 params![row.record.record_id, crate::now()],
             )
@@ -339,7 +337,7 @@ impl Store {
         }
         crate::session_reconnect::permit_offer(&tx, self, &wire.session_id)?;
         let (preparation, _, view) = self.prepared_connection_at(&tx, credential, proof)?;
-        let resources:String=tx.query_row("SELECT resources_json FROM operation_control_receipts WHERE operation_record_id=?1",[&preparation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let resources:String=tx.query_row_cached("SELECT resources_json FROM operation_control_receipts WHERE operation_record_id=?1", [&preparation],|r|r.get(0)).map_err(|_|Error::storage())?;
         let recipients: Vec<String> =
             serde_json::from_str(&resources).map_err(|_| Error::storage())?;
         let reserve = recipients.len() as u64 + 1;
@@ -355,16 +353,14 @@ impl Store {
         if expires <= crate::now() {
             return Err(Error::forbidden());
         }
-        tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,?10,'accepted',?11,?11,?12)",
-            params![record,tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,wire.session_id,wire.connection_id,wire.expected_revision,json,crate::now(),expires]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO native_offer_operations(operation_record_id,preparation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,terminal_reserve) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![record,preparation,credential,proof.request.key_id,proof.key.device_id,view.connection.endpoint_id,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,proof.expires_at(),reserve]).map_err(|_|Error::storage())?;
-        tx.execute(
+        tx.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,?10,'accepted',?11,?11,?12)", params![record,tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,wire.session_id,wire.connection_id,wire.expected_revision,json,crate::now(),expires]).map_err(|_|Error::storage())?;
+        tx.execute_cached("INSERT INTO native_offer_operations(operation_record_id,preparation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,terminal_reserve) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)", params![record,preparation,credential,proof.request.key_id,proof.key.device_id,view.connection.endpoint_id,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,proof.expires_at(),reserve]).map_err(|_|Error::storage())?;
+        tx.execute_cached(
             "INSERT INTO native_offer_runtime_admissions VALUES(?1,?2)",
             params![record, self.runtime_epoch()],
         )
         .map_err(|_| Error::storage())?;
-        tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,view.connection.participant_id,actor.identity_id,view.connection.membership_epoch]).map_err(|_|Error::storage())?;
+        tx.execute_cached("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)", params![record,view.connection.participant_id,actor.identity_id,view.connection.membership_epoch]).map_err(|_|Error::storage())?;
         rows::event(&tx, &record, "operation_accepted", self)?;
         self.require_peer_source(&tx, proof, credential)?;
         let result = rows::view(&tx, &actor, rows::by_record(&tx, &record)?)?;
@@ -408,9 +404,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(None);
         }
-        let (started,original_credential,key,device,source_expires_at):(bool,String,String,String,i64)=tx.query_row(
-            "SELECT effect_started,credential_id,key_id,device_id,source_expires_at FROM native_offer_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
-        ).map_err(|_|Error::storage())?;
+        let (started,original_credential,key,device,source_expires_at):(bool,String,String,String,i64)=tx.query_row_cached("SELECT effect_started,credential_id,key_id,device_id,source_expires_at FROM native_offer_operations WHERE operation_record_id=?1", [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::storage())?;
         if started {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(None);
@@ -426,11 +420,11 @@ impl Store {
         let effect = format!("neffect_{}", uuid::Uuid::new_v4().simple());
         // Wire operation IDs are owner-scoped; effect correlation keys are
         // process/provider-wide. The durable record carries the full namespace.
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'native-media',?2,'none','submitting',1,1)", params![effect,row.record.record_id]).map_err(|_|Error::storage())?;
+        tx.execute_cached("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'native-media',?2,'none','submitting',1,1)", params![effect,row.record.record_id]).map_err(|_|Error::storage())?;
 
-        tx.execute("UPDATE native_offer_operations SET effect_started=1,attempt_id=?2,attempt_runtime=?3,effect_id=?4 WHERE operation_record_id=?1 AND effect_started=0",params![row.record.record_id,attempt,self.runtime_epoch(),effect]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE native_offer_operations SET effect_started=1,attempt_id=?2,attempt_runtime=?3,effect_id=?4 WHERE operation_record_id=?1 AND effect_started=0", params![row.record.record_id,attempt,self.runtime_epoch(),effect]).map_err(|_|Error::storage())?;
         let expires = row.record.expires_at.ok_or_else(Error::storage)?;
-        tx.execute("UPDATE operations SET worker_generation=worker_generation+1,lease_owner=?2,lease_expires_at=?3,worker_runtime=?4 WHERE record_id=?1",params![row.record.record_id,attempt,expires,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+        tx.execute_cached("UPDATE operations SET worker_generation=worker_generation+1,lease_owner=?2,lease_expires_at=?3,worker_runtime=?4 WHERE record_id=?1", params![row.record.record_id,attempt,expires,self.runtime_epoch()]).map_err(|_|Error::storage())?;
         rows::change(&tx, &row, OperationState::Preparing, None, self)?;
         self.require_peer_source(&tx, proof, credential)?;
         let record = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
@@ -533,10 +527,7 @@ impl Store {
         if hash != row.digest {
             return Err(conflict());
         }
-        let (attempt,runtime,endpoint,effect,original_credential,key):(String,String,String,String,String,String)=c.query_row(
-            "SELECT attempt_id,attempt_runtime,endpoint_id,effect_id,credential_id,key_id FROM native_offer_operations WHERE operation_record_id=?1 AND effect_started=1",
-            [&lease.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
-        ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let (attempt,runtime,endpoint,effect,original_credential,key):(String,String,String,String,String,String)=c.query_row_cached("SELECT attempt_id,attempt_runtime,endpoint_id,effect_id,credential_id,key_id FROM native_offer_operations WHERE operation_record_id=?1 AND effect_started=1", [&lease.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         if attempt != lease.attempt
             || runtime != lease.runtime
             || effect != lease.effect
@@ -556,10 +547,7 @@ impl Store {
                 ),
             },
         )?;
-        let current:bool=c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections n JOIN connection_offers o ON o.connection_id=n.id JOIN session_participants sp ON sp.session_id=n.session_id AND sp.participant_id=n.participant_id AND sp.membership_epoch=n.membership_epoch JOIN sessions s ON s.id=n.session_id WHERE n.id=?1 AND n.generation=?2 AND o.runtime_connection_id=?3 AND n.identity_id=?4 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?5) AND sp.state='present' AND s.state IN ('accepted','ready','active'))",
-            params![lease.connection,lease.generation,lease.core_connection,actor.identity_id,self.runtime_epoch()],|r|r.get(0),
-        ).map_err(|_|Error::storage())?;
+        let current:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections n JOIN connection_offers o ON o.connection_id=n.id JOIN session_participants sp ON sp.session_id=n.session_id AND sp.participant_id=n.participant_id AND sp.membership_epoch=n.membership_epoch JOIN sessions s ON s.id=n.session_id WHERE n.id=?1 AND n.generation=?2 AND o.runtime_connection_id=?3 AND n.identity_id=?4 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?5) AND sp.state='present' AND s.state IN ('accepted','ready','active'))", params![lease.connection,lease.generation,lease.core_connection,actor.identity_id,self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !current {
             return Err(Error::forbidden());
         }

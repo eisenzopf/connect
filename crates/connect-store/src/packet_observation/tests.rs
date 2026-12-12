@@ -371,3 +371,47 @@ fn actual_wal_handles_close_only_after_original_query_lease_and_custodian() {
 }
 
 mod slot_reservation;
+
+/// Release measurement: a cold pool generation (admission after idle) and its
+/// first observer read, against a held warm generation. `--ignored --nocapture`.
+#[test]
+#[ignore = "measurement"]
+fn cold_generation_first_read_time() {
+    let (_dir, store) = actual_store();
+    let read = |store: &Store| {
+        let observation = store.packet_connections.observe().unwrap();
+        let c = store
+            .packet_connections
+            .connection(&observation, None)
+            .unwrap();
+        let _: i64 = c
+            .query_row("SELECT COUNT(*) FROM installation", [], |r| r.get(0))
+            .unwrap();
+    };
+    let (mut admit, mut first) = (Duration::ZERO, Duration::ZERO);
+    let runs = 20u32;
+    for _ in 0..runs {
+        let began = std::time::Instant::now();
+        let scope = store.retain_packet_observers().unwrap();
+        admit += began.elapsed();
+        let began = std::time::Instant::now();
+        read(&store);
+        first += began.elapsed();
+        drop(scope);
+        assert!(store.reap_idle_packet_observers().unwrap());
+    }
+    let scope = store.retain_packet_observers().unwrap();
+    read(&store);
+    let began = std::time::Instant::now();
+    for _ in 0..runs {
+        read(&store);
+    }
+    let warm = began.elapsed();
+    drop(scope);
+    println!(
+        "cold generation: admit {:?}, first read {:?}; warm read {:?} (per run)",
+        admit / runs,
+        first / runs,
+        warm / runs
+    );
+}

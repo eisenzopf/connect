@@ -47,5 +47,9 @@ rvoip-core = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
 tokio-util.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# Measurement only: per-thread CPU time in the offer wall-time split.
+rustix = { workspace = true, features = ["process", "time"] }
+
 [lints]
 workspace = true

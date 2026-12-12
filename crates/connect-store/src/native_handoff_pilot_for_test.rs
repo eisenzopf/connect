@@ -515,6 +515,76 @@ impl Drop for NamedScope {
     }
 }
 
+/// Time SQLite spent in this thread's finished statements (each statement's
+/// own profile time, trigger programs and registered functions included).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SqlTime {
+    pub statements: u64,
+    pub total: std::time::Duration,
+    pub commits: u64,
+    pub commit_time: std::time::Duration,
+}
+thread_local! {
+    static SQL_TIME: std::cell::Cell<SqlTime> = const { std::cell::Cell::new(SqlTime {
+        statements: 0,
+        total: std::time::Duration::ZERO,
+        commits: 0,
+        commit_time: std::time::Duration::ZERO,
+    }) };
+}
+/// Reports one finished statement's time; COMMIT/END carry the WAL sync.
+pub(crate) fn observe_time(sql: &str, elapsed: std::time::Duration) {
+    let word: String = sql
+        .trim_start()
+        .chars()
+        .take(6)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    SQL_TIME.with(|t| {
+        let mut now = t.get();
+        now.statements += 1;
+        now.total += elapsed;
+        if word.starts_with("COMMIT") || word.starts_with("END") {
+            now.commits += 1;
+            now.commit_time += elapsed;
+        }
+        t.set(now);
+    });
+}
+/// This thread's SQLite time so far.
+pub fn sql_time() -> SqlTime {
+    SQL_TIME.with(|t| t.get())
+}
+
+thread_local! {
+    /// Time this thread spent blocked in a Store wait (sleep, timed condvar
+    /// wait, channel receive), keyed by the waiting call site.
+    static WAITS: std::cell::RefCell<BTreeMap<(&'static str, u32), (u64, std::time::Duration)>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+/// Reports one blocking wait at `site` that lasted `elapsed`.
+pub(crate) fn observe_wait(
+    site: &'static std::panic::Location<'static>,
+    elapsed: std::time::Duration,
+) {
+    WAITS.with(|waits| {
+        let mut waits = waits.borrow_mut();
+        let entry = waits.entry((site.file(), site.line())).or_default();
+        entry.0 += 1;
+        entry.1 += elapsed;
+    });
+}
+/// This thread's blocking waits so far: (file, line) -> (count, total).
+pub fn waits() -> BTreeMap<(&'static str, u32), (u64, std::time::Duration)> {
+    WAITS.with(|waits| waits.borrow().clone())
+}
+/// CPU time this thread has consumed (user and system).
+#[cfg(all(test, unix))]
+pub fn thread_cpu_time() -> std::time::Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
 pub(crate) fn observe(sql: &str) {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else { return };

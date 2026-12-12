@@ -1,11 +1,29 @@
 //! Bounded, reusable committed SQL readers for control metadata. No cached rows,
 //! permission, transaction or source proof survives a completed call.
 use crate::*;
-use std::sync::{MutexGuard, TryLockError};
-pub(crate) struct SnapshotReader(Vec<Mutex<Connection>>);
+use std::sync::{Arc, MutexGuard, TryLockError};
+pub(crate) struct SnapshotReader(Vec<Mutex<Connection>>, Arc<crate::wake::Signal>);
+/// One checked-out reader; returning it wakes a waiting `take`.
+pub(crate) struct Reader<'a> {
+    guard: MutexGuard<'a, Connection>,
+    // Declared after the guard: reports the unlock.
+    _released: crate::wake::Released,
+}
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.guard
+    }
+}
+impl std::ops::DerefMut for Reader<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.guard
+    }
+}
 /// The handoff owns a real scene Writer. Even an exclusive SQLite writer
 /// must make these queries return promptly so that authority can be released.
-pub(crate) struct CutSnapshot<'a>(MutexGuard<'a, Connection>);
+pub(crate) struct CutSnapshot<'a>(Reader<'a>);
 impl std::ops::Deref for CutSnapshot<'_> {
     type Target = Connection;
 
@@ -44,28 +62,35 @@ impl SnapshotReader {
                 database.reader(crate::authority_fences::DEFAULT_WAIT)?,
             ));
         }
-        Ok(Self(readers))
+        Ok(Self(readers, crate::wake::Signal::new()))
     }
     #[cfg_attr(feature = "test-support", track_caller)]
-    pub(crate) fn take(&self, wait: Option<&AuthorityWait>) -> Result<MutexGuard<'_, Connection>> {
+    pub(crate) fn take(&self, wait: Option<&AuthorityWait>) -> Result<Reader<'_>> {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         loop {
             if let Some(wait) = wait {
                 wait.check()?;
             }
+            let seen = self.1.seen();
             for reader in &self.0 {
                 match reader.try_lock() {
-                    Ok(guard) => return Ok(guard),
+                    Ok(guard) => {
+                        return Ok(Reader {
+                            guard,
+                            _released: crate::wake::Released(self.1.clone()),
+                        })
+                    }
                     Err(TryLockError::WouldBlock) => (),
                     Err(TryLockError::Poisoned(_)) => return Err(Error::storage()),
                 }
             }
             // A signed peer call returns a typed, pre-effect refusal; its
             // original caller owns retry. No-peer calls use the SAME existing
-            // authority deadline and cancellation owner, without spinning.
+            // authority deadline and cancellation owner, without spinning:
+            // a returned reader wakes it.
             match wait {
-                Some(wait) => wait.pause()?,
+                Some(wait) => wait.block(&self.1, seen, false)?,
                 None => {
                     return Err(Error::new(
                         "authority-busy",

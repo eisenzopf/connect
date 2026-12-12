@@ -5,13 +5,13 @@ use super::*;
 use crate::installation_ownership::ConnectionGuard;
 use crate::{AuthorityWait, InstallationOwnership};
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 pub(crate) enum OperationSql<'a> {
     Command(ConnectionGuard<'a>),
     Snapshot {
         _facts: Option<crate::authority_facts::Interval>,
-        connection: MutexGuard<'a, Connection>,
+        connection: crate::events::snapshot_reader::Reader<'a>,
         _owner: Option<Arc<InstallationOwnership>>,
     },
 }

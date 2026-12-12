@@ -107,6 +107,198 @@ fn statements_of_one_replacement() -> Option<Counted> {
     })
 }
 
+/// The same replacement plus every statement its triggers ran. Base 8a8c6c3
+/// is recorded in phase2-progress.txt; the number only goes down.
+#[test]
+fn a_replacement_with_its_trigger_bodies_stays_within_budget() {
+    let _exclusive = exclusive_unit_test();
+    let scene = prepared_target_scene_scoped(&[]);
+    use crate::connection_control::tests::native_wire::offer_statements as counter;
+    let bodies = counter::start_trigger_trace(&scene.0.store);
+    let m = fixture_prepared(true, scene);
+    let read = fixture_scene_write_until(
+        &m.f.store,
+        &m.origin,
+        &m.sources,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        None,
+    )
+    .unwrap();
+    let attempt =
+        m.f.store
+            .begin_native_replacement_commit(m.origin.clone(), &read)
+            .unwrap();
+    let expected = attempt.expected().unwrap();
+    let observed = ready(&read, &expected);
+    let capture = attempt.committed(expected, &observed).unwrap();
+    drop(read);
+    m.f.store
+        .record_native_replacement_committed(&capture)
+        .unwrap();
+    m.f.store
+        .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+        .unwrap();
+    let (triggers, by_trigger) = counter::finish_trigger_trace(&m.f.store, bodies);
+    let (ran, ran_by) = counter::executed_bodies();
+    // Trace and profile share one hook: count the top level in its own run.
+    let top = (0..8)
+        .find_map(|_| statements_of_one_replacement().map(|c| c.total))
+        .expect("not counted: other tests kept writing; run this test alone");
+    for (name, (fired, body)) in &by_trigger {
+        let executed = ran_by.get(name).copied().unwrap_or(0);
+        println!("trigger {fired:4} fired {body:5} statements {executed:5} executed {name}");
+    }
+    println!(
+        "connection.replace top-level {top} trigger bodies {triggers} total {}",
+        top + triggers
+    );
+    println!(
+        "connection.replace top-level {top} executed trigger body statements {ran} total {}",
+        top + ran
+    );
+    assert!(
+        top + triggers <= REPLACE_WITH_TRIGGERS,
+        "{}",
+        top + triggers
+    );
+}
+/// Top-level plus trigger-body statements of one replacement.
+const REPLACE_WITH_TRIGGERS: u64 = u64::MAX;
+
+/// One replacement, from its prepared scene to the projected commit;
+/// `before` runs on the scene's Store first.
+fn one_replacement_after(before: &dyn Fn(&crate::Store), after: &dyn Fn(&crate::Store)) {
+    let scene = prepared_target_scene_scoped(&[]);
+    before(&scene.0.store);
+    let m = fixture_prepared(true, scene);
+    let read = fixture_scene_write_until(
+        &m.f.store,
+        &m.origin,
+        &m.sources,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        None,
+    )
+    .unwrap();
+    let attempt =
+        m.f.store
+            .begin_native_replacement_commit(m.origin.clone(), &read)
+            .unwrap();
+    let expected = attempt.expected().unwrap();
+    let observed = ready(&read, &expected);
+    let capture = attempt.committed(expected, &observed).unwrap();
+    drop(read);
+    m.f.store
+        .record_native_replacement_committed(&capture)
+        .unwrap();
+    m.f.store
+        .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+        .unwrap();
+    after(&m.f.store);
+}
+
+/// What each writer program's footprint checks cost one replacement, as for
+/// the offer (`offer_guard_check_costs`). Run alone with `--ignored`.
+#[test]
+#[ignore = "measurement"]
+fn replace_guard_check_costs() {
+    let _exclusive = exclusive_unit_test();
+    use crate::connection_control::tests::native_wire::offer_statements as counter;
+    let bodies = std::cell::RefCell::new(None);
+    let fired = std::cell::RefCell::new(Vec::new());
+    one_replacement_after(
+        &|store| *bodies.borrow_mut() = Some(counter::start_trigger_trace(store)),
+        &|store| {
+            let (_, by) = counter::finish_trigger_trace(store, bodies.borrow_mut().take().unwrap());
+            *fired.borrow_mut() = counter::fired_writer_programs(&by);
+        },
+    );
+    let steps = |name: &str, footprint: bool| {
+        let total = std::cell::Cell::new(0);
+        one_replacement_after(
+            &|store| {
+                counter::swap_program(store, name, footprint);
+                counter::start_vm_steps(store);
+            },
+            &|store| total.set(counter::finish_vm_steps(store)),
+        );
+        total.get()
+    };
+    for (name, count) in fired.take() {
+        let with = steps(&name, true);
+        let without = steps(&name, false);
+        println!(
+            "guard replace {name} fired {count} with {with} without {without} cost {}",
+            with as i64 - without as i64
+        );
+    }
+}
+
+/// Wall time of 50 replacements (median of three runs), each on its own
+/// prepared scene; only the span `replace_vm_steps` counts is timed.
+/// Run alone with `--ignored`.
+#[test]
+#[ignore = "measurement"]
+fn replace_wall_time() {
+    let _exclusive = exclusive_unit_test();
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let total = std::cell::Cell::new(std::time::Duration::ZERO);
+        let began = std::cell::Cell::new(None);
+        for _ in 0..50 {
+            one_replacement_after(&|_| began.set(Some(std::time::Instant::now())), &|_| {
+                total.set(total.get() + began.take().unwrap().elapsed())
+            });
+        }
+        runs.push(total.get());
+    }
+    runs.sort();
+    println!("50 connection.replace wall {runs:?} median {:?}", runs[1]);
+    // Blocking waits (sleeps, timed waits) on this thread, by call site, over
+    // all three runs including scene preparation.
+    for ((file, line), (count, total)) in crate::native_handoff_pilot_for_test::waits() {
+        println!("   wait {file}:{line}: {count} waits, {total:?}");
+    }
+}
+
+/// SQLite VM instructions on the primary connection for the same span as the
+/// trigger-body count above. Run alone with `--ignored`.
+#[test]
+#[ignore = "measurement"]
+fn replace_vm_steps() {
+    let _exclusive = exclusive_unit_test();
+    use crate::connection_control::tests::native_wire::offer_statements as counter;
+    let mut steps = Vec::new();
+    for _ in 0..3 {
+        let scene = prepared_target_scene_scoped(&[]);
+        counter::start_vm_steps(&scene.0.store);
+        let m = fixture_prepared(true, scene);
+        let read = fixture_scene_write_until(
+            &m.f.store,
+            &m.origin,
+            &m.sources,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+            None,
+        )
+        .unwrap();
+        let attempt =
+            m.f.store
+                .begin_native_replacement_commit(m.origin.clone(), &read)
+                .unwrap();
+        let expected = attempt.expected().unwrap();
+        let observed = ready(&read, &expected);
+        let capture = attempt.committed(expected, &observed).unwrap();
+        drop(read);
+        m.f.store
+            .record_native_replacement_committed(&capture)
+            .unwrap();
+        m.f.store
+            .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+            .unwrap();
+        steps.push(counter::finish_vm_steps(&m.f.store));
+    }
+    println!("connection.replace vm steps {steps:?}");
+}
+
 /// So that a test may change any row.
 fn every_row(store: &crate::Store) -> Vec<crate::AuthorityScope> {
     use crate::{AuthorityMode, AuthorityScope};

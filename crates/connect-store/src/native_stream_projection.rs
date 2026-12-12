@@ -1,4 +1,5 @@
 //! Bounded recorded binding metadata. This is never a media authority grant.
+use crate::cached_sql::CachedSql as _;
 use crate::{Error, Result};
 use connect_protocol::{
     events::{ConnectionState, StreamState},
@@ -177,7 +178,7 @@ pub(crate) fn replace(
 }
 fn load(c: &Connection, connection: &str) -> Result<Value> {
     let raw: Option<String> = c
-        .query_row(
+        .query_row_cached(
             "SELECT projection_json FROM native_stream_snapshots WHERE connection_id=?1",
             [connection],
             |r| r.get(0),
@@ -196,7 +197,7 @@ pub(crate) fn save(
     value: &Value,
 ) -> Result<()> {
     records(value)?;
-    c.execute("INSERT INTO native_stream_snapshots(connection_id,generation,stream_revision,available,projection_json) VALUES(?1,?2,?3,1,?4) ON CONFLICT(connection_id) DO UPDATE SET generation=excluded.generation,stream_revision=excluded.stream_revision,available=1,projection_json=excluded.projection_json WHERE excluded.generation>native_stream_snapshots.generation OR (excluded.generation=native_stream_snapshots.generation AND excluded.stream_revision>=native_stream_snapshots.stream_revision)",params![connection,generation,revision,value.to_string()]).map_err(|_|Error::storage())?;
+    c.execute_cached("INSERT INTO native_stream_snapshots(connection_id,generation,stream_revision,available,projection_json) VALUES(?1,?2,?3,1,?4) ON CONFLICT(connection_id) DO UPDATE SET generation=excluded.generation,stream_revision=excluded.stream_revision,available=1,projection_json=excluded.projection_json WHERE excluded.generation>native_stream_snapshots.generation OR (excluded.generation=native_stream_snapshots.generation AND excluded.stream_revision>=native_stream_snapshots.stream_revision)", params![connection,generation,revision,value.to_string()]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(crate) fn complete(
@@ -214,7 +215,7 @@ pub(crate) fn complete(
     } else {
         // A known effect result does not establish a matching descriptor. Keep
         // the historical description, but make fresh live reads unavailable.
-        c.execute("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision<=?3",params![connection,generation,revision]).map_err(|_|Error::storage())?;
+        c.execute_cached("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision<=?3", params![connection,generation,revision]).map_err(|_|Error::storage())?;
         Ok(())
     }
 }
@@ -227,7 +228,7 @@ pub(crate) fn gates(
     streams: &[GateStream],
 ) -> Result<()> {
     let available: bool = c
-        .query_row(
+        .query_row_cached(
             "SELECT available FROM native_stream_snapshots WHERE connection_id=?1",
             [connection],
             |r| r.get(0),
@@ -282,10 +283,7 @@ pub(crate) fn audience(
     if expected.checked_add(1) != Some(revision) || revision > MAX_REV {
         return Err(invalid());
     }
-    let raw: Option<String> = c.query_row(
-        "SELECT s.projection_json FROM native_stream_snapshots s JOIN connections p ON p.id=s.connection_id WHERE s.connection_id=?1 AND s.generation=?2 AND s.stream_revision=?3 AND s.available=1 AND p.generation=?2 AND p.state IN ('ready','active') AND json_extract(p.readiness_json,'$.stream_revision')=?4",
-        params![connection,generation,expected,revision], |r|r.get(0),
-    ).optional().map_err(|_|Error::storage())?;
+    let raw: Option<String> = c.query_row_cached("SELECT s.projection_json FROM native_stream_snapshots s JOIN connections p ON p.id=s.connection_id WHERE s.connection_id=?1 AND s.generation=?2 AND s.stream_revision=?3 AND s.available=1 AND p.generation=?2 AND p.state IN ('ready','active') AND json_extract(p.readiness_json,'$.stream_revision')=?4", params![connection,generation,expected,revision], |r|r.get(0)).optional().map_err(|_|Error::storage())?;
     let Some(raw) = raw else {
         return Ok(());
     };
@@ -311,7 +309,7 @@ pub(crate) fn audience(
             }) else {
                 // Preserve known effect attribution, but never relabel an
                 // incomplete descriptor set as the current actual resources.
-                c.execute("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision=?3",params![connection,generation,expected]).map_err(|_|Error::storage())?;
+                c.execute_cached("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision=?3", params![connection,generation,expected]).map_err(|_|Error::storage())?;
                 return Ok(());
             };
             record.state = gate.state.clone();
@@ -399,7 +397,7 @@ mod tests {
             "CREATE TABLE connections(id TEXT PRIMARY KEY,generation INTEGER,readiness_json TEXT)",
         )
         .unwrap();
-        c.execute(
+        c.execute_cached(
             "INSERT INTO connections VALUES('connection',1,?1)",
             [value.to_string()],
         )
@@ -449,7 +447,7 @@ mod tests {
         c
     }
     fn audience_revision(c: &Connection, revision: u64) {
-        c.execute(
+        c.execute_cached(
             "UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?1)",
             [revision],
         )
@@ -511,15 +509,15 @@ mod tests {
             audience_revision(&c, 2);
             match case {
                 "retired" => {
-                    c.execute("UPDATE connections SET state='retired'", [])
+                    c.execute_cached("UPDATE connections SET state='retired'", [])
                         .unwrap();
                 }
                 "unavailable" => {
-                    c.execute("UPDATE native_stream_snapshots SET available=0", [])
+                    c.execute_cached("UPDATE native_stream_snapshots SET available=0", [])
                         .unwrap();
                 }
                 "replaced" => {
-                    c.execute("UPDATE connections SET generation=2", [])
+                    c.execute_cached("UPDATE connections SET generation=2", [])
                         .unwrap();
                 }
                 "newer" => {
@@ -529,9 +527,9 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let before:(u64,u64,bool,String)=c.query_row("SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            let before:(u64,u64,bool,String)=c.query_row_cached("SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots", [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
             audience(&c, "connection", 1, 1, 2, &[]).unwrap();
-            let after:(u64,u64,bool,String)=c.query_row("SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            let after:(u64,u64,bool,String)=c.query_row_cached("SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots", [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
             assert_eq!(before, after, "{case}");
         }
     }
@@ -557,7 +555,7 @@ mod tests {
             .unwrap();
             assert_eq!(load(&c, "connection").unwrap(), before);
             assert!(!c
-                .query_row("SELECT available FROM native_stream_snapshots", [], |r| {
+                .query_row_cached("SELECT available FROM native_stream_snapshots", [], |r| {
                     r.get::<_, bool>(0)
                 })
                 .unwrap());
@@ -565,7 +563,7 @@ mod tests {
         }
     }
     fn update(c: &Connection, value: &Value) {
-        c.execute(
+        c.execute_cached(
             "UPDATE connections SET readiness_json=?1",
             [value.to_string()],
         )
@@ -642,7 +640,7 @@ mod tests {
         let mut retired = parent();
         retired.state = "retired".into();
         retired.generation = 2;
-        c.execute(
+        c.execute_cached(
             "UPDATE connections SET generation=2,readiness_json=NULL",
             [],
         )

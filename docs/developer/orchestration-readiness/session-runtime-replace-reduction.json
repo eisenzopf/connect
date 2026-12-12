@@ -195,6 +195,32 @@
       "live_replaces_passed": "2 of 2",
       "tests": "merged store groups: 234 passed / 21 failed at 4 threads; all 21 pass alone. Helper: journal 45/45, authority_writer_boundary 34/34, journal_append 6/6; full lib 64 failures under load all pass alone",
       "note": "live window spread is wide (unscoped background work 279-355); per-append cost 21 -> 1 traced statement"
+    },
+    {
+      "build": "r083",
+      "source": "statement cache 32 -> 256 and fixed-text Store statements run cached (an offer runs about 190 statements, so SQLite recompiled statements and trigger programs on every call); sleep-poll waits replaced by Condvar signals notified on every release path, keeping deadlines and authority-busy; cross-process file locks and packet-observer cancellation keep a 2 ms bound",
+      "to_completion": [
+        740,
+        758
+      ],
+      "live_replaces_passed": "2 of 2",
+      "wall_time_release": {
+        "warm_offer_ms": {
+          "before": 13.7,
+          "after": 5.5
+        },
+        "warm_outside_sqlite_ms": {
+          "before": 11.8,
+          "after": 3.5
+        },
+        "replaces_50_s_median_of_30": {
+          "base": 2.02,
+          "after": 1.93
+        }
+      },
+      "profile": "before the fix, 75% of offer CPU was sqlite3_prepare; SQLite execution about 3.7 ms and commits about 0.7 ms per offer",
+      "tests": "full store lib 2057 passed / 20 failed at 4 threads, all 20 pass alone; wake stress tests 32 waiters x 300 rounds pass; replace_wall_time 0 of 30 failures at head and base",
+      "not_done": "the first read after an idle period still pays a 7.4 ms schema parse when the call-scoped reader pool reopens; keeping a reader past the last call would break the documented reader-lifetime contract"
     }
   ],
   "breakdown_r072_run1": {

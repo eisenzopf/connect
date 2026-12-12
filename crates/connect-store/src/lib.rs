@@ -232,11 +232,15 @@ pub use tasks::{
     IssuedTaskGrant, NativeTaskAuthority, TaskCreateDefaults, TaskInvocation,
     TaskObservationBinding, VapiSessionContext,
 };
+mod cached_sql;
 pub(crate) mod native_stream_projection;
+mod wake;
 pub const SCHEMA_VERSION: u32 = 143;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
-const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
+// One connection.offer runs ~190 statements; a cache smaller than one command's
+// working set recompiles them (and every trigger program they fire) per call.
+const OPERATION_SQL_CACHE_CAPACITY: usize = 256;
 
 mod session_gateways;
 pub use session_gateways::InitialTelephoneGateways;
@@ -272,6 +276,8 @@ pub struct Store {
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
+    /// Notified whenever `connection` is unlocked.
+    sql_released: std::sync::Arc<wake::Signal>,
     connection: Mutex<Connection>,
     // Bounded read-only observers; never command transactions or grants.
     packet_connections: packet_observation::Observers,
@@ -950,6 +956,7 @@ impl Store {
             initial_telephone_gateways: Default::default(),
             authority_writer_boundary,
             connection: Mutex::new(connection),
+            sql_released: wake::Signal::new(),
             packet_connections: packet_observation::Observers::new(database.clone())?,
             session_readers: session_observation::Readers::open(&database)?,
             snapshot_reader: events::SnapshotReader::open(&database)?,

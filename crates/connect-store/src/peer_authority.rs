@@ -1,4 +1,5 @@
 //! Owned current credential, Device/key and installed command resource admission.
+use crate::cached_sql::CachedSql as _;
 use crate::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CredentialMetadata,
     InstallationOwnership, PeerSigningKey, Store,
@@ -262,7 +263,7 @@ fn device(c: &Connection, meta: &CredentialMetadata, d: &PeerDeviceClaim) -> Res
     ]
     .map(|part| part.as_str());
     let valid: bool = crate::authority_facts::read(c, "device", &key, || {
-        c.query_row("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)",params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())
+        c.query_row_cached("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)", params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())
     })?;
     if valid {
         Ok(())
@@ -474,7 +475,7 @@ fn checked_for_admission(
                 if let Some(context) = crate::connection_control::private_consultation::current(
                     store, c, intent, None,
                 )? {
-                    let exact:bool=c.query_row("SELECT device_id=?2 FROM native_consultation_legs WHERE connection_id=?1",params![intent.connection_id,req.device.id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                    let exact:bool=c.query_row_cached("SELECT device_id=?2 FROM native_consultation_legs WHERE connection_id=?1", params![intent.connection_id,req.device.id],|r|r.get(0)).map_err(|_|Error::storage())?;
                     if !exact {
                         return Err(Error::forbidden());
                     }
@@ -741,7 +742,7 @@ impl Store {
                 return Err(Error::forbidden());
             }
             let transport = request.intent.endpoint_transport()?;
-            let endpoint:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints WHERE id=?1 AND identity_id=?2 AND device_id=?3 AND transport=?4 AND verification_state='verified')",params![request.endpoint_id,proof.metadata.actor.identity_id,proof.key.device_id,transport.as_str()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let endpoint:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM endpoints WHERE id=?1 AND identity_id=?2 AND device_id=?3 AND transport=?4 AND verification_state='verified')", params![request.endpoint_id,proof.metadata.actor.identity_id,proof.key.device_id,transport.as_str()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !endpoint {
                 return Err(Error::forbidden());
             }

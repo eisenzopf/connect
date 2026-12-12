@@ -173,11 +173,10 @@ mod tests {
         assert!(Store::initialize(&database, Default::default()).is_err());
         assert!(!database.with_extension("sqlite3-wal").exists());
         assert!(!store.blob_directory().exists());
-        for reader in [
-            store.session_readers.lifecycle().unwrap(),
-            store.snapshot_reader.take(None).unwrap(),
-            store.native_data_reader.take(None).unwrap(),
-        ] {
+        let session = store.session_readers.lifecycle().unwrap();
+        let snapshot = store.snapshot_reader.take(None).unwrap();
+        let native = store.native_data_reader.take(None).unwrap();
+        for reader in [&*session, &*snapshot, &*native] {
             let id: String = reader
                 .query_row(
                     "SELECT id FROM identities WHERE id=?1",

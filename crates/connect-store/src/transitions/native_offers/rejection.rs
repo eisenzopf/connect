@@ -1,5 +1,6 @@
 //! Retain a proven local business rejection without inventing a physical slot.
 use super::*;
+use crate::cached_sql::CachedSql as _;
 impl Store {
     pub(super) fn rejected_native_preparation_at(
         &self,
@@ -68,8 +69,8 @@ impl Store {
         if expires <= crate::now() {
             return Err(Error::forbidden());
         }
-        c.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,problem_json,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,'failed',?10,?11,?11,?12)",params![record,private.tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,private.record.session_id,wire.expected_revision,json,serde_json::to_string(problem).map_err(|_|Error::storage())?,crate::now(),expires]).map_err(|_|Error::storage())?;
-        c.execute(
+        c.execute_cached("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,problem_json,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,'failed',?10,?11,?11,?12)", params![record,private.tenant,actor.identity_id,wire.operation_id,hash,wire.conversation_id,private.record.session_id,wire.expected_revision,json,serde_json::to_string(problem).map_err(|_|Error::storage())?,crate::now(),expires]).map_err(|_|Error::storage())?;
+        c.execute_cached(
             "INSERT INTO native_offer_rejections VALUES(?1,?2,?3,?4,?5,?6)",
             params![
                 record,
@@ -81,7 +82,7 @@ impl Store {
             ],
         )
         .map_err(|_| Error::storage())?;
-        c.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,pid,actor.identity_id,epoch]).map_err(|_|Error::storage())?;
+        c.execute_cached("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)", params![record,pid,actor.identity_id,epoch]).map_err(|_|Error::storage())?;
         let row = rows::by_record(c, &record)?;
         covered(self, proof, &row)?;
         rows::event(c, &record, "operation_updated", self)?;
@@ -108,7 +109,7 @@ impl Store {
             let c = self.connection()?;
             self.require_peer_source(&c, proof, credential)?;
             let actor = actor_from_connection(&c, credential)?;
-            c.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE owner_id=?1 AND operation_id IN (?2,?3))",params![actor.identity_id,wire.operation_id,preparation.preparation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+            c.query_row_cached("SELECT EXISTS(SELECT 1 FROM operations WHERE owner_id=?1 AND operation_id IN (?2,?3))", params![actor.identity_id,wire.operation_id,preparation.preparation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
         };
         if exists {
             return self.accept_native_offer_with_peer(credential, proof);
@@ -211,7 +212,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        let source:Option<(bool,String,String,String)>=c.query_row("SELECT effect_started,credential_id,key_id,device_id FROM native_offer_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let source:Option<(bool,String,String,String)>=c.query_row_cached("SELECT effect_started,credential_id,key_id,device_id FROM native_offer_operations WHERE operation_record_id=?1", [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let (started, original, key, device) = source.ok_or_else(Error::forbidden)?;
         if started
             || original != credential
@@ -295,7 +296,7 @@ impl Store {
             serde_json::to_string(&plan.reason.problem()).map_err(|_| Error::storage())?;
         if row.record.state == OperationState::Failed {
             let saved: Option<String> = tx
-                .query_row(
+                .query_row_cached(
                     "SELECT problem_json FROM operations WHERE record_id=?1",
                     [&row.record.record_id],
                     |r| r.get(0),
@@ -311,7 +312,7 @@ impl Store {
                 return Err(Error::forbidden());
             }
             self.prepared_connection_at(&tx, credential, &proof)?;
-            tx.execute(
+            tx.execute_cached(
                 "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
                 params![row.record.record_id, problem],
             )
