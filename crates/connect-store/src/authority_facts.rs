@@ -729,6 +729,10 @@ fn operation_name_triggers(sql: &mut String) {
             ("update", format!("{},{}", names("OLD"), names("NEW"))),
             ("delete", names("OLD")),
         ] {
+            if table == "journal" && event == "insert" {
+                // journal_append::append reports the rows it inserts.
+                continue;
+            }
             sql.push_str(&format!(
                 "CREATE TEMP TRIGGER IF NOT EXISTS connect_operation_names_{table}_{event}
                  AFTER {event} ON main.{table} BEGIN SELECT {OPERATION_NAMES}({names}); END;\n"

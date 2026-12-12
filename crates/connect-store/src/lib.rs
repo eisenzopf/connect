@@ -233,7 +233,7 @@ pub use tasks::{
     TaskObservationBinding, VapiSessionContext,
 };
 pub(crate) mod native_stream_projection;
-pub const SCHEMA_VERSION: u32 = 140;
+pub const SCHEMA_VERSION: u32 = 143;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
@@ -788,6 +788,8 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/140_external_effects.sql"))
             .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/143_journal_append_alone.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -911,6 +913,7 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
+        journal_append::register(&connection)?;
         transitions::handoff_model::register(&connection)?;
         let acquire_schema_owner = || match runtime_ownership.permit(path)? {
             Some(owner) => Ok(owner),

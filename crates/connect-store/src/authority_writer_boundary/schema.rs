@@ -810,6 +810,11 @@ fn definitions(
             "0".into()
         };
         for action in ["insert", "update", "delete"] {
+            if programs == WriterPrograms::Current && table == "journal" && action == "insert" {
+                // Only journal_append::append inserts journal rows; the insert
+                // check of migration 143 requires its registered SQL unit.
+                continue;
+            }
             let name = format!("connect_writer_{table}_{action}");
             let mut body = format!("SELECT {};", guard("bookkeeping", "NULL"));
             let mut replacement_victims = None;
@@ -1019,7 +1024,9 @@ fn definitions(
                 definitions.push((name, table.clone(), sql));
             }
         }
-        if table == "journal" {
+        if table == "journal" && programs != WriterPrograms::Current {
+            // Current: AUTOINCREMENT assigns every sequence, and the only
+            // writer (journal_append::append) never names one.
             let name = "connect_writer_journal_append".to_owned();
             // BEFORE enforces registered original SQL custody and every unique
             // collision. AFTER validates the actual assigned sequence: implicit

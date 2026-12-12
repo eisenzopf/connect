@@ -225,7 +225,13 @@ fn a_change_to_one_operation_keeps_what_is_known_of_the_others() {
         }
         let hold = store.try_acquire_authority(&scopes).unwrap();
         let c = store.connection_with_authority(&hold).unwrap();
-        let changed = c.execute(sql, params![a[0], a[1], b[0], b[1]]);
+        // A journal row here stands in for one append writes and reports.
+        let params = params![a[0], a[1], b[0], b[1]];
+        let changed = if sql.starts_with("INSERT INTO journal") {
+            crate::journal_append::insert_as_append(&c, sql, params)
+        } else {
+            c.execute(sql, params)
+        };
         assert!(matches!(changed, Ok(1..)), "{sql}: {changed:?}");
         drop(c);
         drop(hold);

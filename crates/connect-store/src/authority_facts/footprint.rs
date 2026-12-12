@@ -473,8 +473,16 @@ pub(super) fn operation_changed(unfinished: bool) -> bool {
 }
 /// The same for `OPERATION_ROWS`, with every name of the row's operation.
 pub(super) fn operation_row(names: impl Iterator<Item = Box<str>>) -> bool {
+    report_operations(names, 1)
+}
+/// The same for a statement that has just finished, reported by its caller
+/// instead of a trigger: its changes belong to the statement already counted.
+pub(crate) fn operation_row_written(names: impl Iterator<Item = Box<str>>) -> bool {
+    report_operations(names, 0)
+}
+fn report_operations(names: impl Iterator<Item = Box<str>>, ahead: u64) -> bool {
     with(|thread| {
-        let now = thread.clock + 1;
+        let now = thread.clock + ahead;
         thread.reported = now;
         for name in names {
             let known = |last: &(u64, Box<str>)| last.0 == now && last.1 == name;

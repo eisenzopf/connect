@@ -5,9 +5,11 @@
 //! `journal_fact_metadata` wrote back with `UPDATE journal`: the recipient's
 //! active membership and epoch, the observation time, the original resource
 //! revision, the provenance and the operation correlation. Each of those
-//! UPDATEs re-ran every journal UPDATE trigger. Migration 139 replaced them
-//! with BEFORE INSERT checks that refuse a row missing these values, so a
-//! writer that bypasses this module is refused rather than repaired.
+//! UPDATEs re-ran every journal UPDATE trigger. Migrations 139 and 143 replaced
+//! them with one BEFORE INSERT check that refuses a row missing or misstating
+//! these values and any INSERT not run by this module. The append also reports
+//! the operation names of its rows (the role of the operation-name trigger on
+//! other tables), and AUTOINCREMENT orders it: one append is one statement.
 use crate::events::JOURNAL_WRITE_BATCH;
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;
@@ -113,15 +115,108 @@ pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
 
 /// Append rows in order, one statement for each batch.
 pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> {
-    let mut insert = c.prepare_cached(APPEND_SQL).map_err(|_| Error::storage())?;
+    let mut insert = c
+        .prepare_cached(&format!("{APPEND_SQL}{RETURNING}"))
+        .map_err(|_| Error::storage())?;
     for batch in rows.chunks(JOURNAL_WRITE_BATCH) {
         let envelope = serde_json::to_string(batch).map_err(|_| Error::storage())?;
-        let inserted = insert.execute([envelope]).map_err(|_| Error::storage())?;
-        if inserted != batch.len() {
+        let inserted = {
+            let _appending = Appending::enter();
+            insert
+                .query_map([envelope], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        [r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?],
+                    ))
+                })
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(|_| Error::storage())?
+        };
+        // AUTOINCREMENT gave each row a sequence above every earlier one; the
+        // statement named none. One distinct sequence for each row.
+        let mut sequences: Vec<_> = inserted.iter().map(|row| row.0).collect();
+        sequences.sort_unstable();
+        sequences.dedup();
+        if inserted.len() != batch.len() || sequences.len() != batch.len() {
             return Err(Error::storage());
+        }
+        // What the operation-name trigger reported for every other table.
+        for (_, names) in inserted {
+            let names = names.into_iter().flatten().map(String::into_boxed_str);
+            if !crate::authority_facts::footprint::operation_row_written(names) {
+                return Err(Error::storage());
+            }
         }
     }
     Ok(())
+}
+
+/// The names an operation's events are found by, and the assigned sequence.
+const RETURNING: &str = " RETURNING sequence,operation_record_id,json_extract(data_json,'$.decision_record_id'),json_extract(data_json,'$.operation_id')";
+
+/// The insert check refuses any journal INSERT that runs without this.
+pub(crate) const FUNCTION: &str = "connect_store_journal_append_v1";
+
+thread_local! {
+    static APPENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set while this thread runs the append statement, also when it unwinds.
+struct Appending(bool);
+impl Appending {
+    fn enter() -> Self {
+        Self(APPENDING.replace(true))
+    }
+}
+impl Drop for Appending {
+    fn drop(&mut self) {
+        APPENDING.set(self.0);
+    }
+}
+
+/// Every writable Store connection answers whether the append is running.
+pub(crate) fn register(connection: &Connection) -> Result<()> {
+    connection
+        .create_scalar_function(
+            FUNCTION,
+            0,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+            |_| Ok(i64::from(APPENDING.get())),
+        )
+        .map_err(|_| Error::storage())
+}
+
+/// For a test fixture that must write a complete row itself.
+#[cfg(test)]
+pub(crate) fn as_append<T>(body: impl FnOnce() -> T) -> T {
+    let _appending = Appending::enter();
+    body()
+}
+
+/// A fixture's own complete journal INSERT, run and reported as an append.
+#[cfg(test)]
+pub(crate) fn insert_as_append(
+    c: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<usize> {
+    let _appending = Appending::enter();
+    let mut insert = c.prepare(&format!("{sql}{RETURNING}"))?;
+    let names = insert
+        .query_map(params, |r| {
+            Ok([r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?])
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &names {
+        let row = row
+            .iter()
+            .flatten()
+            .map(|name| name.clone().into_boxed_str());
+        assert!(crate::authority_facts::footprint::operation_row_written(
+            row
+        ));
+    }
+    Ok(names.len())
 }
 
 #[cfg(test)]

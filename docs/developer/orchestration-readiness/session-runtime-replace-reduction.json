@@ -184,6 +184,17 @@
       "live_replaces_passed": "2 of 2",
       "tests": "merged store groups (journal, external_effect, statement_budget, replacement_sources::commit, authority_writer_boundary, provider_sessions): 292 passed / 22 failed at 4 threads; all 22 pass alone. Helper full-suite comparisons: no alone-failure that passes on base",
       "note": "replace count within run-to-run spread of r080 (712/728); the journal and effects cuts mainly reduce per-append and per-effect cost elsewhere"
+    },
+    {
+      "build": "r082",
+      "source": "journal append is one traced statement: append-order, writer-guard and operation-name triggers removed; AUTOINCREMENT orders rows, the single Rust append reports operation names, and the remaining insert check carries the writer guard as WHEN-clause function calls (indexed lookups inside that one statement)",
+      "to_completion": [
+        800,
+        714
+      ],
+      "live_replaces_passed": "2 of 2",
+      "tests": "merged store groups: 234 passed / 21 failed at 4 threads; all 21 pass alone. Helper: journal 45/45, authority_writer_boundary 34/34, journal_append 6/6; full lib 64 failures under load all pass alone",
+      "note": "live window spread is wide (unscoped background work 279-355); per-append cost 21 -> 1 traced statement"
     }
   ],
   "breakdown_r072_run1": {

@@ -301,7 +301,8 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
             )
             .is_err());
         for sequence in [-1_i64, 0, first] {
-            // Complete except for its sequence: only the append order refuses it.
+            // Complete rows naming a sequence: no INSERT outside the journal append
+            // reaches the table, so no writer can name one (AUTOINCREMENT orders it).
             assert!(c.execute("INSERT INTO journal(sequence,id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch) VALUES(?1,'evt_boundary_bad',?2,?3,'boundary',1,'{\"kind\":\"connect-journal\",\"correlation_id\":\"c\"}',1,'part_boundary',1)", rusqlite::params![sequence,fixture.identity,cid]).is_err());
         }
         crate::journal_append::append(
