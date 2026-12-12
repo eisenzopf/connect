@@ -76,7 +76,7 @@ fn allocation_only_stop_preserves_the_original_sibling_media_generation() {
     };
     let stopped = settle().unwrap();
     assert_eq!(stopped.state, OperationState::Failed);
-    assert_eq!(stopped.effects.len(), 4);
+    assert_eq!(stopped.effects.len(), 2);
     assert_eq!(
         stopped.problem.as_ref().and_then(|p| p["code"].as_str()),
         Some("allocation-stopped")
@@ -135,7 +135,7 @@ fn allocation_only_stop_rolls_back_before_a_required_departure_writer() {
         .record_native_replacement_allocation_stopped(&allocation, &gone)
         .unwrap();
     assert_eq!(settled.state, OperationState::Failed);
-    assert_eq!(settled.effects.len(), 4);
+    assert_eq!(settled.effects.len(), 2);
     let state: String = f
         .store
         .connection()

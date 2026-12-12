@@ -214,8 +214,12 @@ fn require_public_sources(
         "Public video reservation requires ordinary public original sources",
     ))
 }
-fn before_offer(c: &Connection, p: &NativeReplacementPrepared) -> Result<()> {
-    let advanced:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start','commit'))",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+fn before_offer(store: &Store, c: &Connection, p: &NativeReplacementPrepared) -> Result<()> {
+    // Allocation and start are held in memory until the switch-over (D4).
+    let begun = ["allocate", "start"]
+        .iter()
+        .any(|phase| store.replacement_setup.step(&p.record, phase).is_some());
+    let advanced:bool=begun || c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start','commit'))",[&p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
     if advanced {
         Err(conflict())
     } else {

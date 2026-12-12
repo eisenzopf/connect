@@ -27,6 +27,64 @@ fn append(c: &Connection, all: &mut Vec<Transition>, old: Option<&Row>, new: &Ro
     all.push(Transition::new(c, old, Some(new))?);
     Ok(())
 }
+/// The exact rows the switch-over writes for the allocation and start held in
+/// memory, in order: begun, started, submitted, observed and confirmed.
+pub(crate) fn switch_over_setup(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+) -> Result<Vec<Transition>> {
+    let mut all = Vec::new();
+    for (phase, step) in
+        crate::transitions::native_replacements::setup_steps::setup_for_switch_over(store, record)?
+    {
+        let observation = step.observation.clone().ok_or_else(Error::forbidden)?;
+        let prepared = Row::new(
+            Table::Effects,
+            vec![
+                text(&step.effect),
+                text(record),
+                text(format!("native-replacement-{phase}")),
+                text(&step.effect),
+                text("none"),
+                text("prepared"),
+                Value::Integer(0),
+                Value::Null,
+                text(&step.expected),
+                Value::Integer(0),
+                Value::Null,
+            ],
+        )?;
+        append(c, &mut all, None, &prepared)?;
+        let begun = Row::new(
+            Table::ReplacementSteps,
+            vec![
+                text(record),
+                text(phase),
+                text(&step.attempt),
+                text(&step.effect),
+                Value::Integer(0),
+                Value::Null,
+            ],
+        )?;
+        append(c, &mut all, None, &begun)?;
+        let mut started = begun.clone();
+        started.set("started", Value::Integer(1))?;
+        append(c, &mut all, Some(&begun), &started)?;
+        let mut submitting = prepared.clone();
+        submitting.set("state", text("submitting"))?;
+        submitting.set("attempt", Value::Integer(1))?;
+        submitting.set("submission_generation", Value::Integer(1))?;
+        append(c, &mut all, Some(&prepared), &submitting)?;
+        let mut observed = started.clone();
+        observed.set("observation_json", text(observation))?;
+        append(c, &mut all, Some(&started), &observed)?;
+        let mut confirmed = submitting.clone();
+        confirmed.set("state", text("confirmed"))?;
+        append(c, &mut all, Some(&submitting), &confirmed)?;
+    }
+    Ok(all)
+}
 pub(super) fn begin_plan<'a>(
     store: &Store,
     c: &Connection,
@@ -39,7 +97,8 @@ pub(super) fn begin_plan<'a>(
 ) -> Result<Plan<'a>> {
     let p = &origin.started.attempt.allocated.attempt.prepared;
     let context = read.media.source.context();
-    let mut all = Vec::new();
+    // Allocation and start were held in memory (D4); they are written here.
+    let mut all = switch_over_setup(store, c, &p.record)?;
     let effect_prepared = Row::new(
         Table::Effects,
         vec![
@@ -337,4 +396,22 @@ pub(super) fn publication_result(
     Ok(
         serde_json::json!({"activation_state":if stopped{"stopped"}else{"ready"},"retained_connection_ids":[retained],"admitted_connection_ids":[target.connection.connection_id],"retired_connection_ids":retired,"conversation_revision":null,"connection_id":target.connection.connection_id,"replaces":source,"generation":target.connection.generation,"participant_id":target.connection.participant_id,"membership_epoch":target.connection.membership_epoch,"endpoint_id":target.connection.endpoint_id,"device_id":target.device_id,"readiness":if stopped {serde_json::Value::Null}else{ready["readiness"].clone()},"physical_readiness":ready["readiness"],"native_activation":ready["native_activation"],"session_revision":topology}),
     )
+}
+
+#[cfg(test)]
+impl Store {
+    /// The production setup rows, for tests that rebuild the begin plan.
+    pub(crate) fn switch_over_setup_for_test(
+        &self,
+        c: &Connection,
+        record: &str,
+    ) -> Result<Vec<Transition>> {
+        switch_over_setup(self, c, record)
+    }
+    /// The production setup writes, in the same order.
+    pub(crate) fn write_switch_over_setup_for_test(&self, c: &Connection, record: &str) -> Result<()> {
+        let setup =
+            crate::transitions::native_replacements::setup_steps::setup_for_switch_over(self, record)?;
+        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(c, record, &setup)
+    }
 }

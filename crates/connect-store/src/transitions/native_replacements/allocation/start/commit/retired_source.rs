@@ -24,8 +24,17 @@ pub(super) fn authority(
         return Err(Error::forbidden());
     }
     let plan: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
-    require_confirmed_allocation(c, allocated)?;
-    let exact:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-start' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.observation_json=?5)", params![p.record,start.attempt,start.effect,a.origin.started.observation,start.target], |r|r.get(0))?;
+    require_confirmed_allocation(store, c, allocated)?;
+    let exact = setup_step(
+        store,
+        c,
+        &p.record,
+        "start",
+        &start.attempt,
+        &start.effect,
+        &start.target,
+        Some(&a.origin.started.observation),
+    )?;
     if !exact {
         return Err(Error::forbidden());
     }

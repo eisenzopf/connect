@@ -185,7 +185,7 @@ pub(super) fn reserve_intent_in(
         bridge::reserve_in(store, tx, held, &reservation)?;
         return Ok(reservation);
     }
-    before_offer(tx, &p)?;
+    before_offer(store, tx, &p)?;
     never_public_candidate(tx, &p, &saved)?;
     let intent = reservation::Intent {
         profile: reservation::PROFILE.into(),

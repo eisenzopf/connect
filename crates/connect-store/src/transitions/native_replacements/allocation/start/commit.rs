@@ -805,6 +805,9 @@ impl Store {
             ..
         } = facts;
         let recorded_at = crate::now();
+        let setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
+            self, &p.record,
+        )?;
         let permit = if read.supports_scoped_commit()
             && !self.authority_covers(&read.media.interval, &read.media.interval.mutation_scopes())
         {
@@ -835,6 +838,9 @@ impl Store {
         }
         #[cfg(any(test, feature = "test-support"))]
         crate::native_prepared_begin_observation_for_test::before_dml();
+        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
+            &tx, &p.record, &setup,
+        )?;
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','prepared',?3)",params![effect,p.record,expected]).map_err(|_error| {
             #[cfg(any(test, feature = "test-support"))]
             crate::native_prepared_begin_observation_for_test::insert_error(&_error);

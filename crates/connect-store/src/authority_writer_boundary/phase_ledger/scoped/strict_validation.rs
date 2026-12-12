@@ -539,17 +539,26 @@ pub(super) fn validate(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
                 for k in ["provider_ref", "compensates_effect_id"] {
                     null(n, k)?;
                 }
+                let setup = text(n, "id")? != p.key.effect;
                 if let Some(old) = &t.old {
-                    if text(old, "state")? != "prepared"
+                    let mut expected = old.clone();
+                    if setup
+                        && text(old, "state")? == "submitting"
+                        && integer(old, "attempt")? == 1
+                        && integer(old, "submission_generation")? == 1
+                    {
+                        // A held setup step's confirmation (D4).
+                        expected.set("state", Value::Text("confirmed".into()))?;
+                    } else if text(old, "state")? != "prepared"
                         || integer(old, "attempt")? != 0
                         || integer(old, "submission_generation")? != 0
                     {
                         return refuse();
+                    } else {
+                        expected.set("state", Value::Text("submitting".into()))?;
+                        expected.set("attempt", Value::Integer(1))?;
+                        expected.set("submission_generation", Value::Integer(1))?;
                     }
-                    let mut expected = old.clone();
-                    expected.set("state", Value::Text("submitting".into()))?;
-                    expected.set("attempt", Value::Integer(1))?;
-                    expected.set("submission_generation", Value::Integer(1))?;
                     same_row(c, n, &expected)?;
                 } else if text(n, "state")? != "prepared"
                     || integer(n, "attempt")? != 0
@@ -563,11 +572,19 @@ pub(super) fn validate(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
                     return refuse();
                 }
                 if let Some(old) = &t.old {
-                    if integer(old, "started")? != 0 {
-                        return refuse();
-                    }
                     let mut expected = old.clone();
-                    expected.set("started", Value::Integer(1))?;
+                    let observed = f
+                        .setup
+                        .iter()
+                        .find(|(phase, _)| text(old, "phase").is_ok_and(|p| p == *phase))
+                        .and_then(|(_, step)| step.observation.clone());
+                    match (integer(old, "started")?, observed) {
+                        (0, _) => expected.set("started", Value::Integer(1))?,
+                        (1, Some(observation)) if old.get("observation_json")? == &Value::Null => {
+                            expected.set("observation_json", Value::Text(observation))?
+                        }
+                        _ => return refuse(),
+                    }
                     same_row(c, &t.new, &expected)?;
                 } else if integer(&t.new, "started")? != 0 {
                     return refuse();
@@ -613,9 +630,9 @@ pub(super) fn validate(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
     let good = match p.purpose {
         Purpose::CommitBegin => {
             count(Table::Operations) == 1
-                && count(Table::Effects) == 2
-                && count(Table::ReplacementSteps) == 2
-                && p.transitions.len() == 5
+                && count(Table::Effects) == 2 + 3 * f.setup.len()
+                && count(Table::ReplacementSteps) == 2 + 3 * f.setup.len()
+                && p.transitions.len() == 5 + 6 * f.setup.len()
         }
         Purpose::FinalReady => {
             count(Table::Operations) == 4

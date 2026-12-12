@@ -24,12 +24,47 @@ struct Setup {
     activation_audience: Option<(String, String)>,
 }
 
+/// One setup step: a media phase, or the allocation or start of the
+/// candidate's resources.
 struct Media {
     attempt: String,
     effect: String,
     expected: String,
-    /// Some once confirmed; an uncertain step ends the setup instead.
+    /// Some once confirmed.
     observation: Option<String>,
+    /// Its result was lost: it is never confirmed or begun again.
+    unknown: bool,
+}
+
+const MEDIA_PHASES: [&str; 3] = ["attach", "activate", "readiness"];
+
+/// A setup step as readers see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub(crate) attempt: String,
+    pub(crate) effect: String,
+    pub(crate) expected: String,
+    pub(crate) observation: Option<String>,
+    pub(crate) unknown: bool,
+}
+impl Step {
+    /// Begun with these ids and expectation, and not lost.
+    pub(crate) fn begun(&self, attempt: &str, effect: &str, expected: &str) -> bool {
+        !self.unknown
+            && self.attempt == attempt
+            && self.effect == effect
+            && self.expected == expected
+    }
+    /// The same, and confirmed with this observation.
+    pub(crate) fn confirmed(
+        &self,
+        attempt: &str,
+        effect: &str,
+        expected: &str,
+        observation: &str,
+    ) -> bool {
+        self.begun(attempt, effect, expected) && self.observation.as_deref() == Some(observation)
+    }
 }
 
 impl SetupMemory {
@@ -70,7 +105,7 @@ impl SetupMemory {
                 {
                     return Err(Error::new(
                         "not-ready",
-                        "Previous replacement media phase is not confirmed",
+                        "Previous replacement setup step is not confirmed",
                     ));
                 }
             }
@@ -87,6 +122,7 @@ impl SetupMemory {
                     effect: effect.to_owned(),
                     expected: expected.to_owned(),
                     observation: None,
+                    unknown: false,
                 },
             );
             Ok(())
@@ -108,7 +144,10 @@ impl SetupMemory {
                 .get_mut(record)
                 .and_then(|setup| setup.media.get_mut(phase))
                 .filter(|step| {
-                    step.attempt == attempt && step.effect == effect && step.expected == expected
+                    !step.unknown
+                        && step.attempt == attempt
+                        && step.effect == effect
+                        && step.expected == expected
                 })
                 .ok_or_else(Error::forbidden)?;
             match &step.observation {
@@ -135,7 +174,8 @@ impl SetupMemory {
                 .get(record)
                 .and_then(|setup| setup.media.get(phase))
                 .is_some_and(|step| {
-                    step.attempt == attempt
+                    !step.unknown
+                        && step.attempt == attempt
                         && step.effect == effect
                         && step.expected == expected
                         && step.observation.is_none()
@@ -159,6 +199,62 @@ impl SetupMemory {
             }))
         })
         .unwrap_or(0)
+    }
+    /// Mark a begun step's result lost. Returns whether it was pending.
+    pub(crate) fn mark_unknown(
+        &self,
+        record: &str,
+        phase: &'static str,
+        attempt: &str,
+        effect: &str,
+    ) -> bool {
+        self.with(|setups| {
+            Ok(setups
+                .get_mut(record)
+                .and_then(|setup| setup.media.get_mut(phase))
+                .filter(|step| step.attempt == attempt && step.effect == effect)
+                .is_some_and(|step| {
+                    let pending = !step.unknown && step.observation.is_none();
+                    step.unknown |= pending;
+                    pending
+                }))
+        })
+        .unwrap_or(false)
+    }
+    /// Whether this setup is held here. Without it, readers use the rows the
+    /// switch-over wrote.
+    /// The allocation and start the switch-over writes, in that order: only
+    /// when both were confirmed and neither result was lost.
+    pub(crate) fn confirmed_setup(&self, record: &str) -> Option<Vec<(&'static str, Step)>> {
+        ["allocate", "start"]
+            .into_iter()
+            .map(|phase| {
+                self.step(record, phase)
+                    .filter(|step| !step.unknown && step.observation.is_some())
+                    .map(|step| (phase, step))
+            })
+            .collect()
+    }
+    pub(crate) fn holds(&self, record: &str) -> bool {
+        self.with(|setups| Ok(setups.contains_key(record)))
+            .unwrap_or(false)
+    }
+    /// A setup step, if this setup is held and began it.
+    pub(crate) fn step(&self, record: &str, phase: &str) -> Option<Step> {
+        self.with(|setups| {
+            Ok(setups
+                .get(record)
+                .and_then(|setup| setup.media.get(phase))
+                .map(|step| Step {
+                    attempt: step.attempt.clone(),
+                    effect: step.effect.clone(),
+                    expected: step.expected.clone(),
+                    observation: step.observation.clone(),
+                    unknown: step.unknown,
+                }))
+        })
+        .ok()
+        .flatten()
     }
     pub(crate) fn set_activation_audience(
         &self,
@@ -201,7 +297,12 @@ impl SetupMemory {
                     .media
                     .get(phase)
                     .map(|step| (step.attempt.clone(), step.effect.clone()));
-                (setup.media.len(), ids)
+                let begun = setup
+                    .media
+                    .keys()
+                    .filter(|phase| MEDIA_PHASES.contains(phase))
+                    .count();
+                (begun, ids)
             }))
         })
         .unwrap_or((0, None))
@@ -250,5 +351,26 @@ mod tests {
         assert_eq!(m.confirmed_media("r", &["attach", "activate"]), 1);
         m.end("r");
         assert_eq!(m.confirmed_media("r", &["attach"]), 0);
+    }
+}
+
+#[cfg(test)]
+impl SetupMemory {
+    /// Every held step of `phase`, over all setups, for tests.
+    pub(crate) fn held_for_test(&self, phase: &str) -> Vec<Step> {
+        self.with(|setups| {
+            Ok(setups
+                .values()
+                .filter_map(|setup| setup.media.get(phase))
+                .map(|step| Step {
+                    attempt: step.attempt.clone(),
+                    effect: step.effect.clone(),
+                    expected: step.expected.clone(),
+                    observation: step.observation.clone(),
+                    unknown: step.unknown,
+                })
+                .collect())
+        })
+        .unwrap_or_default()
     }
 }

@@ -62,6 +62,8 @@ pub(super) mod candidate;
 pub use candidate::{NativeReplacementCandidate, NativeReplacementCandidateRetirement};
 mod allocation;
 pub(crate) mod setup_memory;
+pub(crate) mod setup_steps;
+use setup_steps::setup_step;
 mod public_video;
 pub(super) use public_video::project_operation_status;
 pub use public_video::{
@@ -1180,7 +1182,11 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &receipt.record)?;
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        // A begun allocation or start is held in memory until the switch-over.
+        let advanced = ["allocate", "start"]
+            .iter()
+            .any(|phase| self.replacement_setup.step(&receipt.record, phase).is_some());
+        let exact:bool=!advanced && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::new(
                 "reconciliation-required",

@@ -82,13 +82,19 @@ fn plan_at<'a>(
         .set("revision", Value::Integer(revision.checked_add(1).unwrap()))
         .unwrap();
     touched.set("updated_at", Value::Integer(at)).unwrap();
-    let transitions = vec![
+    // Allocation and start held in memory are written first (D4).
+    let mut transitions = m
+        .f
+        .store
+        .switch_over_setup_for_test(c, &facts.record)
+        .unwrap();
+    transitions.extend([
         Transition::new(c, None, Some(&prepared)).unwrap(),
         Transition::new(c, None, Some(&step)).unwrap(),
         Transition::new(c, Some(&step), Some(&started)).unwrap(),
         Transition::new(c, Some(&prepared), Some(&submitting)).unwrap(),
         Transition::new(c, Some(&old), Some(&touched)).unwrap(),
-    ];
+    ]);
     Plan {
         witness: Witness::Begin {
             origin: &m.origin,
@@ -245,6 +251,10 @@ fn scoped_begin_exact_five_deltas_reject_extra_columns_foreign_rows_replace_and_
             .authority_writer_boundary
             .native_scoped_mutation_ledger(&m.f.store, &tx, &proof, p)
             .unwrap();
+    // The allocation and start held in memory are the plan's first rows.
+    m.f.store
+        .write_switch_over_setup_for_test(&tx, &record)
+        .unwrap();
     denied(&tx,"UPDATE operations SET revision=revision+1,updated_at=?2,cancel_requested=1 WHERE record_id=?1",&[text(&record),Value::Integer(at)]);
     let foreign: String = tx
         .query_row(
@@ -447,6 +457,9 @@ fn scoped_rollback_and_expiry_cannot_revive_rows_or_clear_a_new_nonce() {
     assert_eq!(active(&tx), 1);
     drop(old);
     assert_eq!(active(&tx), 1, "stale Permit Drop cleared newer nonce");
+    m.f.store
+        .write_switch_over_setup_for_test(&tx, &record)
+        .unwrap();
     assert_eq!(tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,provider_ref,observation_json,submission_generation,compensates_effect_id) VALUES(?1,?2,'native-replacement-commit',?1,'none','prepared',0,NULL,?3,0,NULL)",params![effect,record,expected]).unwrap(),1);
     // COMMIT with an active row permit must refuse and roll back, never leak
     // a partially executed five-row phase into the journal.

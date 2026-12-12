@@ -553,6 +553,9 @@ struct Facts {
     conversation: String,
     session: String,
     revision: i64,
+    /// CommitBegin only: allocation and start held in memory (D4), which
+    /// the plan writes before the commit rows.
+    setup: Vec<(&'static str, crate::transitions::native_replacements::setup_memory::Step)>,
 }
 fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     for id in [&p.key.record, &p.key.attempt, &p.key.effect] {
@@ -580,6 +583,7 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
             conversation,
             session,
             revision,
+            setup: Vec::new(),
         });
     }
     let candidate = p.candidate.as_ref().ok_or_else(Error::forbidden)?;
@@ -594,7 +598,25 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     if p.until.is_none_or(|until| until > cutoff) {
         return Err(Error::forbidden());
     }
-    let phase_ok:bool=if p.purpose==Purpose::CommitBegin {
+    let setup = if p.purpose == Purpose::CommitBegin {
+        crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
+            store,
+            &p.key.record,
+        )?
+    } else {
+        Vec::new()
+    };
+    let phase_ok:bool=if p.purpose==Purpose::CommitBegin && !setup.is_empty() {
+        // Held in memory: the plan writes allocation and start, so neither row
+        // may exist yet.
+        for (_, step) in &setup {
+            let free: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE attempt_id=?2 OR effect_id=?1)", rusqlite::params![step.effect, step.attempt], |r| r.get(0)).map_err(|_| Error::storage())?;
+            if !free {
+                return Err(Error::forbidden());
+            }
+        }
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit') AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE id=?2) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE attempt_id=?3 OR effect_id=?2) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start'))",rusqlite::params![p.key.record,p.key.effect,p.key.attempt],|r|r.get(0))
+    } else if p.purpose==Purpose::CommitBegin {
         c.query_row("SELECT NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit') AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE id=?2) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE attempt_id=?3 OR effect_id=?2) AND EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='start' AND s.started=1 AND s.observation_json IS NOT NULL AND e.state='confirmed')",rusqlite::params![p.key.record,p.key.effect,p.key.attempt],|r|r.get(0))
     } else {
         c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NOT NULL AND e.state='confirmed' AND e.observation_json=?4)",rusqlite::params![p.key.record,p.key.attempt,p.key.effect,p.key.expected],|r|r.get(0))
@@ -606,6 +628,7 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
         conversation,
         session,
         revision,
+        setup,
     })
 }
 fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
@@ -646,29 +669,48 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
             }
         }
         Table::Effects => {
+            let id = text(row, "id")?;
+            let (provider, expected) = match f.setup.iter().find(|(_, s)| s.effect == id) {
+                Some((phase, step)) => (format!("native-replacement-{phase}"), step.expected.as_str()),
+                None => ("native-replacement-commit".into(), p.key.expected.as_str()),
+            };
             if p.purpose != Purpose::CommitBegin
-                || text(row, "id")? != p.key.effect
+                || (id != p.key.effect && !f.setup.iter().any(|(_, s)| s.effect == id))
                 || text(row, "operation_record_id")? != p.key.record
-                || text(row, "provider")? != "native-replacement-commit"
-                || text(row, "correlation_key")? != p.key.effect
+                || text(row, "provider")? != provider
+                || text(row, "correlation_key")? != id
                 || text(row, "idempotency_mode")? != "none"
-                || text(row, "observation_json")? != p.key.expected
+                || text(row, "observation_json")? != expected
             {
                 return Err(fail());
             }
             vec!["state", "attempt", "submission_generation"]
         }
         Table::ReplacementSteps => {
+            let phase = text(row, "phase")?;
+            let setup = f.setup.iter().find(|(name, _)| *name == phase);
+            let exact = match setup {
+                Some((_, step)) => {
+                    text(row, "attempt_id")? == step.attempt
+                        && text(row, "effect_id")? == step.effect
+                        && (row.get("observation_json")? == &Value::Null
+                            || step.observation.as_deref()
+                                == Some(text(row, "observation_json")?))
+                }
+                None => {
+                    phase == "commit"
+                        && text(row, "attempt_id")? == p.key.attempt
+                        && text(row, "effect_id")? == p.key.effect
+                        && row.get("observation_json")? == &Value::Null
+                }
+            };
             if p.purpose != Purpose::CommitBegin
                 || text(row, "operation_record_id")? != p.key.record
-                || text(row, "phase")? != "commit"
-                || text(row, "attempt_id")? != p.key.attempt
-                || text(row, "effect_id")? != p.key.effect
-                || row.get("observation_json")? != &Value::Null
+                || !exact
             {
                 return Err(fail());
             }
-            vec!["started"]
+            vec!["started", "observation_json"]
         }
         Table::Connections => {
             if p.purpose == Purpose::CommitBegin

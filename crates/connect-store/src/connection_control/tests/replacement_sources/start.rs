@@ -110,7 +110,7 @@ fn replacement_start_has_separate_once_only_effect_and_fresh_provisional_generat
         .unwrap();
     assert_eq!(record.state, OperationState::Preparing);
     assert!(record.result.is_none());
-    assert_eq!(record.effects.len(), 3);
+    assert_eq!(record.effects.len(), 1);
     assert!(record
         .effects
         .iter()
@@ -190,7 +190,7 @@ fn replacement_start_has_separate_once_only_effect_and_fresh_provisional_generat
         .record_native_replacement_started_candidate_stopped(&captured, &absent)
         .unwrap();
     assert_eq!(stopped.state, OperationState::Cancelled);
-    assert_eq!(stopped.effects.len(), 6);
+    assert_eq!(stopped.effects.len(), 2);
     assert_eq!(f.count("connections"), 2);
     let journal = f.count("journal");
     assert_eq!(
@@ -244,7 +244,7 @@ fn replacement_start_refuses_changed_parameters_and_unknown_never_repeats() {
                     &proof
                 )
                 .is_err());
-            assert_eq!(f.count("native_replacement_steps"), 2);
+            assert_eq!(f.setup_steps(), 2);
         } else {
             let read = f
                 .store
@@ -278,7 +278,7 @@ fn replacement_start_refuses_changed_parameters_and_unknown_never_repeats() {
                     &proof
                 )
                 .is_err());
-            assert_eq!(f.count("native_replacement_steps"), 3);
+            assert_eq!(f.setup_steps(), 3);
         }
         assert_eq!(f.count("connections"), 2);
     }
@@ -447,15 +447,12 @@ fn uncertain_native_resource_start_needs_exact_local_retirement_and_cannot_settl
                     OperationState::Failed
                 }
             );
-            assert_eq!(result.effects.len(), 6);
-            assert_eq!(
-                result
-                    .effects
-                    .iter()
-                    .filter(|e| e.state == EffectState::Unknown)
-                    .count(),
-                1
-            );
+            // Only the preparation was durable: it and its compensation (D4).
+            assert_eq!(result.effects.len(), 2);
+            assert!(result
+                .effects
+                .iter()
+                .all(|e| e.state == EffectState::Confirmed));
             assert!(result.result.is_none());
             assert_eq!(f.count("connections"), 2);
             let journal = f.count("journal");
@@ -536,16 +533,19 @@ fn replacement_media_origin_busy_reread_preserves_started_capture_and_refuses_re
         assert_eq!(read.target().connection.generation, 2);
         read.target().clone()
     };
-    let target_credential: String = f.store.connection().unwrap().query_row(
-        "SELECT json_extract(e.observation_json,'$.credential_id') FROM operations o JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='start' JOIN operation_effects e ON e.id=s.effect_id WHERE o.operation_id=?1 AND o.command_type='connection.replace'",
-        [&command.operation_id], |row| row.get(0),
-    ).unwrap();
+    let target_credential: String = serde_json::from_str::<serde_json::Value>(
+        &f.held("start").pop().unwrap().expected,
+    )
+    .unwrap()["credential_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let counts = || {
         (
             f.count("operations"),
             f.count("operation_effects"),
             f.count("native_replacements"),
-            f.count("native_replacement_steps"),
+            f.setup_steps(),
             f.count("native_replacement_media_steps"),
         )
     };
@@ -689,7 +689,7 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         captures.push(capture);
     }
     // Setup steps are held in memory (decision D4); the backup check uses the
-    // durable start step instead.
+    // durable preparation step instead.
     let backup = f._dir.path().join("private-media-steps.sqlite3");
     let before = f.store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
@@ -702,8 +702,8 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name IN ('native_replacement_step_immutable','connect_writer_native_replacement_steps_update') ORDER BY name"
     ).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(original_triggers.len(), 2);
-    assert!(copy.execute_batch("UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='start'").is_err());
-    copy.execute_batch("DROP TRIGGER native_replacement_step_immutable; DROP TRIGGER connect_writer_native_replacement_steps_update; UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='start'").unwrap();
+    assert!(copy.execute_batch("UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='prepare'").is_err());
+    copy.execute_batch("DROP TRIGGER native_replacement_step_immutable; DROP TRIGGER connect_writer_native_replacement_steps_update; UPDATE native_replacement_steps SET observation_json='{\"isolated_backup_change\":true}' WHERE phase='prepare'").unwrap();
     for sql in &original_triggers {
         copy.execute_batch(sql).unwrap();
     }
@@ -726,9 +726,9 @@ fn replacement_private_media_phases_are_ordered_once_only_and_capture_without_pr
         .record_native_replacement_started_candidate_stopped(&started, &gone)
         .unwrap();
     assert_eq!(result.state, OperationState::Cancelled);
-    // Prepare, allocate and start, each with its compensation; the media steps
-    // were held in memory (decision D4).
-    assert_eq!(result.effects.len(), 6);
+    // Only the preparation and its compensation: allocation, start and the
+    // media steps were held in memory (decision D4).
+    assert_eq!(result.effects.len(), 2);
     assert!(result
         .effects
         .iter()
@@ -780,7 +780,7 @@ fn uncertain_private_attach_does_not_reexecute_and_exact_native_retirement_settl
     assert_eq!(stopped.state, OperationState::Failed);
     // The uncertain attach was held in memory: prepare, allocate and start,
     // each with its compensation, and no unknown effect.
-    assert_eq!(stopped.effects.len(), 6);
+    assert_eq!(stopped.effects.len(), 2);
     assert_eq!(
         stopped
             .effects
@@ -932,7 +932,7 @@ fn replacement_begin_returns_exact_start_origin_without_an_authority_or_sql_alia
             .unwrap()
             .effects
             .len(),
-        3
+        1
     );
 }
 
@@ -998,7 +998,7 @@ fn signed_start_capture_and_replay_do_not_park_writer_on_primary_sql() {
             .unwrap(),
         record
     );
-    assert_eq!(f.count("native_replacement_steps"), 3);
+    assert_eq!(f.setup_steps(), 3);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), stable);
 }
 
@@ -1093,7 +1093,7 @@ fn replacement_start_sql_not_acquired_releases_writer_then_begins_same_original_
             .code,
         "reconciliation-required"
     );
-    assert_eq!(f.count("native_replacement_steps"), 3);
+    assert_eq!(f.setup_steps(), 3);
     drop(current);
     f.store
         .native_replacement_start_uncertain(&attempt.uncertain())
@@ -1107,15 +1107,11 @@ fn replacement_start_sql_not_acquired_releases_writer_then_begins_same_original_
             },
         )
         .unwrap();
-    assert_eq!(row.effects.len(), 3);
-    let start = row
-        .effects
-        .iter()
-        .filter(|effect| effect.provider == "native-replacement-start")
-        .collect::<Vec<_>>();
-    assert_eq!(start.len(), 1);
-    assert_eq!(start[0].attempt, 1);
-    assert_eq!(start[0].submission_generation, 1);
+    assert_eq!(row.effects.len(), 1);
+    assert_eq!(row.state, OperationState::Unknown);
+    // The lost start is remembered once, never written (D4).
+    let start = f.held("start");
+    assert!(start.len() == 1 && start[0].unknown);
 }
 
 #[test]
@@ -1165,7 +1161,7 @@ fn replacement_start_typed_deferral_never_accepts_expired_or_wrong_original_auth
 }
 
 #[test]
-fn replacement_start_after_sql_admission_error_is_never_a_typed_prebegin_deferral() {
+fn replacement_start_begin_writes_nothing_so_a_refused_step_insert_cannot_refuse_it() {
     let (f, _, _, allocated, request) = fixture();
     let proof = f
         .store
@@ -1193,17 +1189,12 @@ fn replacement_start_after_sql_admission_error_is_never_a_typed_prebegin_deferra
         &proof,
         read,
     );
-    assert_eq!(
-        refused.unwrap_err().code,
-        "storage-unavailable",
-        "post-admission failure must not look like retryable None"
-    );
-    assert_eq!(f.count("native_replacement_steps"), 2);
-    assert_eq!(
-        Store::inspect_snapshot(f.store.path()).unwrap(),
-        before,
-        "original failed transaction rolls back its partial effect"
-    );
+    // Beginning writes nothing (D4): a refused step insert cannot refuse it,
+    // and the begun start is held in memory.
+    assert!(refused.expect("begin needs no SQLite write").is_some());
+    assert_eq!(f.count("native_replacement_steps"), 1);
+    assert_eq!(f.held("start").len(), 1);
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
 
 #[test]

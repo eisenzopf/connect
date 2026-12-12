@@ -116,7 +116,7 @@ pub(super) fn reserve_in(
             }
         }
         (Some(requested), None) => {
-            before_offer(c, &r.original)?;
+            before_offer(store, c, &r.original)?;
             insert(
                 store,
                 c,

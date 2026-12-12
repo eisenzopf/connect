@@ -20,10 +20,13 @@ pub(crate) fn preserves_joined_presence(
         return Ok(false);
     }
     let owner = store.require_runtime_owner()?;
+    // A replacement's start is held in memory until the switch-over
+    // (decision D4); only a confirmed start can claim the appearance.
     let mut q = c.prepare_cached(
-        "SELECT n.operation_record_id,n.credential_id,n.original_digest,n.plan_json,n.selection_json,e.observation_json FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps step ON step.operation_record_id=n.operation_record_id AND step.phase='start' AND step.started=1 AND step.observation_json IS NOT NULL JOIN operation_effects e ON e.id=step.effect_id AND e.operation_record_id=o.record_id AND e.provider='native-replacement-start' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE o.session_id=?1 AND json_extract(n.plan_json,'$.expected_preparation.participant')=?2 AND json_extract(n.plan_json,'$.expected_preparation.membership_epoch')=?3 AND n.runtime_epoch=?4 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?5 AND n.expires_at>?5 AND o.worker_runtime=?6 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.digest=n.original_digest AND n.candidate_connection_id=json_extract(n.plan_json,'$.candidate_connection_id') AND n.candidate_runtime_id=json_extract(n.plan_json,'$.candidate_runtime_id') AND n.generation=json_extract(n.plan_json,'$.generation') AND e.correlation_key=e.id AND e.idempotency_mode='none' AND json_extract(step.observation_json,'$.candidate')=n.candidate_runtime_id AND json_extract(step.observation_json,'$.generation')=n.generation AND json_extract(step.observation_json,'$.stream_revision')=2 AND json_extract(step.observation_json,'$.resources_prepared')=1 AND json_extract(step.observation_json,'$.prepared_muted')=1 AND json_extract(step.observation_json,'$.media_ready')=0 AND json_extract(e.observation_json,'$.intent.connection_id')=n.candidate_connection_id AND json_extract(e.observation_json,'$.intent.session_id')=o.session_id AND json_extract(e.observation_json,'$.intent.conversation_id')=o.conversation_id AND json_extract(e.observation_json,'$.intent.operation_id')=o.operation_id ORDER BY o.record_id LIMIT 65",
+        "SELECT n.operation_record_id,n.credential_id,n.original_digest,n.plan_json,n.selection_json,n.candidate_runtime_id,n.generation,n.candidate_connection_id,o.session_id,o.conversation_id,o.operation_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.session_id=?1 AND json_extract(n.plan_json,'$.expected_preparation.participant')=?2 AND json_extract(n.plan_json,'$.expected_preparation.membership_epoch')=?3 AND n.runtime_epoch=?4 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?5 AND n.expires_at>?5 AND o.worker_runtime=?6 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.digest=n.original_digest AND n.candidate_connection_id=json_extract(n.plan_json,'$.candidate_connection_id') AND n.candidate_runtime_id=json_extract(n.plan_json,'$.candidate_runtime_id') AND n.generation=json_extract(n.plan_json,'$.generation') ORDER BY o.record_id LIMIT 65",
     ).map_err(|_|Error::storage())?;
-    let candidates = q
+    type Pending = (String, String, String, String, String, String, u64, String, String, String, String);
+    let pending = q
         .query_map(
             params![
                 sid,
@@ -35,18 +38,49 @@ pub(crate) fn preserves_joined_presence(
             ],
             |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
                 ))
             },
         )
         .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
+        .collect::<rusqlite::Result<Vec<Pending>>>()
         .map_err(|_| Error::storage())?;
+    let candidates: Vec<_> = pending
+        .into_iter()
+        .filter_map(
+            |(record, credential, digest, plan, selection, runtime, generation, candidate, session, conversation, operation)| {
+                let step = match store.replacement_setup.step(&record, "start") {
+                    Some(step) => step,
+                    None => written_start(c, &record).ok().flatten()?,
+                };
+                let observed: serde_json::Value =
+                    serde_json::from_str(step.observation.as_deref()?).ok()?;
+                let descriptor: serde_json::Value = serde_json::from_str(&step.expected).ok()?;
+                let started = !step.unknown
+                    && observed["candidate"] == serde_json::json!(runtime)
+                    && observed["generation"] == serde_json::json!(generation)
+                    && observed["stream_revision"] == serde_json::json!(2)
+                    && observed["resources_prepared"] == serde_json::json!(true)
+                    && observed["prepared_muted"] == serde_json::json!(true)
+                    && observed["media_ready"] == serde_json::json!(false)
+                    && descriptor["intent"]["connection_id"] == serde_json::json!(candidate)
+                    && descriptor["intent"]["session_id"] == serde_json::json!(session)
+                    && descriptor["intent"]["conversation_id"] == serde_json::json!(conversation)
+                    && descriptor["intent"]["operation_id"] == serde_json::json!(operation);
+                started.then_some((record, credential, digest, plan, selection, step.expected))
+            },
+        )
+        .collect();
     if candidates.len() == 65 {
         return Err(Error::new(
             "capacity-exceeded",
@@ -231,4 +265,24 @@ fn require_claim(
         }
     }
     Ok(())
+}
+
+/// A start this process does not hold was written by its switch-over or by
+/// the telephone path.
+fn written_start(c: &Connection, record: &str) -> Result<Option<setup_memory::Step>> {
+    c.query_row(
+        "SELECT s.attempt_id,s.effect_id,e.observation_json,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-start' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.correlation_key=e.id AND e.idempotency_mode='none' WHERE s.operation_record_id=?1 AND s.phase='start' AND s.started=1 AND s.observation_json IS NOT NULL",
+        [record],
+        |r| {
+            Ok(setup_memory::Step {
+                attempt: r.get(0)?,
+                effect: r.get(1)?,
+                expected: r.get(2)?,
+                observation: r.get(3)?,
+                unknown: false,
+            })
+        },
+    )
+    .optional()
+    .map_err(|_| Error::storage())
 }

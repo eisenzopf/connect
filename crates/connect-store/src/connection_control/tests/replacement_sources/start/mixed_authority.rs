@@ -54,7 +54,7 @@ fn replacement_start_keeps_identity_readers_and_records_with_exact_current_read(
                 .record_native_replacement_started_with_peer(&captured, &proof),
         )
         .unwrap();
-    assert_eq!(record.effects.len(), 3);
+    assert_eq!(record.effects.len(), 1);
     assert!(record
         .effects
         .iter()
@@ -101,7 +101,7 @@ fn replacement_start_coexists_with_conversation_reader_and_still_excludes_real_w
         .unwrap();
     let proof = f.admit(&request);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
     assert_eq!(
         f.store
             .try_acquire_authority(&[AuthorityScope::conversation(
@@ -145,7 +145,7 @@ fn replacement_start_coexists_with_conversation_reader_and_still_excludes_real_w
             .code,
         "reconciliation-required"
     );
-    assert_eq!(f.count("native_replacement_steps"), 3);
+    assert_eq!(f.setup_steps(), 3);
     drop(reader);
 }
 
@@ -169,7 +169,7 @@ fn replacement_start_rechecks_current_credential_and_original_root_binding() {
         .store
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_millis(20)))
         .is_err());
-    assert_eq!(f.count("native_replacement_steps"), 2);
+    assert_eq!(f.setup_steps(), 2);
 }
 
 fn submitting_start() -> (
@@ -285,22 +285,24 @@ fn dormant_start_activation_keeps_live_io_and_drains_real_revocation_before_unce
     store
         .native_replacement_start_uncertain(&uncertain)
         .unwrap();
+    // The lost start is remembered, never written (D4); the operation is
+    // durably unknown.
     let row = || {
-        store.connection().unwrap().query_row(
-        "SELECT o.state,o.revision,e.state,e.attempt,s.observation_json FROM operations o JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='start' JOIN operation_effects e ON e.id=s.effect_id WHERE o.record_id=?1",
-        [origin.operation_record_id()], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?)),
-    ).unwrap()
+        let (state, revision): (String, u64) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state,revision FROM operations WHERE record_id=?1",
+                [origin.operation_record_id()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let held = store.replacement_setup.held_for_test("start");
+        (state, revision, held)
     };
     let captured = row();
-    assert_eq!(
-        (
-            &*captured.0,
-            &*captured.2,
-            captured.3,
-            captured.4.as_deref()
-        ),
-        ("unknown", "unknown", 1, None)
-    );
+    assert_eq!(captured.0, "unknown");
+    assert!(captured.2.len() == 1 && captured.2[0].unknown && captured.2[0].observation.is_none());
     store
         .native_replacement_start_uncertain(&uncertain)
         .unwrap();
@@ -324,7 +326,7 @@ fn dormant_start_projection_uses_query_only_observer_under_primary_sql_custody()
     let expected_expiry = original.expires_at();
     drop(original);
     let journal_before = f.count("journal");
-    let steps_before = f.count("native_replacement_steps");
+    let steps_before = f.setup_steps();
     let primary = f.store.connection().unwrap();
     // Keep primary SQL held throughout this REAL projection. Old code refuses
     // its first try_connection; the fixed query-only observer must not need it.
@@ -345,7 +347,7 @@ fn dormant_start_projection_uses_query_only_observer_under_primary_sql_custody()
     drop(primary);
     drop(proof);
     let unchanged =
-        f.count("journal") == journal_before && f.count("native_replacement_steps") == steps_before;
+        f.count("journal") == journal_before && f.setup_steps() == steps_before;
     let writer = f.controlled_conversation_writer(0);
     let writer_progress = f.store.connection_with_authority(&writer).is_ok();
     drop(writer);
@@ -372,7 +374,7 @@ fn dormant_start_projection_observer_refusal_retains_no_extra_reader_or_effect()
         .unwrap();
     drop(original);
     let journal_before = f.count("journal");
-    let steps_before = f.count("native_replacement_steps");
+    let steps_before = f.setup_steps();
     let observation = f.store.packet_connections.observe().unwrap();
     let observers: Vec<_> = (0..crate::packet_observation::OBSERVERS)
         .map(|_| f.store.try_packet_connection(&observation).unwrap())
@@ -389,7 +391,7 @@ fn dormant_start_projection_observer_refusal_retains_no_extra_reader_or_effect()
     let writer_progress = f.store.connection_with_authority(&writer).is_ok();
     drop(writer);
     let unchanged =
-        f.count("journal") == journal_before && f.count("native_replacement_steps") == steps_before;
+        f.count("journal") == journal_before && f.setup_steps() == steps_before;
     assert_eq!(code.as_deref(), Some("authority-busy"));
     assert!(current && writer_progress && unchanged);
 }
@@ -407,7 +409,7 @@ fn dormant_start_projection_rejects_foreign_proof_without_fallback_or_new_effect
         .unwrap();
     drop(other_read);
     let journal_before = f.count("journal");
-    let steps_before = f.count("native_replacement_steps");
+    let steps_before = f.setup_steps();
     let result = f
         .store
         .native_replacement_start_read_under(&origin, &foreign);
@@ -416,5 +418,5 @@ fn dormant_start_projection_rejects_foreign_proof_without_fallback_or_new_effect
     drop(foreign);
     assert_eq!(code.as_deref(), Some("forbidden"));
     assert_eq!(f.count("journal"), journal_before);
-    assert_eq!(f.count("native_replacement_steps"), steps_before);
+    assert_eq!(f.setup_steps(), steps_before);
 }
