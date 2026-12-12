@@ -727,6 +727,8 @@ impl Runtime {
             }
             if let Some(captured) = captured {
                 match captured {
+                    // Recorded once already: a replay would only wait to reread it.
+                    movement::Capture::Known(captured) if captured.recording.recorded() => {}
                     movement::Capture::Known(captured) => {
                         let _ = captured
                             .recording
