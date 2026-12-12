@@ -125,7 +125,6 @@ mod user_delegation;
 pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
-pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use peer_authority::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
@@ -153,6 +152,7 @@ pub use peer_authority::{
     PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
 };
+pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;
@@ -265,6 +265,8 @@ pub struct Store {
     connectors: connector_registry::Registry,
     private_provider_cache: private_provider::Cache,
     replacement_setup: transitions::native_replacements::setup_memory::SetupMemory,
+    /// Written once when the database is created; read once per Store.
+    installation_id: std::sync::OnceLock<String>,
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
@@ -925,6 +927,7 @@ impl Store {
             connectors: Default::default(),
             private_provider_cache: Default::default(),
             replacement_setup: Default::default(),
+            installation_id: Default::default(),
             record_context_projector: Default::default(),
             session_codec_coordinator: Default::default(),
             session_ready_origins: Default::default(),
@@ -960,11 +963,16 @@ impl Store {
         c.execute_batch(pragmas).map_err(|_| Error::storage())
     }
     pub fn installation_id(&self) -> Result<String> {
-        self.connection()?
+        if let Some(id) = self.installation_id.get() {
+            return Ok(id.clone());
+        }
+        let id: String = self
+            .connection()?
             .query_row("SELECT id FROM installation WHERE singleton=1", [], |r| {
                 r.get(0)
             })
-            .map_err(|_| Error::storage())
+            .map_err(|_| Error::storage())?;
+        Ok(self.installation_id.get_or_init(|| id).clone())
     }
     pub fn integrity_check(&self) -> Result<()> {
         let result: String = self

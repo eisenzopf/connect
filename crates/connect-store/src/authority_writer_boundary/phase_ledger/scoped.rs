@@ -1013,19 +1013,8 @@ impl State {
         for transition in &plan.transitions {
             validate_transition(&plan, &facts, transition)?;
             let key = transition.new.key()?;
-            let encoded_key = c
-                .query_row(
-                    &format!(
-                        "SELECT json_array({})",
-                        (1..=key.len())
-                            .map(|i| typed(&format!("?{i}")))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                    rusqlite::params_from_iter(key.iter()),
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(|_| Error::storage())?;
+            // Encoded as SQLite would, without a statement for plain values.
+            let encoded_key = encoding::row(c, &key)?;
             let identity = (transition.table, encoded_key);
             let previous = if let Some(row) = rows.get(&identity) {
                 Some(row.clone())

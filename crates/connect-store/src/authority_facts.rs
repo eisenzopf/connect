@@ -59,6 +59,40 @@ pub(crate) fn schema_checked(
     }
 }
 
+/// The installation's id and cursor key. Both are written once when the
+/// database is created and never change, so an owner reads them once.
+pub(crate) fn installation(connection: &Connection) -> Result<(String, String)> {
+    let read = || {
+        connection
+            .query_row(
+                "SELECT id,cursor_key FROM installation WHERE singleton=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| Error::storage())
+    };
+    let tag = connection as *const Connection as usize;
+    let owner = ACTIVE
+        .try_with(|active| {
+            let active = active.borrow();
+            active
+                .iter()
+                .rev()
+                .find(|e| e.connection == tag)
+                .map(|e| e.owner.clone())
+        })
+        .ok()
+        .flatten();
+    let Some(owner) = owner else {
+        return read();
+    };
+    if let Some(found) = owner.facts().3.get() {
+        return Ok(found.clone());
+    }
+    let found = read()?;
+    Ok(owner.facts().3.get_or_init(|| found).clone())
+}
+
 const CHANGE: &str = "connect_store_authority_fact_v1";
 const OPERATION: &str = "connect_store_operation_row_v1";
 const OPERATION_NAMES: &str = "connect_store_operation_names_v1";
@@ -106,6 +140,8 @@ pub(crate) struct Facts(
     Mutex<Inner>,
     footprint::Known,
     pub(super) journal_size::Size,
+    /// The installation's id and cursor key, written once at creation.
+    std::sync::OnceLock<(String, String)>,
 );
 #[derive(Default)]
 struct Inner {
