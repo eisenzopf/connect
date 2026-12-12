@@ -18,6 +18,7 @@ mod host;
 mod ids;
 mod moves;
 mod receipts;
+pub mod recovery;
 mod routes;
 mod session;
 mod slab;
