@@ -131,6 +131,19 @@
         1331,
         1432
       ]
+    },
+    {
+      "build": "r078",
+      "source": "commit path small cuts: column checks once per schema in write transactions; remembered credential, delegation, endpoint, connection and route-liveness reads during the cut",
+      "to_completion": [
+        813,
+        828
+      ],
+      "live_replaces_passed": "2 of 2",
+      "physical_cut": [
+        16,
+        16
+      ]
     }
   ],
   "breakdown_r072_run1": {

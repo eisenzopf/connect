@@ -311,13 +311,12 @@ pub(super) fn check_route(
     owner: &Arc<InstallationOwnership>,
 ) -> Result<CheckedFacts> {
     let candidate = activation.origin();
-    let materialized: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
-            [candidate.connection_id()],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let materialized: bool = crate::authority_facts::one(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
+        rusqlite::params![candidate.connection_id()],
+        |row| row.get(0),
+    )?;
     if materialized {
         if let Some(inherited) = inherited {
             return inherited
@@ -480,8 +479,8 @@ pub(super) fn pending_candidate(
     {
         return Err(Error::forbidden());
     }
-    let fields: Option<(String, String, String, String)> = c
-        .query_row(
+    let fields: Option<(String, String, String, String)> = crate::authority_facts::row(
+            c,
             "SELECT e.address,e.capabilities_json,cap.capabilities_json,sp.role
          FROM endpoints e JOIN session_participants sp ON sp.session_id=?1
           AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'
@@ -499,9 +498,7 @@ pub(super) fn pending_candidate(
                 activation.target().endpoint_transport.as_str()
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+        )?;
     let (address, endpoint_capabilities, accepted, role) = fields.ok_or_else(Error::forbidden)?;
     let mut view = activation.target().clone();
     view.session.actor = member;

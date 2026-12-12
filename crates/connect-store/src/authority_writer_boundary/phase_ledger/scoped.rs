@@ -1007,7 +1007,7 @@ impl State {
         let witness = witness_facts(store, c, proof, &plan, resolved_ready)?;
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ctor-opaque-witness");
-        strict_validation::validate(c, &plan, &facts)?;
+        strict_validation::validate(store, c, &plan, &facts)?;
         #[cfg(test)]
         crate::scoped_phase_timing::mark("scoped-ctor-strict-validation");
         let mut required = crate::authority_admission::conversation_scopes(

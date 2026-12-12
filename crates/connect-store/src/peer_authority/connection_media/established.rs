@@ -281,8 +281,8 @@ fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) ->
     {
         return Err(Error::forbidden());
     }
-    let alive: bool = c
-        .query_row(
+    let alive: bool = crate::authority_facts::one(
+            c,
             "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life
                         JOIN connections route ON route.id=life.connection_id
                         WHERE life.operation_record_id=?1 AND life.connection_id=?2
@@ -297,8 +297,7 @@ fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) ->
                 store.runtime_epoch()
             ],
             |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+        )?;
     if !alive {
         return Err(Error::forbidden());
     }
@@ -357,28 +356,24 @@ pub(super) fn attach_origin_keys(
     ));
     for id in &origin.binding.credentials {
         keys.insert(Key::new("credential", id, None));
-        let delegation: Option<(String, String)> = c
-            .query_row(
-                "SELECT issuer_credential_id,user_identity_id FROM user_delegations WHERE credential_id=?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
+        let delegation: Option<(String, String)> = crate::authority_facts::row(
+            c,
+            "SELECT issuer_credential_id,user_identity_id FROM user_delegations WHERE credential_id=?1",
+            rusqlite::params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         if let Some((issuer, identity)) = delegation {
             keys.insert(Key::new("credential", &issuer, None));
             keys.insert(Key::new("identity", &identity, None));
         }
-        let enrollment: Option<(String, String)> = c
-            .query_row(
-                "SELECT e.id,o.record_id FROM client_enrollments e JOIN operations o
+        let enrollment: Option<(String, String)> = crate::authority_facts::row(
+            c,
+            "SELECT e.id,o.record_id FROM client_enrollments e JOIN operations o
                  ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id
                  AND o.operation_id=e.complete_operation_id WHERE e.credential_id=?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
+            rusqlite::params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         if let Some((enrollment, record)) = enrollment {
             keys.insert(Key::new("enrollment", &enrollment, None));
             keys.insert(Key::new("offer", &record, None));

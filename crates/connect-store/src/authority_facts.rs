@@ -59,6 +59,24 @@ pub(crate) fn schema_checked(
     }
 }
 
+/// The same for a connection outside any interval, such as a write
+/// transaction: the owner of the connection's installation remembers it.
+pub(crate) fn schema_checked_by(
+    owner: Option<&Arc<InstallationOwnership>>,
+    connection: &Connection,
+    name: &str,
+    check: impl FnOnce() -> bool,
+) -> bool {
+    let tag = connection as *const Connection as usize;
+    let interval = ACTIVE
+        .try_with(|active| active.borrow().iter().any(|e| e.connection == tag))
+        .unwrap_or(false);
+    match owner {
+        Some(owner) if !interval => owner.facts().known().checked(name, check),
+        _ => schema_checked(connection, name, check),
+    }
+}
+
 /// The installation's id and cursor key. Both are written once when the
 /// database is created and never change, so an owner reads them once.
 pub(crate) fn installation(connection: &Connection) -> Result<(String, String)> {

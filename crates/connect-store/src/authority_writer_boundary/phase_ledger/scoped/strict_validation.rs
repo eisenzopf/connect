@@ -47,9 +47,11 @@ fn exists(c: &Connection, table: Table, key: &str) -> Result<Row> {
 /// Generic footprints.json validation does not guarantee this independent
 /// typed tuple's column list was updated alongside a future schema migration.
 /// Check xinfo, including hidden/generated columns, against the closed tuple.
-fn complete_columns(c: &Connection, table: Table) -> Result<()> {
-    let checked =
-        crate::authority_facts::schema_checked(c, table.name(), || columns_match(c, table).is_ok());
+fn complete_columns(store: &Store, c: &Connection, table: Table) -> Result<()> {
+    let owner = store.require_runtime_owner().ok();
+    let checked = crate::authority_facts::schema_checked_by(owner.as_ref(), c, table.name(), || {
+        columns_match(c, table).is_ok()
+    });
     if checked {
         Ok(())
     } else {
@@ -466,7 +468,7 @@ fn exact_retirement(c: &Connection, p: &Plan<'_>, t: &Transition) -> Result<()> 
 /// Required callsite: strict_validation::validate(c,&plan,&facts)? before permit
 /// installation. Root additionally derives the CommitBegin expected movement
 /// from the checked opaque media read / immutable saved plan (not key.expected).
-pub(super) fn validate(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
+pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
     for table in [
         Table::Operations,
         Table::Effects,
@@ -477,7 +479,7 @@ pub(super) fn validate(c: &Connection, p: &Plan<'_>, f: &Facts) -> Result<()> {
         Table::NativeConnectionLifetimes,
         Table::NativeReplacementLifetimes,
     ] {
-        complete_columns(c, table)?;
+        complete_columns(store, c, table)?;
     }
     let root = exists(c, Table::Operations, &p.key.record)?;
     let source = exists(c, Table::Connections, &p.source)?;
