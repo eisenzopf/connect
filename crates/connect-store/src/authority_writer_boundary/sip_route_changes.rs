@@ -92,6 +92,17 @@ pub(super) fn sql(table: &str, action: &str, collisions: Option<&str>) -> String
                 "observation_json",
             ][..],
         ),
+        "external_effects" => (
+            "sip-record",
+            "operation_record_id",
+            &[
+                "id",
+                "operation_record_id",
+                "provider",
+                "state",
+                "observation_json",
+            ][..],
+        ),
         _ => return String::new(),
     };
     let relevant = |row: &str| -> String {
@@ -99,7 +110,8 @@ pub(super) fn sql(table: &str, action: &str, collisions: Option<&str>) -> String
             "endpoints" => format!("{row}.transport='telephone'"),
             "connections" => format!("EXISTS(SELECT 1 FROM endpoints WHERE id={row}.endpoint_id AND transport='telephone')"),
             "operations" => format!("EXISTS(SELECT 1 FROM initial_telephone_operations i WHERE i.operation_record_id={row}.record_id UNION ALL SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id={row}.record_id)"),
-            "operation_effects" => format!("EXISTS(SELECT 1 FROM initial_telephone_operations i WHERE i.effect_id={row}.id UNION ALL SELECT 1 FROM telephone_replacement_commits t WHERE t.effect_id={row}.id)"),
+            "operation_effects" => format!("EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.effect_id={row}.id)"),
+            "external_effects" => format!("EXISTS(SELECT 1 FROM initial_telephone_operations i WHERE i.effect_id={row}.id)"),
             "native_replacements" => format!("EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id={row}.operation_record_id)"),
             _ => "1".to_owned(),
         }

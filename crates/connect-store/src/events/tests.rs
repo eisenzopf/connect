@@ -396,10 +396,17 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             ("eligible", before),
             ("recent", before + 1),
         ] {
-            c.execute(
-                "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at)
-                 VALUES(?1,?2,?3,'conversation_changed',?4)",
-                rusqlite::params![id, f.ids[0], f.cid, observed_at],
+            crate::journal_append::append(
+                &c,
+                crate::journal_append::JournalRow {
+                    observed_at: Some(observed_at),
+                    ..crate::journal_append::JournalRow::new(
+                        id,
+                        &f.ids[0],
+                        &f.cid,
+                        "conversation_changed",
+                    )
+                },
             )
             .unwrap();
         }
@@ -505,16 +512,19 @@ fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
             let mut c = f.store.connection_with_authority(&proof).unwrap();
             let tx = c.transaction().unwrap();
             {
-                let mut append = tx.prepare_cached(
-                    "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at,data_json)
-                     VALUES(?1,?2,?3,'conversation_changed',?4,?5)",
-                ).unwrap();
-                for row in 0..ROWS_PER_WAVE {
-                    let id = format!("wave-{wave}-{row}");
-                    append
-                        .execute(rusqlite::params![id, f.ids[0], f.cid, timestamp, payload])
-                        .unwrap();
-                }
+                let rows: Vec<_> = (0..ROWS_PER_WAVE)
+                    .map(|row| crate::journal_append::JournalRow {
+                        observed_at: Some(timestamp),
+                        data_json: Some(payload.to_string()),
+                        ..crate::journal_append::JournalRow::new(
+                            format!("wave-{wave}-{row}"),
+                            &f.ids[0],
+                            &f.cid,
+                            "conversation_changed",
+                        )
+                    })
+                    .collect();
+                crate::journal_append::append_all(&tx, &rows).unwrap();
             }
             tx.commit().unwrap();
         }
@@ -1312,7 +1322,19 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     assert!(lost.snapshot.is_some());
     {
         let c = f.store.connection().unwrap();
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,observed_at) VALUES('historical-fixture',?1,?2,'conversation_created',1)",params![f.ids[1],f.cid]).unwrap();
+        crate::journal_append::append(
+            &c,
+            crate::journal_append::JournalRow {
+                observed_at: Some(1),
+                ..crate::journal_append::JournalRow::new(
+                    "historical-fixture",
+                    &f.ids[1],
+                    &f.cid,
+                    "conversation_created",
+                )
+            },
+        )
+        .unwrap();
     }
     assert_eq!(
         f.store

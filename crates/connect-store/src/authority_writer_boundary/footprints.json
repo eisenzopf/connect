@@ -251,6 +251,17 @@
       "must_resolve_base_scope": true
     },
     {
+      "table": "external_effects",
+      "scope_queries_for_each_row": [
+        {
+          "kind": "Conversation",
+          "id_sql": "SELECT conversation_id AS id FROM operations WHERE record_id={row}.operation_record_id AND conversation_id IS NOT NULL",
+          "role": "base"
+        }
+      ],
+      "must_resolve_base_scope": true
+    },
+    {
       "table": "operation_effects",
       "scope_queries_for_each_row": [
         {
@@ -935,6 +946,19 @@
         "revision",
         "secret_ref",
         "route_owner_id"
+      ]
+    },
+    "external_effects": {
+      "columns": [
+        "id",
+        "operation_record_id",
+        "provider",
+        "idempotency_key",
+        "state",
+        "provider_ref",
+        "observation_json",
+        "created_at",
+        "updated_at"
       ]
     },
     "history_share_items": {

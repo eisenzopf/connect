@@ -198,7 +198,10 @@ fn private_call_replay_and_once_only_allocation_preserve_canonical_and_physical_
     assert_eq!(replay.record_id(), initial.record_id());
     assert_eq!(f.count("connections"), before.0);
     assert_eq!(f.count("operations"), before.1);
-    assert_eq!(f.count("operation_effects"), 4);
+    assert_eq!(
+        f.count("(SELECT id FROM operation_effects UNION ALL SELECT id FROM external_effects)"),
+        4
+    );
 }
 
 #[test]
@@ -451,13 +454,13 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
     assert_eq!(state, "failed");
     let effects: u64 = c
         .query_row(
-            "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT (SELECT count(*) FROM operation_effects WHERE operation_record_id=?1)+(SELECT count(*) FROM external_effects WHERE operation_record_id=?1)",
             [initial.record_id()],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(effects, 2);
-    let submitted:String=c.query_row("SELECT e.state FROM operation_effects e JOIN initial_telephone_operations i ON i.effect_id=e.id WHERE i.operation_record_id=?1",[initial.record_id()],|r|r.get(0)).unwrap();
+    let submitted:String=c.query_row("SELECT e.state FROM external_effects e JOIN initial_telephone_operations i ON i.effect_id=e.id WHERE i.operation_record_id=?1",[initial.record_id()],|r|r.get(0)).unwrap();
     assert_eq!(submitted, "unknown");
 }
 

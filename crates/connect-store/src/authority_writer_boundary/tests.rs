@@ -261,7 +261,16 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
     let first: i64;
     {
         let c = fixture.store.connection().unwrap();
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind) VALUES('evt_boundary_first',?1,?2,'boundary')", rusqlite::params![fixture.identity, cid]).unwrap();
+        crate::journal_append::append(
+            &c,
+            crate::journal_append::JournalRow::new(
+                "evt_boundary_first",
+                &fixture.identity,
+                cid,
+                "boundary",
+            ),
+        )
+        .unwrap();
         let (sequence, participant, epoch, observed): (i64, String, i64, i64) = c.query_row("SELECT sequence,recipient_participant_id,recipient_epoch,observed_at FROM journal WHERE id='evt_boundary_first'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         first = sequence;
         assert_eq!(participant, "part_boundary");
@@ -292,9 +301,19 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
             )
             .is_err());
         for sequence in [-1_i64, 0, first] {
-            assert!(c.execute("INSERT INTO journal(sequence,id,recipient,conversation_id,kind) VALUES(?1,'evt_boundary_bad',?2,?3,'boundary')", rusqlite::params![sequence,fixture.identity,cid]).is_err());
+            // Complete except for its sequence: only the append order refuses it.
+            assert!(c.execute("INSERT INTO journal(sequence,id,recipient,conversation_id,kind,resource_revision,source_json,observed_at,recipient_participant_id,recipient_epoch) VALUES(?1,'evt_boundary_bad',?2,?3,'boundary',1,'{\"kind\":\"connect-journal\",\"correlation_id\":\"c\"}',1,'part_boundary',1)", rusqlite::params![sequence,fixture.identity,cid]).is_err());
         }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind) VALUES('evt_boundary_tail',?1,?2,'boundary')", rusqlite::params![fixture.identity,cid]).unwrap();
+        crate::journal_append::append(
+            &c,
+            crate::journal_append::JournalRow::new(
+                "evt_boundary_tail",
+                &fixture.identity,
+                cid,
+                "boundary",
+            ),
+        )
+        .unwrap();
         let unchanged: String = c
             .query_row(
                 "SELECT kind FROM journal WHERE id='evt_boundary_first'",

@@ -149,8 +149,25 @@ fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     }
     let (pid,epoch):(String,u64)=c.query_row("SELECT participant_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND identity_id=?2",params![row.record.record_id,row.owner],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let data = serde_json::json!({"source_kind":"session","source_id":row.record.session_id,"operation_id":row.record.operation_id,"state":row.record.state.as_str()});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),row.owner,row.record.conversation_id,row.record.record_id,row.record.revision,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(&row.record.record_id),
+            resource_revision: Some(row.record.revision),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&pid),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                &row.owner,
+                row.record
+                    .conversation_id
+                    .as_deref()
+                    .ok_or_else(Error::storage)?,
+                "operation_updated",
+            )
+        },
+    )
 }
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
     let changed=c.execute("UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1 AND revision<9007199254740990",params![record,crate::now()]).map_err(|_|Error::storage())?;

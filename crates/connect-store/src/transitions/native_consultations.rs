@@ -142,8 +142,25 @@ fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     }
     let (pid,epoch):(String,u64)=c.query_row("SELECT participant_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND identity_id=?2",params![row.record.record_id,row.owner],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let data = serde_json::json!({"source_kind":"session","source_id":row.record.session_id,"operation_id":row.record.operation_id,"state":row.record.state.as_str()});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),row.owner,row.record.conversation_id,row.record.record_id,row.record.revision,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(&row.record.record_id),
+            resource_revision: Some(row.record.revision),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&pid),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                &row.owner,
+                row.record
+                    .conversation_id
+                    .as_deref()
+                    .ok_or_else(Error::storage)?,
+                "operation_updated",
+            )
+        },
+    )
 }
 fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
     let changed=c.execute("UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1 AND revision<9007199254740990",params![record,crate::now()]).map_err(|_|Error::storage())?;
@@ -297,7 +314,7 @@ impl Store {
              JOIN operations call ON call.record_id=child.operation_record_id AND call.connection_id=reserved.connection_id AND call.state='completed'
              JOIN initial_telephone_answers a ON a.operation_record_id=child.operation_record_id
              JOIN initial_telephone_private_acceptances own ON own.operation_record_id=child.operation_record_id
-             JOIN operation_effects effect ON effect.id=child.effect_id AND effect.state='confirmed'
+             JOIN external_effects effect ON effect.id=child.effect_id AND effect.state='confirmed'
              WHERE reserved.connection_id=?1 AND reserved.operation_record_id=?2 AND reserved.runtime_epoch=?3
              AND child.attempt_runtime=?3 AND child.signaling_started=1
              AND a.accepted=1 AND a.acceptance_kind='private-connection' AND a.acceptance_record_id=child.operation_record_id

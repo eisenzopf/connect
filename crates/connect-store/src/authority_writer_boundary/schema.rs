@@ -669,9 +669,10 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
         );
     }
     if action == "update" && table == "journal" {
-        // Existing SQL insert triggers fill epochs/time/fact metadata. Such a
-        // row is outside every saved export prefix; no new-ID permission is
-        // retained across commit, and identity/sequence cannot be rewritten.
+        // An append writes its epochs/time/fact metadata in its INSERT; later
+        // updates (decision correlation) leave a row outside every saved
+        // export prefix; no new-ID permission is retained across commit, and
+        // identity/sequence cannot be rewritten.
         return "OLD.sequence IS NEW.sequence AND OLD.id IS NEW.id AND OLD.conversation_id IS NEW.conversation_id AND OLD.sequence>(SELECT COALESCE(MAX(watermark),0) FROM context_deliveries)".into();
     }
     if action == "update" && table == "operations" {

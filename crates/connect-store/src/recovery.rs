@@ -107,6 +107,9 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     let mut digest = Sha256::new();
     digest.update(schema.to_be_bytes());
     let mut tables = vec!["installation", "identities", "credentials"];
+    if schema >= 140 {
+        tables.push("external_effects");
+    }
     if schema >= 134 {
         tables.push("telephone_route_publications");
     }

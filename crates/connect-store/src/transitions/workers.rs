@@ -425,6 +425,7 @@ pub(super) fn recover_one(
         row
     };
     c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
+    crate::external_effects::reconcile_at_start(c, Some(&row.record.record_id), |_| Ok(None))?;
     rows::change(c, row, next, None, store)?;
     invalidate(c, &row.record.record_id)?;
     Ok(true)
@@ -608,6 +609,9 @@ impl Store {
             return Err(conflict());
         }
         tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
+        crate::external_effects::reconcile_at_start(&tx, Some(&row.record.record_id), |_| {
+            Ok(None)
+        })?;
         let worker = uuid::Uuid::new_v4().to_string();
         let generation = row.generation + 1;
         tx.execute("UPDATE operations SET worker_generation=?2,worker_runtime=?3,worker_cleanup=1,lease_owner=?4,lease_expires_at=?5 WHERE record_id=?1",params![row.record.record_id,generation,self.transition_runtime,worker,(crate::now()+i64::from(ttl)).min(actor.expires_at)]).map_err(|_|Error::storage())?;

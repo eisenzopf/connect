@@ -291,7 +291,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
     let problem = problem
         .map(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    let effects = crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
+    let effects = crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 UNION ALL SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM external_operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -475,7 +475,20 @@ pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> 
             ));
         }
         let data = serde_json::json!({"source_kind":if sid.is_some(){Some("session")}else{None},"source_id":sid,"operation_id":operation,"state":state});
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![uuid::Uuid::new_v4().to_string(),owner,cid,kind,record,revision,data.to_string()]).map_err(|_|Error::storage())?;
+        crate::journal_append::append(
+            c,
+            crate::journal_append::JournalRow {
+                operation_record_id: Some(record),
+                resource_revision: Some(revision),
+                data_json: Some(data.to_string()),
+                ..crate::journal_append::JournalRow::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    &owner,
+                    &cid,
+                    kind,
+                )
+            },
+        )?;
     }
     Ok(())
 }

@@ -335,7 +335,7 @@ pub(super) fn facts_for(
          JOIN sip_consultation_reservations reserved ON reserved.operation_record_id=root.record_id AND reserved.connection_id=child.connection_id
          JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
          JOIN initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
-         JOIN operation_effects effect ON effect.id=n.effect_id AND effect.operation_record_id=child.record_id AND effect.state='confirmed'
+         JOIN external_effects effect ON effect.id=n.effect_id AND effect.operation_record_id=child.record_id AND effect.state='confirmed'
          JOIN connections v ON v.id=child.connection_id AND v.session_id=child.session_id AND v.participant_id=own.participant_id AND v.membership_epoch=own.membership_epoch
          JOIN endpoints e ON e.id=v.endpoint_id AND e.identity_id=v.identity_id AND e.revision=own.endpoint_revision
          JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0

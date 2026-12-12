@@ -130,8 +130,19 @@ fn finish(
         ));
     }
     let data = serde_json::json!({"source_kind":"message","source_id":message,"session_id":sid,"operation_id":operation,"connection_id":connection,"participant_id":pid,"native_data_write":value});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json,observed_at,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'native_data_write',?4,1,?5,?6,?7,?8,?9)", params![event,owner,cid,record,data.to_string(),serde_json::json!({"kind":if provenance==WriteProvenance::LocalWriter {"connect-native-writer"} else {"connect-native-recovery"},"correlation_id":connection}).to_string(),observed_at,sender,sender_epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(record),
+            resource_revision: Some(1),
+            data_json: Some(data.to_string()),
+            source_json: Some(serde_json::json!({"kind":if provenance==WriteProvenance::LocalWriter {"connect-native-writer"} else {"connect-native-recovery"},"correlation_id":connection}).to_string()),
+            observed_at: Some(observed_at),
+            recipient_participant_id: Some(&sender),
+            recipient_epoch: Some(sender_epoch),
+            ..crate::journal_append::JournalRow::new(event.clone(), &owner, &cid, "native_data_write")
+        },
+    )
 }
 impl Store {
     pub fn native_data_writer(&self, origin: &NativeMediaOrigin) -> Result<NativeDataWriter> {

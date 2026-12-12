@@ -1,7 +1,7 @@
 //! Session and Connection facts keep the audience and mutation transaction selected by their caller.
-use super::JOURNAL_WRITE_BATCH;
+use crate::journal_append::JournalRow;
 use connect_protocol::{Error, Result};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 pub(crate) struct SessionJournal<'a> {
@@ -15,11 +15,11 @@ pub(crate) struct SessionJournal<'a> {
 
 impl SessionJournal<'_> {
     /// The original ID in the public body belongs only to its authorized owner.
-    /// An omitted membership binding lets the ordinary journal trigger freeze it.
+    /// An omitted membership binding is frozen by the journal append.
     pub(crate) fn append<'a>(
         &self,
         db: &Connection,
-        mut audience: impl Iterator<Item = (&'a str, Option<(&'a str, u64)>)>,
+        audience: impl Iterator<Item = (&'a str, Option<(&'a str, u64)>)>,
         operation: Option<(&str, &str)>,
     ) -> Result<()> {
         let common = serde_json::to_string(&self.data).map_err(|_| Error::storage())?;
@@ -32,53 +32,36 @@ impl SessionJournal<'_> {
             })
             .transpose()
             .map_err(|_| Error::storage())?;
-        let mut insert = db
-            .prepare_cached(
-                "INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,
-                        source_json,operation_record_id,recipient_participant_id,recipient_epoch)
-             SELECT value->>0, value->>1, ?2, ?3,
-                    CASE WHEN value->>1=?5 THEN ?6 ELSE ?7 END, ?4, ?8, ?9,
-                    value->>2, value->>3 FROM json_each(?1) ORDER BY key",
-            )
-            .map_err(|_| Error::storage())?;
-        loop {
-            let rows: Vec<_> = audience
-                .by_ref()
-                .take(JOURNAL_WRITE_BATCH)
-                .map(|(identity, binding)| {
-                    let (participant, epoch) = binding.unzip();
-                    (
-                        format!("evt_{}", uuid::Uuid::new_v4().simple()),
-                        identity,
-                        participant,
-                        epoch,
-                    )
-                })
-                .collect();
-            if rows.is_empty() {
-                return Ok(());
-            }
-            let envelope = serde_json::to_string(&rows).map_err(|_| Error::storage())?;
-            insert
-                .execute(params![
-                    envelope,
+        let mut rows = Vec::new();
+        for (identity, binding) in audience {
+            let (participant, epoch) = binding.unzip();
+            let owner = operation.is_some_and(|(owner, _)| owner == identity);
+            rows.push(JournalRow {
+                data_json: Some(match (&owner_body, owner) {
+                    (Some(body), true) => body.clone(),
+                    _ => common.clone(),
+                }),
+                resource_revision: Some(self.revision),
+                source_json: Some(source.clone()),
+                operation_record_id: self.record,
+                recipient_participant_id: participant,
+                recipient_epoch: epoch,
+                ..JournalRow::new(
+                    format!("evt_{}", uuid::Uuid::new_v4().simple()),
+                    identity,
                     self.conversation,
                     self.kind,
-                    self.revision,
-                    operation.map(|(owner, _)| owner),
-                    owner_body,
-                    common,
-                    source,
-                    self.record
-                ])
-                .map_err(|_| Error::storage())?;
+                )
+            });
         }
+        crate::journal_append::append_all(db, &rows)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::JOURNAL_WRITE_BATCH;
 
     #[cfg(feature = "test-support")]
     thread_local! {
@@ -98,8 +81,21 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE journal(sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
                  recipient TEXT NOT NULL, conversation_id TEXT NOT NULL, kind TEXT NOT NULL,
+                 message_id TEXT, session_json TEXT, artifact_json TEXT, call_json TEXT,
                  data_json TEXT NOT NULL, resource_revision INTEGER NOT NULL, source_json TEXT NOT NULL,
-                 operation_record_id TEXT, recipient_participant_id TEXT, recipient_epoch INTEGER);",
+                 operation_record_id TEXT, recipient_participant_id TEXT, recipient_epoch INTEGER,
+                 observed_at INTEGER NOT NULL);
+             -- The tables the append reads to derive what the writer omitted.
+             CREATE TABLE participants(conversation_id TEXT, identity_id TEXT, participant_id TEXT, membership_epoch INTEGER, active INTEGER);
+             CREATE TABLE message_receipts(message_id TEXT, participant_id TEXT, membership_epoch INTEGER, channel TEXT, delivery_id TEXT);
+             CREATE TABLE sessions(id TEXT, state_revision INTEGER);
+             CREATE TABLE artifacts(id TEXT, state_revision INTEGER);
+             CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
+             CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
+             CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
+             CREATE TABLE conversations(id TEXT, revision INTEGER);
+             CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
+             CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);",
         ).unwrap();
         let count = 2 * JOURNAL_WRITE_BATCH + 3;
         let identities: Vec<_> = (0..count)
@@ -137,7 +133,11 @@ mod tests {
             .unwrap();
         tx.commit().unwrap();
         #[cfg(feature = "test-support")]
-        assert_eq!(INSERTS.get(), 3, "259 authorized rows should require three inserts");
+        assert_eq!(
+            INSERTS.get(),
+            3,
+            "259 authorized rows should require three inserts"
+        );
         let mut stmt = db.prepare(
             "SELECT recipient,id,recipient_participant_id,recipient_epoch,
                     json_extract(data_json,'$.operation_id'),operation_record_id,json_extract(source_json,'$.correlation_id'),

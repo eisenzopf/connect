@@ -77,9 +77,19 @@ fn event(c: &Connection, call: &Call, store: &Store) -> Result<()> {
         ));
     }
     let json = serde_json::to_string(call).map_err(|_| Error::storage())?;
-    for member in members {
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,call_json) VALUES(?1,?2,?3,'call_state',?4)", params![uuid::Uuid::new_v4().to_string(),member,call.conversation_id,json]).map_err(|_| Error::storage())?;
-    }
+    let rows: Vec<_> = members
+        .iter()
+        .map(|member| crate::journal_append::JournalRow {
+            call_json: Some(json.clone()),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                member,
+                &call.conversation_id,
+                "call_state",
+            )
+        })
+        .collect();
+    crate::journal_append::append_all(c, &rows)?;
     Ok(())
 }
 pub(crate) fn start(

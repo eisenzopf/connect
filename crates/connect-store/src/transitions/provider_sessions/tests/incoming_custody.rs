@@ -65,7 +65,7 @@ fn public_counts(f: &Fixture) -> (u64, u64, u64, u64, u64) {
         f.count("operations"),
         f.count("journal"),
         f.count("provider_session_voice"),
-        f.count("operation_effects"),
+        f.count("external_effects"),
     )
 }
 

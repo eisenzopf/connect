@@ -253,7 +253,12 @@ fn a_change_to_one_operation_keeps_what_is_known_of_the_others() {
     let mut next = 0;
     let mut event = |record: &str, data: &str| {
         next += 1;
-        format!("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,data_json) SELECT 'named-{next}',recipient,conversation_id,kind,{record},{data} FROM journal WHERE operation_record_id=?1 AND ?2||?3||?4!='' LIMIT 1")
+        // The row carries what an append derives: the operation an owner's
+        // event names is added to its body.
+        let owned = format!(
+            "(SELECT operation_id FROM operations WHERE record_id={record} AND owner_id=recipient)"
+        );
+        format!("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,data_json,recipient_participant_id,recipient_epoch,resource_revision,source_json,observed_at) SELECT 'named-{next}',recipient,conversation_id,kind,{record},CASE WHEN json_extract({data},'$.operation_id') IS NULL AND {owned} IS NOT NULL THEN json_set({data},'$.operation_id',{owned}) ELSE {data} END,recipient_participant_id,recipient_epoch,resource_revision,source_json,observed_at FROM journal WHERE operation_record_id=?1 AND ?2||?3||?4!='' LIMIT 1")
     };
     assert_eq!(after(events, &event("?1", "'{}'")), [1, 0]);
     assert_eq!(after(events, &event("?3", "'{}'")), [0, 1]);

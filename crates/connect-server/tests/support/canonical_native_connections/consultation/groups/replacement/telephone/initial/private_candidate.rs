@@ -324,7 +324,7 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
     assert_unclaimed_quarantine(&db, &record);
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) WHERE operation_record_id=?1",
             [&record],
             |r| r.get::<_, u64>(0)
         )
@@ -440,7 +440,7 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
 // observation. An audience that legitimately applied is a different profile.
 fn assert_unclaimed_quarantine(db: &rusqlite::Connection, record: &str) {
     let state: (String, bool, u64, u64) = db.query_row(
-        "SELECT state,cancel_requested,(SELECT count(*) FROM native_consultation_attempts WHERE operation_record_id=?1),(SELECT count(*) FROM operation_effects WHERE operation_record_id=?1) FROM operations WHERE record_id=?1",
+        "SELECT state,cancel_requested,(SELECT count(*) FROM native_consultation_attempts WHERE operation_record_id=?1),(SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) WHERE operation_record_id=?1) FROM operations WHERE record_id=?1",
         [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).unwrap();
     assert_eq!(

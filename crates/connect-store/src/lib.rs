@@ -23,6 +23,7 @@ mod conversation_queries;
 mod conversations;
 mod cursor;
 mod events;
+mod external_effects;
 pub use events::{SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
@@ -195,6 +196,7 @@ pub use session_invitations::{
     SessionInvitationCancellation, SessionInvitationMetadata, SessionInvitationRead,
     SessionInvitationSource,
 };
+mod journal_append;
 mod session_decisions;
 mod session_routes;
 mod sessions;
@@ -231,7 +233,7 @@ pub use tasks::{
     TaskObservationBinding, VapiSessionContext,
 };
 pub(crate) mod native_stream_projection;
-pub const SCHEMA_VERSION: u32 = 138;
+pub const SCHEMA_VERSION: u32 = 140;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
@@ -780,6 +782,12 @@ impl Store {
             "../migrations/138_replacement_commit_in_memory.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/139_journal_append_in_one_statement.sql"
+        ))
+        .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/140_external_effects.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }

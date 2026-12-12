@@ -256,7 +256,7 @@ fn call_revision(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
 }
 fn effect_states(f: &Fixture) -> Vec<(String, Option<String>)> {
     let c = f.store.connection().unwrap();
-    let mut q=c.prepare("SELECT state,compensates_effect_id FROM operation_effects ORDER BY compensates_effect_id IS NOT NULL").unwrap();
+    let mut q=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects ORDER BY compensates_effect_id IS NOT NULL").unwrap();
     q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -310,7 +310,7 @@ fn missing_start_capability_never_marks_submission_but_status_end_contract_remai
             .code,
         "unsupported-connector-operation"
     );
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("external_effects"), 0);
     assert!(f
         .store
         .abandon_provider_session_voice_unstarted(&o)
@@ -335,7 +335,7 @@ fn endpoint_revocation_before_dispatch_never_creates_an_external_effect() {
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .is_err());
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("external_effects"), 0);
     assert!(f
         .store
         .abandon_provider_session_voice_unstarted(&o)
@@ -377,7 +377,7 @@ fn own_endpoint_route_revision_and_policy_are_bound_to_original_invitation() {
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .is_err());
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("external_effects"), 0);
 }
 #[test]
 fn provider_effects_require_an_exact_successful_explicit_target_invitation() {
@@ -808,7 +808,7 @@ fn role_change_preserves_historical_visibility_without_reusing_old_dispatch_auth
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .is_err());
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("external_effects"), 0);
 }
 #[test]
 fn provider_identifier_collision_is_retained_privately_and_never_grants_cross_call_cleanup() {
@@ -884,7 +884,7 @@ fn resource_collision_case(remote_state: &str) {
         .begin_provider_session_voice(&w, &second, ProviderSessionVoiceAction::Start, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("operation_effects"), 2);
+    assert_eq!(f.count("external_effects"), 2);
     let pending = f.store.pending_provider_session_voice(&w).unwrap();
     assert!(pending.iter().any(|o| o.id() == second.id()));
     assert_eq!(
@@ -1043,7 +1043,7 @@ fn natural_provider_terminal_observation_confirms_separate_cleanup_without_end_d
     assert_eq!(ended.state, ProviderCallState::Ended);
     assert!(ended.closed_at.is_some());
     let c = f.store.connection().unwrap();
-    let states:Vec<(String,Option<String>)>=c.prepare("SELECT state,compensates_effect_id FROM operation_effects WHERE operation_record_id=?1 ORDER BY compensates_effect_id IS NOT NULL").unwrap().query_map([o.invitation_record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let states:Vec<(String,Option<String>)>=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects WHERE operation_record_id=?1 ORDER BY compensates_effect_id IS NOT NULL").unwrap().query_map([o.invitation_record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(states.len(), 2);
     assert_eq!(states[0], ("confirmed".into(), None));
     assert_eq!(states[1].0, "confirmed");
@@ -1307,7 +1307,7 @@ fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance
     assert_eq!(appearance, "invited");
     let effect: (String, String) = c
         .query_row(
-            "SELECT idempotency_mode,state FROM operation_effects WHERE operation_record_id=?1",
+            "SELECT idempotency_mode,state FROM external_operation_effects WHERE operation_record_id=?1",
             [o.invitation_record_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1410,7 +1410,7 @@ fn incoming_batch_capacity_failure_rolls_back_invitation_effects_and_cursor_toge
         )
     );
     assert_eq!(f.count("provider_session_voice"), 0);
-    assert_eq!(f.count("operation_effects"), 0);
+    assert_eq!(f.count("external_effects"), 0);
     let next = f
         .store
         .begin_provider_voice_scan(&w, &p, &manifest())
@@ -1573,7 +1573,7 @@ fn incoming_terminal_observation_confirms_original_absence_without_end_submissio
         .unwrap();
     assert_eq!(view.state, ProviderCallState::Ended);
     assert!(view.closed_at.is_some());
-    assert_eq!(f.count("operation_effects"), 2);
+    assert_eq!(f.count("external_effects"), 2);
     assert!(f
         .store
         .begin_provider_session_voice(&w, o, ProviderSessionVoiceAction::End, &manifest())
@@ -1912,7 +1912,7 @@ fn correlation_requires_declared_capability_and_a_settled_unknown_submission() {
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("operation_effects"), 1);
+    assert_eq!(f.count("external_effects"), 1);
 }
 #[test]
 fn failed_or_uncorrelated_lookup_cannot_settle_unknown_or_emit_a_new_provider_fact() {
@@ -2143,7 +2143,7 @@ fn typed_quarantine_resolution_after_restart_retains_original_conflict_and_owns_
     assert_eq!(call_revision(&f, &o), revision);
     assert_eq!(quarantine_history(&f, &o), history);
     assert_eq!(f.count("provider_voice_quarantine_resolutions"), 1);
-    assert_eq!(f.count("operation_effects"), 2);
+    assert_eq!(f.count("external_effects"), 2);
     assert!(f
         .store
         .provider_session_voice_view(&f.keys[0], o.id())
@@ -2358,7 +2358,7 @@ fn terminal_quarantine_resolution_confirms_absence_without_end_and_redacts_retai
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::End, &manifest())
         .unwrap()
         .is_none());
-    assert_eq!(f.count("operation_effects"), 3);
+    assert_eq!(f.count("external_effects"), 3);
     let db = f.store.connection().unwrap();
     let mut q = db
         .prepare("SELECT data_json FROM journal WHERE kind='provider_voice'")
@@ -2406,7 +2406,7 @@ fn typed_telephone_parent_and_provider_hosts_exclude_the_same_invitation_target_
         0,
         "refused host left a partial reservation"
     );
-    assert_eq!(provider_first.count("operation_effects"), 0);
+    assert_eq!(provider_first.count("external_effects"), 0);
 
     let telephone_first = Fixture::new();
     let _telephone = telephone_first
@@ -2431,7 +2431,7 @@ fn typed_telephone_parent_and_provider_hosts_exclude_the_same_invitation_target_
     assert_eq!(telephone_first.count("initial_telephone_operations"), 1);
     assert_eq!(telephone_first.count("connections"), 1);
     assert_eq!(telephone_first.count("provider_session_voice"), 0);
-    assert_eq!(telephone_first.count("operation_effects"), 0);
+    assert_eq!(telephone_first.count("external_effects"), 0);
 }
 
 #[test]

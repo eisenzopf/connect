@@ -160,9 +160,24 @@ impl Store {
         }
         let data = serde_json::json!({"source_kind":"record","source_id":uuid,"record":connect_protocol::events::RecordAvailability::Ready {session_id:intent.scope.session_id.clone(),uuid:uuid.into(),revision:1}});
         let provenance = serde_json::json!({"kind":"connect-record-outcome","correlation_id":uuid});
-        for recipient in recipients {
-            tx.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,source_json) VALUES(?1,?2,?3,'record_ready',?4,(SELECT state_revision FROM sessions WHERE id=?5),?6)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,intent.scope.conversation_id,serde_json::to_string(&data).map_err(|_|Error::storage())?,intent.scope.session_id,serde_json::to_string(&provenance).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
-        }
+        let data = serde_json::to_string(&data).map_err(|_| Error::storage())?;
+        let provenance = serde_json::to_string(&provenance).map_err(|_| Error::storage())?;
+        let revision = super::mutations::session_revision(&tx, &intent.scope.session_id)?;
+        let rows: Vec<_> = recipients
+            .iter()
+            .map(|recipient| crate::journal_append::JournalRow {
+                data_json: Some(data.clone()),
+                resource_revision: revision,
+                source_json: Some(provenance.clone()),
+                ..crate::journal_append::JournalRow::new(
+                    format!("evt_{}", uuid::Uuid::new_v4().simple()),
+                    recipient,
+                    &intent.scope.conversation_id,
+                    "record_ready",
+                )
+            })
+            .collect();
+        crate::journal_append::append_all(&tx, &rows)?;
         super::readiness::capture(&tx, &intent.scope, uuid)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)

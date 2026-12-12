@@ -33,9 +33,10 @@ const REPLACEMENT_ROWS: [&str; 4] = [
 /// operation ID. It ends with `*/`.
 pub(super) const OWN: &str = "/*rows of operation ";
 /// Tables whose every changed row is reported with its operation.
-pub(super) const OPERATION_ROWS: [&str; 27] = [
+pub(super) const OPERATION_ROWS: [&str; 28] = [
     "operations",
     "journal",
+    "external_effects",
     "operation_connections",
     "operation_control_receipts",
     "operation_decisions",

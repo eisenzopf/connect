@@ -4,7 +4,7 @@ pub(crate) struct AuthorizedConversation {
     pub participants: Vec<String>,
     pub closed: bool,
 }
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 impl Store {
     /// Execute one currently authorized operation and atomically retain its receipt.
@@ -273,18 +273,18 @@ pub(crate) fn insert_event(
     kind: &str,
     message: Option<&str>,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,message_id) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            conversation,
-            kind,
-            message
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            message_id: message,
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                conversation,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }
 pub(crate) fn insert_session_event(
     c: &Connection,
@@ -292,18 +292,18 @@ pub(crate) fn insert_session_event(
     session: &connect_protocol::Session,
     kind: &str,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,session_json) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            session.conversation_id,
-            kind,
-            serde_json::to_string(session).map_err(|_| Error::storage())?
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            session_json: Some(serde_json::to_string(session).map_err(|_| Error::storage())?),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                &session.conversation_id,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }
 pub(crate) fn insert_artifact_event(
     c: &Connection,
@@ -311,16 +311,16 @@ pub(crate) fn insert_artifact_event(
     artifact: &connect_protocol::Artifact,
     kind: &str,
 ) -> Result<()> {
-    c.execute(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,artifact_json) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            recipient,
-            artifact.conversation_id,
-            kind,
-            serde_json::to_string(artifact).map_err(|_| Error::storage())?
-        ],
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            artifact_json: Some(serde_json::to_string(artifact).map_err(|_| Error::storage())?),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                recipient,
+                &artifact.conversation_id,
+                kind,
+            )
+        },
     )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }

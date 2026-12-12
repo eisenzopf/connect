@@ -406,10 +406,34 @@ pub(super) fn publish(
         &serde_json::json!({"kind":"connect-record-mutation","correlation_id":correlation}),
     )
     .map_err(|_| Error::storage())?;
-    for recipient in recipients {
-        tx.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,source_json) VALUES(?1,?2,?3,?4,?5,(SELECT state_revision FROM sessions WHERE id=?6),?7)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,scope.conversation_id,kind,data,scope.session_id,source]).map_err(|_|Error::storage())?;
-    }
-    Ok(())
+    let revision = session_revision(tx, &scope.session_id)?;
+    let rows: Vec<_> = recipients
+        .iter()
+        .map(|recipient| crate::journal_append::JournalRow {
+            data_json: Some(data.clone()),
+            resource_revision: revision,
+            source_json: Some(source.clone()),
+            ..crate::journal_append::JournalRow::new(
+                format!("evt_{}", uuid::Uuid::new_v4().simple()),
+                recipient,
+                &scope.conversation_id,
+                kind,
+            )
+        })
+        .collect();
+    crate::journal_append::append_all(tx, &rows)
+}
+
+/// The Session's current state revision, the original revision of a Record fact.
+pub(super) fn session_revision(c: &rusqlite::Connection, session: &str) -> Result<Option<u64>> {
+    use rusqlite::OptionalExtension;
+    c.query_row(
+        "SELECT state_revision FROM sessions WHERE id=?1",
+        [session],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|_| Error::storage())
 }
 
 #[cfg(test)]

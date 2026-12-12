@@ -253,8 +253,23 @@ fn outcome(
         ));
     }
     let data = serde_json::json!({"source_kind":"session","source_id":row.record.session_id,"operation_id":row.record.operation_id,"state":row.record.state});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6)",params![journal,row.owner,row.record.conversation_id,record,row.record.revision+1,data.to_string()]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(record),
+            resource_revision: Some(row.record.revision + 1),
+            data_json: Some(data.to_string()),
+            ..crate::journal_append::JournalRow::new(
+                journal,
+                &row.owner,
+                row.record
+                    .conversation_id
+                    .as_deref()
+                    .ok_or_else(Error::storage)?,
+                "operation_updated",
+            )
+        },
+    )
 }
 fn finish(c: &Connection, store: &Store, record: &str) -> Result<OperationRecord> {
     let row = rows::by_record(c, record)?;

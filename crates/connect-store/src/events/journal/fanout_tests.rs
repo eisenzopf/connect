@@ -10,8 +10,22 @@ fn failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation() {
         "CREATE TABLE journal(
              sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL,
              conversation_id TEXT NOT NULL, kind TEXT NOT NULL, data_json TEXT NOT NULL,
-             resource_revision INTEGER NOT NULL, operation_record_id TEXT
+             resource_revision INTEGER NOT NULL, operation_record_id TEXT,
+             message_id TEXT, session_json TEXT, artifact_json TEXT, call_json TEXT,
+             source_json TEXT, recipient_participant_id TEXT, recipient_epoch INTEGER,
+             observed_at INTEGER NOT NULL
          );
+         -- The tables the append reads to derive what the writer omitted.
+         CREATE TABLE participants(conversation_id TEXT, identity_id TEXT, participant_id TEXT, membership_epoch INTEGER, active INTEGER);
+         CREATE TABLE message_receipts(message_id TEXT, participant_id TEXT, membership_epoch INTEGER, channel TEXT, delivery_id TEXT);
+         CREATE TABLE sessions(id TEXT, state_revision INTEGER);
+         CREATE TABLE artifacts(id TEXT, state_revision INTEGER);
+         CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
+         CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
+         CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
+         CREATE TABLE conversations(id TEXT, revision INTEGER);
+         CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
+         CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);
          CREATE TABLE mutation(revision INTEGER NOT NULL);
          INSERT INTO mutation VALUES(1);
          CREATE TABLE fault(recipient TEXT PRIMARY KEY);

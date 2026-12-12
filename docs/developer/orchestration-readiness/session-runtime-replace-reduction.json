@@ -173,6 +173,17 @@
         107
       ],
       "tests": "replacement_sources 391 passed / 67 failed at 4 threads, all 70 unique failures pass alone; scoped 20/6 likewise; phase_ledger 4/0; assertion changes listed with reasons in the helper's review file"
+    },
+    {
+      "build": "r081",
+      "source": "journal append funnelled through one INSERT (self-UPDATE triggers replaced by an insert check refusing missing or wrong bindings/revisions; 21 -> 6 traced statements per append) and the new external_effects table (assistant-provider voice and initial SIP effects; begin and settle one statement each, integrity enforced by its single writer)",
+      "to_completion": [
+        753,
+        711
+      ],
+      "live_replaces_passed": "2 of 2",
+      "tests": "merged store groups (journal, external_effect, statement_budget, replacement_sources::commit, authority_writer_boundary, provider_sessions): 292 passed / 22 failed at 4 threads; all 22 pass alone. Helper full-suite comparisons: no alone-failure that passes on base",
+      "note": "replace count within run-to-run spread of r080 (712/728); the journal and effects cuts mainly reduce per-append and per-effect cost elsewhere"
     }
   ],
   "breakdown_r072_run1": {

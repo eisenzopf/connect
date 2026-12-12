@@ -143,13 +143,15 @@ fn retire_dormant(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()
             "Native retirement journal capacity exhausted",
         ));
     }
-    for recipient in recipients {
+    let mut rows = Vec::new();
+    for recipient in &recipients {
         let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":row.owner,"connection":value});
-        if recipient == row.owner {
+        if *recipient == row.owner {
             data["operation_id"] = serde_json::json!(row.record.operation_id);
         }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json) VALUES(?1,?2,?3,'connection_retired',?4,?5,?6,?7)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,row.record.conversation_id,row.record.record_id,value.revision,data.to_string(),serde_json::json!({"kind":"connect-native-pre-effect-retirement","correlation_id":value.connection_id}).to_string()]).map_err(|_|Error::storage())?;
+        rows.push(crate::journal_append::JournalRow { operation_record_id: Some(&row.record.record_id), resource_revision: Some(value.revision), data_json: Some(data.to_string()), source_json: Some(serde_json::json!({"kind":"connect-native-pre-effect-retirement","correlation_id":value.connection_id}).to_string()), ..crate::journal_append::JournalRow::new(format!("evt_{}",uuid::Uuid::new_v4().simple()), recipient, row.record.conversation_id.as_deref().ok_or_else(Error::storage)?, "connection_retired") });
     }
+    crate::journal_append::append_all(c, &rows)?;
     Ok(())
 }
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {

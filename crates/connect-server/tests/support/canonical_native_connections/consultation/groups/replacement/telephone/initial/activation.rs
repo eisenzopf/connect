@@ -190,7 +190,7 @@ async fn activation(algorithm: &str, payload: u8, stall_connected: bool) {
         .unwrap(),
         1
     );
-    assert_eq!(db.query_row("SELECT COUNT(*) FROM operation_effects WHERE provider='sip-initial' AND attempt=1 AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM external_operation_effects WHERE provider='sip-initial' AND attempt=1 AND state='confirmed'",[],|r|r.get::<_,u64>(0)).unwrap(),1);
     if let Some(path) = std::env::var_os("CONNECT_G6_MIXED_ACTIVATION_SAMPLES") {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()

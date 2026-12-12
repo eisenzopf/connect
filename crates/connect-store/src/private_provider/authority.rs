@@ -260,8 +260,22 @@ pub(super) fn progress(c: &Connection, root: &str, store: &Store) -> Result<()> 
     .map_err(|_| Error::storage())?;
     let data =
         json!({"source_kind":"session","source_id":sid,"operation_id":operation,"state":state});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![format!("evt_{}",uuid::Uuid::new_v4()),owner,cid,root,revision+1,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(root),
+            resource_revision: Some(revision + 1),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&pid),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                format!("evt_{}", uuid::Uuid::new_v4()),
+                &owner,
+                &cid,
+                "operation_updated",
+            )
+        },
+    )
 }
 
 /// Called only under the actual media completion/plan fence. Initialization is

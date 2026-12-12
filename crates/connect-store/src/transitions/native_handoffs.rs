@@ -752,8 +752,22 @@ fn event_in(c: &Connection, record: &str, store: &Store, check: bool) -> Result<
         ));
     }
     let data = serde_json::json!({"source_kind":"session","source_id":session,"operation_id":operation,"state":state});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),owner,conversation,record,revision,data.to_string(),participant,epoch]).map_err(|_|Error::storage())?;
-    Ok(())
+    crate::journal_append::append(
+        c,
+        crate::journal_append::JournalRow {
+            operation_record_id: Some(record),
+            resource_revision: Some(revision),
+            data_json: Some(data.to_string()),
+            recipient_participant_id: Some(&participant),
+            recipient_epoch: Some(epoch),
+            ..crate::journal_append::JournalRow::new(
+                uuid::Uuid::new_v4().to_string(),
+                &owner,
+                conversation.as_deref().ok_or_else(Error::storage)?,
+                "operation_updated",
+            )
+        },
+    )
 }
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
     touch_at(c, record, store, crate::now())
