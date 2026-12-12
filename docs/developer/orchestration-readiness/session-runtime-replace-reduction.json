@@ -82,6 +82,55 @@
         1858
       ],
       "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r073",
+      "source": "cc23c08b (cut 11, column check once per schema)",
+      "to_completion": [
+        1107,
+        1079
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r074",
+      "source": "a3f2828c (D4b: media steps in memory)",
+      "to_completion": [
+        970,
+        998
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r075",
+      "source": "fb291fcd (installation id once, ledger key encoding, lineage cached)",
+      "to_completion": [
+        921,
+        885
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r076",
+      "source": "47c77b2d (watcher skips replay of a recorded commit)",
+      "to_completion": [
+        907,
+        966
+      ],
+      "live_replaces_passed": "2 of 2"
+    },
+    {
+      "build": "r077",
+      "source": "48852822 (D4b: allocation and start in memory, written once at the switch-over)",
+      "to_completion": [
+        859,
+        852
+      ],
+      "live_replaces_passed": "2 of 2",
+      "whole_run": [
+        1331,
+        1432
+      ]
     }
   ],
   "breakdown_r072_run1": {
@@ -105,7 +154,8 @@
   "caveats": [
     "Counts are from one entry test; other families were not re-measured.",
     "Two production-build breaks occurred during the work (cut 7 record steps; caught before r070) and are fixed.",
-    "Requirement statuses stay specified; independent review pending."
+    "Requirement statuses stay specified; independent review pending.",
+    "r077 Store replacement group: 541 tests pass when run alone; 123 failed only under six-way parallel load and each passed alone (98 under the same load at r074). Recorded as load-sensitive, not as passes of the parallel run."
   ],
   "independent_review": "pending"
 }
