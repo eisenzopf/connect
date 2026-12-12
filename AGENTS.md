@@ -25,8 +25,10 @@
   targets Ubuntu 24.04 ARM64 hosting and remote/native/browser profiles. The
   owner deferred x86 on November 2, 2026; preserve historical x86 evidence
   without treating it as ARM qualification.
-  Execute Gate 6 tests on the owner's Mac Studio and its local native ARM Linux
-  VM. Do not dispatch GitHub Actions tests or provision cloud test machines.
+  On December 12, 2026 the owner allowed cloud testing for everything, Gate 6
+  included: tests may run on the owner's Mac Studio, its local native ARM Linux
+  VM, or Claude cloud sandboxes. Record where each result ran, since cloud
+  results may differ from the Mac and the ARM Linux VM.
   Default checks use isolated state and fixtures. Named remote/provider rehearsals
   require the concrete bounded configuration in G6-093 and designated test
   endpoints; keep those lanes explicit. Publication remains separate.
