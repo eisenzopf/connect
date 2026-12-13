@@ -1,6 +1,6 @@
 //! connect-service's side of the replace media interface
-//! (`connect-media`, module `replace`): it implements
-//! [`ParticipantControl`] over rvoip. Nothing else of the media path lives in
+//! (`connect-media`, module `replace`); `ParticipantControl` over rvoip is
+//! `super::replace_participant_control`. Nothing else of the media path lives in
 //! connect-service once C1–C4 land.
 //!
 //! Events: the adapter turns rvoip callbacks (track readiness, role
@@ -12,51 +12,8 @@
 //! ([`super::replace::ReplaceCarriers::snapshot`]), never from the Store's
 //! native or telephone replacement reads: the conversions that once filled
 //! `ReplaceLive` from those rows are gone, so no Store row can reach it.
-use connect_media::replace::{
-    Confirmation, ControlError, LiveRefusal, ParticipantControl, Plan, Revisions,
-};
-use connect_session_runtime::CutPlan;
 
-/// [`ParticipantControl`] over rvoip participant control. Skeleton: C1–C4
-/// route each method to the rvoip call their file makes today; until then
-/// every call is refused, so nothing is sent.
-pub(crate) struct RvoipParticipantControl;
-
-impl ParticipantControl for RvoipParticipantControl {
-    fn prepare(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn takeover(&self, _: &str, _: &CutPlan) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn discard(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn drain(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn retire(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn fence(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn attach(&self, _: &str, _: &str) -> Result<(), ControlError> {
-        Err(ControlError::Refused("rvoip participant control"))
-    }
-    fn plan(&self, _: &str, _: &str) -> Result<Plan, LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn activate(&self, _: &str, _: &str, _: Plan) -> Result<Revisions, ControlError> {
-        Err(ControlError::Refused("rvoip participant control"))
-    }
-    fn preroll(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
-        Err(LiveRefusal::Missing("rvoip participant control"))
-    }
-    fn observe(&self, _: &str, _: &str) -> Result<Confirmation, ControlError> {
-        Err(ControlError::Refused("rvoip participant control"))
-    }
-}
+// `ParticipantControl` over rvoip: `super::replace_participant_control`.
 
 /// C2's `owner()` membership input, from the Session owner's membership in
 /// the snapshot (`ReplaceLive::membership`, filled by the carriers from the
