@@ -2,6 +2,7 @@
 //! status reads this instead of the journal. Eviction removes only terminal
 //! receipts; duplicate protection beyond hot retention stays in the ledger.
 use crate::ids::OriginalId;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +43,17 @@ pub struct Receipt {
     pub revision: u64,
 }
 
+/// What [`ReceiptIndex::accept`] did with an original.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Admission<'a> {
+    /// Recorded at Accepted, revision 1.
+    New,
+    /// Already held with the same digest: the stored receipt, unchanged.
+    Replay(&'a Receipt),
+    /// Already held with another digest: nothing changed.
+    Conflict,
+}
+
 pub(crate) struct ReceiptIndex {
     receipts: HashMap<OriginalId, Receipt>,
     terminal: VecDeque<OriginalId>,
@@ -61,16 +73,29 @@ impl ReceiptIndex {
         self.receipts.get(original)
     }
 
-    pub(crate) fn accept(&mut self, original: &OriginalId, digest: &str) {
-        self.receipts.insert(
-            original.clone(),
-            Receipt {
-                original: original.clone(),
-                digest: digest.into(),
-                state: ReceiptState::Accepted,
-                revision: 1,
-            },
-        );
+    /// Record a new original at Accepted, revision 1. An original already
+    /// held is never overwritten: the same digest is a replay and gets the
+    /// existing receipt back unchanged; another digest is a conflict.
+    pub(crate) fn accept(&mut self, original: &OriginalId, digest: &str) -> Admission<'_> {
+        match self.receipts.entry(original.clone()) {
+            Entry::Occupied(held) => {
+                let held = held.into_mut();
+                if held.digest == digest {
+                    Admission::Replay(held)
+                } else {
+                    Admission::Conflict
+                }
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(Receipt {
+                    original: original.clone(),
+                    digest: digest.into(),
+                    state: ReceiptState::Accepted,
+                    revision: 1,
+                });
+                Admission::New
+            }
+        }
     }
 
     /// Move a receipt to `state`. A terminal receipt is final: any change
@@ -205,5 +230,37 @@ mod tests {
         assert!(!index.set(&o, ReceiptState::Publishing), "same state");
         assert_eq!(index.get(&o).map(|r| r.revision), Some(6));
         assert!(index.terminal.is_empty());
+    }
+
+    #[test]
+    fn accept_never_overwrites_a_held_receipt() {
+        let mut index = ReceiptIndex::new(8);
+        let o = id("op-1");
+        assert_eq!(index.accept(&o, "d1"), Admission::New);
+        index.set(&o, ReceiptState::Preparing);
+        let held = index.get(&o).cloned().unwrap();
+        assert_eq!(index.accept(&o, "d1"), Admission::Replay(&held));
+        assert_eq!(index.accept(&o, "d2"), Admission::Conflict);
+        assert_eq!(
+            index.get(&o),
+            Some(&held),
+            "state, digest and revision kept"
+        );
+        // A terminal receipt is not reopened by a replayed accept either.
+        index.set(&o, ReceiptState::Cancelled);
+        let settled = index.get(&o).cloned().unwrap();
+        assert_eq!(index.accept(&o, "d1"), Admission::Replay(&settled));
+        assert_eq!(index.accept(&o, "d2"), Admission::Conflict);
+        assert_eq!(index.get(&o), Some(&settled));
+        assert_eq!(index.terminal.len(), 1);
+        // A new original is unaffected.
+        let other = id("op-2");
+        assert_eq!(index.accept(&other, "d2"), Admission::New);
+        assert_eq!(
+            index
+                .get(&other)
+                .map(|r| (&r.state, r.revision, r.digest.as_str())),
+            Some((&ReceiptState::Accepted, 1, "d2"))
+        );
     }
 }
