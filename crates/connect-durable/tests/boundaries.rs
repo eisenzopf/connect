@@ -70,10 +70,21 @@ fn one_writer_module_per_table() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let owner = [
         ("durable_schema", "schema.rs"),
+        ("durable_tenants", "dictionaries.rs"),
+        ("durable_principals", "dictionaries.rs"),
+        ("durable_sessions", "dictionaries.rs"),
+        ("durable_conversations", "membership.rs"),
+        ("durable_members", "membership.rs"),
+        ("durable_invitations", "membership.rs"),
         ("durable_operations", "operations.rs"),
-        ("durable_journal", "journal.rs"),
+        ("durable_operation_outcomes", "operations.rs"),
+        ("durable_operation_purges", "operations.rs"),
+        ("durable_journal_events", "journal.rs"),
+        ("durable_journal_deliveries", "journal.rs"),
+        ("durable_journal_retention", "journal.rs"),
         ("durable_external_effects", "external_effects.rs"),
-        ("durable_call_records", "call_records.rs"),
+        ("durable_call_answers", "call_records.rs"),
+        ("durable_call_ends", "call_records.rs"),
     ];
     assert_eq!(owner.len(), TABLES.len());
     for entry in std::fs::read_dir(&src).expect("src") {
@@ -102,14 +113,34 @@ fn one_writer_module_per_table() {
                 panic!("{file} issues SQL against {table}, owned by {writer}");
             }
         }
+        // History is append-only: no UPDATE of events, deliveries or call
+        // rows anywhere, and no DELETE outside retention and purge.
         for verb in [
-            "UPDATE durable_journal",
-            "DELETE FROM durable_journal",
-            "DELETE FROM durable_operations",
+            "UPDATE durable_journal_events",
+            "UPDATE durable_journal_deliveries",
+            "UPDATE durable_call_answers",
+            "UPDATE durable_call_ends",
             "DELETE FROM durable_external_effects",
-            "DELETE FROM durable_call_records",
+            "DELETE FROM durable_call_answers",
+            "DELETE FROM durable_call_ends",
+            "DELETE FROM durable_tenants",
+            "DELETE FROM durable_principals",
+            "DELETE FROM durable_members",
+            "DELETE FROM durable_invitations",
         ] {
             assert!(!code.contains(verb), "{file} contains {verb}");
+        }
+        if file != "journal.rs" {
+            assert!(
+                !code.contains("DELETE FROM durable_journal"),
+                "{file} deletes journal rows"
+            );
+        }
+        if file != "operations.rs" {
+            assert!(
+                !code.contains("DELETE FROM durable_operation"),
+                "{file} deletes operation rows"
+            );
         }
     }
     let migrations = std::fs::read_to_string(
@@ -120,11 +151,27 @@ fn one_writer_module_per_table() {
         .lines()
         .filter(|l| !l.trim_start().starts_with("--"))
         .collect();
-    for forbidden in ["CREATE TRIGGER", "CREATE VIEW", "CHECK("] {
-        assert!(
-            !sql.to_uppercase().contains(forbidden),
-            "migration contains {forbidden}"
-        );
+    let upper = sql.to_uppercase();
+    for forbidden in [
+        "CREATE TRIGGER",
+        "CREATE VIEW",
+        "CHECK(",
+        "CHECK (",
+        "REFERENCES",
+        "AUTOINCREMENT",
+        "JSON",
+    ] {
+        assert!(!upper.contains(forbidden), "migration contains {forbidden}");
+    }
+    // Integer keys only: every PRIMARY KEY column is an INTEGER.
+    for line in sql.split(',') {
+        let line = line.trim().to_uppercase();
+        if line.contains("PRIMARY KEY") && !line.starts_with("PRIMARY KEY(") {
+            assert!(
+                line.contains("INTEGER PRIMARY KEY"),
+                "non-integer key: {line}"
+            );
+        }
     }
 }
 
@@ -145,7 +192,7 @@ async fn the_schema_has_no_triggers_or_views_and_refuses_them() {
     // Counter-test: a trigger added behind the writers' back is refused.
     connection
         .execute_batch(
-            "CREATE TRIGGER durable_sneak BEFORE INSERT ON durable_journal BEGIN SELECT 1; END;",
+            "CREATE TRIGGER durable_sneak BEFORE INSERT ON durable_journal_events BEGIN SELECT 1; END;",
         )
         .expect("trigger");
     drop(connection);

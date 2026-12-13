@@ -10,10 +10,21 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/001_durable
 /// Every table this crate owns. Each has exactly one writer module.
 pub const TABLES: &[&str] = &[
     "durable_schema",
+    "durable_tenants",
+    "durable_principals",
+    "durable_sessions",
+    "durable_conversations",
+    "durable_members",
+    "durable_invitations",
     "durable_operations",
-    "durable_journal",
+    "durable_operation_outcomes",
+    "durable_operation_purges",
+    "durable_journal_events",
+    "durable_journal_deliveries",
+    "durable_journal_retention",
     "durable_external_effects",
-    "durable_call_records",
+    "durable_call_answers",
+    "durable_call_ends",
 ];
 
 /// Bring the schema to the latest version and refuse a file whose durable

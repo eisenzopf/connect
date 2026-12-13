@@ -15,9 +15,16 @@ thread_local! {
 fn traced(sql: &str) {
     STATEMENTS.set(STATEMENTS.get() + 1);
     let head = sql.trim_start().as_bytes();
-    let control = [&b"BEGIN"[..], b"COMMIT", b"ROLLBACK", b"END"]
-        .iter()
-        .any(|word| head.len() >= word.len() && head[..word.len()].eq_ignore_ascii_case(word));
+    let control = [
+        &b"BEGIN"[..],
+        b"COMMIT",
+        b"ROLLBACK",
+        b"END",
+        b"SAVEPOINT",
+        b"RELEASE",
+    ]
+    .iter()
+    .any(|word| head.len() >= word.len() && head[..word.len()].eq_ignore_ascii_case(word));
     if control {
         CONTROL.set(CONTROL.get() + 1);
     }

@@ -16,12 +16,15 @@ async fn store_opens_a_file_that_also_holds_durable_tables() {
     store.create_identity("alice").unwrap();
     durable
         .write(|tx| {
+            let tenant = tx.tenant("tenant-1")?;
+            let conversation = tx.new_conversation(tenant)?;
             tx.call_answered(connect_durable::CallAnswered {
                 call_id: "call-1",
-                tenant_id: "tenant-1",
-                conversation_id: "conversation-1",
-                session_id: None,
+                tenant,
+                conversation,
+                session: None,
                 operation: None,
+                parent: None,
                 direction: connect_durable::Direction::Inbound,
                 from_uri: "sip:a@example.test",
                 to_uri: "sip:b@example.test",

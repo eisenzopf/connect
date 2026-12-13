@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 use connect_durable::*;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-pub const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-pub const OTHER_DIGEST: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+pub const DIGEST: [u8; 32] = [7; 32];
+pub const OTHER_DIGEST: [u8; 32] = [9; 32];
 
 /// A fresh database path under the cargo target's test scratch directory.
 pub fn db(name: &str) -> PathBuf {
@@ -24,14 +24,10 @@ pub fn db(name: &str) -> PathBuf {
 
 /// A metered config with an owner epoch unique to this open.
 pub fn metered() -> Config {
-    static EPOCH: AtomicU32 = AtomicU32::new(0);
+    static EPOCH: AtomicU64 = AtomicU64::new(1);
     Config {
         meter: true,
-        owner_epoch: format!(
-            "epoch-{}-{}",
-            std::process::id(),
-            EPOCH.fetch_add(1, Ordering::Relaxed)
-        ),
+        owner_epoch: (u64::from(std::process::id()) << 20) + EPOCH.fetch_add(1, Ordering::Relaxed),
         ..Config::default()
     }
 }
@@ -40,12 +36,109 @@ pub fn open(path: &std::path::Path) -> Durable {
     Durable::open(path, metered()).expect("open")
 }
 
+/// The keys one test works with: a tenant, its principal, a conversation
+/// and a session. The tenant and principal stay pinned.
+#[derive(Clone, Copy, Debug)]
+pub struct Fixture {
+    pub tenant: TenantKey,
+    pub owner: PrincipalKey,
+    pub conversation: ConversationKey,
+    pub session: SessionKey,
+}
+
+pub async fn fixture(durable: &Durable) -> Fixture {
+    durable
+        .write(|tx| {
+            let tenant = tx.tenant("tenant-1")?;
+            let owner = tx.principal(tenant, "identity-1")?;
+            let conversation = tx.new_conversation(tenant)?;
+            let session = tx.new_session(conversation)?;
+            Ok(Fixture {
+                tenant,
+                owner,
+                conversation,
+                session,
+            })
+        })
+        .await
+        .expect("fixture")
+        .value
+}
+
+/// The same tenant and principal, re-resolved after a reopen (a miss: one
+/// read each), with a fresh conversation and session.
+pub async fn fixture_again(durable: &Durable) -> Fixture {
+    fixture(durable).await
+}
+
+pub fn intent(fx: Fixture, operation_id: &[u8]) -> AcceptIntent<'_> {
+    AcceptIntent {
+        owner: fx.owner,
+        operation_id,
+        command: Command::ConnectionReplace,
+        digest: &DIGEST,
+        session: Some(fx.session),
+        terminal_reserve: Some(2),
+        expires_at: None,
+    }
+}
+
+pub fn accepted(answer: Accept) -> Accepted {
+    match answer {
+        Accept::New(accepted) => accepted,
+        Accept::Replay(record) => panic!("expected a new operation, got {record:?}"),
+    }
+}
+
+/// Accept `operation` in its own job and return the handle.
+pub async fn accept(durable: &Durable, fx: Fixture, operation: &str) -> Accepted {
+    let id = operation.as_bytes().to_vec();
+    durable
+        .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+        .await
+        .expect("accept")
+        .value
+}
+
+/// The owner as a member at epoch 2 of 2, for recipient checks.
+pub fn member(fx: Fixture) -> Recipient {
+    Recipient {
+        recipient: fx.owner,
+        epoch: Some(2),
+        membership: Some(Membership { epoch: 2 }),
+    }
+}
+
+/// An event consistent with its basis (resource revision 7).
+pub fn event<'a>(
+    fx: Fixture,
+    kind: EventKind,
+    operation: Option<&'a OperationLink>,
+    recipients: &'a [Recipient],
+) -> JournalEvent<'a> {
+    JournalEvent {
+        conversation: fx.conversation,
+        kind,
+        resource: Resource {
+            kind: ResourceKind::Session,
+            key: fx.session.get(),
+        },
+        resource_revision: 7,
+        operation,
+        source: None,
+        body: Some(b"\x01\x02connection c-1"),
+        observed_at: None,
+        basis: Basis {
+            resource_revision: 7,
+        },
+        recipients,
+    }
+}
+
 /// What the service does at start-up, with the owner's rules as the
-/// runtime's recovery function applies them: an Accepted row of a dead
-/// process closes Failed/interrupted (expired past its deadline), a
-/// Committing row Unknown, a submitting attempt unknown.
+/// runtime's recovery function applies them.
 pub async fn recover(durable: &Durable) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
-    let current = durable.owner_epoch().to_owned();
+    let current = durable.owner_epoch();
     durable
         .write(move |tx| {
             let (operations, effects) = {
@@ -66,14 +159,14 @@ pub async fn recover(durable: &Durable) -> (Vec<OperationRecord>, Vec<EffectReco
                     OperationState::Committing => Close::Unknown,
                     _ => continue,
                 };
-                closed.push(tx.close_operation(op.record_id, op.state, op.revision, close)?);
+                closed.push(tx.close_operation(op.op, op.state, op.revision, close)?);
             }
             let mut unknown = Vec::new();
             for effect in effects
                 .iter()
                 .filter(|e| e.owner_epoch != current && e.state == EffectState::Submitting)
             {
-                unknown.push(tx.close_effect_unknown(&effect.id, &effect.owner_epoch)?);
+                unknown.push(tx.close_effect_unknown(effect.effect, effect.owner_epoch)?);
             }
             Ok((closed, unknown))
         })
@@ -82,64 +175,10 @@ pub async fn recover(durable: &Durable) -> (Vec<OperationRecord>, Vec<EffectReco
         .value
 }
 
-pub fn key(operation: &str) -> OperationKey {
-    OperationKey::new("tenant-1", "identity-1", operation)
-}
-
-pub fn intent(key: &OperationKey) -> AcceptIntent<'_> {
-    AcceptIntent {
-        key,
-        command_type: "connection.replace",
-        digest: DIGEST,
-        conversation_id: Some("conversation-1"),
-        session_id: Some("session-1"),
-        intent_json: Some(r#"{"connection_id":"c-1"}"#),
-        expires_at: None,
-    }
-}
-
-/// An entry consistent with its basis: participant p-1 at epoch 2 of 2,
-/// resource revision 7.
-pub fn entry<'a>(id: &'a str, operation: Option<&'a OperationLink>) -> JournalEntry<'a> {
-    JournalEntry {
-        id,
-        recipient: "identity-1",
-        conversation_id: "conversation-1",
-        kind: "connection_replaced",
-        resource: Resource {
-            kind: "session",
-            id: "session-1",
-        },
-        resource_revision: 7,
-        recipient_participant_id: Some("p-1"),
-        recipient_epoch: Some(2),
-        operation,
-        source: None,
-        body_json: Some(r#"{"connection_id":"c-1"}"#),
-        observed_at: None,
-        basis: Basis {
-            membership: Some(Membership {
-                participant_id: "p-1",
-                epoch: 2,
-            }),
-            resource_revision: 7,
-        },
-    }
-}
-
-pub fn accepted(answer: Accept) -> Accepted {
-    match answer {
-        Accept::New(accepted) => accepted,
-        Accept::Replay(record) => panic!("expected a new operation, got {record:?}"),
-    }
-}
-
-/// Accept `operation` in its own transaction and return the handle.
-pub async fn accept(durable: &Durable, operation: &str) -> Accepted {
-    let key = key(operation);
-    durable
-        .write(move |tx| tx.accept(intent(&key)).map(accepted))
-        .await
-        .expect("accept")
-        .value
+/// Row count through an independent connection: the ground truth the O(1)
+/// counters are compared with.
+pub fn count(path: &std::path::Path, table: &str) -> i64 {
+    let c = rusqlite::Connection::open(path).expect("open");
+    c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count")
 }
