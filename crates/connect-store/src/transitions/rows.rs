@@ -171,15 +171,13 @@ impl Kinds {
         })
     }
 }
-/// One operation exactly as committed, read again only after another commit.
+/// One operation exactly as it is now, read from its row on every call.
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    use crate::authority_facts::read_state;
-    let mut row = read_state(c, "operation", &[id], || load_row(c, id))?;
+    let mut row = load_row(c, id)?;
     if render_causal_page {
         let record = &mut row.record;
         let key = [&*row.owner, id, &*record.operation_id];
-        (record.causal_event_ids, record.events_omitted) =
-            read_state(c, "operation-page", &key, || causal_page(c, key))?;
+        (record.causal_event_ids, record.events_omitted) = causal_page(c, key)?;
     }
     Ok(row)
 }
