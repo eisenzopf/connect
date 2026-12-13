@@ -173,6 +173,17 @@ fn pending() -> Pending {
         presence_role: "agent".into(),
         credential: "cred".into(),
         owner_key: "owner".into(),
+        participant: "p".into(),
+        membership_epoch: 9,
+    }
+}
+fn member() -> CurrentMember {
+    CurrentMember {
+        participant_id: "p".into(),
+        identity_id: "i".into(),
+        membership_epoch: 9,
+        active: true,
+        present: true,
     }
 }
 fn root() -> RootState {
@@ -392,7 +403,16 @@ fn owner_binds_only_the_exact_target_and_grants_shared_media_per_direction() {
         ],
     };
     let target = control_media(&live).expect("media").target.clone();
-    let grant = owner(&live, &pending(), read, &target, &local, &remote).expect("owner");
+    let grant = owner(
+        &live,
+        &pending(),
+        Some(&member()),
+        read,
+        &target,
+        &local,
+        &remote,
+    )
+    .expect("owner");
     // Video has no shared format; Other never counts.
     assert_eq!(grant.send_media, BTreeSet::from([Medium::Audio]));
     // Audio formats differ; data is shared.
@@ -412,7 +432,15 @@ fn owner_binds_only_the_exact_target_and_grants_shared_media_per_direction() {
         ..read.clone()
     };
     assert_eq!(
-        owner(&live, &pending(), &foreign, &target, &local, &remote),
+        owner(
+            &live,
+            &pending(),
+            Some(&member()),
+            &foreign,
+            &target,
+            &local,
+            &remote
+        ),
         Err(LiveRefusal::Stale),
         "another replace's lease"
     );
@@ -430,7 +458,43 @@ fn owner_binds_only_the_exact_target_and_grants_shared_media_per_direction() {
         (pending(), target),
         mutations,
         LiveRefusal::Forbidden,
-        |(p, t)| owner(&live, p, read, t, &local, &remote).map(|_| ()),
+        |(p, t)| owner(&live, p, Some(&member()), read, t, &local, &remote).map(|_| ()),
+    );
+}
+
+#[test]
+fn owner_refuses_unless_the_principal_is_the_current_present_member_of_the_binding() {
+    let (live, _, leases) = fixture();
+    let read = &leases[&LeaseKind::Start];
+    let target = control_media(&live).expect("media").target.clone();
+    let none = Capabilities::default();
+    assert_eq!(
+        owner(&live, &pending(), None, read, &target, &none, &none),
+        Err(LiveRefusal::Forbidden),
+        "no current membership"
+    );
+    type C = (CurrentMember, Pending, ConnectionProjection);
+    let mutations: Mutations<C> = &[
+        ("member inactive", |c| c.0.active = false),
+        ("appearance not current", |c| c.0.present = false),
+        ("other participant", |c| c.0.participant_id = "other".into()),
+        ("other identity", |c| c.0.identity_id = "other".into()),
+        ("old epoch", |c| c.0.membership_epoch = 8),
+        ("target actor removed", |c| c.2.session.actor.active = false),
+        ("target session absent", |c| c.2.session.present = false),
+        ("target actor other epoch", |c| {
+            c.2.session.actor.membership_epoch = 10
+        }),
+        ("binding for another participant", |c| {
+            c.1.participant = "other".into()
+        }),
+        ("binding at another epoch", |c| c.1.membership_epoch = 10),
+    ];
+    each_one_off(
+        (member(), pending(), target),
+        mutations,
+        LiveRefusal::Forbidden,
+        |(m, p, t)| owner(&live, p, Some(m), read, t, &none, &none).map(|_| ()),
     );
 }
 
@@ -887,6 +951,7 @@ fn a_whole_media_path_run_keeps_its_progress_in_owner_memory() {
     owner(
         &live,
         &p,
+        Some(&member()),
         &leases[&LeaseKind::Start],
         &target,
         &Capabilities::default(),

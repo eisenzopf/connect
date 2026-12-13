@@ -59,6 +59,10 @@ pub struct Pending {
     pub credential: String,
     /// The principal's ownership key.
     pub owner_key: String,
+    /// The participant and membership epoch the binding was made for
+    /// (`binding.require_current(member, presence)`).
+    pub participant: String,
+    pub membership_epoch: u64,
 }
 
 /// The caller's media scope (rvoip `MediaScope`), translated.
@@ -219,8 +223,8 @@ pub struct Capabilities {
     pub receive: Vec<Capability>,
 }
 
-/// What the adapter builds `MediaOwner` from, after deriving the member and
-/// checking `require_current` on the rvoip binding.
+/// What the adapter builds `MediaOwner` and the rvoip identity and endpoint
+/// bindings from. Membership is already decided here ([`CurrentMember`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerGrant {
     pub identity_id: String,
@@ -233,19 +237,49 @@ pub struct OwnerGrant {
     pub may_route_source: bool,
 }
 
+/// The principal's current membership as the owner holds it: what
+/// `current_member(principal, target.session)` returned and the appearance
+/// `require_current` checked. The owner fills it from its membership state;
+/// `None` means the principal has no current membership.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentMember {
+    pub participant_id: String,
+    pub identity_id: String,
+    pub membership_epoch: u64,
+    pub active: bool,
+    /// The appearance (presence) is current.
+    pub present: bool,
+}
+
 /// `owners_with_source` without rvoip: under a current lease on the read,
-/// the pending binding is exactly the target's connection, generation,
-/// endpoint and device, it replaces the intent's source, and the presence
-/// role matches. Media are the audio, video and data capabilities both
-/// sides share a format for, per direction.
+/// the principal is a current, present member, the very member and epoch the
+/// target session's actor and the pending binding name; the pending binding
+/// is exactly the target's connection, generation, endpoint and device, it
+/// replaces the intent's source, and the presence role matches. Media are
+/// the audio, video and data capabilities both sides share a format for, per
+/// direction.
 pub fn owner(
     live: &ReplaceLive,
     pending: &Pending,
+    member: Option<&CurrentMember>,
     read: &Lease,
     target: &ConnectionProjection,
     local: &Capabilities,
     remote: &Capabilities,
 ) -> Admit<OwnerGrant> {
+    let member = member.ok_or(LiveRefusal::Forbidden)?;
+    let actor = &target.session.actor;
+    require(
+        member.active
+            && member.present
+            && actor.active
+            && target.session.present
+            && member.participant_id == actor.participant_id
+            && member.identity_id == actor.identity_id
+            && member.membership_epoch == actor.membership_epoch
+            && member.participant_id == pending.participant
+            && member.membership_epoch == pending.membership_epoch,
+    )?;
     lease_current(live, Some(read), "media")?;
     require(
         pending.connection == target.runtime_connection_id
