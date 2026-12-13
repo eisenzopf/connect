@@ -38,6 +38,13 @@
 //! whose terminal facts are still owed) with [`CapacityLedger::rehold`],
 //! which never refuses for budget.
 //!
+//! Held work never asks for room. A transition or terminal write of an
+//! entry the ledger holds (finish, cancel decision, reconciliation, release)
+//! spends the reservation it already has and never calls
+//! [`CapacityLedger::fits`] or an admission. That is what lets held work
+//! finish and release even while the totals are over a limit. Only new work
+//! is checked, at the scope that is over ([`CapacityLedger::admit_within`]).
+//!
 //! Pure memory: no I/O, clock or storage.
 #[cfg(test)]
 mod tests;
@@ -61,7 +68,9 @@ pub enum Phase {
 pub enum StreamStage {
     Accepted,
     Preparing,
-    /// Any later non-terminal state.
+    /// Every other non-terminal state (`ready`, `committing`, `unknown`,
+    /// `interrupted`, ...): the SQL's `ELSE 1`. Only `completed`,
+    /// `cancelled` and `failed` are terminal and leave the ledger.
     Later,
 }
 
@@ -223,6 +232,45 @@ pub enum CapacityError {
     InvalidReserve,
 }
 
+/// A store's limits, or one tenant's quota.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub journal: Budget,
+    pub receipts: Budget,
+}
+
+/// Which limit refused new work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// The store-wide limit: every tenant is refused.
+    Store,
+    /// This tenant's quota only.
+    Tenant,
+}
+
+/// Why [`CapacityLedger::admit_within`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The entry itself is invalid or already held.
+    Invalid(CapacityError),
+    Limit {
+        scope: Over,
+        /// [`CapacityError::Journal`] or [`CapacityError::Receipts`].
+        budget: CapacityError,
+        /// The scope was over its limit before this admission (held work
+        /// alone exceeds it, as after a re-hold). The service turns this into
+        /// an operator alert; [`CapacityLedger::breach`] gives the amounts.
+        already_over: bool,
+    },
+}
+
+/// How far held work plus stored rows exceed a limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Breach {
+    pub journal: u64,
+    pub receipts: u64,
+}
+
 struct Reservation {
     tenant: TenantId,
     kind: Kind,
@@ -335,6 +383,114 @@ impl<H: Holder> CapacityLedger<H> {
         self.credit(&tenant, units);
         self.entries.insert(holder, Reservation { tenant, kind });
         Ok(units)
+    }
+
+    /// Admit new work against the store-wide limits and, when given, the
+    /// tenant's quota, and say which one refused. A tenant over its quota is
+    /// refused alone; a store over its limit refuses every tenant until
+    /// releases bring it back, and reports `already_over` so the service can
+    /// raise an alert instead of refusing silently.
+    pub fn admit_within(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        kind: Kind,
+        immediate: Units,
+        store: Limits,
+        quota: Option<Limits>,
+    ) -> Result<Units, Refused> {
+        if !kind.valid() {
+            return Err(Refused::Invalid(CapacityError::InvalidReserve));
+        }
+        if self.entries.contains_key(&holder) {
+            return Err(Refused::Invalid(CapacityError::AlreadyReserved));
+        }
+        let new = kind.units();
+        let need = new.add(immediate);
+        let check = |held: Units, limits: Limits, scope: Over| -> Result<(), Refused> {
+            let over = |budget: CapacityError, b: Budget, held: u64, need: u64| {
+                if b.fits(held, need) {
+                    Ok(())
+                } else {
+                    Err(Refused::Limit {
+                        scope,
+                        budget,
+                        already_over: !b.fits(held, 0),
+                    })
+                }
+            };
+            over(
+                CapacityError::Journal,
+                limits.journal,
+                held.journal,
+                need.journal,
+            )?;
+            over(
+                CapacityError::Receipts,
+                limits.receipts,
+                held.receipts,
+                need.receipts,
+            )
+        };
+        check(self.held(Scope::All), store, Over::Store)?;
+        if let Some(q) = quota {
+            check(self.held(Scope::Tenant(&tenant)), q, Over::Tenant)?;
+        }
+        self.credit(&tenant, new);
+        self.entries.insert(holder, Reservation { tenant, kind });
+        Ok(new)
+    }
+
+    /// How far a scope is over its limits right now, if at all. For the
+    /// service's operator alert after a re-hold or a limit change.
+    pub fn breach(&self, scope: Scope<'_>, limits: Limits) -> Option<Breach> {
+        let held = self.held(scope);
+        let excess = |b: Budget, held: u64| {
+            let used = u128::from(b.consumed) + u128::from(b.other) + u128::from(held);
+            u64::try_from(used.saturating_sub(u128::from(b.limit))).unwrap_or(u64::MAX)
+        };
+        let breach = Breach {
+            journal: excess(limits.journal, held.journal),
+            receipts: excess(limits.receipts, held.receipts),
+        };
+        (breach != Breach::default()).then_some(breach)
+    }
+
+    /// Re-hold an owed entry of any kind in its outcome-unknown form, as the
+    /// recovery plan lists them (Unknown or Interrupted operations): a native
+    /// entry goes to `InFlight { unknown: true }`, a stream to
+    /// [`StreamStage::Later`] (`unknown` falls in the SQL's `ELSE 1`); the
+    /// cancel flag is kept. Other kinds are re-held as they are. No budget
+    /// check, as [`rehold`](Self::rehold).
+    pub fn rehold_unknown_kind(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        kind: Kind,
+    ) -> Result<Units, CapacityError> {
+        let kind = match kind {
+            Kind::Native { reserve, phase } => Kind::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    unknown: true,
+                    cancel_requested: matches!(
+                        phase,
+                        Phase::InFlight {
+                            cancel_requested: true,
+                            ..
+                        }
+                    ),
+                },
+            },
+            Kind::Stream {
+                cancel_requested, ..
+            } => Kind::Stream {
+                stage: StreamStage::Later,
+                cancel_requested,
+            },
+            other => other,
+        };
+        self.rehold(holder, tenant, kind)
     }
 
     /// Start-up form of [`rehold`](Self::rehold) for the recovery plan's

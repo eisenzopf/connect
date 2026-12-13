@@ -619,7 +619,12 @@ fn running_totals_equal_the_budget_sql_over_random_histories() {
                     Some(s) if open(s.1) => {
                         let (state, stage) = match s.1 {
                             "accepted" => ("preparing", StreamStage::Preparing),
-                            _ => ("ready", StreamStage::Later),
+                            // Every other non-terminal state is the SQL's ELSE 1.
+                            _ => (
+                                ["ready", "committing", "unknown", "interrupted"]
+                                    [r.below(4) as usize],
+                                StreamStage::Later,
+                            ),
                         };
                         s.1 = state;
                         l.advance(&s.0, stage).is_ok()
@@ -676,4 +681,150 @@ fn running_totals_equal_the_budget_sql_over_random_histories() {
     }
     // Every kind of step really happens.
     assert!(ops.iter().all(|n| *n > 1_000), "{ops:?}");
+}
+
+fn limits(journal: u64, receipts: u64) -> Limits {
+    Limits {
+        journal: budget(journal),
+        receipts: budget(receipts),
+    }
+}
+
+#[test]
+fn held_work_finishes_and_releases_while_the_store_is_over_its_limit() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    // After a restart the re-held work alone is over both limits.
+    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // 10 journal, 1 receipt
+    l.rehold_unknown_kind(2, t("a"), Kind::stream()).unwrap(); // 3, 1
+    let store = limits(10, 1);
+    assert!(l.breach(Scope::All, store).is_some());
+    // Its own writes spend what it holds: no transition consults a budget.
+    l.cancel_requested(&1).unwrap();
+    l.cancel_requested(&2).unwrap();
+    l.advance(&2, StreamStage::Later).unwrap();
+    assert_eq!(l.held(Scope::All), u(9 + 1, 0));
+    // Reconciliation finishes both and releases them.
+    assert_eq!(l.release(&1), Some(u(9, 0)));
+    assert_eq!(l.release(&2), Some(u(1, 0)));
+    assert_eq!(l.breach(Scope::All, store), None);
+    assert!(l
+        .admit_within(3, t("a"), Kind::Task, NONE, store, None)
+        .is_ok());
+}
+
+#[test]
+fn a_tenant_over_its_quota_is_refused_alone() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    let store = limits(1_000, 1_000);
+    let quota = Some(limits(10, 10));
+    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // tenant a: 10 journal
+    assert_eq!(
+        l.admit_within(2, t("a"), Kind::Task, NONE, store, quota),
+        Err(Refused::Limit {
+            scope: Over::Tenant,
+            budget: CapacityError::Journal,
+            already_over: false,
+        }),
+        "at the quota but not over it"
+    );
+    l.rehold(3, t("a"), Kind::DataWrite).unwrap(); // 11: over
+    assert_eq!(
+        l.admit_within(2, t("a"), Kind::DataWrite, NONE, store, quota),
+        Err(Refused::Limit {
+            scope: Over::Tenant,
+            budget: CapacityError::Journal,
+            already_over: true,
+        })
+    );
+    assert_eq!(
+        l.breach(Scope::Tenant(&t("a")), limits(10, 10)),
+        Some(Breach {
+            journal: 1,
+            receipts: 0
+        })
+    );
+    // Another tenant is unaffected.
+    assert!(l
+        .admit_within(4, t("b"), Kind::Task, IMMEDIATE, store, quota)
+        .is_ok());
+    assert_eq!(l.breach(Scope::Tenant(&t("b")), limits(10, 10)), None);
+}
+
+#[test]
+fn a_store_over_its_limit_refuses_every_tenant_and_reports_the_breach() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    let store = Limits {
+        journal: Budget {
+            limit: 20,
+            consumed: 15,
+            other: 0,
+        },
+        receipts: budget(100),
+    };
+    l.rehold_unknown(1, t("a"), 9, true).unwrap(); // 9 journal: 24 > 20
+    for (h, tenant) in [(2, "a"), (3, "b"), (4, "c")] {
+        assert_eq!(
+            l.admit_within(
+                h,
+                t(tenant),
+                Kind::DtmfDelivery,
+                NONE,
+                store,
+                Some(limits(1_000, 1_000))
+            ),
+            Err(Refused::Limit {
+                scope: Over::Store,
+                budget: CapacityError::Journal,
+                already_over: true,
+            })
+        );
+    }
+    assert_eq!(
+        l.breach(Scope::All, store),
+        Some(Breach {
+            journal: 4,
+            receipts: 0
+        }),
+        "a value the service can raise as an operator alert"
+    );
+    assert_eq!(l.len(), 1, "refused work holds nothing");
+    assert_eq!(
+        l.admit_within(1, t("a"), Kind::Task, NONE, store, None),
+        Err(Refused::Invalid(CapacityError::AlreadyReserved))
+    );
+}
+
+#[test]
+fn owed_streams_and_natives_are_re_held_in_their_unknown_form() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    let held = l
+        .rehold_unknown_kind(
+            1,
+            t("a"),
+            Kind::Stream {
+                stage: StreamStage::Accepted,
+                cancel_requested: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(held, u(1, 0), "unknown stream: ELSE 1, cancel kept");
+    let held = l.rehold_unknown_kind(2, t("a"), Kind::native(3)).unwrap();
+    assert_eq!(
+        held,
+        units(
+            3,
+            Phase::InFlight {
+                unknown: true,
+                cancel_requested: false
+            }
+        )
+    );
+    assert_eq!(
+        l.rehold_unknown_kind(3, t("a"), Kind::Task).unwrap(),
+        u(1, 1)
+    );
+    assert_eq!(
+        l.rehold_unknown_kind(4, t("a"), Kind::native(0)),
+        Err(CapacityError::InvalidReserve)
+    );
 }
