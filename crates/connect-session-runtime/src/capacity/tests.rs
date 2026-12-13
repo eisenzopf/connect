@@ -1,5 +1,17 @@
 use super::*;
 
+/// The restart form of a native entry with this cancel flag.
+fn unknown_native(reserve: u16, cancel_requested: bool) -> Kind {
+    Kind::Native {
+        reserve,
+        phase: Phase::InFlight {
+            unknown: false,
+            cancel_requested,
+        },
+    }
+    .at_restart()
+}
+
 fn t(s: &str) -> TenantId {
     TenantId::new(s).unwrap()
 }
@@ -264,7 +276,11 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
     let mut after: CapacityLedger<u32> = CapacityLedger::new();
     for o in &owed {
         let held = after
-            .rehold_unknown(o.record, t(o.tenant), o.reserve, o.cancel_requested)
+            .rehold(
+                o.record,
+                t(o.tenant),
+                unknown_native(o.reserve, o.cancel_requested),
+            )
             .unwrap();
         assert_eq!(
             held,
@@ -293,11 +309,11 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
         assert_eq!(after.phase(&o.record), before.phase(&o.record));
     }
     assert_eq!(
-        after.rehold_unknown(1, t("a"), 3, false),
+        after.rehold(1, t("a"), unknown_native(3, false)),
         Err(CapacityError::AlreadyReserved)
     );
     assert_eq!(
-        after.rehold_unknown(4, t("a"), 0, false),
+        after.rehold(4, t("a"), unknown_native(0, false)),
         Err(CapacityError::InvalidReserve)
     );
 }
@@ -306,7 +322,7 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
 fn rehold_cannot_be_used_to_exceed_limits_for_new_work() {
     let mut l: CapacityLedger<u32> = CapacityLedger::new();
     // Re-held work alone already exceeds the journal limit of 10.
-    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // 10
+    l.rehold(1, t("a"), unknown_native(9, false)).unwrap(); // 10
     l.rehold(2, t("a"), Kind::Task).unwrap(); // 1
     let j = budget(10);
     // Every kind of new work is refused, and nothing is held for it.
@@ -694,8 +710,8 @@ fn limits(journal: u64, receipts: u64) -> Limits {
 fn held_work_finishes_and_releases_while_the_store_is_over_its_limit() {
     let mut l: CapacityLedger<u32> = CapacityLedger::new();
     // After a restart the re-held work alone is over both limits.
-    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // 10 journal, 1 receipt
-    l.rehold_unknown_kind(2, t("a"), Kind::stream()).unwrap(); // 3, 1
+    l.rehold(1, t("a"), unknown_native(9, false)).unwrap(); // 10 journal, 1 receipt
+    l.rehold(2, t("a"), Kind::stream().at_restart()).unwrap(); // 3, 1
     let store = limits(10, 1);
     assert!(l.breach(Scope::All, store).is_some());
     // Its own writes spend what it holds: no transition consults a budget.
@@ -717,7 +733,7 @@ fn a_tenant_over_its_quota_is_refused_alone() {
     let mut l: CapacityLedger<u32> = CapacityLedger::new();
     let store = limits(1_000, 1_000);
     let quota = Some(limits(10, 10));
-    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // tenant a: 10 journal
+    l.rehold(1, t("a"), unknown_native(9, false)).unwrap(); // tenant a: 10 journal
     assert_eq!(
         l.admit_within(2, t("a"), Kind::Task, NONE, store, quota),
         Err(Refused::Limit {
@@ -761,7 +777,7 @@ fn a_store_over_its_limit_refuses_every_tenant_and_reports_the_breach() {
         },
         receipts: budget(100),
     };
-    l.rehold_unknown(1, t("a"), 9, true).unwrap(); // 9 journal: 24 > 20
+    l.rehold(1, t("a"), unknown_native(9, true)).unwrap(); // 9 journal: 24 > 20
     for (h, tenant) in [(2, "a"), (3, "b"), (4, "c")] {
         assert_eq!(
             l.admit_within(
@@ -798,17 +814,18 @@ fn a_store_over_its_limit_refuses_every_tenant_and_reports_the_breach() {
 fn owed_streams_and_natives_are_re_held_in_their_unknown_form() {
     let mut l: CapacityLedger<u32> = CapacityLedger::new();
     let held = l
-        .rehold_unknown_kind(
+        .rehold(
             1,
             t("a"),
             Kind::Stream {
                 stage: StreamStage::Accepted,
                 cancel_requested: true,
-            },
+            }
+            .at_restart(),
         )
         .unwrap();
     assert_eq!(held, u(1, 0), "unknown stream: ELSE 1, cancel kept");
-    let held = l.rehold_unknown_kind(2, t("a"), Kind::native(3)).unwrap();
+    let held = l.rehold(2, t("a"), Kind::native(3).at_restart()).unwrap();
     assert_eq!(
         held,
         units(
@@ -820,11 +837,11 @@ fn owed_streams_and_natives_are_re_held_in_their_unknown_form() {
         )
     );
     assert_eq!(
-        l.rehold_unknown_kind(3, t("a"), Kind::Task).unwrap(),
+        l.rehold(3, t("a"), Kind::Task.at_restart()).unwrap(),
         u(1, 1)
     );
     assert_eq!(
-        l.rehold_unknown_kind(4, t("a"), Kind::native(0)),
+        l.rehold(4, t("a"), Kind::native(0).at_restart()),
         Err(CapacityError::InvalidReserve)
     );
 }
@@ -984,5 +1001,61 @@ fn admit_kind_and_admit_within_agree() {
             other => panic!("disagree: {other:?}"),
         }
         assert_eq!(a.held(Scope::All), b.held(Scope::All));
+    }
+}
+
+#[test]
+fn at_restart_keeps_a_native_entrys_cancel_flag() {
+    for unknown in [false, true] {
+        for cancel_requested in [false, true] {
+            let k = Kind::Native {
+                reserve: 3,
+                phase: Phase::InFlight {
+                    unknown,
+                    cancel_requested,
+                },
+            }
+            .at_restart();
+            assert_eq!(
+                k,
+                Kind::Native {
+                    reserve: 3,
+                    phase: Phase::InFlight {
+                        unknown: true,
+                        cancel_requested
+                    }
+                },
+                "unknown {unknown}, cancel {cancel_requested}"
+            );
+            // r plus the decision slot and a receipt, both gone once cancelled.
+            let open = u64::from(!cancel_requested);
+            assert_eq!(k.units(), u(3 + open, open));
+            let mut l: CapacityLedger<u32> = CapacityLedger::new();
+            assert_eq!(l.rehold(1, t("a"), k).unwrap(), u(3 + open, open));
+        }
+    }
+    let live = Kind::Native {
+        reserve: 3,
+        phase: Phase::Live,
+    };
+    assert_eq!(live.at_restart(), unknown_native(3, false));
+    for cancel_requested in [false, true] {
+        for stage in [
+            StreamStage::Accepted,
+            StreamStage::Preparing,
+            StreamStage::Later,
+        ] {
+            assert_eq!(
+                Kind::Stream {
+                    stage,
+                    cancel_requested
+                }
+                .at_restart(),
+                Kind::Stream {
+                    stage: StreamStage::Later,
+                    cancel_requested
+                }
+            );
+        }
     }
 }
