@@ -985,6 +985,11 @@ impl Store {
         c.execute_batch(pragmas).map_err(|_| Error::storage())
     }
     pub fn installation_id(&self) -> Result<String> {
+        // The id is written once when the database is created, so it is read
+        // once per Store. Answering still needs this handle's runtime
+        // ownership: a handle kept past a runtime restart is refused, the
+        // same as every SQL path.
+        self.runtime_ownership.permit(&self.path)?;
         if let Some(id) = self.installation_id.get() {
             return Ok(id.clone());
         }
