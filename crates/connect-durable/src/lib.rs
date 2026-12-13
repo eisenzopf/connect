@@ -40,8 +40,9 @@
 //!   file whose durable tables carry a trigger or view is refused.
 //! - No caches of row contents and no polling: callers await a completion,
 //!   and [`Durable::wait_outcome`] / [`Durable::wait_journal`] are woken by
-//!   the commit that satisfies them. The only in-memory maps hold live
-//!   entries (loaded conversations' revisions, per-tenant counts).
+//!   the commit that satisfies them. The only in-memory map is the
+//!   per-tenant counts; membership writes check the revision with a
+//!   conditional UPDATE, not a cached copy.
 //! - One ordered worker thread, behind a bounded queue, with group commit
 //!   ([`worker`]): queued jobs share one transaction and one fsync; each job
 //!   has its own savepoint, completion and error. Media never calls this
@@ -122,7 +123,7 @@ pub use operations::{
     Status,
 };
 pub use schema::{PERIOD_TABLES, TABLES};
-pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Pin, Reads, Tx};
+pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};
 
 /// Why a durable call did not complete. Messages carry no row contents.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

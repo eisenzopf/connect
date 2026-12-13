@@ -8,14 +8,16 @@
 //! column and no UNIQUE index, because the external ID is the encoded key.
 //!
 //! Every membership or invitation write names the conversation `revision`
-//! it was decided on (`base_revision`). The writer refuses a stale one with
-//! [`Error::Stale`], which the owner uses to fence itself and reload. The
-//! check costs no read while the conversation is loaded: the writer keeps
-//! the revision of every **live** conversation in memory
-//! ([`LiveConversations`], pinned by [`crate::Durable::load_conversation`]
-//! and dropped with [`crate::Pin::Conversation`]). A write for a conversation
-//! that is not loaded costs one primary-key read of its revision. Each write
-//! is the record statement plus one UPDATE raising the revision.
+//! it was decided on (`base_revision`). The writer keeps no cache: each
+//! write first runs the conditional
+//! `UPDATE durable_conversations SET revision=revision+1 WHERE
+//! conversation_k=? AND revision=? AND tenant_k=?`, which is the stale and
+//! tenant check, then the record statement: two statements on every path.
+//! Only when the UPDATE changes no row does the writer read the row, to
+//! answer [`Error::NotFound`], [`Error::Forbidden`] or [`Error::Stale`] with
+//! the current revision, which the owner uses to fence itself and reload.
+//! A record statement that then fails poisons the job, so the raised
+//! revision always rolls back with it.
 //!
 //! Invitation expiry is computed from `expires_at` and never written: a
 //! pending invitation past its time is simply not loaded and cannot be
@@ -26,10 +28,9 @@ use crate::blocks;
 use crate::check::{self, now_ms, storage};
 use crate::codes::{InvitationState, KeyKind, Role};
 use crate::keys::{ConversationKey, InvitationKey, Keys, PrincipalKey, SessionKey, TenantKey};
-use crate::worker::{State, Tx, Undo};
+use crate::worker::{State, Tx};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
 
 /// Most active members a loaded conversation holds.
 pub const MAX_MEMBERS: usize = 256;
@@ -37,41 +38,6 @@ pub const MAX_MEMBERS: usize = 256;
 pub const MAX_MEMBER_RECORDS: usize = 1024;
 /// Most pending, unexpired invitations a load reads.
 pub const MAX_PENDING_INVITATIONS: usize = 256;
-
-struct LiveConversation {
-    tenant: i64,
-    revision: u64,
-    pins: u32,
-}
-
-/// Revisions of loaded conversations. Only pinned entries are present.
-#[derive(Default)]
-pub(crate) struct LiveConversations {
-    map: HashMap<i64, LiveConversation>,
-}
-
-impl LiveConversations {
-    pub(crate) fn len(&self) -> usize {
-        self.map.len()
-    }
-    pub(crate) fn unpin(&mut self, key: i64) {
-        if let Some(entry) = self.map.get_mut(&key) {
-            entry.pins -= 1;
-            if entry.pins == 0 {
-                self.map.remove(&key);
-            }
-        }
-    }
-    /// The tenant of a loaded conversation.
-    pub(crate) fn tenant(&self, key: i64) -> Option<i64> {
-        self.map.get(&key).map(|c| c.tenant)
-    }
-    pub(crate) fn restore(&mut self, key: i64, revision: u64) {
-        if let Some(entry) = self.map.get_mut(&key) {
-            entry.revision = revision;
-        }
-    }
-}
 
 /// The member and principal a membership write names, and the revision
 /// the owner decided on.
@@ -183,10 +149,11 @@ impl Tx<'_> {
         Ok(key)
     }
 
-    /// Rule M2: the base revision is current and the principal belongs to
-    /// the conversation's tenant. Returns the current revision. No statement
-    /// for a loaded conversation; one read otherwise.
-    fn base(&mut self, write: &MemberWrite) -> Result<u64> {
+    /// Rule M2, first statement of every membership write: raise the
+    /// revision only if `base_revision` is current and the principal belongs
+    /// to the conversation's tenant. Zero rows changed reads the row once to
+    /// say why. Returns the new revision.
+    fn bump(&mut self, write: &MemberWrite) -> Result<u64> {
         blocks::reserved(
             self.keys,
             KeyKind::Conversation,
@@ -194,46 +161,37 @@ impl Tx<'_> {
             "conversation key",
         )?;
         check::assigned(write.principal.key, self.keys.principal, "principal key")?;
-        let (tenant, current) = match self.live.conversations.map.get(&write.conversation.0) {
-            Some(live) => (live.tenant, live.revision),
-            None => conversation_row(self.sql, write.conversation.0)?.ok_or(Error::NotFound)?,
-        };
+        let base = check::to_i64(write.base_revision, "revision")?;
+        let changed = self
+            .sql
+            .prepare_cached(
+                "UPDATE durable_conversations SET revision=revision+1 WHERE conversation_k=?1 AND revision=?2 AND tenant_k=?3",
+            )
+            .map_err(storage)?
+            .execute(params![write.conversation.0, base, write.principal.tenant])
+            .map_err(storage)?;
+        if changed == 1 {
+            self.bytes += 16;
+            return Ok(write.base_revision + 1);
+        }
+        let (tenant, current) =
+            conversation_row(self.sql, write.conversation.0)?.ok_or(Error::NotFound)?;
         if tenant != write.principal.tenant {
             return Err(Error::Forbidden("principal belongs to another tenant"));
         }
         if current != write.base_revision {
             return Err(Error::Stale { current });
         }
-        Ok(current)
+        Err(Error::Storage)
     }
 
-    /// Raise the revision after the record statement ran.
-    fn bump(&mut self, conversation: ConversationKey, current: u64) -> Result<u64> {
-        let next = current + 1;
-        let changed = self
-            .sql
-            .prepare_cached(
-                "UPDATE durable_conversations SET revision=?2 WHERE conversation_k=?1 AND revision=?3",
-            )
-            .map_err(storage)?
-            .execute(params![
-                conversation.0,
-                check::to_i64(next, "revision")?,
-                check::to_i64(current, "revision")?
-            ]);
-        match changed {
-            Ok(1) => {}
-            _ => return self.poison(Error::Storage),
+    /// The record statement after [`Tx::bump`]: a refusal poisons the job,
+    /// so the raised revision cannot commit without its record.
+    fn recorded(&mut self, changed: usize, refusal: &'static str) -> Result<()> {
+        if changed != 1 {
+            return self.poison(Error::Conflict(refusal));
         }
-        if let Some(live) = self.live.conversations.map.get_mut(&conversation.0) {
-            live.revision = next;
-            self.undo.push(Undo::Revision {
-                conversation: conversation.0,
-                old: current,
-            });
-        }
-        self.bytes += 16;
-        Ok(next)
+        Ok(())
     }
 
     /// Rule M3: admit a member (new, or a departed one returning at a newer
@@ -242,50 +200,42 @@ impl Tx<'_> {
         if epoch == 0 {
             return Err(Error::Invalid("member epoch"));
         }
-        let current = self.base(&write)?;
+        let revision = self.bump(&write)?;
         let changed = self
             .sql
             .prepare_cached("INSERT INTO durable_members(conversation_k,principal_k,role,epoch,active) VALUES(?1,?2,?3,?4,1) ON CONFLICT(conversation_k,principal_k) DO UPDATE SET role=excluded.role,epoch=excluded.epoch,active=1 WHERE durable_members.active=0 AND excluded.epoch>durable_members.epoch")
             .map_err(storage)?
             .execute(params![write.conversation.0, write.principal.key, role, check::to_i64(epoch, "member epoch")?])
             .map_err(storage)?;
-        if changed != 1 {
-            return Err(Error::Conflict(
-                "member is active or the epoch is not newer",
-            ));
-        }
+        self.recorded(changed, "member is active or the epoch is not newer")?;
         self.bytes += 40;
-        self.bump(write.conversation, current)
+        Ok(revision)
     }
 
     /// Rule M4: an active member departs. Two statements.
     pub fn member_depart(&mut self, write: MemberWrite) -> Result<u64> {
-        let current = self.base(&write)?;
+        let revision = self.bump(&write)?;
         let changed = self
             .sql
             .prepare_cached("UPDATE durable_members SET active=0 WHERE conversation_k=?1 AND principal_k=?2 AND active=1")
             .map_err(storage)?
             .execute(params![write.conversation.0, write.principal.key])
             .map_err(storage)?;
-        if changed != 1 {
-            return Err(Error::Conflict("member is not active"));
-        }
-        self.bump(write.conversation, current)
+        self.recorded(changed, "member is not active")?;
+        Ok(revision)
     }
 
     /// Rule M5: an active member's role changes. Two statements.
     pub fn member_role(&mut self, write: MemberWrite, role: Role) -> Result<u64> {
-        let current = self.base(&write)?;
+        let revision = self.bump(&write)?;
         let changed = self
             .sql
             .prepare_cached("UPDATE durable_members SET role=?3 WHERE conversation_k=?1 AND principal_k=?2 AND active=1")
             .map_err(storage)?
             .execute(params![write.conversation.0, write.principal.key, role])
             .map_err(storage)?;
-        if changed != 1 {
-            return Err(Error::Conflict("member is not active"));
-        }
-        self.bump(write.conversation, current)
+        self.recorded(changed, "member is not active")?;
+        Ok(revision)
     }
 
     /// Rule M6: issue an invitation, pending until `expires_at`. Two
@@ -299,16 +249,18 @@ impl Tx<'_> {
         if expires_at <= now_ms() {
             return Err(Error::Invalid("invitation expiry"));
         }
-        let current = self.base(&write)?;
+        let revision = self.bump(&write)?;
         let key = self.keys.invitation + 1;
-        self.sql
+        let inserted = self
+            .sql
             .prepare_cached("INSERT INTO durable_invitations(invite_k,conversation_k,principal_k,role,expires_at,state) VALUES(?1,?2,?3,?4,?5,1)")
             .map_err(storage)?
-            .execute(params![key, write.conversation.0, write.principal.key, role, expires_at])
-            .map_err(storage)?;
+            .execute(params![key, write.conversation.0, write.principal.key, role, expires_at]);
+        if inserted.is_err() {
+            return self.poison(Error::Storage);
+        }
         self.keys.invitation = key;
         self.bytes += 48;
-        let revision = self.bump(write.conversation, current)?;
         Ok((InvitationKey(key), revision))
     }
 
@@ -325,23 +277,21 @@ impl Tx<'_> {
             return Err(Error::Invalid("an invitation closes to a final state"));
         }
         check::assigned(invitation.0, self.keys.invitation, "invitation key")?;
-        let current = self.base(&write)?;
+        let revision = self.bump(&write)?;
         let changed = self
             .sql
             .prepare_cached("UPDATE durable_invitations SET state=?4 WHERE invite_k=?1 AND conversation_k=?2 AND principal_k=?3 AND state=1 AND (?4<>2 OR expires_at>?5)")
             .map_err(storage)?
             .execute(params![invitation.0, write.conversation.0, write.principal.key, state, now_ms()])
             .map_err(storage)?;
-        if changed != 1 {
-            return Err(Error::Conflict("invitation is not pending"));
-        }
-        self.bump(write.conversation, current)
+        self.recorded(changed, "invitation is not pending")?;
+        Ok(revision)
     }
 }
 
-/// Rule M8: the load snapshot, one query per table, bounded. Pins the
-/// conversation's revision in the live map.
-pub(crate) fn load(state: &mut State, conversation: ConversationKey) -> Result<Snapshot> {
+/// Rule M8: the load snapshot, one query per table, bounded. Nothing is
+/// kept in memory.
+pub(crate) fn load(state: &State, conversation: ConversationKey) -> Result<Snapshot> {
     blocks::reserved(
         &state.keys,
         KeyKind::Conversation,
@@ -394,17 +344,6 @@ pub(crate) fn load(state: &mut State, conversation: ConversationKey) -> Result<S
     if invitations.len() > MAX_PENDING_INVITATIONS {
         return Err(Error::Invalid("conversation exceeds the load bounds"));
     }
-    state
-        .live
-        .conversations
-        .map
-        .entry(conversation.0)
-        .or_insert(LiveConversation {
-            tenant,
-            revision,
-            pins: 0,
-        })
-        .pins += 1;
     Ok(Snapshot {
         conversation,
         tenant: TenantKey(tenant),

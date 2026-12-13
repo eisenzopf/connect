@@ -41,13 +41,13 @@ use crate::check::storage;
 use crate::ids::IdCodec;
 use crate::journal::{self, JournalRecord, Period, TenantCounts};
 use crate::keys::{ConversationKey, Keys, OpKey, PrincipalKey, TenantKey};
-use crate::membership::{self, LiveConversations, Snapshot};
+use crate::membership::{self, Snapshot};
 use crate::operations::{self, OperationRecord};
 use crate::{blocks, external_effects, meter, provisioning, schema, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -71,8 +71,10 @@ pub struct Config {
     /// Bound bytes after which a group commits and the next one starts.
     pub group_bytes: usize,
     /// Commits between passive WAL checkpoints, which a separate thread runs
-    /// off the write path. 0 runs none (the file's other connections, or
-    /// close, still checkpoint).
+    /// off the write path. After it backfills, the writer copies the few
+    /// frames committed meanwhile, between transactions, so the WAL restarts
+    /// and stays bounded under sustained writes. 0 runs none (the file's
+    /// other connections, or close, still checkpoint).
     pub checkpoint_every: u32,
     /// Journal rows (events plus deliveries) after which the current period
     /// closes: the worker closes it right after the commit that crosses the
@@ -162,6 +164,12 @@ struct Published {
     live_operations: AtomicI64,
     journal_events: AtomicI64,
     journal_deliveries: AtomicI64,
+    checkpoint_requests: AtomicI64,
+    /// Set by the checkpoint thread after a full backfill: the writer then
+    /// copies the few frames committed since, between transactions, so its
+    /// next transaction restarts the WAL.
+    backfilled: AtomicBool,
+    wal_restarts: AtomicI64,
 }
 
 /// The purge ledger and the period catalog's bounds, mirrored in memory.
@@ -193,10 +201,6 @@ impl Tally {
 
 /// In-memory state that must be undone when a job rolls back.
 pub(crate) enum Undo {
-    Revision {
-        conversation: i64,
-        old: u64,
-    },
     Tenant {
         tenant: i64,
         operations: i64,
@@ -204,11 +208,10 @@ pub(crate) enum Undo {
     },
 }
 
-/// Live maps: loaded conversations' revisions and per-tenant counts. No
+/// Live counts: per-tenant operations and deliveries. No cache and no
 /// string-to-key map exists.
 #[derive(Default)]
 pub(crate) struct Live {
-    pub conversations: LiveConversations,
     pub tenants: HashMap<i64, TenantCounts>,
 }
 
@@ -225,9 +228,6 @@ impl Live {
     fn undo(&mut self, undo: Vec<Undo>) {
         for entry in undo.into_iter().rev() {
             match entry {
-                Undo::Revision { conversation, old } => {
-                    self.conversations.restore(conversation, old)
-                }
                 Undo::Tenant {
                     tenant,
                     operations,
@@ -300,18 +300,11 @@ pub struct Reads<'c> {
     pub(crate) periods: &'c [Period],
 }
 
-/// A pin to drop with [`Durable::release`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pin {
-    Conversation(ConversationKey),
-}
-
 /// Sizes of the live maps, for tests and metrics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveSizes {
     /// Tenants with live operations or deliveries.
     pub tenants: usize,
-    pub conversations: usize,
 }
 
 /// What a write job reports to the worker after its closure ran.
@@ -403,7 +396,11 @@ fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
     Ok(connection)
 }
 
-fn checkpointer(path: &Path, config: &Config) -> Result<std::sync::mpsc::SyncSender<()>> {
+fn checkpointer(
+    path: &Path,
+    config: &Config,
+    published: Arc<Published>,
+) -> Result<std::sync::mpsc::SyncSender<()>> {
     let connection =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage)?;
     connection
@@ -414,7 +411,18 @@ fn checkpointer(path: &Path, config: &Config) -> Result<std::sync::mpsc::SyncSen
         .name("connect-durable-checkpoint".into())
         .spawn(move || {
             while signals.recv().is_ok() {
-                let _ = connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+                let busy = connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                });
+                if let Ok((0, log, done)) = busy {
+                    if log == done {
+                        published.backfilled.store(true, Ordering::Release);
+                    }
+                }
             }
         })
         .map_err(|_| Error::Storage)?;
@@ -472,7 +480,7 @@ impl Durable {
                     let tenants = journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
                     let rebuild = meter::since(before);
                     let checkpoint = if config.checkpoint_every > 0 {
-                        Some(checkpointer(&path, &config)?)
+                        Some(checkpointer(&path, &config, shared.clone())?)
                     } else {
                         None
                     };
@@ -497,10 +505,7 @@ impl Durable {
                     epoch,
                     keys,
                     tally,
-                    live: Live {
-                        conversations: LiveConversations::default(),
-                        tenants,
-                    },
+                    live: Live { tenants },
                     published: shared,
                     outcome_waiters: HashMap::new(),
                     journal_waiters: HashMap::new(),
@@ -591,6 +596,18 @@ impl Durable {
     }
 
     /// The counters as of the last commit: one atomic load each.
+    /// Passive checkpoints the writer has asked its checkpoint thread for:
+    /// one every [`Config::checkpoint_every`] commits.
+    pub fn checkpoint_requests(&self) -> i64 {
+        self.published.checkpoint_requests.load(Ordering::Acquire)
+    }
+
+    /// Catch-up checkpoints after which the next transaction restarts the
+    /// WAL (see [`Config::checkpoint_every`]).
+    pub fn wal_restarts(&self) -> i64 {
+        self.published.wal_restarts.load(Ordering::Acquire)
+    }
+
     pub fn counters(&self) -> Counters {
         Counters {
             live_operations: self.published.live_operations.load(Ordering::Acquire),
@@ -687,34 +704,18 @@ impl Durable {
         .await
     }
 
-    /// Drop pins taken by [`Durable::load_conversation`]. An entry leaves
-    /// its map when its last pin is dropped.
-    pub async fn release(&self, pins: Vec<Pin>) -> Result<()> {
-        self.other(move |state| {
-            for pin in pins {
-                match pin {
-                    Pin::Conversation(key) => state.live.conversations.unpin(key.0),
-                }
-            }
-            Ok(())
-        })
-        .await
-    }
-
     /// Entries in the live maps.
     pub async fn live_sizes(&self) -> Result<LiveSizes> {
         self.other(|state| {
             Ok(LiveSizes {
                 tenants: state.live.tenants.len(),
-                conversations: state.live.conversations.len(),
             })
         })
         .await
     }
 
-    /// Load one conversation for its owner: pins its revision in memory and
-    /// returns the bounded snapshot (one query per table). Release it with
-    /// [`Pin::Conversation`] when the owner unloads.
+    /// Load one conversation for its owner: the bounded snapshot, one query
+    /// per table. Nothing is kept in memory.
     pub async fn load_conversation(&self, conversation: ConversationKey) -> Result<Done<Snapshot>> {
         self.other(move |state| {
             let before = meter::snapshot();
@@ -994,8 +995,12 @@ impl State {
                     break;
                 }
             }
-            if lone && ready.is_empty() && !aborted {
-                // The lone job failed and its transaction is rolled back.
+            if lone && ready.is_empty() {
+                // The lone job failed: leave no transaction open, whether it
+                // rolled back cleanly, SQLite aborted it, or ROLLBACK failed.
+                if !self.connection.is_autocommit() {
+                    let _ = self.execute("ROLLBACK");
+                }
                 return;
             }
             let commit_at = meter::snapshot();
@@ -1021,6 +1026,9 @@ impl State {
             self.commits += 1;
             if self.checkpoint_every > 0 && self.commits.is_multiple_of(self.checkpoint_every) {
                 if let Some(signal) = &self.checkpointer {
+                    self.published
+                        .checkpoint_requests
+                        .fetch_add(1, Ordering::Release);
                     let _ = signal.try_send(());
                 }
             }
@@ -1038,7 +1046,35 @@ impl State {
                 appended_all.extend(job.appended);
             }
             self.wake(finished_all, appended_all);
+            self.catch_up_checkpoint();
             self.close_full_period();
+        }
+    }
+
+    /// The checkpoint thread backfilled the WAL while this writer kept
+    /// committing, so the WAL can never restart on its own (a writer
+    /// restarts it only when it begins on a fully backfilled WAL). Copy the
+    /// frames committed since, here between transactions and after every
+    /// reply was sent: the next transaction then starts the WAL over. Its
+    /// cost is those few frames plus one database fsync, once per
+    /// [`Config::checkpoint_every`] commits at most.
+    fn catch_up_checkpoint(&mut self) {
+        if !self.published.backfilled.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let done = self
+            .connection
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            });
+        if let Ok((0, log, copied)) = done {
+            if log == copied {
+                self.published.wal_restarts.fetch_add(1, Ordering::Release);
+            }
         }
     }
 

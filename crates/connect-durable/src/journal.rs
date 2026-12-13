@@ -100,8 +100,8 @@ pub struct Basis {
 
 #[derive(Clone, Copy, Debug)]
 pub struct JournalEvent<'a> {
-    /// The conversation's tenant, as the owner holds it. Checked against
-    /// the loaded conversation when it is loaded.
+    /// The conversation's tenant, as the owner holds it (the owner loaded
+    /// the conversation and is fenced by its revision). Not re-read here.
     pub tenant: TenantKey,
     pub conversation: ConversationKey,
     pub kind: EventKind,
@@ -454,11 +454,6 @@ impl Tx<'_> {
     /// edge of their b-trees. Returns the event's sequence.
     pub fn append(&mut self, event: &JournalEvent<'_>) -> Result<i64> {
         let (epochs, correlation, source_kind) = checked(event, self.keys)?;
-        if let Some(tenant) = self.live.conversations.tenant(event.conversation.0) {
-            if tenant != event.tenant.0 {
-                return Err(Error::Forbidden("conversation belongs to another tenant"));
-            }
-        }
         let resource_bytes;
         let correlation = if correlation.is_empty() {
             resource_bytes = event.resource.key.to_be_bytes();
@@ -731,8 +726,10 @@ fn self_first_seq(c: &Connection, period: i64) -> Result<i64> {
 impl crate::Durable {
     /// Close the current journal period and open the next. Writes each
     /// tenant's totals for the closed period once. Its own transaction on
-    /// the worker, never grouped with intents. No timer calls it: the
-    /// service does, on its retention schedule.
+    /// the worker, never grouped with intents. A coarse retention-schedule
+    /// call (for example daily), never per-request work: it scans the
+    /// period's rows once. No timer calls it; the service does, or the
+    /// writer itself at [`crate::Config::period_rows`].
     pub async fn close_period(&self) -> Result<PeriodReport> {
         self.other(|state| state.close_period()).await
     }

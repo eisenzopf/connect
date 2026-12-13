@@ -50,6 +50,12 @@ production writer existed):
 - Fixed vocabularies are INTEGER codes in `src/codes.rs`, including
   `CAPACITY`, the one table of budget terms per command derived from what
   each path writes in connect-store's `budget.rs`.
+- **No caches.** Membership and invitation writes run the conditional
+  `UPDATE durable_conversations SET revision=revision+1 WHERE
+  conversation_k=? AND revision=? AND tenant_k=?` first, then the record:
+  two statements on every path. Only a refusal reads the row, to answer
+  `NotFound`, `Forbidden` or `Stale { current }`. The only in-memory map is
+  the per-tenant counts.
 - No triggers, views, CHECK constraints or foreign-key enforcement. Every
   rule is a Rust check in the table's one writer module, with a counter-test
   in `tests/rules.rs`.
@@ -82,11 +88,22 @@ fails rolls back alone. The group commits early when its jobs bound
 the group fails and every counter is restored. `try_write` returns
 `Error::Busy` when the queue is full.
 
+After the checkpoint thread backfills the WAL, the writer copies the few
+frames committed meanwhile, between transactions and after replying, so
+its next transaction restarts the WAL; under sustained writes the WAL
+stays bounded (`durable.wal_restarts()`).
+
 A native `connection.replace` is four data statements: accept (1 INSERT),
 then its finish with the journal fact (event INSERT, delivery INSERT,
 finish UPDATE).
 
 ## Retention: periods dropped whole
+
+Closing a period is a **coarse retention-schedule call**, never per-request
+work: closing scans the period's rows once, on the writer thread, to write
+each tenant's totals. Close rarely (for example daily, from the service's
+retention schedule) or by size. This is entry 9 of the boundary exceptions
+list.
 
 With `Config::period_rows` set, the worker closes the current journal
 period right after the commit that brings it to that many rows (events

@@ -49,12 +49,12 @@ mod steps {
     pub const APPEND_256: u64 = 5512;
     pub const CALL_ANSWERED: u64 = 47;
     pub const CALL_ENDED: u64 = 30;
-    pub const MEMBER_LOADED: u64 = 95;
-    pub const MEMBER_UNLOADED: u64 = 79;
-    pub const MEMBER_DEPART: u64 = 77;
-    pub const MEMBER_ROLE: u64 = 77;
-    pub const INVITATION_ISSUE: u64 = 70;
-    pub const INVITATION_CLOSE: u64 = 79;
+    pub const MEMBER_READMIT: u64 = 102;
+    pub const MEMBER_ADMIT: u64 = 74;
+    pub const MEMBER_DEPART: u64 = 83;
+    pub const MEMBER_ROLE: u64 = 83;
+    pub const INVITATION_ISSUE: u64 = 77;
+    pub const INVITATION_CLOSE: u64 = 85;
     pub const LOAD: u64 = 55;
     pub const PURGE_2_BATCHES: u64 = 4889;
     pub const PERIOD_CLOSE: u64 = 823;
@@ -287,7 +287,8 @@ async fn every_write_has_a_measured_budget() {
             exact("call.ended", c, 1, steps::CALL_ENDED);
         }
 
-        // Membership: unloaded (one revision read), then loaded (none).
+        // Membership: conditional revision UPDATE, then the record. Two
+        // statements on every path; no cache, no read.
         let member_p = members[round as usize];
         let w = move |base| MemberWrite {
             conversation,
@@ -296,7 +297,7 @@ async fn every_write_has_a_measured_budget() {
         };
         let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(0), Role::Member, 1)).await;
         if last {
-            exact("member.admit_unloaded", c, 3, steps::MEMBER_UNLOADED);
+            exact("member.admit", c, 2, steps::MEMBER_ADMIT);
         }
         let load = durable.load_conversation(conversation).await.expect("load");
         if last {
@@ -306,15 +307,15 @@ async fn every_write_has_a_measured_budget() {
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_role(w(rev), Role::Moderator)).await;
         if last {
-            exact("member.role_loaded", c, 2, steps::MEMBER_ROLE);
+            exact("member.role", c, 2, steps::MEMBER_ROLE);
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_depart(w(rev))).await;
         if last {
-            exact("member.depart_loaded", c, 2, steps::MEMBER_DEPART);
+            exact("member.depart", c, 2, steps::MEMBER_DEPART);
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(rev), Role::Member, 2)).await;
         if last {
-            exact("member.admit_loaded", c, 2, steps::MEMBER_LOADED);
+            exact("member.readmit", c, 2, steps::MEMBER_READMIT);
         }
         let expires = 4_000_000_000_000;
         let ((invite, rev), c) = cost(&durable, move |tx| {
@@ -322,19 +323,15 @@ async fn every_write_has_a_measured_budget() {
         })
         .await;
         if last {
-            exact("invitation.issue_loaded", c, 2, steps::INVITATION_ISSUE);
+            exact("invitation.issue", c, 2, steps::INVITATION_ISSUE);
         }
         let (_, c) = cost(&durable, move |tx| {
             tx.invitation_close(invite, w(rev), InvitationState::Accepted)
         })
         .await;
         if last {
-            exact("invitation.close_loaded", c, 2, steps::INVITATION_CLOSE);
+            exact("invitation.close", c, 2, steps::INVITATION_CLOSE);
         }
-        durable
-            .release(vec![Pin::Conversation(conversation)])
-            .await
-            .expect("release");
     }
 }
 
