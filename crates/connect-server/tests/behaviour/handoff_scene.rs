@@ -358,6 +358,15 @@ pub(crate) struct Scene {
 impl Scene {
     /// Build the scene and return its two public legs: [remote, owner].
     pub(crate) async fn start() -> (Self, Vec<Leg>) {
+        let (scene, legs) = Self::open(true).await;
+        (scene, legs.unwrap())
+    }
+    /// The Conversation with the remote invited to the voice Session and
+    /// nothing else: no acceptance, no target, no media.
+    pub(crate) async fn invited() -> Self {
+        Self::open(false).await.0
+    }
+    async fn open(accept: bool) -> (Self, Option<Vec<Leg>>) {
         let f = Fixture::with_native_handoff_profile(false).await;
         let owner_identity = f.client.identity_id.clone();
         let remote_identity = f.peer.identity_id.clone();
@@ -432,6 +441,10 @@ impl Scene {
             })
             .await
             .unwrap();
+        if !accept {
+            let _ = owner.shutdown().await;
+            return (scene, None);
+        }
         let mut remote = CanonicalClient::open(scene.remote_media.config.clone())
             .await
             .unwrap();
@@ -525,7 +538,7 @@ impl Scene {
         let legs = scene
             .join_pair(remote, REMOTE_CONNECTION, owner, OWNER_CONNECTION)
             .await;
-        (scene, legs)
+        (scene, Some(legs))
     }
 
     /// Offer public audio on two fresh signed peers, select each other's
@@ -580,6 +593,54 @@ impl Scene {
     pub(crate) fn address(&self) -> std::net::SocketAddr {
         self.f.server.address
     }
+    /// An HTTP canonical client for `party`'s credential.
+    pub(crate) async fn http(
+        &self,
+        party: &Party,
+    ) -> connect_client::canonical::CanonicalHttpClient {
+        connect_client::canonical::CanonicalHttpClient::open(
+            connect_client::application::ApplicationClientConfig {
+                endpoint: self.f.server.http_address.unwrap(),
+                credential: party.config.credential.clone(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+                timeout_ms: 10_000,
+            },
+        )
+        .await
+        .unwrap()
+    }
+    /// Send `operation.cancel` for `target` and return the reply frames'
+    /// payloads. The reply must only say the cancel was requested.
+    pub(crate) async fn cancel_raw(
+        &self,
+        party: &Party,
+        target: &str,
+        connection: &str,
+        cancel_operation: &str,
+    ) -> connect_client::Result<Vec<Value>> {
+        let mut http = self.http(party).await;
+        let batch = http
+            .request_value(
+                "operation.cancel",
+                json!({"operation_id":target,"reason":"behaviour test cancel"}),
+                CommandScope {
+                    conversation_id: Some(self.cid.clone()),
+                    session_id: Some(SESSION.into()),
+                    connection_id: Some(connection.into()),
+                    operation_id: Some(cancel_operation.into()),
+                    expected_revision: None,
+                },
+            )
+            .await?;
+        let frames = batch
+            .frames
+            .iter()
+            .map(|f| f.original()["payload"].clone())
+            .collect();
+        let _ = batch.ack();
+        Ok(frames)
+    }
+
     pub(crate) async fn shutdown(self) {
         self.f.server.shutdown().await.unwrap();
     }

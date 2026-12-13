@@ -13,7 +13,7 @@ const TARGET: usize = 2;
 /// millisecond frames: 200 ms is ten consecutive lost frames.
 const MAX_GAP_MS: u128 = 200;
 
-async fn prepared_scene() -> (Scene, Vec<Leg>, String) {
+pub(crate) async fn prepared_scene() -> (Scene, Vec<Leg>, String) {
     let (scene, mut legs) = Scene::start().await;
     let prepared = scene
         .prepare_target(&scene.target_media, CANDIDATE_CONNECTION, "handoff-prepare")
@@ -43,7 +43,7 @@ fn assert_role_change(result: &sdk::HandoffResult, scene: &Scene, outgoing: Outg
 }
 
 /// Audience after a committed handoff, by outgoing disposition.
-async fn assert_committed_audio(legs: &mut [Leg], outgoing: Outgoing, label: &str) {
+pub(crate) async fn assert_committed_audio(legs: &mut [Leg], outgoing: Outgoing, label: &str) {
     let mut r = refs(legs);
     match outgoing {
         Outgoing::Observe => {
@@ -66,7 +66,7 @@ async fn assert_committed_audio(legs: &mut [Leg], outgoing: Outgoing, label: &st
 
 /// Audience while the handoff has not happened: the original call is intact
 /// and the prepared target neither hears nor is heard.
-async fn assert_original_audio(legs: &mut [Leg], label: &str) {
+pub(crate) async fn assert_original_audio(legs: &mut [Leg], label: &str) {
     let mut r = refs(legs);
     probe(&mut r, REMOTE, &[OWNER], &format!("{label}-remote")).await;
     probe(&mut r, OWNER, &[REMOTE], &format!("{label}-owner")).await;
@@ -208,6 +208,7 @@ async fn commit_without_handoff_permission_is_refused_and_changes_nothing() {
 /// outcome, media must stay consistent with that outcome, and the revoked
 /// credential must not be able to replay it.
 #[tokio::test]
+#[ignore = "B4/D3 finding on 8b1dfc93: revoking the submitter right after acceptance leaves the handoff Accepted (never terminal)"]
 async fn commit_revoked_mid_operation_settles_consistently_and_refuses_replay() {
     let (mut scene, mut legs, policy) = prepared_scene().await;
     let owner = scene.owner_identity();

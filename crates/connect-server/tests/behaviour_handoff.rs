@@ -6,5 +6,7 @@ mod handoff_commit;
 mod handoff_prepare;
 #[path = "behaviour/handoff_return.rs"]
 mod handoff_return;
+#[path = "behaviour/handoff_runtime_rules.rs"]
+mod handoff_runtime_rules;
 #[path = "behaviour/handoff_scene.rs"]
 mod handoff_scene;
