@@ -465,6 +465,19 @@ impl Tx<'_> {
     /// Committing; a handle of another epoch is refused before any
     /// statement. `Interrupted` stays reserved for restart close-out.
     pub fn finish(&mut self, accepted: Accepted, outcome: Outcome<'_>) -> Result<OperationRecord> {
+        self.finish_kept(&accepted, outcome)
+    }
+
+    /// [`Tx::finish`] that leaves the handle with the caller, so a finish
+    /// whose job or transaction failed can be retried with the same handle.
+    /// The write is the same conditional UPDATE: once a finish has committed,
+    /// the kept handle names an old revision and every later finish with it
+    /// is refused as a conflict.
+    pub fn finish_kept(
+        &mut self,
+        accepted: &Accepted,
+        outcome: Outcome<'_>,
+    ) -> Result<OperationRecord> {
         let (state, code, payload) = outcome.parts();
         if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));
