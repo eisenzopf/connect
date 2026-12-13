@@ -425,13 +425,18 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
 
     // 2. Savepoint rollback inside a group: jobs 0..6, odd ones fail after
     // appending. The survivors get dense sequences 3, 4, 5.
+    // The blocker runs alone; the jobs are queued only once it is running,
+    // so they drain together as the next group (no timing assumption).
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
     let (hold, release) = std::sync::mpsc::channel::<()>();
     let blocker = durable
         .try_write(move |_tx| {
+            let _ = started_tx.send(());
             let _ = release.recv();
             Ok(())
         })
         .expect("blocker");
+    started.recv().expect("the blocker is running");
     let jobs: Vec<_> = (0..6)
         .map(|n| {
             durable
@@ -446,7 +451,7 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
         })
         .collect();
     hold.send(()).expect("release");
-    blocker.wait().await.expect("blocker");
+    assert_eq!(blocker.wait().await.expect("blocker").group, 1);
     let mut seqs = Vec::new();
     for job in jobs {
         match job.wait().await {
@@ -464,13 +469,18 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
     // I/O error would). Every job fails, and every counter returns to its
     // value before the group.
     let before = durable.counters();
+    // The blocker runs alone; the jobs are queued only once it is running,
+    // so they drain together as the next group (no timing assumption).
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
     let (hold, release) = std::sync::mpsc::channel::<()>();
     let blocker = durable
         .try_write(move |_tx| {
+            let _ = started_tx.send(());
             let _ = release.recv();
             Ok(())
         })
         .expect("blocker");
+    started.recv().expect("the blocker is running");
     let jobs: Vec<_> = (0..5)
         .map(|n| {
             let id = format!("group-{n}").into_bytes();
@@ -487,9 +497,13 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
         })
         .collect();
     hold.send(()).expect("release");
-    assert!(
-        blocker.wait().await.is_err(),
-        "the blocker shared the failed group"
+    assert_eq!(
+        blocker
+            .wait()
+            .await
+            .expect("the blocker committed alone")
+            .group,
+        1
     );
     let mut failed = 0;
     for job in jobs {
@@ -1015,7 +1029,11 @@ async fn a_failed_threshold_close_is_counted_retried_and_never_blocks_writes() {
         durable.write(append).await.expect("writes continue");
     }
     durable.periods().await.expect("ordered");
-    assert_eq!(durable.period_close_failures(), 2, "no retry before 40 rows");
+    assert_eq!(
+        durable.period_close_failures(),
+        2,
+        "no retry before 40 rows"
+    );
     durable.write(append).await.expect("writes continue");
     durable.periods().await.expect("ordered");
     assert_eq!(

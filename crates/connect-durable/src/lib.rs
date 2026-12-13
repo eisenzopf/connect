@@ -117,7 +117,10 @@ pub use keys::{
     CallKey, ConversationKey, EffectKey, EventKey, InvitationKey, OpKey, PrincipalKey, ServerKey,
     SessionKey, TenantKey, BLOCK_BITS, BLOCK_KEYS,
 };
-pub use membership::{Invitation, Member, MemberWrite, Snapshot};
+pub use membership::{
+    Invitation, Member, MemberWrite, Snapshot, MAX_MEMBERS, MAX_MEMBER_RECORDS,
+    MAX_PENDING_INVITATIONS,
+};
 pub use operations::{
     Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
     Status,

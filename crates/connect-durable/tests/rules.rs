@@ -2029,3 +2029,79 @@ fn w10_owner_epoch_zero_is_refused_and_one_is_accepted() {
     .expect("epoch 1");
     assert_eq!(durable.owner_epoch(), 1);
 }
+
+/// A new conversation with `active` active members, `departed` departed
+/// member records and `invited` pending invitations, written in one job.
+async fn bounded_conversation(
+    durable: &Durable,
+    fx: Fixture,
+    pool: &[PrincipalKey],
+    active: usize,
+    departed: usize,
+    invited: usize,
+) -> ConversationKey {
+    let key = fx.new_conversation_key();
+    let pool = pool.to_vec();
+    durable
+        .write(move |tx| {
+            let conversation = tx.new_conversation(fx.tenant, key)?;
+            let mut revision = 0;
+            let w = |principal, base_revision| MemberWrite {
+                conversation,
+                principal,
+                base_revision,
+            };
+            for p in &pool[..active + departed] {
+                revision = tx.member_admit(w(*p, revision), Role::Member, 1)?;
+            }
+            for p in &pool[active..active + departed] {
+                revision = tx.member_depart(w(*p, revision))?;
+            }
+            for i in 0..invited {
+                let (_, next) =
+                    tx.invitation_issue(w(pool[i], revision), Role::Observer, 4_000_000_000_000)?;
+                revision = next;
+            }
+            Ok(conversation)
+        })
+        .await
+        .expect("conversation")
+        .value
+}
+
+/// The activation load's bounds are exact: 256 active members, 1,024 member
+/// records and 256 pending invitations load; one more of each is refused.
+#[tokio::test]
+async fn m9_the_load_bounds_are_exact() {
+    assert_eq!(
+        (MAX_MEMBERS, MAX_MEMBER_RECORDS, MAX_PENDING_INVITATIONS),
+        (256, 1024, 256)
+    );
+    let durable = open(&db("m9"));
+    let fx = fixture(&durable).await;
+    let pool = principals(&durable, fx, "member", 1025).await;
+    let refused = Err(Error::Invalid("conversation exceeds the load bounds"));
+    let load = |c| {
+        let durable = &durable;
+        async move { durable.load_conversation(c).await.map(|d| d.value) }
+    };
+    // Active members: 256 load, 257 do not.
+    let c = bounded_conversation(&durable, fx, &pool, 256, 0, 0).await;
+    let snapshot = load(c).await.expect("256 active members load");
+    assert_eq!(snapshot.members.iter().filter(|m| m.active).count(), 256);
+    let c = bounded_conversation(&durable, fx, &pool, 257, 0, 0).await;
+    assert_eq!(load(c).await, refused, "257 active members");
+    // Member records: 1,024 load (256 active + 768 departed), 1,025 do not
+    // (with only 256 active, so the record bound alone refuses it).
+    let c = bounded_conversation(&durable, fx, &pool, 256, 768, 0).await;
+    let snapshot = load(c).await.expect("1,024 records load");
+    assert_eq!(snapshot.members.len(), 1024);
+    let c = bounded_conversation(&durable, fx, &pool, 256, 769, 0).await;
+    assert_eq!(load(c).await, refused, "1,025 member records");
+    // Pending invitations: 256 load, 257 do not.
+    let c = bounded_conversation(&durable, fx, &pool, 1, 0, 256).await;
+    let snapshot = load(c).await.expect("256 invitations load");
+    assert_eq!(snapshot.invitations.len(), 256);
+    let c = bounded_conversation(&durable, fx, &pool, 1, 0, 257).await;
+    assert_eq!(load(c).await, refused, "257 pending invitations");
+}
