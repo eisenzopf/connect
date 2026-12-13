@@ -160,7 +160,7 @@ pub enum MoveError {
     NotPreparing,
     AlreadyPublished,
     /// The membership owner has not published a permit that covers this
-    /// attachment or route (see [`Session::permit`]).
+    /// attachment or route (see `Session::permit`).
     NotPermitted,
 }
 
