@@ -5,7 +5,10 @@
 //! runtime's pure [`recovery::recover`], applies the close-outs as conditional
 //! writes in one transaction, and holds again the capacity that every
 //! operation ending Unknown still owes (an Interrupted close-out is a
-//! finished failure and holds nothing). Nothing is resent.
+//! finished failure and holds nothing). Nothing is resent: a telephone
+//! replace whose dial began is closed Unknown and its call is handed back
+//! as a [`Teardown`] by the Call-ID the dial's begin recorded (CANCEL while
+//! ringing, BYE once established), never redialed.
 //! This is the only place durable records inform the replace path.
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
@@ -26,6 +29,38 @@ pub(crate) struct Recovered {
     /// Records skipped because they are not readable as runtime operations
     /// (a malformed operation ID, say). Reported, never guessed at.
     pub(crate) skipped: usize,
+    /// Dialed calls of unfinished telephone replaces, to tear down by their
+    /// recorded Call-ID. Never redialed.
+    pub(crate) teardown: Vec<Teardown>,
+}
+
+/// One begun telephone dial an earlier process left without a settled
+/// outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Teardown {
+    /// The replace's operation ID.
+    pub(crate) operation: String,
+    /// The SIP Call-ID the dial's begin recorded before the INVITE.
+    pub(crate) call_id: String,
+}
+
+/// Every unsettled dial (Submitting, or Unknown from an earlier pass whose
+/// teardown may not have run): the teardown is idempotent, a redial is never
+/// planned.
+fn teardowns(
+    operations: &[durable::OperationRecord],
+    effects: &[durable::EffectRecord],
+) -> Vec<Teardown> {
+    effects
+        .iter()
+        .filter(|e| e.provider == durable::Provider::SipReplace)
+        .filter_map(|e| {
+            let call_id = e.provider_ref.clone()?;
+            let operation = operations.iter().find(|o| o.op == e.op)?;
+            let operation = String::from_utf8(operation.operation_id.clone()).ok()?;
+            Some(Teardown { operation, call_id })
+        })
+        .collect()
 }
 
 /// The terminal reserve the accept recorded, if it is a native command that
@@ -181,6 +216,7 @@ pub(crate) async fn recover_unfinished(
                 effects: closed_effects,
                 rehold: plan.rehold,
                 skipped,
+                teardown: teardowns(&operations, &effects),
             })
         })
         .await

@@ -215,9 +215,18 @@ fn command_of(command_type: &str) -> Option<durable::Command> {
 
 fn provider_of(provider: &str) -> Option<durable::Provider> {
     match provider {
-        "device-takeover" => Some(durable::Provider::DeviceSignal),
+        "device-takeover" | "telephone-cut" => Some(durable::Provider::DeviceSignal),
+        "sip-invite" => Some(durable::Provider::SipReplace),
         _ => None,
     }
+}
+
+/// The provider reference an attempt is begun with. A telephone dial's is
+/// its SIP Call-ID (the attempt's idempotency key), so the Call-ID is in the
+/// same commit as the effect row and the Committing mark, before the INVITE
+/// goes out; start-up recovery tears the call down by it.
+fn provider_ref_of(attempt: &ExternalAttempt) -> Option<String> {
+    (attempt.provider == "sip-invite").then(|| attempt.idempotency_key.clone())
 }
 
 fn error(error: durable::Error) -> DurableError {
@@ -560,13 +569,14 @@ impl DurableSink for DurableBinding {
             }
             _ => return Err(DurableError::NotOpen),
         };
+        let provider_ref = provider_ref_of(attempt);
         self.write(move |tx| {
             let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
             tx.begin_effect(
                 &mut handle,
                 durable::EffectIntent {
                     provider,
-                    provider_ref: None,
+                    provider_ref: provider_ref.as_deref(),
                 },
             )
             .map(|_| ())

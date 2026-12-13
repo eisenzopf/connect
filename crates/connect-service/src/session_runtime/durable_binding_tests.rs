@@ -434,3 +434,73 @@ fn a_same_id_retry_after_an_interruption_is_accepted() {
     let record = f.sink.finish(&sent, &Finish::Interrupted, &[]).unwrap();
     assert_eq!(record.state, DurableState::Unknown);
 }
+
+/// DialBegun ruling (D1): the dial's begin carries its SIP Call-ID into
+/// connect-durable in one commit with the effect row and the Committing
+/// mark, so a restart finds the call to tear down. The cut's begin is a
+/// device signal. Counter: an attempt with no provider is refused and
+/// writes nothing.
+#[test]
+fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
+    let f = fixture();
+    let accepted = accept(&f.sink, "op-dial");
+    let dial = ExternalAttempt {
+        id: "op-dial:dial:call-7@pbx".into(),
+        provider: "sip-invite",
+        idempotency_key: "call-7@pbx".into(),
+    };
+    let before = f.sink.spent();
+    f.sink.begin_external(&accepted, &dial).unwrap();
+    let spent = f.sink.spent();
+    assert_eq!(
+        spent.data_statements() - before.data_statements(),
+        2,
+        "effect row and Committing mark"
+    );
+    assert_eq!(
+        spent.control_statements - before.control_statements,
+        2,
+        "one BEGIN/COMMIT"
+    );
+    assert_eq!(
+        stored(&f, "op-dial").state,
+        durable::OperationState::Committing
+    );
+    let effects = f
+        ._runtime
+        .block_on(f.durable.read(|r| r.unfinished_effects()))
+        .unwrap()
+        .value;
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].provider, durable::Provider::SipReplace);
+    assert_eq!(effects[0].provider_ref.as_deref(), Some("call-7@pbx"));
+    assert_eq!(effects[0].state, durable::EffectState::Submitting);
+
+    let cut = ExternalAttempt {
+        id: "op-dial:cut:5".into(),
+        provider: "telephone-cut",
+        idempotency_key: "op-dial:5".into(),
+    };
+    f.sink.begin_external(&accepted, &cut).unwrap();
+    let effects = f
+        ._runtime
+        .block_on(f.durable.read(|r| r.unfinished_effects()))
+        .unwrap()
+        .value;
+    assert_eq!(effects.len(), 2);
+    assert_eq!(effects[1].provider, durable::Provider::DeviceSignal);
+    assert_eq!(effects[1].provider_ref, None, "only a dial names a call");
+
+    // Counter: an unknown provider is refused before any write.
+    let before = f.sink.spent();
+    let refused = f.sink.begin_external(
+        &accepted,
+        &ExternalAttempt {
+            id: "op-dial:other".into(),
+            provider: "sip-reinvite",
+            idempotency_key: "x".into(),
+        },
+    );
+    assert_eq!(refused, Err(DurableError::Refused));
+    assert_eq!(f.sink.spent().statements, before.statements);
+}

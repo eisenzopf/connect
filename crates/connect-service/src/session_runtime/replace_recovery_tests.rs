@@ -315,3 +315,76 @@ fn a_restart_close_out_is_journaled() {
     assert_eq!(data["state"], "failed");
     assert_eq!(data["code"], "interrupted");
 }
+
+/// D4: a telephone replace whose dial began (Call-ID recorded) and never
+/// finished closes Unknown at restart, is held again, and its call comes
+/// back as a teardown by that Call-ID. A replace with only a device
+/// takeover names no call. Nothing is planned to be sent again.
+#[test]
+fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    {
+        let durable = open(&path, 1);
+        crate::session_runtime::durable_open::test_provision(&durable, &runtime);
+        let sink = DurableBinding::new(
+            durable.clone(),
+            Arc::new(NoJournal),
+            runtime.handle().clone(),
+        );
+        let dialed = accept(&sink, "op-dialed", None);
+        sink.begin_external(
+            &dialed,
+            &ExternalAttempt {
+                id: "op-dialed:dial:call-9@pbx".into(),
+                provider: "sip-invite",
+                idempotency_key: "call-9@pbx".into(),
+            },
+        )
+        .unwrap();
+        let native = accept(&sink, "op-native", None);
+        sink.begin_external(
+            &native,
+            &ExternalAttempt {
+                id: "op-native:takeover:1".into(),
+                provider: "device-takeover",
+                idempotency_key: "op-native:1".into(),
+            },
+        )
+        .unwrap();
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
+    }
+    let durable = open(&path, 2);
+    let recovered = runtime
+        .block_on(recover_unfinished(&durable, now_ms()))
+        .unwrap();
+    assert_eq!(
+        state(&durable, &runtime, "op-dialed"),
+        (durable::OperationState::Unknown, None)
+    );
+    assert_eq!(
+        recovered.teardown,
+        vec![Teardown {
+            operation: "op-dialed".into(),
+            call_id: "call-9@pbx".into(),
+        }]
+    );
+    assert!(recovered
+        .rehold
+        .iter()
+        .any(|r| r.original.as_str() == "op-dialed"));
+    // A second restart before reconciliation hands the same call back again
+    // (the teardown is idempotent); it is never a dial.
+    Arc::try_unwrap(durable).ok().unwrap().close();
+    let durable = open(&path, 3);
+    let again = runtime
+        .block_on(recover_unfinished(&durable, now_ms()))
+        .unwrap();
+    assert_eq!(again.teardown, recovered.teardown);
+}
