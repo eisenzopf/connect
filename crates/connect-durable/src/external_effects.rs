@@ -205,4 +205,20 @@ impl Reads<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)
     }
+
+    /// Every attempt one operation recorded, in order. Test observation
+    /// only (fixtures restate effect counts against this); never on a live
+    /// path, so it needs no index.
+    #[cfg(feature = "test-support")]
+    pub fn effects_of_for_test(&self, op: OpKey) -> Result<Vec<EffectRecord>> {
+        self.sql
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM durable_external_effects WHERE op_k=?1 ORDER BY effect_k"
+            ))
+            .map_err(storage)?
+            .query_map([op.0], record(self.installation))
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)
+    }
 }

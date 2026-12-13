@@ -661,3 +661,45 @@ impl DurableSink for DurableBinding {
 #[cfg(test)]
 #[path = "durable_binding_tests.rs"]
 mod tests;
+
+#[cfg(feature = "test-support")]
+impl DurableBinding {
+    /// Test observation of one replace's connect-durable record: its state
+    /// and every external attempt it began, in order, as
+    /// (provider, state, owner epoch). None when no replace record exists.
+    pub(crate) async fn record_and_effects_for_test(
+        &self,
+        key: &OperationKey,
+    ) -> Result<Option<(DurableRecord, Vec<(String, String, u64)>)>, DurableError> {
+        let (owner, operation) = (owner_key(key), key.operation.clone());
+        let found = self
+            .durable
+            .read(move |r| {
+                let Some(record) = r.operation(owner, operation.as_bytes())? else {
+                    return Ok(None);
+                };
+                let effects = r.effects_of_for_test(record.op)?;
+                Ok(Some((record, effects)))
+            })
+            .await
+            .map(|done| done.value)
+            .map_err(error)?;
+        Ok(found
+            .filter(|(record, _)| record.command == durable::Command::ConnectionReplace)
+            .map(|(record, effects)| {
+                (
+                    record_of(&record, key, &self.record_id(record.op)),
+                    effects
+                        .into_iter()
+                        .map(|e| {
+                            (
+                                format!("{:?}", e.provider),
+                                format!("{:?}", e.state),
+                                e.owner_epoch,
+                            )
+                        })
+                        .collect(),
+                )
+            }))
+    }
+}

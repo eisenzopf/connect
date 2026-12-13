@@ -13,6 +13,8 @@ description = "Durable results of Connect commands: operations, journal, externa
 # Test-only fault hooks (Tx::fault_abort_transaction). Enabled for this
 # crate's own tests through the self dev-dependency below.
 fault-injection = []
+# Test-only observation reads (Reads::effects_of_for_test).
+test-support = []
 
 [dependencies]
 hmac.workspace = true

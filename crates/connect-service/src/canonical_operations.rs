@@ -235,8 +235,16 @@ impl Service {
         credential_id: &str,
         action: OperationAction,
     ) -> Result<Option<OperationRecord>> {
+        let caller = self.replace_caller_for_test(credential_id)?;
+        self.replace_operation(&caller, &action).await
+    }
+
+    fn replace_caller_for_test(
+        &self,
+        credential_id: &str,
+    ) -> Result<crate::session_runtime::replace_submit::Caller> {
         let meta = self.store.credential_metadata(credential_id)?;
-        let caller = crate::session_runtime::replace_submit::Caller {
+        Ok(crate::session_runtime::replace_submit::Caller {
             credential: credential_id.to_owned(),
             identity: meta.actor.identity_id.clone(),
             tenant: meta.tenant_id.clone(),
@@ -244,7 +252,99 @@ impl Service {
             keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),
-        };
-        self.replace_operation(&caller, &action).await
+        })
     }
+
+    /// Fixture observation of one runtime replace (replace step E-e): its
+    /// connect-durable record and attempts, and the Session owner's memory
+    /// while it holds the replace. Restates checks that read the dropped
+    /// Store replace tables. `None` when the caller has no such replace.
+    pub async fn replace_inspection_for_test(
+        &self,
+        credential_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<ReplaceInspection>> {
+        let caller = self.replace_caller_for_test(credential_id)?;
+        let Some(replacer) = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let owner = replacer
+            .find(&caller.identity, operation_id)
+            .and_then(|(original, _, _)| replacer.owner_view_for_test(&original));
+        let durable = match caller.key(operation_id) {
+            Ok(key) => replacer
+                .durable_for_test()
+                .record_and_effects_for_test(&key)
+                .await
+                .map_err(|_| Error::storage())?,
+            Err(_) => None,
+        };
+        if owner.is_none() && durable.is_none() {
+            return Ok(None);
+        }
+        let (durable_state, durable_effects) = match durable {
+            Some((record, effects)) => (
+                Some(format!("{:?}", record.state).to_lowercase()),
+                effects
+                    .into_iter()
+                    .map(|(provider, state, owner_epoch)| ReplaceDurableEffect {
+                        provider,
+                        state: state.to_lowercase(),
+                        owner_epoch,
+                    })
+                    .collect(),
+            ),
+            None => (None, Vec::new()),
+        };
+        Ok(Some(ReplaceInspection {
+            durable_state,
+            durable_effects,
+            owner,
+        }))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Service {
+    /// Fixture observation of the Session owner's memory for the live
+    /// replace `operation_id`, whoever submitted it (for checks whose
+    /// submitting credential is revoked or not at hand). Owner memory only.
+    pub fn replace_owner_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Option<crate::session_runtime::replace::test_reads::ReplaceOwnerView> {
+        let replacer = self.canonical_runtime.get()?.replacer.get()?.clone();
+        let original = connect_session_runtime::OriginalId::new(operation_id).ok()?;
+        replacer.owner_view_for_test(&original)
+    }
+}
+
+/// One runtime replace as a fixture sees it (replace step E-e).
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceInspection {
+    /// connect-durable record state (`accepted`, `committing`, `completed`,
+    /// `failed`, `cancelled`, `unknown`); None before the accept committed.
+    pub durable_state: Option<String>,
+    /// connect-durable attempts this replace began, in order. For a replace
+    /// these are the cut (and the dial for a telephone target) only.
+    pub durable_effects: Vec<ReplaceDurableEffect>,
+    /// Session owner memory; None once the owner holds no live replace.
+    pub owner: Option<crate::session_runtime::replace::test_reads::ReplaceOwnerView>,
+}
+
+/// One connect-durable external attempt of a replace.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceDurableEffect {
+    /// connect-durable provider, by name.
+    pub provider: String,
+    /// `submitting`, `confirmed`, `failed` or `unknown`.
+    pub state: String,
+    pub owner_epoch: u64,
 }

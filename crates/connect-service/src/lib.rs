@@ -53,6 +53,10 @@ mod canonical_session_lifecycle;
 mod canonical_sip_signal;
 pub mod canonical_webrtc;
 pub use canonical_runtime::CanonicalRuntimeSnapshot;
+#[cfg(feature = "test-support")]
+pub use canonical_operations::{ReplaceDurableEffect, ReplaceInspection};
+#[cfg(feature = "test-support")]
+pub use session_runtime::replace::test_reads::{ReplaceCandidateView, ReplaceOwnerView};
 mod assistant_context;
 mod assistant_observations;
 pub use assistant_context::{AssistantContextRead, AssistantProviderContextRead};
