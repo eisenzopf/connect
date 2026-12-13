@@ -1204,8 +1204,8 @@ fn a_remote_already_held_by_another_consultation_is_refused() {
     // The customer is the remote of one consultation; a second agent tries
     // to consult with its own consultant while holding the same customer.
     let mut s = fixture();
-    s.attach(c("a2"), p("agent2")).unwrap();
-    s.attach(c("b2"), p("consultant2")).unwrap();
+    s.admit_attachment(c("a2"), p("agent2")).unwrap();
+    s.admit_attachment(c("b2"), p("consultant2")).unwrap();
     let mut h = Handoffs::new(16);
     accepted(h.consult(&s, consult_request("k1", false)));
     let mut second = consult_request("k2", false);
@@ -1286,8 +1286,8 @@ fn an_original_the_executor_already_holds_cannot_be_reused() {
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     // A Session move under original "p1" must not be reusable as a return.
-    s.attach(c("y"), p("other")).unwrap();
-    s.attach(c("y2"), p("other")).unwrap();
+    s.admit_attachment(c("y"), p("other")).unwrap();
+    s.admit_attachment(c("y2"), p("other")).unwrap();
     s.admit(MoveRequest {
         original: o("p1"),
         digest: "d-p1".into(),
