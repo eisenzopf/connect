@@ -246,12 +246,9 @@ fn record_of(
             Some(problem) => (DurableState::Failed, Some(Finish::Failed { problem })),
             // Interrupted: restart close-out, never a live finish. A
             // payload that disagrees with its stored code reads as refused.
-            None if record.code == Some(durable::FailureCode::Interrupted) => (
-                DurableState::Failed,
-                Some(Finish::Failed {
-                    problem: connect_media::replace::FinishProblem::Unavailable,
-                }),
-            ),
+            None if record.code == Some(durable::FailureCode::Interrupted) => {
+                (DurableState::Failed, Some(Finish::Interrupted))
+            }
             None => (
                 DurableState::Failed,
                 Some(Finish::Failed {
@@ -290,9 +287,13 @@ fn finish_in(
         Finish::Completed { result_json } => FinishOutcome::Committed {
             result_json: result_json.clone(),
         },
-        // A plain deadline after an attempt was sent may have taken
-        // effect: Unknown. Expired from Committing only after a proven
-        // teardown.
+        // Committing + deadline: once the INVITE or cut was sent, the far
+        // side may have applied it even though the deadline passed, so the
+        // honest record is Unknown (reconciled later; never claims nothing
+        // happened). Only when C4 proved by its teardown that nothing took
+        // effect does the path finish ExpiredAfterTeardown, stored
+        // Failed/expired. Before any attempt (Accepted) nothing was sent,
+        // so a deadline is plainly Failed/expired.
         Finish::Failed {
             problem: connect_media::replace::FinishProblem::Expired,
         } if begun => FinishOutcome::Unknown,
@@ -306,6 +307,18 @@ fn finish_in(
         },
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
+        // The close-out start-up recovery writes: Interrupted from Accepted
+        // leaves the operation ID retryable. Once an attempt was sent its
+        // effect is uncertain, so it closes Unknown.
+        Finish::Interrupted if begun => FinishOutcome::Unknown,
+        Finish::Interrupted => {
+            return tx.close_operation(
+                handle.op(),
+                S::Accepted,
+                handle.revision(),
+                Close::Interrupted,
+            )
+        }
     };
     match super::replace_finish::StoredFinish::of(&media) {
         Ok(stored) => tx.finish_kept(handle, stored.outcome()),

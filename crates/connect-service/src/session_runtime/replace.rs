@@ -417,8 +417,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     } => Finish::ExpiredAfterTeardown,
                     FinishOutcome::Failed { problem, .. } => Finish::Failed { problem: *problem },
                     FinishOutcome::Cancelled => Finish::Cancelled,
-                    // Interrupted is only ever written by restart close-out.
-                    FinishOutcome::Interrupted => return Err(DurableError::Refused),
+                    // Closed out as recovery does: retryable, never final.
+                    FinishOutcome::Interrupted => Finish::Interrupted,
                     FinishOutcome::Unknown => Finish::Unknown,
                 };
                 return match self.finish(&original, finish) {
@@ -506,6 +506,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             Finish::Completed { result_json } => result_json.clone(),
             Finish::Failed { problem } => serde_json::json!({ "code": problem.code() }).to_string(),
             Finish::ExpiredAfterTeardown => serde_json::json!({ "code": "expired" }).to_string(),
+            Finish::Interrupted => serde_json::json!({ "code": "interrupted" }).to_string(),
             Finish::Cancelled | Finish::Unknown => "{}".into(),
         };
         let journal: Vec<JournalNote> = recipients

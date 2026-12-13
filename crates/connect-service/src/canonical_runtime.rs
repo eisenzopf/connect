@@ -87,6 +87,8 @@ pub(crate) struct Runtime {
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
         std::sync::OnceLock<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
+    /// Durable keys of identities created outside the service.
+    pub(crate) late_keys: crate::session_runtime::durable_keys::LateKeys,
     pub(crate) codec_origins: Mutex<
         std::collections::BTreeMap<
             String,
@@ -372,6 +374,7 @@ impl Runtime {
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
             replacer: std::sync::OnceLock::new(),
+            late_keys: Default::default(),
             native_session_observe_owner,
             #[cfg(feature = "test-support")]
             session_update_pilot: std::sync::OnceLock::new(),

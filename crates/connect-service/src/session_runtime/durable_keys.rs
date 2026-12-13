@@ -58,6 +58,49 @@ pub(crate) async fn provision(
     Ok(keys)
 }
 
+/// Keys of identities created outside the service (Store-direct creation,
+/// as fixtures and administrative tools do), provisioned the first time
+/// such an identity submits a replace, then remembered. This is the one
+/// request-path provisioning: at most once per identity per process, and
+/// the identity's later credentials carry the keys from admission.
+#[derive(Default)]
+pub(crate) struct LateKeys {
+    known: std::sync::Mutex<std::collections::HashMap<String, DurableKeys>>,
+}
+
+impl LateKeys {
+    /// Keys this process already provisioned late, without provisioning.
+    pub(crate) fn known(&self, identity_id: &str) -> Option<DurableKeys> {
+        self.known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(identity_id)
+            .copied()
+    }
+
+    pub(crate) async fn of(
+        &self,
+        store: &Store,
+        durable: &durable::Durable,
+        identity_id: &str,
+    ) -> Result<DurableKeys, ProvisionError> {
+        if let Some(keys) = self
+            .known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(identity_id)
+        {
+            return Ok(*keys);
+        }
+        let keys = provision(store, durable, identity_id).await?;
+        self.known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(identity_id.to_owned(), keys);
+        Ok(keys)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +147,34 @@ mod tests {
         assert!(store
             .record_identity_durable_keys(&alice, a.tenant, a.principal)
             .is_ok());
+    }
+}
+
+#[cfg(test)]
+mod late_tests {
+    use super::*;
+
+    /// An identity created straight through the Store gets its keys the
+    /// first time; the second ask is answered from memory with the same keys.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn late_keys_are_provisioned_once_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::initialize(&path, connect_protocol::Limits::default()).unwrap();
+        let durable = durable::Durable::open(
+            &dir.path().join("durable.sqlite3"),
+            crate::session_runtime::durable_open::test_config(1),
+        )
+        .unwrap();
+        let alice = store.create_identity("alice").unwrap().id;
+        let late = LateKeys::default();
+        assert_eq!(late.known(&alice), None);
+        let first = late.of(&store, &durable, &alice).await.unwrap();
+        assert_eq!(late.known(&alice), Some(first));
+        assert_eq!(late.of(&store, &durable, &alice).await.unwrap(), first);
+        assert_eq!(
+            store.identity_durable_keys(&alice).unwrap().keys,
+            Some((first.tenant, first.principal))
+        );
     }
 }

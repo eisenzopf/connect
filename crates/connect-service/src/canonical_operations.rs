@@ -179,14 +179,18 @@ impl Service {
             } => (target_operation_id, Some(operation_id)),
             OperationAction::Reconcile { .. } => return Ok(None),
         };
-        let Some(replacer) = self
-            .canonical_runtime
-            .get()
-            .and_then(|runtime| runtime.replacer.get())
-            .cloned()
-        else {
+        let Some(runtime) = self.canonical_runtime.get() else {
             return Ok(None);
         };
+        let Some(replacer) = runtime.replacer.get().cloned() else {
+            return Ok(None);
+        };
+        // A binding admitted before late provisioning lacks the keys.
+        let mut caller = caller.clone();
+        if caller.keys.is_none() {
+            caller.keys = runtime.late_keys.known(&caller.identity);
+        }
+        let caller = &caller;
         if let Some((original, slot, named)) = replacer.find(&caller.identity, target) {
             let Some(view) = replacer.view(slot, &original) else {
                 return Ok(None);

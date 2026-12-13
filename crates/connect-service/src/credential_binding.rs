@@ -14,6 +14,10 @@ pub struct StoreCredentialBinding {
     /// connect-durable keys provisioning recorded for the identity; a
     /// switched command's admission takes them from here (ruling 1).
     pub(crate) durable_keys: Option<connect_session_runtime::binding::DurableKeys>,
+    /// The store actor's operation grant for `connection.replace`, read with
+    /// the credential (`Actor::permits`), so a runtime replace needs no
+    /// Store read to authorize.
+    pub(crate) may_replace: bool,
     principal: AuthenticatedPrincipal,
 }
 impl StoreCredentialBinding {
@@ -66,6 +70,7 @@ impl StoreCredentialBinding {
             credential_id: id.into(),
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),
+            may_replace: meta.actor.permits("connection.replace"),
             durable_keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),
@@ -130,6 +135,47 @@ impl StoreInvocationAuthority {
         Self {
             binding: self.binding.clone(),
             _guard: self._guard.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod replace_grant_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::StoreValidator;
+    use connect_store::Scope;
+    use rvoip_auth_core::BearerValidator;
+
+    /// The binding carries the store actor's `connection.replace` grant
+    /// (`Actor::permits`: the operation or `*`), not the coarse principal
+    /// scopes; a credential without the operation may not replace.
+    #[tokio::test]
+    async fn the_binding_carries_the_actors_replace_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            Store::initialize(
+                &dir.path().join("state.sqlite3"),
+                connect_protocol::Limits::default(),
+            )
+            .unwrap(),
+        );
+        let alice = store.create_identity("alice").unwrap().id;
+        let later = chrono::Utc::now().timestamp() + 600;
+        let mut replace = Scope::communications(vec![]);
+        replace.operations.push("connection.replace".into());
+        for (scope, expected) in [
+            (Scope::operator(), true),
+            (replace, true),
+            (Scope::collaboration(vec![]), false),
+        ] {
+            let key = store.issue(&alice, scope, later).unwrap();
+            let credential = StoreValidator::canonical(store.clone())
+                .validate_credential(&key.token)
+                .await
+                .unwrap();
+            let binding = StoreCredentialBinding::from_validated(&store, &credential).unwrap();
+            assert_eq!(binding.may_replace, expected);
         }
     }
 }

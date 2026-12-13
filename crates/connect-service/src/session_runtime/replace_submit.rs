@@ -38,7 +38,7 @@ impl Caller {
             credential: credential.to_owned(),
             identity: principal.subject.clone(),
             tenant: binding.tenant_id.clone(),
-            may_replace: principal.scopes.iter().any(|s| s == COMMAND_TYPE),
+            may_replace: binding.may_replace,
             keys: binding.durable_keys,
         }
     }
@@ -214,9 +214,9 @@ fn finish_fields(
 ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
     match outcome {
         Some(Finish::Completed { result_json }) => (serde_json::from_str(result_json).ok(), None),
-        Some(finish @ (Finish::Failed { .. } | Finish::ExpiredAfterTeardown)) => {
-            (None, Some(serde_json::json!({ "code": finish.code() })))
-        }
+        Some(
+            finish @ (Finish::Failed { .. } | Finish::ExpiredAfterTeardown | Finish::Interrupted),
+        ) => (None, Some(serde_json::json!({ "code": finish.code() }))),
         _ => (None, None),
     }
 }

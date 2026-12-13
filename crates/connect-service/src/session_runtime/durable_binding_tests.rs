@@ -400,3 +400,27 @@ fn finishes_use_the_one_typed_mapping() {
         Some(durable::FailureCode::Interrupted)
     );
 }
+
+/// Validator finding (range 01): an interrupted replace is closed out as
+/// start-up recovery does, so a retry with the same operation ID is
+/// accepted as a new attempt, not refused as a final failure.
+#[test]
+fn a_same_id_retry_after_an_interruption_is_accepted() {
+    let f = fixture();
+    let first = accept(&f.sink, "op-int");
+    let record = f.sink.finish(&first, &Finish::Interrupted, &[]).unwrap();
+    assert_eq!(record.state, DurableState::Failed);
+    assert_eq!(
+        stored(&f, "op-int").code,
+        Some(durable::FailureCode::Interrupted)
+    );
+    let retry = accept(&f.sink, "op-int");
+    // Same row ID (the operation index), a new open attempt: it finishes.
+    let record = f.sink.finish(&retry, &Finish::Cancelled, &[]).unwrap();
+    assert_eq!(record.state, DurableState::Cancelled);
+    // After an attempt was sent, an interruption is Unknown, never retryable.
+    let sent = accept(&f.sink, "op-int2");
+    f.sink.begin_external(&sent, &takeover("op-int2")).unwrap();
+    let record = f.sink.finish(&sent, &Finish::Interrupted, &[]).unwrap();
+    assert_eq!(record.state, DurableState::Unknown);
+}

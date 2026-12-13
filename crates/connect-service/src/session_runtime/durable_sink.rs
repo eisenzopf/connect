@@ -95,6 +95,11 @@ pub(crate) enum Finish {
     /// (C4) proved by its teardown that nothing took effect: stored
     /// Failed/expired. A plain deadline after an attempt stays Unknown.
     ExpiredAfterTeardown,
+    /// The media path lost the replace before anything was sent (owner
+    /// stop, endpoint gone). Closed out exactly as start-up recovery does
+    /// (`Close::Interrupted`), which leaves the operation ID retryable;
+    /// after an attempt was sent it is Unknown instead.
+    Interrupted,
 }
 
 impl Finish {
@@ -111,6 +116,7 @@ impl Finish {
             Self::ExpiredAfterTeardown => {
                 Some(connect_media::replace::FinishProblem::Expired.code())
             }
+            Self::Interrupted => Some("interrupted"),
             _ => None,
         }
     }
@@ -118,7 +124,9 @@ impl Finish {
     fn state(&self) -> DurableState {
         match self {
             Self::Completed { .. } => DurableState::Completed,
-            Self::Failed { .. } | Self::ExpiredAfterTeardown => DurableState::Failed,
+            Self::Failed { .. } | Self::ExpiredAfterTeardown | Self::Interrupted => {
+                DurableState::Failed
+            }
             Self::Cancelled => DurableState::Cancelled,
             Self::Unknown => DurableState::Unknown,
         }
