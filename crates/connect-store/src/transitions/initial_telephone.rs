@@ -520,6 +520,8 @@ pub struct InitialTelephoneAdmission {
     /// Unix seconds: the earliest expiry of the caller, endpoint and route.
     pub expires_at: i64,
     pub conversation_revision: u64,
+    /// The Session topology the phone's acceptance names.
+    pub session_topology_revision: u64,
 }
 impl Store {
     pub fn initial_telephone_admission(
@@ -544,7 +546,14 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
+        let session_topology_revision = crate::session_control::view(
+            &tx,
+            &source.conversation_id,
+            &source.session_id,
+        )?
+        .topology_revision;
         Ok(InitialTelephoneAdmission {
+            session_topology_revision,
             source,
             endpoint_actor,
             route_actor,

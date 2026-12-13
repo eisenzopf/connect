@@ -77,6 +77,9 @@ struct Job {
     invite: Option<oneshot::Sender<()>>,
     /// Fired by [`TelephonyEffect::Hangup`] or [`TelephonyEffect::Ended`].
     hangup: CancellationToken,
+    /// The leg's tenant and the credentials it is bound to (endpoint, route),
+    /// rechecked when the Store reports an authority change.
+    credentials: (connect_session_runtime::TenantId, [String; 2]),
 }
 
 /// The rvoip side of [`SipSignal`]: routes the host's media effects to the
@@ -100,7 +103,11 @@ impl RvoipSignal {
 
     /// Register a leg before it is placed; returns the INVITE permission and
     /// the hangup signal.
-    fn register(&self, call_id: &CallId) -> (oneshot::Receiver<()>, CancellationToken) {
+    fn register(
+        &self,
+        call_id: &CallId,
+        credentials: (connect_session_runtime::TenantId, [String; 2]),
+    ) -> (oneshot::Receiver<()>, CancellationToken) {
         let (tx, rx) = oneshot::channel();
         let hangup = CancellationToken::new();
         self.jobs().insert(
@@ -108,9 +115,21 @@ impl RvoipSignal {
             Job {
                 invite: Some(tx),
                 hangup: hangup.clone(),
+                credentials,
             },
         );
         (rx, hangup)
+    }
+
+    /// The distinct credentials live legs are bound to.
+    fn bound_credentials(&self) -> BTreeSet<(connect_session_runtime::TenantId, String)> {
+        self.jobs()
+            .values()
+            .flat_map(|job| {
+                let (tenant, ids) = &job.credentials;
+                ids.iter().map(move |id| (tenant.clone(), id.clone()))
+            })
+            .collect()
     }
 
     fn forget(&self, call_id: &CallId) {
@@ -545,7 +564,16 @@ impl RuntimeInitializer {
                     .as_millis() as u64,
         };
         let authority = leg_authority(&self.host, &session, admission)?;
-        let (invite, hangup) = self.signal.register(&call_id);
+        let (invite, hangup) = self.signal.register(
+            &call_id,
+            (
+                session.tenant.clone(),
+                [
+                    admission.endpoint_actor.credential_id.clone(),
+                    admission.route_actor.credential_id.clone(),
+                ],
+            ),
+        );
         if let Err(refused) = self.host.place(&session, spec, &authority) {
             self.signal.forget(&call_id);
             tracing::debug!(target: "connect_service::sip_legs", ?refused, "Runtime leg refused");
@@ -577,6 +605,21 @@ impl RuntimeInitializer {
             writer,
             admission_policy,
             target,
+            accept: (
+                admission.endpoint_actor.credential_id.clone(),
+                connect_protocol::session_control::Request {
+                    operation_id: format!("answer-{}", original.as_str()),
+                    conversation_id: source.conversation_id.clone(),
+                    session_id: source.session_id.clone(),
+                    by_participant: Some(source.target.participant_id.clone()),
+                    // The topology read with the admission: the runtime leg
+                    // writes no Session row before the answer.
+                    expected_revision: Some(admission.session_topology_revision),
+                    action: Action::Accept {
+                        capabilities: serde_json::Value::Null,
+                    },
+                },
+            ),
             call_id: call_id.clone(),
             original,
             deadline,
@@ -841,6 +884,9 @@ struct Leg {
     writer: Arc<RuntimeInviteAuthority>,
     admission_policy: Arc<RuntimeLegPolicy>,
     target: Target,
+    /// The phone's Session acceptance: the sessions command's own Store path
+    /// (ruling 2026-12-12 (b)), run with the endpoint credential on answer.
+    accept: (String, connect_protocol::session_control::Request),
     call_id: CallId,
     original: OriginalId,
     deadline: tokio::time::Instant,
@@ -933,6 +979,24 @@ impl Leg {
         ) {
             return Err(Error::forbidden());
         }
+        // The phone accepts the Session through the sessions command's own
+        // Store path (unswitched; the old answer ran the same command).
+        let (credential, mut request) = self.accept.clone();
+        request.action = Action::Accept {
+            capabilities: serde_json::json!({ "audio": [codec.name] }),
+        };
+        let store = self.runtime.media.store.clone();
+        crate::canonical_consultation::store_call(move || {
+            store.execute(
+                &credential,
+                &connect_protocol::Operation::SessionControl { request },
+            )
+        })
+        .await
+        .map_err(|error| {
+            tracing::debug!(target: "connect_service::sip_legs", code = %error.code, "Runtime phone Session accept refused");
+            error
+        })?;
         let revision = self
             .runtime
             .participant_revision_until(&sid, self.deadline, &self.cancel)
@@ -1085,8 +1149,78 @@ impl crate::Service {
             .sip_legs
             .set(host.clone())
             .map_err(|_| Error::new("conflict", "Runtime SIP legs already installed"))?;
+        revocations(&self.store, &host, &signal, runtime.stop.child_token())?;
         Ok(RuntimeInitializer::new(
             runtime, adapter, host, signal, telephone, profiles, legacy, capacity,
         ))
     }
+}
+
+/// Wakes the revocation check: the Store's authority-change hint.
+struct AuthorityHint(tokio::sync::Notify);
+impl connect_store::StoreChangeSignal for AuthorityHint {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        if matches!(change, connect_store::StoreChange::PeerAuthority) {
+            self.0.notify_one();
+        }
+    }
+}
+
+/// Ends live legs whose endpoint or route credential stopped being current.
+/// The Store's authority hint wakes it (notifications are hints): it then
+/// reads each credential live legs are bound to once, and revokes the
+/// refused ones in the host, which hangs those legs up with `Revoked`. No
+/// read happens without an authority change.
+fn revocations(
+    store: &Arc<connect_store::Store>,
+    host: &Arc<SipLegHost>,
+    signal: &Arc<RvoipSignal>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let hint = Arc::new(AuthorityHint(tokio::sync::Notify::new()));
+    let registered: Arc<dyn connect_store::StoreChangeSignal> = hint.clone();
+    store.register_store_changes(&registered)?;
+    let (store, host, signal) = (store.clone(), Arc::downgrade(host), Arc::downgrade(signal));
+    tokio::spawn(async move {
+        // The registration lives as long as this task.
+        let _registered = registered;
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = hint.0.notified() => {}
+            }
+            let (Some(host), Some(signal)) = (host.upgrade(), signal.upgrade()) else {
+                return;
+            };
+            let bound = signal.bound_credentials();
+            if bound.is_empty() {
+                continue;
+            }
+            let store = store.clone();
+            let refused = crate::canonical_consultation::store_call(move || {
+                Ok(bound
+                    .into_iter()
+                    .filter(|(_, id)| {
+                        store.credential_metadata(id).is_err_and(|error| {
+                            matches!(error.code.as_str(), "unauthorized" | "forbidden")
+                        })
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_default();
+            for (tenant, id) in refused {
+                let Ok(credential) = CredentialId::new(id.as_str()) else {
+                    continue;
+                };
+                let subject = connect_session_runtime::binding::Subject {
+                    tenant,
+                    kind: connect_session_runtime::binding::SubjectKind::Credential(credential),
+                };
+                let ended = host.revoke(subject, host.now().saturating_add(60_000));
+                tracing::debug!(target: "connect_service::sip_legs", ended, "Runtime legs revoked");
+            }
+        }
+    });
+    Ok(())
 }
