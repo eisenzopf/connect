@@ -32,8 +32,16 @@ struct Sink {
     /// The next this many finishes fail as if the writer were down.
     failing_finishes: std::sync::atomic::AtomicU32,
     finish_calls: std::sync::atomic::AtomicU32,
+    /// Begin records wait like finishes while held.
+    hold_begins: AtomicBool,
 }
 impl Sink {
+    fn wait_released(&self) {
+        let mut held = self.hold_finish.lock().unwrap();
+        while *held {
+            held = self.released.wait(held).unwrap();
+        }
+    }
     fn hold(&self) {
         *self.hold_finish.lock().unwrap() = true;
     }
@@ -46,6 +54,9 @@ impl Sink {
     }
 }
 impl DurableSink for Sink {
+    fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        self.memory.stored(key)
+    }
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         self.memory.accept(record)
     }
@@ -54,6 +65,9 @@ impl DurableSink for Sink {
         a: &AcceptedRef,
         attempt: &ExternalAttempt,
     ) -> Result<(), DurableError> {
+        if self.hold_begins.load(Ordering::Acquire) {
+            self.wait_released();
+        }
         self.memory.begin_external(a, attempt)
     }
     fn finish(
@@ -83,11 +97,35 @@ impl DurableSink for Sink {
 struct Media {
     effects: Mutex<Vec<Effect>>,
     cuts: Mutex<Vec<CutPlan>>,
+    /// Preparation does not finish (the target cannot allocate yet).
+    hold_preparation: AtomicBool,
+    /// The membership each snapshot carried, in order.
+    memberships: Mutex<Vec<Option<connect_media::replace::CurrentMembership>>>,
+    /// Returned from the next media call, whatever its effect.
+    emit: Mutex<Vec<MediaEffect>>,
+    /// What the path sent after its begin was recorded (INVITE, cut).
+    sent: Mutex<Vec<connect_media::replace::Begun>>,
+    /// Every begin record outcome the path was told.
+    begins: Mutex<Vec<(connect_media::replace::Begun, bool)>>,
 }
 impl ReplaceMedia for Media {
-    fn media(&self, _slot: SlotRef, effect: Effect, _live: &ReplaceLive) -> Vec<MediaEffect> {
+    fn media(&self, _slot: SlotRef, effect: Effect, live: &ReplaceLive) -> Vec<MediaEffect> {
+        self.memberships
+            .lock()
+            .unwrap()
+            .push(live.membership.clone());
+        let prepared = match &effect {
+            Effect::Prepare { original, .. } if !self.hold_preparation.load(Ordering::Acquire) => {
+                vec![MediaEffect::Prepared {
+                    original: original.as_str().into(),
+                }]
+            }
+            _ => Vec::new(),
+        };
         self.effects.lock().unwrap().push(effect);
-        Vec::new()
+        let mut out = std::mem::take(&mut *self.emit.lock().unwrap());
+        out.extend(prepared);
+        out
     }
     fn cut(&self, _slot: SlotRef, plan: CutPlan, live: &ReplaceLive) -> Vec<MediaEffect> {
         // The snapshot names the replace being cut.
@@ -98,7 +136,17 @@ impl ReplaceMedia for Media {
     fn notice(&self, _slot: SlotRef, _effect: Effect, _live: &ReplaceLive) -> Vec<MediaEffect> {
         Vec::new()
     }
-    fn event(&self, _slot: SlotRef, _event: OwnerEvent, _live: &ReplaceLive) -> Vec<MediaEffect> {
+    fn event(&self, _slot: SlotRef, event: OwnerEvent, _live: &ReplaceLive) -> Vec<MediaEffect> {
+        if let OwnerEvent::BeginRecorded {
+            begun, recorded, ..
+        } = event
+        {
+            self.begins.lock().unwrap().push((begun.clone(), recorded));
+            // A step is sent only once its begin record committed.
+            if recorded {
+                self.sent.lock().unwrap().push(begun);
+            }
+        }
         Vec::new()
     }
 }
@@ -213,6 +261,7 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         required: vec![audio(Direction::Receive), audio(Direction::Send)],
         within,
         recipients: vec!["idn-alice".into(), "idn-bob".into()],
+        named: Default::default(),
     }
 }
 
@@ -235,7 +284,7 @@ async fn prepared(r: &Rig, operation: &str) {
     eventually("prepare", || {
         r.media.effects.lock().unwrap().iter().any(
             |e| matches!(e, Effect::Prepare { original, .. } if original.as_str() == operation),
-        )
+        ) && r.replacer.status(r.slot, &o(operation)) == ReplaceStatus::Preparing
     })
     .await;
     assert_eq!(
@@ -716,7 +765,7 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
             "{effect:?} is owner memory only"
         );
     }
-    r.carriers.report(owner_only);
+    r.carriers.report(r.slot, owner_only);
     assert_eq!(r.sink.writes(), accepted, "phase effects write nothing");
     // The dial begin commits (Committing plus the attempt) before the path
     // sends its INVITE; the cut begin is a second attempt.
@@ -734,10 +783,14 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
         .attempts
         .iter()
         .any(|a| a.provider == "sip-invite" && a.idempotency_key == "call-1@pbx"));
-    r.carriers.report(vec![MediaEffect::CutBegun {
-        original: original(),
-        revision: 4,
-    }]);
+    r.carriers.report(
+        r.slot,
+        vec![MediaEffect::CutBegun {
+            original: original(),
+            revision: 4,
+        }],
+    );
+    eventually("cut begin recorded", || r.sink.writes().externals == 2).await;
     assert_eq!(
         r.sink.writes(),
         Writes {
@@ -746,10 +799,14 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
             ..Default::default()
         }
     );
-    r.carriers.report(vec![MediaEffect::Finished {
-        original: original(),
-        outcome: FinishOutcome::Unknown,
-    }]);
+    r.carriers.report(
+        r.slot,
+        vec![MediaEffect::Finished {
+            original: original(),
+            outcome: FinishOutcome::Unknown,
+        }],
+    );
+    eventually("finish", || finished(&r, "op-tel").is_some()).await;
     let done = finished(&r, "op-tel").expect("one finish");
     assert_eq!(done.outcome, Some(Finish::Unknown));
     let writes = r.sink.writes();
@@ -789,5 +846,257 @@ async fn a_cancel_after_the_cut_starts_is_refused_and_stays_committing() {
     eventually("finish", || finished(&r, "op-late-cancel").is_some()).await;
     let done = finished(&r, "op-late-cancel").unwrap();
     assert_eq!(done.state, DurableState::Completed, "not cancelled");
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn status_says_preparing_only_once_the_media_path_finished_preparation() {
+    // Strict gate 1: Preparing means the target's allocation is accepted.
+    let r = rig();
+    r.media.hold_preparation.store(true, Ordering::Release);
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-gate", 60_000))
+        .unwrap();
+    eventually("prepare effect", || {
+        r.media
+            .effects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Effect::Prepare { .. }))
+    })
+    .await;
+    assert_eq!(
+        r.replacer.receipt_state_for_test(r.slot, &o("op-gate")),
+        Some(ReceiptState::Preparing),
+        "the owner is preparing"
+    );
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-gate")),
+        ReplaceStatus::Accepted,
+        "not Preparing before the media path can accept the allocation"
+    );
+    r.carriers.report(
+        r.slot,
+        vec![MediaEffect::Prepared {
+            original: "op-gate".into(),
+        }],
+    );
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-gate")),
+        ReplaceStatus::Preparing
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn the_snapshot_membership_is_the_owners_and_a_claimed_one_is_refused() {
+    use crate::session_runtime::replace_media_adapter::{owner_member, target_member};
+    use connect_media::replace::LiveRefusal;
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-member", 60_000))
+        .unwrap();
+    eventually("prepare effect", || {
+        !r.media.memberships.lock().unwrap().is_empty()
+    })
+    .await;
+    let held = r.carriers.snapshot(Some(&o("op-member")));
+    let member = held.membership.clone().expect("the owner's membership");
+    assert_eq!(
+        (member.participant_id.as_str(), member.membership_epoch),
+        ("alice", 1)
+    );
+    assert!(member.current);
+    assert_eq!(
+        r.media.memberships.lock().unwrap()[0],
+        Some(member.clone()),
+        "the media path saw the owner's membership"
+    );
+    // A request claiming another epoch or participant is refused: the check
+    // compares against what the owner holds, never the claim.
+    assert!(held.current_member("alice", 1).is_ok());
+    assert_eq!(
+        held.current_member("alice", 2).err(),
+        Some(LiveRefusal::Forbidden)
+    );
+    assert_eq!(
+        held.current_member("bob", 1).err(),
+        Some(LiveRefusal::Forbidden)
+    );
+    let c2 = owner_member(&held, "idn-alice").unwrap();
+    assert_eq!(
+        (c2.membership_epoch, c2.active, c2.present),
+        (1, true, true)
+    );
+    let c3 = target_member(
+        &held,
+        "idn-alice",
+        "cnv",
+        connect_protocol::provisioning::IdentityKind::Human,
+    )
+    .unwrap();
+    assert_eq!((c3.membership_epoch, c3.active), (1, true));
+
+    // The owner re-grants alice at epoch 2 (a rejoin): a request still
+    // claiming epoch 1 is refused, and so is the C2 owner input for it.
+    r.replacer
+        .owner()
+        .turn(r.slot, |s| {
+            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+        })
+        .unwrap();
+    let moved = r.carriers.snapshot(Some(&o("op-member")));
+    assert_eq!(
+        moved.current_member("alice", 1).err(),
+        Some(LiveRefusal::Forbidden)
+    );
+    assert_eq!(
+        owner_member(&moved, "idn-alice").unwrap().membership_epoch,
+        2
+    );
+
+    // The owner holds no membership for a replace it does not know: the
+    // request's claim alone never makes one.
+    let unknown = r.carriers.snapshot(Some(&o("op-other")));
+    assert_eq!(unknown.membership, None);
+    assert_eq!(
+        unknown.current_member("alice", 1).err(),
+        Some(LiveRefusal::Missing("membership"))
+    );
+    assert!(owner_member(&unknown, "idn-alice").is_none());
+    r.stop.cancel();
+}
+
+fn prepare_effect(operation: &str) -> Effect {
+    Effect::Prepare {
+        original: o(operation),
+        candidate: c("phone"),
+        generation: 1,
+        required: vec![audio(Direction::Send)],
+    }
+}
+
+async fn accepted_rig(operation: &str) -> Rig {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit(operation, 60_000))
+        .unwrap();
+    eventually("accepted", || r.sink.writes().accepts == 1).await;
+    // The owner's own Prepare reached the path first.
+    eventually("prepare", || !r.media.effects.lock().unwrap().is_empty()).await;
+    r
+}
+
+/// M1: durable effects a media call returns are written on the durable
+/// lane. The media call returns while the writer is held, from inside a
+/// tokio runtime, without blocking or panicking; the writes land in order
+/// once the writer is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_media_effects_never_block_the_media_call() {
+    use connect_media::replace::Begun;
+    let r = accepted_rig("op-lane").await;
+    r.sink.hold_begins.store(true, Ordering::Release);
+    r.sink.hold();
+    let original = || "op-lane".to_owned();
+    *r.media.emit.lock().unwrap() = vec![
+        MediaEffect::DialBegun {
+            original: original(),
+            revision: 1,
+            call_id: "call-lane".into(),
+        },
+        MediaEffect::CutBegun {
+            original: original(),
+            revision: 2,
+        },
+        MediaEffect::Finished {
+            original: original(),
+            outcome: FinishOutcome::Cancelled,
+        },
+    ];
+    let started = std::time::Instant::now();
+    Carriers::media(&*r.carriers, r.slot, prepare_effect("op-lane"));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the media call returned without waiting for the writer"
+    );
+    assert_eq!(r.sink.writes().externals, 0, "held: nothing written yet");
+    assert!(
+        r.media.sent.lock().unwrap().is_empty(),
+        "nothing sent before its record"
+    );
+    r.sink.release();
+    eventually("finish", || finished(&r, "op-lane").is_some()).await;
+    let writes = r.sink.writes();
+    assert_eq!((writes.externals, writes.finishes), (2, 1));
+    assert_eq!(
+        *r.media.sent.lock().unwrap(),
+        vec![
+            Begun::Dial {
+                revision: 1,
+                call_id: "call-lane".into()
+            },
+            Begun::Cut { revision: 2 }
+        ],
+        "each step sent after its own record, in order"
+    );
+    assert_eq!(
+        finished(&r, "op-lane").unwrap().outcome,
+        Some(Finish::Cancelled)
+    );
+    r.stop.cancel();
+}
+
+/// M2: a dial whose begin record fails is never sent (no INVITE).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_dial_begin_sends_no_invite() {
+    use connect_media::replace::Begun;
+    let r = accepted_rig("op-dial").await;
+    r.sink.memory.fail_next(DurableError::Refused);
+    *r.media.emit.lock().unwrap() = vec![MediaEffect::DialBegun {
+        original: "op-dial".into(),
+        revision: 1,
+        call_id: "call-dial".into(),
+    }];
+    Carriers::media(&*r.carriers, r.slot, prepare_effect("op-dial"));
+    eventually("begin outcome", || {
+        !r.media.begins.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        *r.media.begins.lock().unwrap(),
+        vec![(
+            Begun::Dial {
+                revision: 1,
+                call_id: "call-dial".into()
+            },
+            false
+        )]
+    );
+    assert!(r.media.sent.lock().unwrap().is_empty(), "no INVITE");
+    assert_eq!(r.sink.writes().externals, 0);
+    r.stop.cancel();
+}
+
+/// M2: a cut whose begin record fails is never applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_cut_begin_applies_no_cut() {
+    use connect_media::replace::Begun;
+    let r = accepted_rig("op-cutfail").await;
+    r.sink.memory.fail_next(DurableError::Unknown);
+    *r.media.emit.lock().unwrap() = vec![MediaEffect::CutBegun {
+        original: "op-cutfail".into(),
+        revision: 7,
+    }];
+    Carriers::media(&*r.carriers, r.slot, prepare_effect("op-cutfail"));
+    eventually("begin outcome", || {
+        !r.media.begins.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        *r.media.begins.lock().unwrap(),
+        vec![(Begun::Cut { revision: 7 }, false)]
+    );
+    assert!(r.media.sent.lock().unwrap().is_empty(), "no cut");
     r.stop.cancel();
 }

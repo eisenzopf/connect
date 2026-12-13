@@ -177,6 +177,9 @@ pub(crate) trait DurableSink: Send + Sync + 'static {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError>;
+    /// The stored record of `key`, one read (status after this process
+    /// forgot the replace, or after a restart). Not on any live path.
+    fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError>;
 }
 
 /// Counted writes, for statement and work budgets in tests.
@@ -255,6 +258,10 @@ impl MemoryInner {
 }
 
 impl DurableSink for MemorySink {
+    fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        Ok(self.record(key))
+    }
+
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         let mut inner = self.lock();
         inner.injected()?;

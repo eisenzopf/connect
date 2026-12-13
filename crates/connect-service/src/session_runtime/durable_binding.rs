@@ -152,7 +152,7 @@ impl DurableBinding {
 
     /// The stored record of `key` (status and replay after this process
     /// finished it, or after a restart): one read on the unique key.
-    pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+    fn read_stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         let (owner, operation) = (owner_key(key), key.operation.clone());
         let found = self
             .runtime
@@ -162,7 +162,11 @@ impl DurableBinding {
             )
             .map(|done| self.charge(done))
             .map_err(error)?;
-        Ok(found.map(|record| record_of(&record, key, &self.record_id(record.op))))
+        // Only replace records answer here; other commands' operations
+        // belong to their own owners.
+        Ok(found
+            .filter(|record| record.command == durable::Command::ConnectionReplace)
+            .map(|record| record_of(&record, key, &self.record_id(record.op))))
     }
 
     /// Append what a committed finish owes the journal; keep it owed on error.
@@ -394,6 +398,10 @@ fn entries_of(
 }
 
 impl DurableSink for DurableBinding {
+    fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        self.read_stored(key)
+    }
+
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         let command = command_of(record.command_type).ok_or(DurableError::Refused)?;
         let owner = owner_key(&record.key);
@@ -499,7 +507,9 @@ impl DurableSink for DurableBinding {
         let Some((handle, op, conversation)) = open else {
             // Already finished by this process: idempotent for the same
             // outcome, refused otherwise.
-            let stored = self.stored(&accepted.key)?.ok_or(DurableError::NotOpen)?;
+            let stored = self
+                .read_stored(&accepted.key)?
+                .ok_or(DurableError::NotOpen)?;
             return match (&stored.outcome, stored.state.is_final()) {
                 (Some(done), true) if done == outcome && stored.accepted == *accepted => Ok(stored),
                 _ => Err(DurableError::NotOpen),

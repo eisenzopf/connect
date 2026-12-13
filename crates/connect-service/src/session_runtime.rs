@@ -141,8 +141,33 @@ pub(crate) struct SessionRuntime {
     pub(crate) agreement: shadow_replace::Agreement,
     pub(crate) status: shadow_status::StatusShadow,
     /// The authenticated identity behind each attached connection, projected
-    /// with the attachment so a switched command authorizes from memory.
-    owners: std::sync::Mutex<std::collections::HashMap<ConnectionId, Arc<str>>>,
+    /// with the attachment so a switched command authorizes from memory, and
+    /// the public connection ID each runtime attachment answers to.
+    owners: std::sync::Mutex<Projections>,
+}
+
+/// One attached connection as the registry projected it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Attached {
+    pub(crate) runtime: ConnectionId,
+    pub(crate) identity: Arc<str>,
+    pub(crate) slot: SlotRef,
+}
+
+#[derive(Default)]
+struct Projections {
+    by_runtime: std::collections::HashMap<ConnectionId, (Arc<str>, Arc<str>, SlotRef)>,
+    by_public: std::collections::HashMap<Arc<str>, ConnectionId>,
+}
+
+impl Projections {
+    fn remove(&mut self, connection: &ConnectionId) {
+        if let Some((_, public, _)) = self.by_runtime.remove(connection) {
+            if self.by_public.get(&public) == Some(connection) {
+                self.by_public.remove(&public);
+            }
+        }
+    }
 }
 
 impl SessionRuntime {
@@ -298,12 +323,24 @@ impl SessionRuntime {
         })
     }
 
-    /// Projection: the identity that authenticated `connection`.
-    pub(crate) fn project_owner(&self, connection: ConnectionId, identity: &str) {
-        self.owners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(connection, identity.into());
+    /// Projection: the identity that authenticated `connection`, the public
+    /// connection ID it answers to and the Session it is attached in.
+    pub(crate) fn project_owner(
+        &self,
+        connection: ConnectionId,
+        public: &str,
+        identity: &str,
+        slot: SlotRef,
+    ) {
+        let mut projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        projections.remove(&connection);
+        let public: Arc<str> = public.into();
+        projections
+            .by_public
+            .insert(public.clone(), connection.clone());
+        projections
+            .by_runtime
+            .insert(connection, (identity.into(), public, slot));
     }
 
     /// The identity behind an attached connection, from memory.
@@ -311,8 +348,21 @@ impl SessionRuntime {
         self.owners
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .by_runtime
             .get(connection)
-            .cloned()
+            .map(|(identity, _, _)| identity.clone())
+    }
+
+    /// The runtime attachment a public connection ID names, from memory.
+    pub(crate) fn attached(&self, public: &str) -> Option<Attached> {
+        let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        let runtime = projections.by_public.get(public)?;
+        let (identity, _, slot) = projections.by_runtime.get(runtime)?;
+        Some(Attached {
+            runtime: runtime.clone(),
+            identity: identity.clone(),
+            slot: *slot,
+        })
     }
 
     /// Projection: the attachment's connection ended.
@@ -634,6 +684,7 @@ pub(crate) mod replace;
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
 pub(crate) mod replace_recovery;
+pub(crate) mod replace_submit;
 pub(crate) mod replace_wiring;
 pub(crate) mod routed_carriers;
 pub(crate) mod shadow_replace;

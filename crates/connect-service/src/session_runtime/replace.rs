@@ -23,6 +23,7 @@ use connect_session_runtime::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use connect_media::replace::live::CurrentMembership;
 /// Media and notification work, carried by the rvoip adapter
 /// (`connect_media::replace`, the step-C interface): it takes the owner's
 /// [`ReplaceLive`] snapshot and returns [`MediaEffect`]s instead of touching
@@ -88,7 +89,25 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) within: u64,
     /// Participant identities that receive the finished journal entry.
     pub(crate) recipients: Vec<String>,
+    /// The scope fields the client's operation record names.
+    pub(crate) named: super::replace_submit::Named,
 }
+
+/// What a client's operation record says about an accepted live replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AcceptView {
+    pub(crate) record_id: String,
+    /// Unix seconds.
+    pub(crate) created_at: i64,
+    /// Unix seconds.
+    pub(crate) expires_at: Option<i64>,
+    /// The state a pending cancel leaves unchanged.
+    pub(crate) underlying: connect_protocol::transitions::OperationState,
+}
+
+/// How long a submit waits for its accepted record before answering that
+/// the outcome is not known yet (the client retries the same operation ID).
+const ACCEPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReplaceRefusal {
@@ -141,6 +160,33 @@ struct Live {
     /// Media effects returned for this replace, in order, for the owner to
     /// apply (step C/D integration).
     media_effects: Vec<MediaEffect>,
+    /// The Session, moving participant and incumbent connection: the
+    /// snapshot's membership is read from the owner for these, never taken
+    /// from a request.
+    slot: SlotRef,
+    participant: ParticipantId,
+    old: ConnectionId,
+    /// The media path finished preparation, so the target's allocation is
+    /// accepted: only then may status say Preparing (strict gate 1).
+    prepared: bool,
+    named: super::replace_submit::Named,
+    /// Unix seconds at admission.
+    created_at: i64,
+    /// The accepted record's write ended (committed, replayed or refused).
+    accept_settled: bool,
+    accept_refused: Option<ReplaceRefusal>,
+    /// Submits waiting for the accepted record; woken once, never polled.
+    accept_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Live {
+    fn settle_accept(&mut self, refused: Option<ReplaceRefusal>) {
+        self.accept_settled = true;
+        self.accept_refused = refused;
+        for waiter in self.accept_waiters.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
 }
 
 /// First wait before retrying a finish that did not commit, doubled each
@@ -167,6 +213,10 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     budgets: Arc<dyn CapacityBudgets>,
     /// Owner-held lease generations (replace the Store's `.current()` leases).
     leases: Mutex<LiveGenerations>,
+    /// The durable lane: durable media effects in order, written on the
+    /// blocking pool, never on the media, notice or event call that
+    /// returned them (host.rs: storage never blocks media).
+    lane: OnceLock<tokio::sync::mpsc::UnboundedSender<(SlotRef, MediaEffect)>>,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
@@ -186,6 +236,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
+            lane: OnceLock::new(),
         })
     }
 
@@ -195,7 +246,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let Some(original) = original else {
             return ReplaceLive::default();
         };
-        let revision = self.lock().get(original).map_or(0, |l| l.revision);
+        let held = self
+            .lock()
+            .get(original)
+            .map(|l| (l.revision, l.slot, l.participant.clone(), l.old.clone()));
+        let revision = held.as_ref().map_or(0, |h| h.0);
+        let membership =
+            held.and_then(|(_, slot, participant, old)| self.membership(slot, &participant, &old));
         ReplaceLive {
             original: original.as_str().to_owned(),
             revision,
@@ -204,20 +261,52 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .snapshot(),
+            membership,
             ..ReplaceLive::default()
         }
     }
 
+    /// The moving participant's membership as the Session owner holds it
+    /// now: its published permit (epoch) and whether the incumbent
+    /// attachment is still active. None when the owner holds no permit.
+    /// Requests and command payloads never fill this.
+    fn membership(
+        &self,
+        slot: SlotRef,
+        participant: &ParticipantId,
+        old: &ConnectionId,
+    ) -> Option<CurrentMembership> {
+        let owner = self.owner()?;
+        owner
+            .read(slot, |s| {
+                let permit = s.permit_of(participant)?;
+                let present = s.attachment(old).is_some_and(|a| {
+                    &a.participant == participant
+                        && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                });
+                Some(CurrentMembership {
+                    participant_id: participant.as_str().to_owned(),
+                    membership_epoch: permit.epoch,
+                    presence: if present { "present" } else { "away" }.into(),
+                    current: true,
+                })
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Keep what the media path returned for the owner to apply.
-    fn take_effects(&self, original: Option<&OriginalId>, effects: Vec<MediaEffect>) {
-        // Durable effects go to the writer; the rest is owner memory only.
+    fn take_effects(
+        &self,
+        slot: SlotRef,
+        original: Option<&OriginalId>,
+        effects: Vec<MediaEffect>,
+    ) {
+        // Durable effects go to the durable lane; the rest is owner memory.
         let (durable, effects): (Vec<_>, Vec<_>) =
             effects.into_iter().partition(MediaEffect::is_durable);
-        for effect in &durable {
-            if let Err(error) = self.record_durable(effect) {
-                tracing::debug!(target: "connect_service::replace", ?error,
-                    "Durable media effect not recorded");
-            }
+        if !durable.is_empty() {
+            self.to_durable_lane(slot, durable);
         }
         if effects.is_empty() {
             return;
@@ -226,6 +315,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         match original.and_then(|o| live.get_mut(o)) {
             Some(entry) => {
                 entry.revision += 1;
+                entry.prepared |= effects
+                    .iter()
+                    .any(|e| matches!(e, MediaEffect::Prepared { .. }));
                 entry.media_effects.extend(effects);
             }
             None => tracing::debug!(
@@ -236,10 +328,57 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
+    /// Hand durable effects to the durable lane, in order. Without a tokio
+    /// runtime (synchronous callers) they are written inline.
+    fn to_durable_lane(&self, slot: SlotRef, durable: Vec<MediaEffect>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            for effect in durable {
+                let recorded = self.record_durable(&effect).is_ok();
+                self.recorded(slot, &effect, recorded);
+            }
+            return;
+        };
+        let lane = self.lane.get_or_init(|| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            handle.spawn(durable_lane(self.me.clone(), rx));
+            tx
+        });
+        for effect in durable {
+            if let Err(refused) = lane.send((slot, effect)) {
+                // The lane is gone (shutdown): nothing was recorded, so
+                // nothing it would begin may be sent.
+                let (slot, effect) = refused.0;
+                self.recorded(slot, &effect, false);
+            }
+        }
+    }
+
+    /// A durable effect's write ended. A dial or cut begin is reported to
+    /// the media path, which sends the INVITE or the cut only when it was
+    /// recorded (M2). A failed finish is already kept and retried with the
+    /// same handle by [`Self::finish`].
+    fn recorded(&self, slot: SlotRef, effect: &MediaEffect, recorded: bool) {
+        if let Some((original, begun)) = connect_media::replace::Begun::of(effect) {
+            if !recorded {
+                tracing::warn!(target: "connect_service::replace", %original, ?begun,
+                    "Begin record failed; the step is not sent");
+            }
+            self.deliver(
+                slot,
+                OwnerEvent::BeginRecorded {
+                    original: original.to_owned(),
+                    begun,
+                    recorded,
+                },
+            );
+        }
+    }
+
     /// Record one durable media effect and wait for the writer: dial begin
     /// (with its Call-ID) and cut begin as the replace's external attempts,
-    /// and its one finish. A path calls this before it sends what the effect
-    /// begins, so a restart finds the attempt. Owner-only effects are refused.
+    /// and its one finish. Blocking: call it only on the durable lane or a
+    /// blocking thread, never on a media, notice or event call. Owner-only
+    /// effects are refused.
     pub(crate) fn record_durable(&self, effect: &MediaEffect) -> Result<(), DurableError> {
         let (original, attempt) = match effect {
             MediaEffect::DialBegun {
@@ -297,10 +436,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     /// Effects the media path reported after its call returned.
-    pub(crate) fn report(&self, effects: Vec<MediaEffect>) {
+    pub(crate) fn report(&self, slot: SlotRef, effects: Vec<MediaEffect>) {
         for effect in effects {
             let original = OriginalId::new(effect_original(&effect)).ok();
-            self.take_effects(original.as_ref(), vec![effect]);
+            self.take_effects(slot, original.as_ref(), vec![effect]);
         }
     }
 
@@ -475,7 +614,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let original = super::routed_carriers::original_of(&effect).cloned();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.media(slot, effect, &live);
-        self.take_effects(original.as_ref(), effects);
+        self.take_effects(slot, original.as_ref(), effects);
     }
 
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
@@ -513,7 +652,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
             if recorded {
                 let effects = media.cut(slot, plan, &snapshot);
                 if let Some(me) = me.upgrade() {
-                    me.take_effects(Some(&original), effects);
+                    me.take_effects(slot, Some(&original), effects);
                 }
             } else if let Some(owner) = owner.and_then(|w| w.upgrade()) {
                 // Not sent: definitely unpublished. A revoked grant ends the
@@ -542,6 +681,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     Ok(Accept::New(accepted)) => {
                         if let Some(entry) = self.lock().get_mut(original) {
                             entry.accepted = Some(accepted);
+                            entry.settle_accept(None);
                         }
                         DurableOutcome::Committed
                     }
@@ -549,13 +689,25 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
                             entry.replayed = Some(existing);
+                            entry.settle_accept(None);
                         }
                         DurableOutcome::Refused
                     }
-                    Ok(Accept::Conflict) | Err(DurableError::Refused | DurableError::NotOpen) => {
+                    Ok(Accept::Conflict) => {
                         self.capacity().release(original);
+                        if let Some(entry) = self.lock().get_mut(original) {
+                            entry.settle_accept(Some(ReplaceRefusal::Conflict));
+                        }
                         DurableOutcome::Refused
                     }
+                    Err(DurableError::Refused | DurableError::NotOpen) => {
+                        self.capacity().release(original);
+                        if let Some(entry) = self.lock().get_mut(original) {
+                            entry.settle_accept(Some(ReplaceRefusal::Stopped));
+                        }
+                        DurableOutcome::Refused
+                    }
+                    // The worker retries the same write; waiters stay.
                     Err(DurableError::Unknown) => DurableOutcome::Unknown,
                 }
             }
@@ -577,7 +729,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let original = super::routed_carriers::original_of(&effect).cloned();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.notice(slot, effect, &live);
-        self.take_effects(original.as_ref(), effects);
+        self.take_effects(slot, original.as_ref(), effects);
     }
 }
 
@@ -588,7 +740,24 @@ impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
         let original = OriginalId::new(event.original()).ok();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.event(slot, event, &live);
-        self.take_effects(original.as_ref(), effects);
+        self.take_effects(slot, original.as_ref(), effects);
+    }
+}
+
+/// The durable lane's worker: one write at a time on the blocking pool, in
+/// the order the media path returned them. Ends with the carriers.
+async fn durable_lane<S: DurableSink, M: ReplaceMedia>(
+    me: Weak<ReplaceCarriers<S, M>>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<(SlotRef, MediaEffect)>,
+) {
+    while let Some((slot, effect)) = rx.recv().await {
+        let Some(carriers) = me.upgrade() else { return };
+        let job = effect.clone();
+        let recorded = tokio::task::spawn_blocking(move || carriers.record_durable(&job).is_ok())
+            .await
+            .unwrap_or(false);
+        let Some(carriers) = me.upgrade() else { return };
+        carriers.recorded(slot, &effect, recorded);
     }
 }
 
@@ -749,6 +918,15 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         finishing: false,
                         owed: None,
                         retrying: false,
+                        slot,
+                        participant: submit.participant.clone(),
+                        old: submit.old.clone(),
+                        prepared: false,
+                        named: submit.named.clone(),
+                        created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
+                        accept_settled: false,
+                        accept_refused: None,
+                        accept_waiters: Vec::new(),
                     },
                 );
             }
@@ -821,6 +999,11 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 return ReplaceStatus::CancelRequested;
             }
         }
+        let prepared = self
+            .carriers
+            .lock()
+            .get(original)
+            .is_some_and(|entry| entry.prepared);
         match self
             .owner
             .receipt(slot, original)
@@ -829,9 +1012,135 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .map(|r| r.state)
         {
             Some(ReceiptState::Accepted) | None => ReplaceStatus::Accepted,
-            Some(ReceiptState::Preparing) => ReplaceStatus::Preparing,
+            // Strict gate 1: Preparing only once the target's allocation is
+            // accepted, which the media path says by finishing preparation.
+            Some(ReceiptState::Preparing) if prepared => ReplaceStatus::Preparing,
+            Some(ReceiptState::Preparing) => ReplaceStatus::Accepted,
             Some(_) => ReplaceStatus::Committing,
         }
+    }
+
+    /// Wait for the accepted record of a submitted replace: woken by the
+    /// durable worker when the write ends. The replayed record of a command
+    /// accepted before (for example before a restart) answers as accepted.
+    pub(crate) async fn accepted(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Result<AcceptView, ReplaceRefusal> {
+        let waiting = {
+            let mut live = self.carriers.lock();
+            let entry = live.get_mut(original).ok_or(ReplaceRefusal::Stopped)?;
+            if entry.accept_settled {
+                None
+            } else {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                entry.accept_waiters.push(tx);
+                Some(rx)
+            }
+        };
+        if let Some(rx) = waiting {
+            match tokio::time::timeout(ACCEPT_WAIT, rx).await {
+                Ok(Ok(())) => {}
+                _ => return Err(ReplaceRefusal::Stopped),
+            }
+        }
+        self.view(slot, original).ok_or(ReplaceRefusal::Stopped)
+    }
+
+    /// The record view of an accepted live replace, if it is accepted.
+    pub(crate) fn view(&self, slot: SlotRef, original: &OriginalId) -> Option<AcceptView> {
+        let (record_id, created_at, expires_at) = {
+            let live = self.carriers.lock();
+            let entry = live.get(original)?;
+            if let Some(refused) = entry.accept_refused {
+                let _ = refused;
+                return None;
+            }
+            let record_id = entry
+                .accepted
+                .as_ref()
+                .map(|a| a.record_id.clone())
+                .or_else(|| {
+                    entry
+                        .replayed
+                        .as_ref()
+                        .map(|r| r.accepted.record_id.clone())
+                })?;
+            (
+                record_id,
+                entry.created_at,
+                entry.record.expires_at.map(|ms| ms / 1000),
+            )
+        };
+        let underlying = match self
+            .owner
+            .receipt(slot, original)
+            .ok()
+            .flatten()
+            .map(|r| r.state)
+        {
+            Some(ReceiptState::Preparing)
+                if self
+                    .carriers
+                    .lock()
+                    .get(original)
+                    .is_some_and(|entry| entry.prepared) =>
+            {
+                connect_protocol::transitions::OperationState::Preparing
+            }
+            Some(ReceiptState::Accepted | ReceiptState::Preparing) | None => {
+                connect_protocol::transitions::OperationState::Accepted
+            }
+            Some(_) => connect_protocol::transitions::OperationState::Committing,
+        };
+        Some(AcceptView {
+            record_id,
+            created_at,
+            expires_at,
+            underlying,
+        })
+    }
+
+    /// Why the accepted record was refused, once its write ended.
+    pub(crate) fn accept_refused(&self, original: &OriginalId) -> Option<ReplaceRefusal> {
+        self.carriers
+            .lock()
+            .get(original)
+            .and_then(|entry| entry.accept_refused)
+    }
+
+    /// The live replace `owner` submitted as `operation`, with its Session
+    /// and the scope its record names. Another owner's replace is not found.
+    pub(crate) fn find(
+        &self,
+        owner: &str,
+        operation: &str,
+    ) -> Option<(OriginalId, SlotRef, super::replace_submit::Named)> {
+        let original = OriginalId::new(operation).ok()?;
+        let live = self.carriers.lock();
+        let entry = live.get(&original)?;
+        (entry.record.key.owner == owner)
+            .then(|| (original.clone(), entry.slot, entry.named.clone()))
+    }
+
+    /// The stored record of a replace this process does not hold live
+    /// (after a restart, or forgotten): one durable read.
+    pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        self.carriers.sink.stored(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn receipt_state_for_test(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+    ) -> Option<ReceiptState> {
+        self.owner
+            .receipt(slot, original)
+            .ok()
+            .flatten()
+            .map(|r| r.state)
     }
 
     /// The result the finish records when the move publishes.

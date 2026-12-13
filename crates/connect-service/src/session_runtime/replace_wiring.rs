@@ -47,9 +47,9 @@ pub(crate) type ServiceReplacer = Replacer<DurableBinding, ServiceMedia>;
 struct LateReports(OnceLock<Weak<ReplaceCarriers<DurableBinding, ServiceMedia>>>);
 
 impl MediaReports for LateReports {
-    fn report(&self, _slot: SlotRef, effects: Vec<MediaEffect>) {
+    fn report(&self, slot: SlotRef, effects: Vec<MediaEffect>) {
         if let Some(carriers) = self.0.get().and_then(Weak::upgrade) {
-            carriers.report(effects);
+            carriers.report(slot, effects);
         }
     }
 }

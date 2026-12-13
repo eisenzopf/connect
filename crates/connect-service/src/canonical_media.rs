@@ -106,8 +106,12 @@ pub(crate) struct Policy {
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
-    replacement_targets:
-        Published<BTreeMap<ConnectionId, crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>>>,
+    replacement_targets: Published<
+        BTreeMap<
+            ConnectionId,
+            crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>,
+        >,
+    >,
     telephone_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
@@ -1038,7 +1042,12 @@ impl Policy {
         };
         match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
             Ok(slot) => {
-                owner.project_owner(id, &connection.principal.subject);
+                owner.project_owner(
+                    id,
+                    origin.connection_id(),
+                    &connection.principal.subject,
+                    slot,
+                );
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
@@ -1355,7 +1364,10 @@ impl MediaPolicy for Policy {
         {
             return Err(StreamControlError::Authority);
         }
-        Ok(matches!(invocation.read, consultation::AudienceRead::Consult(_, Some(_))))
+        Ok(matches!(
+            invocation.read,
+            consultation::AudienceRead::Consult(_, Some(_))
+        ))
     }
 
     fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {

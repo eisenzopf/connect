@@ -367,3 +367,43 @@ impl ParticipantControl for RvoipParticipantControl {
         Err(ControlError::Refused("rvoip participant control"))
     }
 }
+
+/// C2's `owner()` membership input, from the Session owner's membership in
+/// the snapshot (`ReplaceLive::membership`, filled by the carriers from the
+/// owner's permit and attachment) and the identity the registry projected.
+/// Never built from a request or a command payload.
+pub(crate) fn owner_member(
+    live: &connect_media::replace::ReplaceLive,
+    identity: &str,
+) -> Option<connect_media::replace::media_path::CurrentMember> {
+    let m = live.membership.as_ref()?;
+    Some(connect_media::replace::media_path::CurrentMember {
+        participant_id: m.participant_id.clone(),
+        identity_id: identity.to_owned(),
+        membership_epoch: m.membership_epoch,
+        active: m.current,
+        present: m.presence == "present",
+    })
+}
+
+/// C3's `begin_allocation` membership input (`TargetOffer::member`), from
+/// the same owner-held membership. `kind` is the signing identity's kind as
+/// its credential binding states it.
+pub(crate) fn target_member(
+    live: &connect_media::replace::ReplaceLive,
+    identity: &str,
+    conversation: &str,
+    kind: connect_protocol::provisioning::IdentityKind,
+) -> Option<connect_protocol::membership::MemberView> {
+    let m = live.membership.as_ref()?;
+    Some(connect_protocol::membership::MemberView {
+        participant_id: m.participant_id.clone(),
+        conversation_id: conversation.to_owned(),
+        identity_id: identity.to_owned(),
+        kind,
+        role: m.presence.clone(),
+        membership_epoch: m.membership_epoch,
+        active: m.current,
+        removal_reason: None,
+    })
+}
