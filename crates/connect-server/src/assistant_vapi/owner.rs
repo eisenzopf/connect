@@ -499,13 +499,8 @@ async fn update(
     Ok(())
 }
 
-/// The switch: the owner path runs when this is set (D6 build beside).
-pub(super) fn enabled() -> bool {
-    std::env::var_os("CONNECT_ASSISTANT_OWNER_PATH").is_some()
-}
-
-/// The owner-path counterpart of `start_owned`, with the same task,
-/// cancellation and cleanup shape.
+/// Start a public assistant session: accept (or replay) before provider IO,
+/// then run it on its own task.
 pub(super) async fn session(
     service: Arc<Service>,
     operation_id: String,

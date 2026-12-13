@@ -127,13 +127,8 @@ pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
 pub use peer_authority::{
-    AssistantContextFailure, AssistantObservationOrigin, AssistantProviderApplied,
-    AssistantProviderAttempt, AssistantProviderClosed, AssistantProviderContext,
-    AssistantProviderCreated, AssistantProviderEnd, AssistantProviderExport,
-    AssistantProviderInitialization, AssistantProviderRead, AssistantProviderRejected,
-    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
-    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
-    AssistantReceiptIndex, ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat,
+    AssistantObservationOrigin, AssistantProviderTiming, AssistantReceiptIndex,
+    ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat,
     NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
     NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
     NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
@@ -235,7 +230,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 144;
+pub const SCHEMA_VERSION: u32 = 145;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -800,6 +795,10 @@ impl Store {
             "../migrations/144_assistant_receipt_operations.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/145_drop_native_assistant_tables.sql"
+        ))
+        .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -895,9 +894,6 @@ impl Store {
             while store.recover_transition_work(1000)? > 0 {}
         } else if maintenance {
             while store.fence_transition_workers(1000)? > 0 {}
-        }
-        if maintenance && recover {
-            while store.recover_native_assistant_providers(1000)? > 0 {}
         }
         if maintenance {
             store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;

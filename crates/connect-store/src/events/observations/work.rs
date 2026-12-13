@@ -25,7 +25,9 @@ pub(super) fn contract(store: &Store, c: &Connection, route: &Route) -> Result<(
     let Some(memory) = &route.memory else {
         // A native provider context ID is reserved even after its transient
         // route is pruned. Generic registration cannot remove memory custody.
-        let reserved:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers WHERE delivery_id=?1 UNION ALL SELECT 1 FROM private_provider_contexts WHERE delivery_id=?1)",[&route.correlation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        // Owner-path assistant receipts (rows with an operation_id) and
+        // private contexts reserve their delivery ID.
+        let reserved:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE id=?1 AND operation_id IS NOT NULL UNION ALL SELECT 1 FROM private_provider_contexts WHERE delivery_id=?1)",[&route.correlation],|r|r.get(0)).map_err(|_|Error::storage())?;
         return if reserved || route.work.is_some() {
             Err(Error::new(
                 "conflict",

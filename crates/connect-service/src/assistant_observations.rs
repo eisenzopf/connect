@@ -1,16 +1,13 @@
 //! Protected provider event ownership. Activity checks never reenter Store.
-use crate::{
-    assistant_context::AssistantProviderContextRead, canonical_media::Connection,
-    canonical_runtime::Runtime, Service,
-};
+use crate::{canonical_media::Connection, canonical_runtime::Runtime, Service};
 use connect_protocol::{
     events::{ObservationCapabilities, ObservationDraft},
     Error, Result,
 };
 use connect_store::{
-    AssistantObservationOrigin, AssistantProviderApplied, AssistantProviderContext,
-    OwnedAssistantMemory, PrivateProviderApplied, PrivateProviderContext, PrivateProviderMediaRead,
-    SessionObservationActivity, SessionObservationSource,
+    AssistantObservationOrigin, OwnedAssistantMemory, PrivateProviderApplied,
+    PrivateProviderContext, PrivateProviderMediaRead, SessionObservationActivity,
+    SessionObservationSource,
 };
 use rvoip_core::ids::ConnectionId;
 use std::sync::{
@@ -149,47 +146,6 @@ impl Service {
         self.notify_changed();
         Ok(id)
     }
-    pub fn bind_assistant_observation_source(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-    ) -> Result<ProviderObservationSource> {
-        self.bind_assistant_observation_source_with_work(
-            publisher,
-            context,
-            applied,
-            capabilities,
-            None,
-        )
-    }
-    pub fn bind_assistant_observation_source_with_work(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-        work: Option<connect_store::TaskObservationBinding>,
-    ) -> Result<ProviderObservationSource> {
-        let read = self.try_assistant_memory_read(context, &applied)?;
-        let owner = Owner(Arc::new(Activity {
-            closed: AtomicBool::new(false),
-            runtime: read.runtime.clone(),
-            entry: read.entry.clone(),
-        }));
-        let source = self
-            .store
-            .bind_native_assistant_observation_source_with_work(
-                publisher,
-                context,
-                applied,
-                capabilities,
-                owner.0.clone(),
-                work,
-            )?;
-        Ok(ProviderObservationSource { source, owner })
-    }
     pub fn bind_private_observation_source(
         &self,
         publisher: &str,
@@ -240,26 +196,6 @@ impl Service {
                 work,
             )?;
         Ok(ProviderObservationSource { source, owner })
-    }
-    pub fn publish_assistant_observation(
-        &self,
-        source: &ProviderObservationSource,
-        read: &AssistantProviderContextRead,
-        event: &str,
-        data: ObservationDraft,
-    ) -> Result<String> {
-        source.owner.0.check()?;
-        if !read.current() {
-            return Err(Error::forbidden());
-        }
-        let id = self.store.publish_native_assistant_observation(
-            &source.source,
-            &read.inner,
-            event,
-            data,
-        )?;
-        self.notify_changed();
-        Ok(id)
     }
     pub fn publish_private_observation(
         &self,

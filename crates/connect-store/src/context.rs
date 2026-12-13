@@ -736,7 +736,7 @@ pub(crate) fn require_fresh_provider_reference(
     reference: &str,
     delivery: &str,
 ) -> Result<()> {
-    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2) OR EXISTS(SELECT 1 FROM native_assistant_providers WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
     if reused {
         return Err(Error::new(
             "conflict",

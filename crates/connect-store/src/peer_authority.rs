@@ -38,13 +38,8 @@ mod native_streams;
 pub(crate) mod read_wait;
 pub(crate) use connection_media::CutRoutes;
 pub use connection_media::{
-    AssistantContextFailure, AssistantObservationOrigin, AssistantProviderApplied,
-    AssistantProviderAttempt, AssistantProviderClosed, AssistantProviderContext,
-    AssistantProviderCreated, AssistantProviderEnd, AssistantProviderExport,
-    AssistantProviderInitialization, AssistantProviderRead, AssistantProviderRejected,
-    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
-    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
-    AssistantReceiptIndex, ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat,
+    AssistantObservationOrigin, AssistantProviderTiming, AssistantReceiptIndex,
+    ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat,
     NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
     NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
     NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,

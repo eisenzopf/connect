@@ -1,18 +1,13 @@
 //! Captured provider custody and complete current source intervals.
 use super::*;
 use crate::{
-    AssistantProviderApplied, AssistantProviderContext, AssistantProviderRead, AuthorityGuardSet,
-    AuthorityMode, AuthorityScope, PrivateProviderApplied, PrivateProviderContext,
-    PrivateProviderMediaRead,
+    AuthorityGuardSet, AuthorityMode, AuthorityScope, PrivateProviderApplied,
+    PrivateProviderContext, PrivateProviderMediaRead,
 };
 use rusqlite::OptionalExtension;
 use std::sync::Arc;
 #[derive(Clone)]
 pub(super) enum Memory {
-    Public {
-        context: AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-    },
     Private {
         context: PrivateProviderContext,
         applied: Arc<PrivateProviderApplied>,
@@ -40,9 +35,6 @@ pub(crate) struct Facts {
 impl Memory {
     pub(super) fn identity(&self) -> (&str, &str, &str) {
         match self {
-            Self::Public { context, applied } => {
-                ("public", context.delivery_id(), applied.provider_ref())
-            }
             Self::Private { context, applied } => {
                 ("private", context.delivery_id(), applied.provider_ref())
             }
@@ -71,7 +63,9 @@ impl Memory {
             }
             return Ok(false);
         }
-        let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
+        let mut statement = c
+            .prepare("SELECT selection_json FROM context_deliveries WHERE id=?1")
+            .map_err(|_| Error::storage())?;
         let rows = statement
             .query_map([self.identity().1], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?;
@@ -84,9 +78,6 @@ impl Memory {
     }
     fn facts(&self, store: &Store, c: &Connection) -> Result<Facts> {
         match self {
-            Self::Public { context, applied } => {
-                store.native_assistant_observation_facts(c, context, applied)
-            }
             Self::Private { context, applied } => {
                 store.private_provider_observation_facts(c, context, applied)
             }
@@ -158,109 +149,6 @@ pub(super) fn scopes(store: &Store, c: &Connection, route: &Route) -> Result<Vec
     AuthorityScope::merged(&scopes)
 }
 impl Store {
-    /// Protected composition only. The destination, audience and correlation
-    /// derive from an acknowledged captured instance, never provider/model IDs.
-    pub fn bind_native_assistant_observation_source(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-    ) -> Result<SessionObservationSource> {
-        self.bind_native_assistant_observation_source_restricted(
-            publisher,
-            context,
-            applied,
-            capabilities,
-            None,
-            None,
-        )
-    }
-    pub fn bind_native_assistant_observation_source_with_activity(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-        activity: Arc<dyn SessionObservationActivity>,
-    ) -> Result<SessionObservationSource> {
-        self.bind_native_assistant_observation_source_restricted(
-            publisher,
-            context,
-            applied,
-            capabilities,
-            Some(activity),
-            None,
-        )
-    }
-    pub fn bind_native_assistant_observation_source_with_work(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-        activity: Arc<dyn SessionObservationActivity>,
-        work: Option<crate::TaskObservationBinding>,
-    ) -> Result<SessionObservationSource> {
-        self.bind_native_assistant_observation_source_restricted(
-            publisher,
-            context,
-            applied,
-            capabilities,
-            Some(activity),
-            work,
-        )
-    }
-    fn bind_native_assistant_observation_source_restricted(
-        &self,
-        publisher: &str,
-        context: &AssistantProviderContext,
-        applied: Arc<AssistantProviderApplied>,
-        capabilities: ObservationCapabilities,
-        activity: Option<Arc<dyn SessionObservationActivity>>,
-        work: Option<crate::TaskObservationBinding>,
-    ) -> Result<SessionObservationSource> {
-        let memory = Memory::Public {
-            context: context.clone(),
-            applied,
-        };
-        let facts = {
-            let c = self.connection()?;
-            memory.facts(self, &c)?
-        };
-        let participants = facts
-            .audience
-            .into_iter()
-            .map(|(pid, _)| pid)
-            .collect::<Vec<_>>();
-        self.bind_observation_source_inner(
-            publisher,
-            &facts.connection,
-            "vapi",
-            context.delivery_id(),
-            &participants,
-            capabilities,
-            Some(memory),
-            activity,
-            work,
-        )
-    }
-    /// Reuse the caller's original complete model-memory interval. This cannot
-    /// enter a second reader behind a queued writer or upgrade its authority.
-    pub fn publish_native_assistant_observation(
-        &self,
-        source: &SessionObservationSource,
-        read: &AssistantProviderRead,
-        event: &str,
-        data: ObservationDraft,
-    ) -> Result<String> {
-        let route = self.observation_route(source)?;
-        let Some(Memory::Public { context, .. }) = &route.memory else {
-            return Err(Error::forbidden());
-        };
-        let interval = read.observation_interval(context)?;
-        self.publish_observation_inner(source, event, data, Some(interval))
-    }
     /// Owner-path public session (D6). The destination and audience are the
     /// accepted origin's; the owner answers liveness and memory. No provider
     /// ledger row is read.

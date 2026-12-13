@@ -1,18 +1,22 @@
-//! What one initialization-timed public assistant costs the Store, from its
-//! preparation to the delivered export, counted the way `offer_statements`
-//! counts an offer: top-level statements plus every statement the triggers it
-//! fired ran. The number only goes down.
+//! What one public assistant session costs the Store on the owner path (D6
+//! C1): its receipt row and provider reference, counted the way
+//! `offer_statements` counts an offer: top-level statements plus every
+//! statement the triggers it fired ran. The number only goes down.
 use super::*;
 use crate::connection_control::tests::native_wire::offer_statements as counter;
 use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
 use std::collections::BTreeMap;
 
 /// Top-level statements plus trigger body statements of one lifecycle.
-/// Base f3caf222 (old C1 path): 117 top-level + 155 trigger bodies = 272.
+/// Base f3caf222 (old C1 path, preparation to delivery): 117 top-level + 155
+/// trigger bodies = 272. The owner path (D6) writes only the receipt row and
+/// its provider reference here; the operation, effects and finish are
+/// connect-durable's (measured by the service's `assistant_durable_cost`).
 const BUDGET: u64 = 272;
 
-/// One initialization-timed assistant from preparation to delivery. `step` is
-/// called before each step and once at the end with its name.
+/// The Store's part of one owner-path session: the receipt row at accept
+/// and the provider reference at creation. `step` is called before each step
+/// and once at the end with its name.
 fn one_assistant(
     f: &Fixture,
     target: &crate::NativeMediaOrigin,
@@ -24,43 +28,15 @@ fn one_assistant(
         .store
         .try_native_assistant_context_read(target, &f.keys[0], endpoint)
         .unwrap();
-    step("prepare");
-    let context = f
+    step("receipt");
+    let index = f
         .store
-        .prepare_native_assistant_provider_timed(
-            id,
-            selection,
-            crate::AssistantProviderTiming::Initialization,
-        )
+        .record_assistant_receipt(id, &format!("actx_{id}"), selection)
         .unwrap();
-    step("begin");
-    let read = f
-        .store
-        .try_native_assistant_provider_read(&context)
-        .unwrap();
-    let (init, read) = f
-        .store
-        .begin_native_assistant_initialization(context.clone(), read)
-        .unwrap();
-    let json = read.context_json().unwrap().to_owned();
-    drop(read);
-    step("created");
-    let created = init.attempt().created(format!("{id}-call")).unwrap();
+    step("reference");
     f.store
-        .record_native_assistant_provider_created(&created)
+        .record_assistant_reference(&index.delivery, &format!("{id}-call"))
         .unwrap();
-    step("delivered");
-    let read = f
-        .store
-        .try_native_assistant_initialization_read(&context)
-        .unwrap();
-    let applied = init
-        .export_for(&created)
-        .unwrap()
-        .acknowledged(&json)
-        .unwrap();
-    drop(read);
-    f.store.record_native_assistant_delivered(&applied).unwrap();
     step("end");
 }
 
@@ -88,7 +64,7 @@ fn top_level() -> Option<BTreeMap<&'static str, u64>> {
 }
 
 #[test]
-fn an_initialization_assistant_stays_within_its_statement_budget() {
+fn an_owner_path_assistant_stays_within_its_statement_budget() {
     let _exclusive = exclusive_unit_test();
     let mut counted = None;
     for _ in 0..8 {
@@ -106,7 +82,7 @@ fn an_initialization_assistant_stays_within_its_statement_budget() {
     counter::start_vm_steps(&f2.store);
     one_assistant(&f2, &target2, &endpoint2, "stepped", &mut |_| {});
     println!(
-        "assistant initialization vm steps {}",
+        "assistant owner-path store vm steps {}",
         counter::finish_vm_steps(&f2.store)
     );
     for (name, (fired, body)) in &by_trigger {
@@ -115,7 +91,7 @@ fn an_initialization_assistant_stays_within_its_statement_budget() {
     let top: u64 = counts.values().sum();
     println!("steps {counts:?}");
     println!(
-        "assistant initialization top-level {top} trigger bodies {triggers} total {}",
+        "assistant owner-path store top-level {top} trigger bodies {triggers} total {}",
         top + triggers
     );
     assert!(top + triggers <= BUDGET, "{} statements", top + triggers);
@@ -141,7 +117,7 @@ fn assistant_wall_time() {
     }
     runs.sort();
     println!(
-        "200 assistant initializations wall {runs:?} median {:?}",
+        "200 assistant owner-path store lifecycles wall {runs:?} median {:?}",
         runs[1]
     );
 }

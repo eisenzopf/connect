@@ -270,7 +270,10 @@ impl Store {
     }
 
     /// The logical operation (owner, operation ID) of an owner-path receipt
-    /// row, for the service's receipt overlay. `None` for every other row.
+    /// row and the provider reference bound to it, for the service's receipt
+    /// overlay. The reference is bound only after the provider confirmed the
+    /// creation, so it is the durable proof of that confirmation when a
+    /// restart closed the operation. `None` for every other row.
     pub fn assistant_receipt_operation(
         &self,
         delivery: &str,
@@ -295,7 +298,7 @@ impl Store {
         bound: &AssistantObservationOrigin,
         live: &dyn OwnedAssistantMemory,
     ) -> Result<crate::events::observations::memory::Facts> {
-        live.deliveries().ok_or_else(Error::forbidden)?;
+        let deliveries = live.deliveries().ok_or_else(Error::forbidden)?;
         let owner = self.require_runtime_owner()?;
         if bound.runtime != self.runtime_epoch()
             || !owner.current()
@@ -325,6 +328,45 @@ impl Store {
             || audience != bound.audience
         {
             return Err(Error::forbidden());
+        }
+        // The provider's memory holds each applied selection: every one must
+        // still be exactly what the audience may see at its watermark (a
+        // revoked history share hides what was derived from it).
+        let mut selection = c
+            .prepare_cached("SELECT selection_json FROM context_deliveries WHERE id=?1 AND operation_id IS NOT NULL")
+            .map_err(|_| Error::storage())?;
+        for delivery in &deliveries {
+            let json: String = selection
+                .query_row([delivery], |r| r.get(0))
+                .map_err(|_| Error::forbidden())?;
+            if json.len() > 65_536 {
+                return Err(Error::storage());
+            }
+            let saved: connect_protocol::ContextView =
+                serde_json::from_str(&json).map_err(|_| Error::storage())?;
+            let current = crate::context::view_for_audience_scope_at(
+                self,
+                c,
+                &facts.actor,
+                bound.origin.conversation_id(),
+                1000,
+                Some(&facts.delegate.identity_id),
+                Some(&facts.delegate),
+                Some(saved.watermark),
+                None,
+                Some(&facts.audience),
+            )?;
+            if serde_json::to_value(saved).map_err(|_| Error::storage())?
+                != serde_json::to_value(current).map_err(|_| Error::storage())?
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        if crate::now() >= expires {
+            return Err(Error::new(
+                "authority-busy",
+                "Observation memory interval expired during validation",
+            ));
         }
         let target = facts.view.connection;
         Ok(crate::events::observations::memory::Facts {

@@ -303,7 +303,7 @@ async fn run(end_wins: bool) {
                     1,
                     "late suggestion after Session-end added a handoff"
                 );
-                host.close(&f);
+                host.close().await;
                 let _ = ai.shutdown().await;
                 let _ = human.shutdown().await;
                 for client in clients {
@@ -363,7 +363,7 @@ async fn run(end_wins: bool) {
                 "independent Core grant remains current"
             );
             assert_eq!(handoffs(), 2);
-            host.close(&f);
+            host.close().await;
             eprintln!("agent worker public operations: actual question and effect inspected; forged arguments ignored; partial/reported results do not dispatch; explicit current Core grant; two providers and duplicate tools replay one persisted decision across worker recreation; actual completion replied to exact question once; revoked inspection refused");
         } else {
             controller.transition(command.clone()).await.unwrap();

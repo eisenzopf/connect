@@ -183,13 +183,14 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     if schema >= 65 {
         tables.push("initial_telephone_operations");
     }
-    if schema >= 63 {
+    // Dropped by schema 145 (assistant sessions moved to connect-durable).
+    if (63..145).contains(&schema) {
         tables.extend([
             "native_assistant_initializations",
             "native_assistant_context_updates",
         ]);
     }
-    if schema >= 62 {
+    if (62..145).contains(&schema) {
         tables.push("native_assistant_providers");
     }
     if schema >= 61 {

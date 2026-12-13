@@ -3,15 +3,16 @@
 use super::*;
 use connect_client::application::{ApplicationClient, ApplicationOperation};
 use connect_protocol::{events::*, tasks::*, Outcome};
-use connect_store::{AssistantProviderApplied, AssistantProviderContext, AssistantProviderCreated};
+use connect_service::assistant_runtime::{EffectKind, Timing};
+use connect_service::AssistantHost;
 use std::sync::Arc;
 pub(super) struct Host {
     pub work: ObservationWork,
     publisher: String,
+    /// Owner-path sessions driven through the host without provider IO.
     captures: Vec<(
-        AssistantProviderContext,
-        Arc<AssistantProviderApplied>,
-        AssistantProviderCreated,
+        Arc<AssistantHost>,
+        String,
         connect_service::ProviderObservationSource,
     )>,
 }
@@ -175,58 +176,47 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
                 Err(e) => panic!("actual AI source: {}", e.code),
             }
         };
-        let context = f
+        let operation = format!("worker-provider-{index}");
+        let host = f.server.service.assistant_host().await.unwrap();
+        let receipt = f
             .server
             .service
-            .prepare_assistant_provider(&format!("worker-provider-{index}"), selected)
+            .assistant_receipt(operation.clone(), selected)
+            .await
             .unwrap();
-        let read = f
-            .server
-            .service
-            .try_assistant_provider_read(&context)
-            .unwrap();
-        let (attempt, read) = f
-            .server
-            .service
-            .begin_assistant_provider(context.clone(), read)
-            .unwrap();
-        drop(read);
-        let created = attempt
-            .created(format!("worker-provider-reference-{index}"))
-            .unwrap();
-        f.server
-            .store
-            .record_native_assistant_provider_created(&created)
-            .unwrap();
-        let read = f
-            .server
-            .service
-            .try_assistant_provider_read(&context)
-            .unwrap();
-        let json = read.context_json().unwrap().to_owned();
-        let view: connect_protocol::ContextView = serde_json::from_str(&json).unwrap();
+        let connect_service::AssistantStarted::New(session) = host
+            .start(&operation, receipt, Timing::AfterCreation)
+            .await
+            .unwrap()
+        else {
+            panic!("a new controlled session")
+        };
+        let view: connect_protocol::ContextView =
+            serde_json::from_str(&session.context_json).unwrap();
         assert!(view
             .items
             .iter()
             .any(|item| item.kind == "message" && item.source_id == work.question_id));
-        let (export, read) = f
-            .server
-            .service
-            .begin_assistant_export(context.clone(), read)
-            .unwrap();
-        drop(read);
-        let applied = Arc::new(export.acknowledged(&json).unwrap());
+        let delivery = session.delivery.clone();
+        let reference = format!("worker-provider-reference-{index}");
+        host.begin(&delivery, EffectKind::Create).await.unwrap();
         f.server
-            .store
-            .record_native_assistant_delivered(&applied)
+            .service
+            .assistant_reference(&delivery, &reference)
+            .await
             .unwrap();
+        host.created(&delivery, &reference).await.unwrap();
+        host.begin(&delivery, EffectKind::Export).await.unwrap();
+        host.delivered(&delivery).await.unwrap();
         let captured = f
             .server
             .service
-            .bind_assistant_observation_source_with_work(
+            .bind_owned_assistant_observation_source(
                 &publisher.id,
-                &context,
-                applied.clone(),
+                &host,
+                &delivery,
+                &reference,
+                session.observation.clone(),
                 ObservationCapabilities {
                     transcript: true,
                     actions: vec!["handoff".into()],
@@ -235,7 +225,7 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
                 Some(binding.clone()),
             )
             .unwrap();
-        captures.push((context, applied, created, captured));
+        captures.push((host, delivery, captured));
     }
     Host {
         work,
@@ -245,7 +235,7 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
 }
 impl Host {
     pub async fn publish(&self, f: &Fixture) {
-        for (index, (context, applied, _, source)) in self.captures.iter().enumerate() {
+        for (index, (_, _, source)) in self.captures.iter().enumerate() {
             let request = AgentObservationContent::Action {
                 name: Some("handoff".into()),
                 call_id: Some("same-tool-call".into()),
@@ -289,18 +279,11 @@ impl Host {
                 };
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
                 loop {
-                    let result = f
-                        .server
-                        .service
-                        .try_assistant_memory_read(context, applied)
-                        .and_then(|read| {
-                            f.server.service.publish_assistant_observation(
-                                source,
-                                &read,
-                                &format!("worker-{index}-{sequence}"),
-                                draft.clone(),
-                            )
-                        });
+                    let result = f.server.service.publish_owned_assistant_observation(
+                        source,
+                        &format!("worker-{index}-{sequence}"),
+                        draft.clone(),
+                    );
                     match result {
                         Ok(_) => break,
                         Err(e)
@@ -355,14 +338,11 @@ impl Host {
         };
         page
     }
-    pub fn close(self, f: &Fixture) {
-        for (_, _, created, source) in self.captures {
+    pub async fn close(self) {
+        for (host, delivery, source) in self.captures {
             source.close();
-            let end = f.server.store.begin_native_assistant_end(&created).unwrap();
-            f.server
-                .store
-                .record_native_assistant_closed(&end.closed())
-                .unwrap();
+            host.begin(&delivery, EffectKind::End).await.unwrap();
+            host.closed(&delivery).await.unwrap();
         }
     }
 }

@@ -2,10 +2,7 @@
 //! provider fields are retained only as typed data. No operation dispatch occurs.
 use connect_protocol::{events::*, Error, Result};
 use connect_service::{ProviderObservationSource, Service};
-use connect_store::{
-    AssistantProviderApplied, AssistantProviderContext, PrivateProviderApplied,
-    PrivateProviderContext,
-};
+use connect_store::{PrivateProviderApplied, PrivateProviderContext};
 use rvoip_core::agent as engine;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -82,7 +79,6 @@ impl AgentObservationConfig {
 }
 #[derive(Clone)]
 enum Memory {
-    Public(AssistantProviderContext, Arc<AssistantProviderApplied>),
     Private(PrivateProviderContext, Arc<PrivateProviderApplied>),
     /// Owner-path public session (D6): the host's live state is the memory.
     Owned {
@@ -109,20 +105,6 @@ impl Drop for Capture {
     }
 }
 impl Capture {
-    pub(crate) async fn public(
-        service: &Arc<Service>,
-        config: Option<&AgentObservationConfig>,
-        context: &AssistantProviderContext,
-        applied: &Arc<AssistantProviderApplied>,
-    ) -> Result<Option<Self>> {
-        Self::bind(
-            service,
-            config,
-            Memory::Public(context.clone(), applied.clone()),
-            applied.provider_ref(),
-        )
-        .await
-    }
     pub(crate) async fn private(
         service: &Arc<Service>,
         config: Option<&AgentObservationConfig>,
@@ -173,13 +155,6 @@ impl Capture {
             let m = memory.clone();
             let reference = provider_ref.to_owned();
             let result = tokio::task::spawn_blocking(move || match m {
-                Memory::Public(ctx, receipt) => s.bind_assistant_observation_source_with_work(
-                    &c.publisher,
-                    &ctx,
-                    receipt,
-                    c.capabilities,
-                    c.work,
-                ),
                 Memory::Private(ctx, receipt) => s.bind_private_observation_source_with_work(
                     &c.publisher,
                     &ctx,
@@ -329,10 +304,6 @@ async fn publish(
                 observation: observation.clone(),
             };
             let attempt = tokio::task::spawn_blocking(move || match m {
-                Memory::Public(ctx, receipt) => {
-                    let read = s.try_assistant_memory_read(&ctx, &receipt)?;
-                    s.publish_assistant_observation(&origin, &read, &event, data)
-                }
                 Memory::Private(ctx, receipt) => {
                     let read = s.store.try_private_provider_media_read(&ctx, &receipt).map_err(|e|{tracing::debug!(phase="private-read",code=%e.code,"Agent observation refused");e})?;
                     s.publish_private_observation(&origin, &read, &event, data).map_err(|e|{tracing::debug!(phase="private-publish",code=%e.code,"Agent observation refused");e})

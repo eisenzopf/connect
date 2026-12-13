@@ -47,72 +47,58 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str, cid: &str) {
         .unwrap()
         .id;
     for (index, explicit) in [true, false].into_iter().enumerate() {
+        // An owner-path session driven through the host without provider IO:
+        // the effects are committed exactly as the adapter would commit them.
+        use connect_service::assistant_runtime::{EffectKind, Timing};
         let selected = public_context::selection(f, key, endpoint).await;
         let sid = selected.target().connection.session_id.clone();
-        let context = f
+        let operation = format!("controlled-observation-source-{index}");
+        let host = f.server.service.assistant_host().await.unwrap();
+        let receipt = f
             .server
             .service
-            .prepare_assistant_provider(&format!("controlled-observation-source-{index}"), selected)
+            .assistant_receipt(operation.clone(), selected)
+            .await
             .unwrap();
-        let read = f
-            .server
-            .service
-            .try_assistant_provider_read(&context)
-            .unwrap();
-        let (attempt, read) = f
-            .server
-            .service
-            .begin_assistant_provider(context.clone(), read)
-            .unwrap();
-        drop(read);
-        let created = attempt
-            .created(format!("controlled-observation-no-provider-io-{index}"))
-            .unwrap();
+        let connect_service::AssistantStarted::New(session) = host
+            .start(&operation, receipt, Timing::AfterCreation)
+            .await
+            .unwrap()
+        else {
+            panic!("a new controlled session")
+        };
+        let delivery = session.delivery.clone();
+        let reference = format!("controlled-observation-no-provider-io-{index}");
+        host.begin(&delivery, EffectKind::Create).await.unwrap();
         f.server
-            .store
-            .record_native_assistant_provider_created(&created)
-            .unwrap();
-        let read = f
-            .server
             .service
-            .try_assistant_provider_read(&context)
+            .assistant_reference(&delivery, &reference)
+            .await
             .unwrap();
-        let body = read.context_json().unwrap().to_owned();
-        let (export, read) = f
-            .server
-            .service
-            .begin_assistant_export(context.clone(), read)
-            .unwrap();
-        drop(read);
-        let applied = Arc::new(export.acknowledged(&body).unwrap());
-        f.server
-            .store
-            .record_native_assistant_delivered(&applied)
-            .unwrap();
+        host.created(&delivery, &reference).await.unwrap();
+        host.begin(&delivery, EffectKind::Export).await.unwrap();
+        host.delivered(&delivery).await.unwrap();
         let source = f
             .server
             .service
-            .bind_assistant_observation_source(
+            .bind_owned_assistant_observation_source(
                 &publisher,
-                &context,
-                applied.clone(),
+                &host,
+                &delivery,
+                &reference,
+                session.observation.clone(),
                 ObservationCapabilities {
                     transcript: true,
                     ..Default::default()
                 },
+                None,
             )
-            .unwrap();
-        let read = f
-            .server
-            .service
-            .try_assistant_memory_read(&context, &applied)
             .unwrap();
         let observation = f
             .server
             .service
-            .publish_assistant_observation(
+            .publish_owned_assistant_observation(
                 &source,
-                &read,
                 "one",
                 ObservationDraft::Transcript {
                     text: "controlled observation on actual registered native source".into(),
@@ -122,16 +108,15 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str, cid: &str) {
                 },
             )
             .unwrap();
-        drop(read);
         let p = page(f, cid, &sid).await;
         let item = p
             .observations
             .iter()
             .find(|o| o.observation_id == observation)
             .unwrap();
-        assert_eq!(item.connection_id, context.connection_id());
-        assert_eq!(item.generation, context.generation());
-        assert_eq!(item.source.correlation_id, context.delivery_id());
+        assert_eq!(item.connection_id, session.connection_id);
+        assert_eq!(item.generation, session.generation);
+        assert_eq!(item.source.correlation_id, delivery);
         if explicit {
             source.close();
         }
@@ -141,41 +126,19 @@ pub(super) async fn verify(f: &Fixture, key: &str, endpoint: &str, cid: &str) {
             .observations
             .iter()
             .any(|o| o.observation_id == observation));
-        assert!(!p
-            .routes
-            .iter()
-            .any(|r| r.correlation_id == context.delivery_id()));
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        let current = loop {
-            match f
-                .server
-                .service
-                .try_assistant_memory_read(&context, &applied)
-            {
-                Ok(read) => break read,
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) && tokio::time::Instant::now() < until =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                Err(error) => panic!(
-                    "independently current native memory read refused: {}",
-                    error.code
-                ),
-            }
-        };
-        assert!(current.current(),"closure/drop of host owner precedes any Store cleanup and leaves actual native source current");
-        drop(current);
-        let end = f.server.store.begin_native_assistant_end(&created).unwrap();
-        f.server
-            .store
-            .record_native_assistant_closed(&end.closed())
-            .unwrap();
+        assert!(!p.routes.iter().any(|r| r.correlation_id == delivery));
+        // Closing or dropping the host-side source touches neither the
+        // owner's live session nor the native source.
+        assert!(host.memory(&delivery).is_some());
+        assert!(
+            public_context::selection(f, key, endpoint).await.current(),
+            "closure/drop of the source leaves the actual native source current"
+        );
+        host.begin(&delivery, EffectKind::End).await.unwrap();
+        host.closed(&delivery).await.unwrap();
+        assert!(host.memory(&delivery).is_none());
     }
-    println!("actual Service observation ownership: captured registry/native source; controlled provider receipts; public HTTP attribution; explicit close and owner drop hide buffer before metadata cleanup; no provider transport/publication claim");
+    println!("actual Service observation ownership: owner-path session (host, no provider IO); captured registry/native source; public HTTP attribution; explicit close and owner drop hide buffer before metadata cleanup; no provider transport/publication claim");
 }
 
 pub(super) fn configuration(

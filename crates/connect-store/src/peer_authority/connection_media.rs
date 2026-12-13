@@ -23,13 +23,8 @@ pub use credential_refresh::{
 };
 mod assistant;
 pub use assistant::{
-    AssistantContextFailure, AssistantObservationOrigin, AssistantProviderApplied,
-    AssistantProviderAttempt, AssistantProviderClosed, AssistantProviderContext,
-    AssistantProviderCreated, AssistantProviderEnd, AssistantProviderExport,
-    AssistantProviderInitialization, AssistantProviderRead, AssistantProviderRejected,
-    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
-    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
-    AssistantReceiptIndex, NativeAssistantContextRead, OwnedAssistantMemory,
+    AssistantObservationOrigin, AssistantProviderTiming, AssistantReceiptIndex,
+    NativeAssistantContextRead, OwnedAssistantMemory,
 };
 mod consultation;
 mod consultation_successor;

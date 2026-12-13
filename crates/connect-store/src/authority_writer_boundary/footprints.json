@@ -1258,60 +1258,6 @@
         "audience_mode"
       ]
     },
-    "native_assistant_context_updates": {
-      "columns": [
-        "delivery_id",
-        "instance_delivery_id",
-        "owner_id",
-        "operation_id",
-        "attempt_id",
-        "ordinal",
-        "prepared_expires_at",
-        "export_started",
-        "export_expires_at",
-        "delivered_at",
-        "rejected_at",
-        "uncertain",
-        "problem"
-      ]
-    },
-    "native_assistant_initializations": {
-      "columns": [
-        "delivery_id",
-        "started",
-        "expires_at"
-      ]
-    },
-    "native_assistant_providers": {
-      "columns": [
-        "delivery_id",
-        "owner_id",
-        "operation_id",
-        "context_credential_id",
-        "connection_id",
-        "generation",
-        "runtime_epoch",
-        "endpoint_id",
-        "endpoint_json",
-        "audience_json",
-        "attempt_id",
-        "prepared_expires_at",
-        "creation_started",
-        "creation_expires_at",
-        "provider_ref",
-        "created_at",
-        "export_started",
-        "export_expires_at",
-        "delivered_at",
-        "rejected_at",
-        "problem",
-        "end_started",
-        "end_expires_at",
-        "end_uncertain",
-        "uncertain",
-        "closed_at"
-      ]
-    },
     "native_connection_flow_facts": {
       "columns": [
         "connection_id",
