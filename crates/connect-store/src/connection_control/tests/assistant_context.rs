@@ -3,6 +3,7 @@ use super::*;
 use std::sync::Arc;
 mod observation_sources;
 mod phases;
+mod statements;
 fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String, usize) {
     let mut f = Fixture::with_identity_kinds(
         vec!["audio".into()],

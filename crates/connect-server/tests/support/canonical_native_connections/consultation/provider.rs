@@ -19,6 +19,8 @@ use std::sync::{
     Arc,
 };
 use tokio::sync::mpsc;
+#[path = "provider/assistant_session.rs"]
+mod assistant_session;
 #[path = "provider/context_phases.rs"]
 mod context_phases;
 #[path = "provider/initialization_failure.rs"]
@@ -732,6 +734,9 @@ pub(super) async fn case(
             .try_assistant_context_read(&context_key, "public-consultant", 2, &endpoint_id)
             .is_err());
         println!("actual public assistant context: exact native generation and complete listener audience, pair-only history excluded");
+        // The public-interface behaviour cases first: they hold on both
+        // assistant paths; public_context reads the old path's tables.
+        Box::pin(assistant_session::verify(&f, &context_key, &endpoint_id)).await;
         Box::pin(public_context::verify(&f, &context_key, &endpoint_id)).await;
         // Keep the independent observation cohort off the private-call poll frame.
         Box::pin(observation_sources::verify(
@@ -1776,7 +1781,20 @@ pub(super) async fn case(
         }
     }
     if let Some(revision) = followup_revision {
-        restart_followup::verify(
+        // A provider creation is in flight while restart_followup restarts.
+        let restart = if mode == Case::AutomaticAiCaller {
+            Some(
+                Box::pin(assistant_session::begin_restart(
+                    &f,
+                    &context_key,
+                    &endpoint_id,
+                ))
+                .await,
+            )
+        } else {
+            None
+        };
+        let f = restart_followup::verify(
             f,
             public,
             clients,
@@ -1786,6 +1804,10 @@ pub(super) async fn case(
             revision,
         )
         .await;
+        if let Some(restart) = restart {
+            Box::pin(assistant_session::after_restart(&f, restart)).await;
+        }
+        f.server.shutdown().await.unwrap();
         assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);

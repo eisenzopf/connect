@@ -49,7 +49,7 @@ pub(super) async fn verify(
     key: &str,
     cid: &str,
     returned_revision: u64,
-) {
+) -> Fixture {
     let before = context(&f, key, cid).await;
     let source = before
         .items
@@ -157,6 +157,6 @@ pub(super) async fn verify(
         assert!(!sent[0].body.contains("private provider transcript marker"));
     }
     worker.shutdown().await.unwrap();
-    f.server.shutdown().await.unwrap();
     println!("actual assistant restart follow-up: same logical AI/Participant; fresh signed transport and host epoch; exact historical Session outcome cited; stable message replay; independent owner and remote histories; no repeated provider creation/export");
+    f
 }
