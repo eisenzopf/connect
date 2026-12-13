@@ -1,0 +1,939 @@
+//! Behaviour tests for `connection.replace` (B1): moving a call from one of
+//! the owner's devices to another while the other party stays connected.
+//!
+//! These tests describe what a client can observe, not how the server stores
+//! it: no SQL, no table names, no fault triggers. They are the safety net for
+//! moving replace onto the in-memory Session runtime with simplified durable
+//! writes, so they must pass on both the old and the new path.
+//!
+//! The core rule they guard: signalling and orchestration never block or
+//! disturb established media. The retained call keeps flowing to the old
+//! device for the whole preparation, and only moves at the cut.
+#![allow(clippy::unwrap_used)]
+
+#[path = "replace_harness.rs"]
+mod replace_harness;
+use replace_harness::*;
+
+use connect_client::sdk::{self, MoveInput, MoveTarget, MutationOptions};
+
+const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel"];
+
+fn mutation(id: &str) -> MutationOptions {
+    MutationOptions {
+        operation_id: id.parse().unwrap(),
+        request: request_options(),
+        extensions: None,
+    }
+}
+
+/// Prepare and complete one move to `target`, with the retained party talking
+/// to the old device throughout. Returns the terminal status and what the old
+/// device heard while the move was being prepared.
+async fn drive_move(
+    controller: &mut Controller,
+    target: &mut Target,
+    command: &TransitionCommand,
+) -> OperationUpdated {
+    let root = controller.http.transition(command.clone()).await.unwrap();
+    assert_eq!(root.operation_id.as_str(), command.operation_id);
+    let prepared = wait_preparing(controller, command).await;
+    assert_eq!(prepared.record_id, root.record_id, "one original record");
+    assert!(prepared.result.is_none(), "preparation is not a move");
+    target
+        .allocate_when_prepared(controller, command, &prepared)
+        .await;
+    target.begin_media(command, &prepared).await;
+    target.decode_private_audio().await;
+    // Media flowing and decoding alone must not commit the move.
+    assert_eq!(
+        state_of(&controller.status(command).await.unwrap()),
+        "preparing",
+        "replace committed before the target submitted decoded readiness"
+    );
+    target.confirm_ready().await.unwrap();
+    wait_terminal(controller, command).await
+}
+
+use connect_protocol::transitions::TransitionCommand;
+use rvoip_uctp::v2::payloads::OperationUpdated;
+
+// ---------------------------------------------------------------------------
+// Success, media continuity and the moved call
+// ---------------------------------------------------------------------------
+
+/// The happy path through the public Rust SDK: the move completes with a
+/// generation-2 connection on the new device, the remote party hears the new
+/// device and not the old one, the old device is retired, and the retained
+/// call never drops out while the move is prepared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_moves_call_to_new_device_without_disturbing_retained_audio() {
+    for algorithm in ["EdDSA", "ES256"] {
+        let host = Host::start(algorithm).await;
+        let mut call = establish_call(&host).await;
+        assert!(
+            hears(&mut call.remote, &mut call.old).await,
+            "baseline remote→old"
+        );
+        assert!(
+            hears(&mut call.old, &mut call.remote).await,
+            "baseline old→remote"
+        );
+        let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+        let (target_config, endpoint) = host.device(
+            &host.owner.identity_id,
+            "replace-new",
+            &["stream.subscribe"],
+        );
+        let (controller_config, _) = host.device(
+            &host.owner.identity_id,
+            "replace-sdk-controller",
+            REPLACE_OPS,
+        );
+        let revision = topology_revision(&reader, &call.cid).await;
+        let command = replace_command("replace-sdk-move", &call.cid, revision, &endpoint);
+        let sdk_client = sdk::Client::connect(controller_config.clone(), TENANT.parse().unwrap())
+            .await
+            .unwrap();
+        let mut status_reader = Controller::open(&host, REPLACE_OPS).await;
+        let mut target = Target::open(&target_config).await;
+        let ((operation, value), during) = while_talking(&mut call.remote, &mut call.old, async {
+            let operation = sdk_client
+                .conversation_by_id(call.cid.parse().unwrap())
+                .session_by_id(SESSION.parse().unwrap())
+                .connection_by_id(OLD.parse().unwrap())
+                .replace_device(
+                    MoveInput {
+                        video: None,
+                        retain: REMOTE.parse().unwrap(),
+                        target: MoveTarget::Endpoint(endpoint.parse().unwrap()),
+                        expected_topology_revision: sdk::TopologyRevision::try_from(revision)
+                            .unwrap(),
+                    },
+                    mutation(&command.operation_id),
+                )
+                .await
+                .unwrap();
+            let prepared = wait_preparing(&mut status_reader, &command).await;
+            target
+                .allocate_when_prepared(&mut status_reader, &command, &prepared)
+                .await;
+            target.begin_media(&command, &prepared).await;
+            target.decode_private_audio().await;
+            assert_ne!(
+                operation.status(request_options()).await.unwrap().state,
+                sdk::OperationState::Completed,
+                "decoded media alone is not a committed move"
+            );
+            target.confirm_ready().await.unwrap();
+            let value = operation.wait(request_options()).await.unwrap().value;
+            (operation, value)
+        })
+        .await;
+        // Media continuity: the old device kept hearing the remote party for
+        // the whole preparation, with no audible dropout before the cut.
+        assert!(
+            during.heard >= 10,
+            "retained call went quiet during replace: {}",
+            during.heard
+        );
+        assert!(
+            during.max_gap <= MAX_PRE_CUT_GAP,
+            "retained audio dropped out for {:?} during replace (limit {:?})",
+            during.max_gap,
+            MAX_PRE_CUT_GAP
+        );
+        let new_connection = target.connection_id();
+        assert_eq!(value.connection.id().as_str(), new_connection);
+        assert_eq!(value.binding.generation, 2);
+        assert_eq!(value.binding.endpoint_id.as_str(), endpoint);
+        assert_eq!(value.topology.retained[0].id().as_str(), REMOTE);
+        assert_eq!(value.topology.retired[0].as_str(), OLD);
+        assert!(value.topology.topology_revision.get() > revision);
+        assert_eq!(
+            topology_revision(&reader, &call.cid).await,
+            value.topology.topology_revision.get()
+        );
+        assert_eq!(
+            connection_state(&reader, &call.cid, &new_connection).await,
+            Some(("ready".into(), 2))
+        );
+        assert_ne!(
+            connection_state(&reader, &call.cid, OLD).await.map(|s| s.0),
+            Some("ready".into()),
+            "old device must be retired after the cut"
+        );
+        // The moved call: remote ↔ new device both ways; old device hears nothing.
+        let mut moved = target.party();
+        drain(&mut call.old).await;
+        assert!(
+            hears(&mut call.remote, &mut moved).await,
+            "remote must reach the new device"
+        );
+        assert!(
+            hears(&mut moved, &mut call.remote).await,
+            "new device must reach the remote"
+        );
+        assert!(
+            !hears(&mut call.remote, &mut call.old).await,
+            "retired old device must not keep receiving the call"
+        );
+        // A fresh SDK client restores the original operation and observes the
+        // same committed result without another move.
+        let fresh = sdk::Client::connect(controller_config.clone(), TENANT.parse().unwrap())
+            .await
+            .unwrap();
+        let restored = fresh
+            .restore(
+                operation.reference_json(),
+                fresh.operation_kinds().connection_replace,
+            )
+            .unwrap();
+        let replay = restored.wait(request_options()).await.unwrap().value;
+        assert_eq!(replay.connection.id(), value.connection.id());
+        assert_eq!(replay.binding.generation, 2);
+        assert_eq!(
+            topology_revision(&reader, &call.cid).await,
+            value.topology.topology_revision.get(),
+            "observing the result must not move again"
+        );
+        fresh.close(request_options()).await.unwrap();
+        sdk_client.close(request_options()).await.unwrap();
+        let _ = moved.client.shutdown().await;
+        let _ = call.old.client.shutdown().await;
+        let _ = call.remote.client.shutdown().await;
+        host.finish().await;
+    }
+}
+
+/// Media continuity measured strictly: across the whole preparation (target
+/// allocation, media start, private decode, readiness) the retained audio at
+/// the old device never has a gap above MAX_PRE_CUT_GAP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_preparation_never_interrupts_established_media() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-continuity", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    // Warm the route first so the measurement starts on established media.
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    let (preparing, during) = while_talking(&mut call.remote, &mut call.old, async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        target
+            .allocate_when_prepared(&mut controller, &command, &prepared)
+            .await;
+        target.begin_media(&command, &prepared).await;
+        target.decode_private_audio().await;
+        state_of(&controller.status(&command).await.unwrap())
+    })
+    .await;
+    assert_eq!(preparing, "preparing");
+    assert!(
+        during.heard >= 10,
+        "retained call went quiet: heard {}",
+        during.heard
+    );
+    assert!(
+        during.max_gap <= MAX_PRE_CUT_GAP,
+        "retained audio dropped out for {:?} while replace was prepared (limit {:?})",
+        during.max_gap,
+        MAX_PRE_CUT_GAP
+    );
+    // Old device still talks to the remote party before the cut.
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    // Cancelling the unfinished move leaves the call exactly where it was.
+    // Contract (integrator ruling): the cancel reply only says "cancel
+    // requested"; the outcome is learned from the original's finish record.
+    let reply = controller
+        .http
+        .request_value(
+            "operation.cancel",
+            serde_json::json!({"operation_id":command.operation_id}),
+            connect_client::canonical::CommandScope {
+                operation_id: Some("replace-continuity-cancel".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap();
+    reply.ack().unwrap();
+    // Record what today's reply and an immediate status read tell the client
+    // before the finish, so the switch can be compared against the ruling.
+    for frame in &reply.frames {
+        eprintln!(
+            "CONTRACT-OBSERVATION cancel-reply kind={} payload={}",
+            frame.kind(),
+            frame.original()["payload"]
+        );
+    }
+    let immediately = controller.status(&command).await.unwrap();
+    eprintln!(
+        "CONTRACT-OBSERVATION status-right-after-cancel-ack state={}",
+        state_of(&immediately)
+    );
+    let done = wait_terminal(&mut controller, &command).await;
+    eprintln!(
+        "CONTRACT-OBSERVATION cancel-finish state={}",
+        state_of(&done)
+    );
+    assert_ne!(
+        state_of(&done),
+        "completed",
+        "a cancelled move must not complete"
+    );
+    assert!(done.result.is_none());
+    assert_eq!(
+        connection_state(&reader, &call.cid, OLD).await,
+        Some(("ready".into(), 1))
+    );
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    drain(&mut call.old).await;
+    assert!(
+        hears(&mut call.remote, &mut call.old).await,
+        "call stays on the old device"
+    );
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Permission refusal
+// ---------------------------------------------------------------------------
+
+/// A controller without `connection.replace` is refused before anything is
+/// recorded or reserved; the call is untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_without_permission_is_refused_and_call_is_untouched() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-unpermitted", &call.cid, revision, &endpoint);
+    let mut unpermitted = Controller::open(&host, &["operation.cancel"]).await;
+    let refused = unpermitted.http.transition(command.clone()).await;
+    let Err(connect_client::ClientError::Application(problem)) = refused else {
+        panic!(
+            "replace without permission must be refused, got {:?}",
+            refused.map(|r| serde_json::to_value(r).unwrap())
+        );
+    };
+    assert_eq!(problem.code, "forbidden", "{problem:?}");
+    // Nothing was recorded under that operation ID: a permitted controller
+    // that later uses the same ID starts a fresh operation, not a replay.
+    let mut permitted = Controller::open(&host, REPLACE_OPS).await;
+    assert!(
+        permitted.status(&command).await.is_err(),
+        "a refused command must not leave an operation behind"
+    );
+    // Contract: a refused request writes nothing, so the same operation ID is
+    // evaluated from scratch when a permitted controller submits it.
+    let fresh = permitted.http.transition(command.clone()).await.unwrap();
+    assert_eq!(fresh.operation_id.as_str(), command.operation_id);
+    assert!(
+        matches!(state_of(&fresh).as_str(), "accepted" | "preparing"),
+        "same ID after a refusal must start a fresh replace, got {}",
+        state_of(&fresh)
+    );
+    permitted
+        .http
+        .request_value(
+            "operation.cancel",
+            serde_json::json!({"operation_id":command.operation_id}),
+            connect_client::canonical::CommandScope {
+                operation_id: Some("replace-unpermitted-cancel".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap()
+        .ack()
+        .unwrap();
+    assert_ne!(
+        state_of(&wait_terminal(&mut permitted, &command).await),
+        "completed"
+    );
+    // The target cannot allocate against an operation that does not exist.
+    let mut target = Target::open(&target_config).await;
+    let unknown = replace_command("replace-never-submitted", &call.cid, revision, &endpoint);
+    let fake_root: OperationUpdated = serde_json::from_value(serde_json::json!({
+        "operation_id": unknown.operation_id, "record_id": "record_never_created",
+        "state": "preparing", "revision": 1
+    }))
+    .unwrap();
+    assert!(target.allocate(&unknown, &fake_root).await.is_err());
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    assert_eq!(
+        connection_state(&reader, &call.cid, OLD).await,
+        Some(("ready".into(), 1))
+    );
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Revocation mid-operation
+// ---------------------------------------------------------------------------
+
+/// Revoking the controller's credential while the move is being prepared
+/// stops the move. It never completes on the strength of the revoked
+/// authority, and the call stays on the old device without a dropout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_controller_revoked_mid_operation_never_completes_and_call_continues() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-revoked-controller", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let mut observer = Controller::open(&host, REPLACE_OPS).await;
+    let (outcome, during) = while_talking(&mut call.remote, &mut call.old, async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        target.allocate_when_prepared(&mut controller, &command, &prepared).await;
+        host.revoke(&controller.token).await;
+        // The target keeps trying to start media after the revocation; it may
+        // be refused at any step, but it must never produce a completed move.
+        let _ = target
+            .client
+            .begin_native_replacement_media(
+                &command,
+                &prepared,
+                serde_json::from_value(serde_json::json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})).unwrap(),
+            )
+            .await;
+        wait_terminal(&mut observer, &command).await
+    })
+    .await;
+    eprintln!(
+        "CONTRACT-OBSERVATION controller-revoked finish={}",
+        state_of(&outcome)
+    );
+    assert_ne!(
+        state_of(&outcome),
+        "completed",
+        "a move whose controller was revoked must not complete"
+    );
+    assert!(outcome.result.is_none());
+    assert!(
+        during.heard >= 10,
+        "retained call went quiet: {}",
+        during.heard
+    );
+    assert!(
+        during.max_gap <= MAX_PRE_CUT_GAP,
+        "revocation disturbed established media: gap {:?}",
+        during.max_gap
+    );
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    assert_eq!(
+        connection_state(&reader, &call.cid, OLD).await,
+        Some(("ready".into(), 1))
+    );
+    // The revoked controller cannot drive the operation any further.
+    assert!(controller.http.transition(command.clone()).await.is_err());
+    drain(&mut call.old).await;
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+/// Revoking the new device's credential after it allocated, but before it
+/// proved decoded readiness, stops the move; the call stays on the old device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_target_revoked_before_readiness_never_completes_and_call_continues() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-revoked-target", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let (outcome, during) = while_talking(&mut call.remote, &mut call.old, async {
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        target
+            .allocate_when_prepared(&mut controller, &command, &prepared)
+            .await;
+        target.begin_media(&command, &prepared).await;
+        target.decode_private_audio().await;
+        host.revoke(&target_config.credential).await;
+        // Readiness from a revoked device must not be accepted.
+        let confirmed = target.confirm_ready().await;
+        let terminal = wait_terminal(&mut controller, &command).await;
+        (confirmed.is_ok(), terminal)
+    })
+    .await;
+    let (confirmed, terminal) = outcome;
+    eprintln!(
+        "CONTRACT-OBSERVATION target-revoked readiness_accepted={confirmed} finish={}",
+        state_of(&terminal)
+    );
+    assert_ne!(
+        state_of(&terminal),
+        "completed",
+        "readiness from a revoked device must not complete the move"
+    );
+    assert!(terminal.result.is_none());
+    assert!(
+        during.max_gap <= MAX_PRE_CUT_GAP,
+        "target revocation disturbed established media: gap {:?}",
+        during.max_gap
+    );
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    assert_eq!(
+        connection_state(&reader, &call.cid, OLD).await,
+        Some(("ready".into(), 1))
+    );
+    drain(&mut call.old).await;
+    assert!(hears(&mut call.remote, &mut call.old).await);
+    assert!(hears(&mut call.old, &mut call.remote).await);
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Lost result and retry with the same operation ID
+// ---------------------------------------------------------------------------
+
+/// The controller loses the reply and retries from a fresh connection with the
+/// same operation ID: it gets the same original operation, not a second move.
+/// After completion, the same retry returns the original result and moves
+/// nothing. Reusing the ID for a different move is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_retry_with_same_operation_id_returns_original_and_moves_once() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let (_, other_endpoint) = host.device(&host.owner.identity_id, "replace-other", &[]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-retried", &call.cid, revision, &endpoint);
+    let mut first = Controller::open(&host, REPLACE_OPS).await;
+    let token = first.token.clone();
+    // First submission; its reply is treated as lost.
+    let lost = first.http.transition(command.clone()).await.unwrap();
+    drop(first);
+    // Retry on a brand-new connection with the same credential and ID.
+    let mut retry = Controller {
+        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
+            .await
+            .unwrap(),
+        token: token.clone(),
+    };
+    let again = retry.http.transition(command.clone()).await.unwrap();
+    assert_eq!(
+        again.record_id, lost.record_id,
+        "retry must find the original operation"
+    );
+    assert_ne!(state_of(&again), "completed");
+    // Same ID, different move: refused, and the original is unchanged.
+    let conflicting = replace_command("replace-retried", &call.cid, revision, &other_endpoint);
+    assert!(
+        retry.http.transition(conflicting).await.is_err(),
+        "an operation ID must not be reused for a different move"
+    );
+    let mut target = Target::open(&target_config).await;
+    let (done, during) = while_talking(&mut call.remote, &mut call.old, async {
+        let prepared = wait_preparing(&mut retry, &command).await;
+        assert_eq!(prepared.record_id, lost.record_id);
+        target
+            .allocate_when_prepared(&mut retry, &command, &prepared)
+            .await;
+        // A second allocation for the same move is not a second candidate.
+        let mut duplicate = Target::open(&target_config).await;
+        assert!(
+            duplicate.allocate(&command, &prepared).await.is_err(),
+            "the reserved candidate is consumed once"
+        );
+        let _ = duplicate.client.shutdown().await;
+        target.begin_media(&command, &prepared).await;
+        target.decode_private_audio().await;
+        // Retrying while preparing still returns the original, uncommitted.
+        let mid = retry.http.transition(command.clone()).await.unwrap();
+        assert_eq!(mid.record_id, lost.record_id);
+        assert!(mid.result.is_none());
+        target.confirm_ready().await.unwrap();
+        // The frozen readiness is idempotent: a replay does not move twice.
+        let _ = target.confirm_ready().await;
+        wait_terminal(&mut retry, &command).await
+    })
+    .await;
+    assert_eq!(
+        state_of(&done),
+        "completed",
+        "{:?}",
+        serde_json::to_value(&done).unwrap()
+    );
+    assert!(
+        during.max_gap <= MAX_PRE_CUT_GAP,
+        "gap {:?}",
+        during.max_gap
+    );
+    let committed = topology_revision(&reader, &call.cid).await;
+    assert!(committed > revision);
+    // Lost completion: the retry after the fact returns the same result.
+    let replay = retry.http.transition(command.clone()).await.unwrap();
+    assert_eq!(state_of(&replay), "completed");
+    assert_eq!(replay.record_id, lost.record_id);
+    assert_eq!(replay.result, done.result);
+    assert_eq!(
+        topology_revision(&reader, &call.cid).await,
+        committed,
+        "a replayed completed replace must not move again"
+    );
+    let result = done.result.clone().unwrap();
+    assert_eq!(result["connection_id"], target.connection_id());
+    assert_eq!(result["generation"], 2);
+    let mut moved = target.party();
+    assert!(hears(&mut call.remote, &mut moved).await);
+    let _ = moved.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Server restart
+// ---------------------------------------------------------------------------
+
+/// A restart in the middle of preparation ends all live state. The
+/// unfinished move is never reported as completed, retrying it with the same
+/// ID does not complete it either, and both parties can rejoin and talk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_interrupted_by_restart_does_not_complete_and_clients_rejoin() {
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-restarted", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let root = controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    target.begin_media(&command, &prepared).await;
+    drop(target);
+    let token = controller.token.clone();
+    drop(controller);
+    host.restart().await;
+    // Live media ended with the process: the old clients hear nothing more.
+    assert!(
+        !hears(&mut call.remote, &mut call.old).await,
+        "live state must end at restart"
+    );
+    // The original operation is still known by its ID and never completed.
+    let mut controller = Controller {
+        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
+            .await
+            .unwrap(),
+        token,
+    };
+    let after = wait_terminal(&mut controller, &command).await;
+    eprintln!(
+        "CONTRACT-OBSERVATION restart-mid-prepare state={}",
+        state_of(&after)
+    );
+    assert_eq!(after.record_id, root.record_id);
+    assert_ne!(
+        state_of(&after),
+        "completed",
+        "an uncommitted move must not survive as completed"
+    );
+    assert!(after.result.is_none());
+    // Contract: a retry with the same ID after a restart returns the same
+    // record and never starts a fresh attempt; Unknown is never resubmitted.
+    let retried = controller.http.transition(command.clone()).await.unwrap();
+    eprintln!(
+        "CONTRACT-OBSERVATION restart-retry state={} same_record={}",
+        state_of(&retried),
+        retried.record_id == root.record_id
+    );
+    assert_eq!(
+        retried.record_id, root.record_id,
+        "retry after restart must return the original record"
+    );
+    assert_eq!(
+        state_of(&retried),
+        state_of(&after),
+        "retry after restart must not start a fresh attempt"
+    );
+    assert!(retried.result.is_none());
+    let later = controller.status(&command).await.unwrap();
+    assert_eq!(
+        state_of(&later),
+        state_of(&after),
+        "the interrupted move was resubmitted"
+    );
+    // Clients rejoin: fresh connections in the same call, audio both ways.
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    let mut old = connect_client::canonical::CanonicalClient::open(host.owner.clone())
+        .await
+        .unwrap();
+    let mut remote = connect_client::canonical::CanonicalClient::open(call.remote_config.clone())
+        .await
+        .unwrap();
+    let old_handle = join_audio(
+        &mut old,
+        &call.cid,
+        "rejoin-old-offer",
+        "rejoin-old",
+        "rejoin-old-voice",
+    )
+    .await;
+    let remote_handle = join_audio(
+        &mut remote,
+        &call.cid,
+        "rejoin-remote-offer",
+        "rejoin-remote",
+        "rejoin-remote-voice",
+    )
+    .await;
+    wait_completed(&host, &host.owner.credential, &call.cid, "rejoin-old-offer").await;
+    wait_completed(
+        &host,
+        &call.remote_config.credential,
+        &call.cid,
+        "rejoin-remote-offer",
+    )
+    .await;
+    subscribe(
+        &mut old,
+        &call.cid,
+        "rejoin-old",
+        "rejoin-old-hears",
+        1,
+        "rejoin-remote-voice",
+    )
+    .await;
+    subscribe(
+        &mut remote,
+        &call.cid,
+        "rejoin-remote",
+        "rejoin-remote-hears",
+        1,
+        "rejoin-old-voice",
+    )
+    .await;
+    let mut old = Party::new(old, "rejoin-old", old_handle, 0x6f6c_6402);
+    let mut remote = Party::new(remote, "rejoin-remote", remote_handle, 0x7265_6d02);
+    assert!(hears(&mut remote, &mut old).await, "rejoined remote→old");
+    assert!(hears(&mut old, &mut remote).await, "rejoined old→remote");
+    let _ = old.client.shutdown().await;
+    let _ = remote.client.shutdown().await;
+    host.finish().await;
+}
+
+/// A completed move is durable: after a restart the original operation still
+/// reports the same completed result, and replaying it moves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_completed_result_survives_restart() {
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-durable", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    let (done, _) = while_talking(
+        &mut call.remote,
+        &mut call.old,
+        drive_move(&mut controller, &mut target, &command),
+    )
+    .await;
+    assert_eq!(
+        state_of(&done),
+        "completed",
+        "{:?}",
+        serde_json::to_value(&done).unwrap()
+    );
+    let committed = topology_revision(&reader, &call.cid).await;
+    let _ = target.client.shutdown().await;
+    let token = controller.token.clone();
+    drop(controller);
+    host.restart().await;
+    let mut controller = Controller {
+        http: connect_client::canonical::CanonicalHttpClient::open(host.http_config(&token))
+            .await
+            .unwrap(),
+        token,
+    };
+    let after = controller.status(&command).await.unwrap();
+    assert_eq!(state_of(&after), "completed");
+    assert_eq!(after.record_id, done.record_id);
+    assert_eq!(after.result, done.result);
+    let replay = controller.http.transition(command.clone()).await.unwrap();
+    assert_eq!(state_of(&replay), "completed");
+    assert_eq!(replay.result, done.result);
+    assert_eq!(topology_revision(&reader, &call.cid).await, committed);
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Strict contract (ignored until the replace switch): the acceptance gate for
+// the runtime path. Each documents where f3caf222 differs from the ruling.
+// ---------------------------------------------------------------------------
+
+/// Ruling: once the public status says `preparing`, the new device's
+/// allocation is accepted on the first try. f3caf222 reports `preparing`
+/// before the server will accept it and refuses an early allocation with
+/// `invalid-request`, so the tolerant tests retry that refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "strict replace contract: fails on f3caf222 (early allocation refused while status says preparing)"]
+async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing() {
+    for attempt in 0..5 {
+        let host = Host::start("EdDSA").await;
+        let call = establish_call(&host).await;
+        let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+        let (target_config, endpoint) = host.device(
+            &host.owner.identity_id,
+            "replace-new",
+            &["stream.subscribe"],
+        );
+        let revision = topology_revision(&reader, &call.cid).await;
+        let command = replace_command("replace-strict-allocate", &call.cid, revision, &endpoint);
+        let mut controller = Controller::open(&host, REPLACE_OPS).await;
+        let mut target = Target::open(&target_config).await;
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        let allocated = target.allocate(&command, &prepared).await;
+        assert!(
+            allocated.is_ok(),
+            "attempt {attempt}: status said preparing but allocation was refused: {:?}",
+            allocated.err()
+        );
+        let _ = target.client.shutdown().await;
+        let _ = call.old.client.shutdown().await;
+        let _ = call.remote.client.shutdown().await;
+        host.finish().await;
+    }
+}
+
+/// Ruling: a cancel is acknowledged only as "cancel requested"; the client
+/// learns the outcome from the original's finish record, which is
+/// `cancelled` when the move was cancelled before the cut. f3caf222 replies
+/// with a completed cancel operation carrying a decision
+/// (`reconciliation_required`, `state_at_decision`) and finishes the replace
+/// as `unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "strict replace contract: fails on f3caf222 (cancel reply carries a decision; finish is unknown)"]
+async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-strict-cancel", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    target.begin_media(&command, &prepared).await;
+    let reply = controller
+        .http
+        .request_value(
+            "operation.cancel",
+            serde_json::json!({"operation_id":command.operation_id}),
+            connect_client::canonical::CommandScope {
+                operation_id: Some("replace-strict-cancel-request".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap();
+    reply.ack().unwrap();
+    for frame in &reply.frames {
+        if frame.kind() != "operation.updated" {
+            continue;
+        }
+        let payload = &frame.original()["payload"];
+        let result = &payload["result"];
+        assert!(
+            result.is_null() || result["disposition"] == "cancel_requested",
+            "cancel reply must only say cancel requested, got {payload}"
+        );
+        assert!(
+            result.get("state_at_decision").is_none(),
+            "cancel reply must not report the original's outcome, got {payload}"
+        );
+    }
+    let done = wait_terminal(&mut controller, &command).await;
+    assert_eq!(
+        state_of(&done),
+        "cancelled",
+        "a move cancelled before the cut must finish cancelled"
+    );
+    assert!(done.result.is_none());
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    drain(&mut call.old).await;
+    assert!(
+        hears(&mut call.remote, &mut call.old).await,
+        "call stays on the old device"
+    );
+    let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}

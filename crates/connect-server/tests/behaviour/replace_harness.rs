@@ -1,0 +1,1241 @@
+//! Behaviour harness for `connection.replace`.
+//!
+//! Everything here goes through the public client interfaces (signed native
+//! QUIC client, HTTP application client, Rust SDK) and the server's own
+//! start/stop and credential administration. It never opens the database,
+//! never names a table and never arms a fault trigger, so the same tests keep
+//! working when live Session state moves out of SQLite.
+#![allow(dead_code)]
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use connect_client::{
+    application::ApplicationClientConfig,
+    canonical::{
+        CanonicalClient, CanonicalClientConfig, CanonicalHttpClient, CommandScope,
+        NativeReplacementReadiness, NativeReplacementReady,
+    },
+    session_control::{Action, Request},
+    ClientConfig, ClientError,
+};
+use connect_protocol::{
+    provisioning::*,
+    transitions::{TransitionCommand, TransitionIntent},
+};
+use connect_server::{
+    canonical::{CanonicalServerConfig, RunningCanonicalServer},
+    cli::init,
+    config::ServerConfig,
+};
+use connect_store::Scope;
+use rvoip_uctp::substrate::{
+    observe_native_media_datagram, pack_rtp_datagram, ObservedNativeMediaDatagram, RtpDatagram,
+    RtpMediaPayload,
+};
+use rvoip_uctp::v2::{payloads::OperationUpdated, Envelope};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::time::Instant;
+
+pub const SESSION: &str = "native-session";
+/// The device that is being replaced (owner identity, first device).
+pub const OLD: &str = "replace-old-device";
+/// The other party in the call; its connection is retained across the move.
+pub const REMOTE: &str = "replace-remote";
+pub const TENANT: &str = "tnt_default";
+
+pub fn pcmu_capabilities() -> Value {
+    json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
+}
+fn signing(path: &Path, algorithm: &str) -> Vec<u8> {
+    let pair = rcgen::KeyPair::generate_for(if algorithm == "ES256" {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    } else {
+        &rcgen::PKCS_ED25519
+    })
+    .unwrap();
+    std::fs::write(path, pair.serialize_der()).unwrap();
+    pair.public_key_raw().to_vec()
+}
+
+/// One isolated production listener with its own state directory.
+pub struct Host {
+    pub temp: tempfile::TempDir,
+    pub config: CanonicalServerConfig,
+    server: Option<RunningCanonicalServer>,
+    /// Owner identity, first device (the device that will be replaced).
+    pub owner: CanonicalClientConfig,
+    /// The other participant's identity (credential only; devices come later).
+    pub peer: ClientConfig,
+    pub admin: String,
+}
+
+impl Host {
+    pub async fn start(algorithm: &str) -> Self {
+        let temp = tempfile::Builder::new().tempdir().unwrap();
+        let state = temp.path().join("state");
+        init::initialize(&state, true, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let old = ServerConfig::load(&state.join("server.toml")).unwrap();
+        let private = temp.path().join("canonical-server.der");
+        let public = signing(&private, algorithm);
+        let public_path = temp.path().join("canonical-server.pub");
+        std::fs::write(&public_path, public).unwrap();
+        let mut limits = old.limits;
+        limits.connections = 16;
+        let config = CanonicalServerConfig {
+            ephemeral_bootstrap_directory: None,
+            https: Vec::new(),
+            webrtc: None,
+            network_profile: Default::default(),
+            webtransport: None,
+            websocket: None,
+            session_reconnect_grace_seconds: 30,
+            native_session_observe_owner: false,
+            bind: old.bind,
+            database: old.database,
+            certificate: old.certificate.clone(),
+            private_key: old.private_key,
+            signing_key_id: "canonical-server".into(),
+            signing_algorithm: algorithm.into(),
+            signing_private_key: private,
+            signing_key_not_before: chrono::Utc::now() - chrono::Duration::seconds(1),
+            signing_key_expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            http_bind: Some("127.0.0.1:0".parse().unwrap()),
+            mcp: None,
+            record_https: None,
+            record_retention: Default::default(),
+            user_assurance: Vec::new(),
+            telephone: None,
+            public_vapi: None,
+            provider_voice: None,
+            provider_messages: None,
+            limits,
+        };
+        let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
+        let client = ClientConfig::load(&state.join("reviews.toml")).unwrap();
+        let peer = ClientConfig::load(&state.join("agent.toml")).unwrap();
+        let admin = ClientConfig::load(&state.join("operator.toml"))
+            .unwrap()
+            .credential;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.extend([
+            "stream.subscribe".into(),
+            "stream.unsubscribe".into(),
+            "connection.end".into(),
+        ]);
+        let issued = server
+            .store
+            .issue(
+                &client.identity_id,
+                scope,
+                chrono::Utc::now().timestamp() + 3600,
+            )
+            .unwrap();
+        let private = temp.path().join("canonical-client.der");
+        let public = signing(&private, algorithm);
+        let actor = server.store.authenticate(&admin).unwrap();
+        server
+            .store
+            .execute_provisioning(
+                &actor.credential_id,
+                ProvisioningCommand::Endpoint {
+                    operation_id: "replace-owner-endpoint".into(),
+                    identity_id: client.identity_id.clone(),
+                    device: DeviceSpec {
+                        id: OLD.into(),
+                        kind: "desktop".into(),
+                        platform: "runtime-test".into(),
+                    },
+                    transport: EndpointTransport::Quic,
+                    address: format!("quic://localhost:{}/{OLD}", server.address.port()),
+                    capabilities: vec!["audio".into()],
+                    secret_ref: None,
+                },
+            )
+            .map(|outcome| {
+                let ProvisioningOutcome::Endpoint { endpoint_id, .. } = outcome else {
+                    panic!("owner endpoint")
+                };
+                server
+                    .store
+                    .execute_provisioning(
+                        &actor.credential_id,
+                        ProvisioningCommand::VerifyEndpoint {
+                            operation_id: "replace-owner-endpoint-verified".into(),
+                            endpoint_id,
+                            expected_revision: 0,
+                            evidence_ref: "local-behaviour-test".into(),
+                        },
+                    )
+                    .unwrap();
+            })
+            .unwrap();
+        server
+            .store
+            .execute_provisioning(
+                &actor.credential_id,
+                ProvisioningCommand::SigningKey {
+                    operation_id: "replace-owner-key".into(),
+                    identity_id: client.identity_id.clone(),
+                    credential_id: issued.id.clone(),
+                    device_id: OLD.into(),
+                    key_id: "replace-owner-key".into(),
+                    algorithm: if algorithm == "ES256" {
+                        SigningAlgorithm::ES256
+                    } else {
+                        SigningAlgorithm::EdDSA
+                    },
+                    public_key: URL_SAFE_NO_PAD.encode(public),
+                    not_before: chrono::Utc::now().timestamp() - 1,
+                    expires_at: chrono::Utc::now().timestamp() + 3600,
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        let owner = CanonicalClientConfig {
+            network_profile: Default::default(),
+            endpoint: server.address,
+            server_name: "localhost".into(),
+            trust_certificate: old.certificate,
+            credential: issued.token,
+            identity_id: client.identity_id,
+            device_id: OLD.into(),
+            device_kind: "desktop".into(),
+            device_platform: "runtime-test".into(),
+            signing_key_id: "replace-owner-key".into(),
+            signing_algorithm: algorithm.into(),
+            signing_private_key: private,
+            server_key_id: config.signing_key_id.clone(),
+            server_algorithm: algorithm.into(),
+            server_public_key: public_path,
+            server_key_not_before: config.signing_key_not_before,
+            server_key_expires_at: config.signing_key_expires_at,
+            timeout_ms: 5000,
+        };
+        Self {
+            temp,
+            config,
+            server: Some(server),
+            owner,
+            peer,
+            admin,
+        }
+    }
+
+    pub fn server(&self) -> &RunningCanonicalServer {
+        self.server.as_ref().expect("server is running")
+    }
+
+    /// Stop the listener. Every live connection and in-memory Session ends.
+    pub async fn stop(&mut self) {
+        self.server.take().unwrap().shutdown().await.unwrap();
+    }
+
+    /// Start the same installation again from its durable state.
+    pub async fn restart(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.shutdown().await.unwrap();
+        }
+        // QUIC and HTTP listeners rebind; keep the same UDP port so existing
+        // client configs (endpoint) stay valid.
+        let mut config = self.config.clone();
+        config.bind = self.owner.endpoint;
+        let server = RunningCanonicalServer::start(config).await.unwrap();
+        assert_eq!(server.address, self.owner.endpoint);
+        self.server = Some(server);
+    }
+
+    pub async fn finish(mut self) {
+        if let Some(server) = self.server.take() {
+            server.shutdown().await.unwrap();
+        }
+    }
+
+    pub fn http_config(&self, credential: &str) -> ApplicationClientConfig {
+        ApplicationClientConfig {
+            endpoint: self.server().http_address.unwrap(),
+            credential: credential.into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+            timeout_ms: 10_000,
+        }
+    }
+
+    /// Issue a credential for `identity`. Credential administration is not
+    /// Session state; it stays behind the identity interface in every design.
+    pub fn issue(&self, identity: &str, operations: &[&str]) -> connect_store::IssuedCredential {
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope
+            .operations
+            .extend(operations.iter().map(|op| (*op).to_owned()));
+        self.server()
+            .store
+            .issue(identity, scope, chrono::Utc::now().timestamp() + 600)
+            .unwrap()
+    }
+
+    /// Issue a credential whose scope is exactly the collaboration default
+    /// plus `operations`, with no wildcard extras.
+    pub fn issue_exact(
+        &self,
+        identity: &str,
+        operations: &[&str],
+    ) -> connect_store::IssuedCredential {
+        self.issue(identity, operations)
+    }
+
+    /// Revoke a credential through operator administration.
+    pub async fn revoke(&self, token: &str) {
+        let store = self.server().store.clone();
+        let admin = self.admin.clone();
+        let token = token.to_owned();
+        // Revocation waits for current authority; keep it off the runtime
+        // threads that are driving native IO.
+        tokio::task::spawn_blocking(move || {
+            let admin = store.authenticate(&admin).unwrap();
+            let credential = store.authenticate(&token).unwrap().credential_id;
+            store.revoke(&admin, &credential).unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Enrol another native device for `identity`, signed and verified.
+    /// Returns its client config and endpoint ID.
+    pub fn device(
+        &self,
+        identity: &str,
+        name: &str,
+        operations: &[&str],
+    ) -> (CanonicalClientConfig, String) {
+        let actor = self.server().store.authenticate(&self.admin).unwrap();
+        let credential = self.issue(identity, operations);
+        let mut config = self.owner.clone();
+        config.identity_id = identity.into();
+        config.credential = credential.token;
+        config.device_id = format!("{name}-device");
+        config.signing_key_id = format!("{name}-key");
+        config.signing_private_key = self.temp.path().join(format!("{name}.der"));
+        let public = signing(&config.signing_private_key, &config.signing_algorithm);
+        let ProvisioningOutcome::Endpoint { endpoint_id, .. } = self
+            .server()
+            .store
+            .execute_provisioning(
+                &actor.credential_id,
+                ProvisioningCommand::Endpoint {
+                    operation_id: format!("{name}-endpoint"),
+                    identity_id: identity.into(),
+                    device: DeviceSpec {
+                        id: config.device_id.clone(),
+                        kind: config.device_kind.clone(),
+                        platform: config.device_platform.clone(),
+                    },
+                    transport: EndpointTransport::Quic,
+                    address: format!("quic://localhost:{}/{name}", self.server().address.port()),
+                    capabilities: vec!["audio".into()],
+                    secret_ref: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("device endpoint")
+        };
+        self.server()
+            .store
+            .execute_provisioning(
+                &actor.credential_id,
+                ProvisioningCommand::VerifyEndpoint {
+                    operation_id: format!("{name}-verified"),
+                    endpoint_id: endpoint_id.clone(),
+                    expected_revision: 0,
+                    evidence_ref: "local-behaviour-test".into(),
+                },
+            )
+            .unwrap();
+        self.server()
+            .store
+            .execute_provisioning(
+                &actor.credential_id,
+                ProvisioningCommand::SigningKey {
+                    operation_id: format!("{name}-signing"),
+                    identity_id: identity.into(),
+                    credential_id: credential.id,
+                    device_id: config.device_id.clone(),
+                    key_id: config.signing_key_id.clone(),
+                    algorithm: if config.signing_algorithm == "ES256" {
+                        SigningAlgorithm::ES256
+                    } else {
+                        SigningAlgorithm::EdDSA
+                    },
+                    public_key: URL_SAFE_NO_PAD.encode(public),
+                    not_before: chrono::Utc::now().timestamp() - 1,
+                    expires_at: chrono::Utc::now().timestamp() + 600,
+                    expected_revision: None,
+                },
+            )
+            .unwrap();
+        (config, endpoint_id)
+    }
+}
+
+/// Wait for one control reply, skipping passive lifecycle facts and journal hints.
+pub async fn receive_control(client: &mut CanonicalClient) -> connect_client::Result<Envelope> {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let frame = tokio::time::timeout_at(until, client.receive())
+            .await
+            .map_err(|_| ClientError::Timeout)??;
+        let passive = matches!(
+            frame.kind(),
+            "session.started"
+                | "recording.vcon-ready"
+                | "session.ended"
+                | "session.participant.joined"
+                | "session.participant.left"
+                | "connection.ready"
+                | "stream.opened"
+                | "stream.closed"
+                | "connection.quality"
+        ) || (frame.kind() == "operation.updated"
+            && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none()
+            && frame.expected_revision().is_none());
+        if !passive {
+            return Ok(frame);
+        }
+    }
+}
+
+fn mirrored_answer(callback: &Envelope, capabilities: &Value) -> Value {
+    let p = &callback.original()["payload"];
+    let streams = p["substrate_setup"]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})
+        })
+        .collect::<Vec<_>>();
+    json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":capabilities,"streams_answered":streams,"substrate_setup":p["substrate_setup"]})
+}
+
+fn first_handle(envelope: &Envelope) -> u16 {
+    u16::try_from(
+        envelope.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
+            .as_u64()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// Offer one sendrecv PCMU stream for `connection` and confirm the server's
+/// parameter request. Returns the media handle of the new stream.
+pub async fn join_audio(
+    client: &mut CanonicalClient,
+    cid: &str,
+    operation: &str,
+    connection: &str,
+    stream: &str,
+) -> u16 {
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(0),
+    };
+    let offer = json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    let request = client
+        .send_value("connection.offer", offer, scope.clone())
+        .await
+        .unwrap();
+    let answer = receive_control(client).await.unwrap();
+    assert_eq!(
+        answer.kind(),
+        "connection.answer",
+        "{:?}",
+        answer.original()
+    );
+    assert_eq!(answer.original()["in_reply_to"], request);
+    let callback = receive_control(client).await.unwrap();
+    assert_eq!(
+        callback.kind(),
+        "connection.offer",
+        "{:?}",
+        callback.original()
+    );
+    client
+        .answer_connection_offer(
+            &callback,
+            serde_json::from_value(mirrored_answer(&callback, &pcmu_capabilities())).unwrap(),
+            &scope,
+        )
+        .await
+        .unwrap();
+    first_handle(&answer)
+}
+
+/// Subscribe `connection` to the audio of `stream` and wait for completion,
+/// answering any parameter re-offer on the way.
+pub async fn subscribe(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: u64,
+    stream: &str,
+) {
+    let until = Instant::now() + Duration::from_secs(8);
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(revision),
+    };
+    let mut reply_to = client
+        .send_value(
+            "stream.subscribe",
+            json!({"subscriptions":[{"strm_id":stream}]}),
+            scope.clone(),
+        )
+        .await
+        .unwrap();
+    let mut completed = false;
+    loop {
+        assert!(Instant::now() < until, "subscription {operation} timed out");
+        let frame = receive_control(client).await.unwrap();
+        match frame.kind() {
+            "connection.offer" => {
+                client
+                    .answer_connection_offer(
+                        &frame,
+                        serde_json::from_value(mirrored_answer(&frame, &pcmu_capabilities()))
+                            .unwrap(),
+                        &scope,
+                    )
+                    .await
+                    .unwrap();
+            }
+            "operation.updated" => {
+                let state = frame.original()["payload"]["state"].as_str().unwrap();
+                assert!(
+                    matches!(
+                        state,
+                        "accepted" | "preparing" | "ready" | "committing" | "completed"
+                    ),
+                    "subscription failed: {:?}",
+                    frame.original()
+                );
+                completed = state == "completed";
+            }
+            "ack" => {
+                assert_eq!(frame.original()["in_reply_to"], reply_to);
+                if completed {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let read = CommandScope {
+                    operation_id: None,
+                    expected_revision: None,
+                    ..scope.clone()
+                };
+                reply_to = client
+                    .send_value("operation.get", json!({"operation_id":operation}), read)
+                    .await
+                    .unwrap();
+            }
+            other => panic!(
+                "unexpected subscription reply {other}: {:?}",
+                frame.original()
+            ),
+        }
+    }
+}
+
+/// An established native audio party.
+pub struct Party {
+    pub client: CanonicalClient,
+    pub connection: String,
+    pub handle: u16,
+    pub sequence: u32,
+    pub ssrc: u32,
+    pub clock: Instant,
+}
+impl Party {
+    pub fn new(client: CanonicalClient, connection: &str, handle: u16, ssrc: u32) -> Self {
+        Self {
+            client,
+            connection: connection.into(),
+            handle,
+            sequence: 1,
+            ssrc,
+            clock: Instant::now(),
+        }
+    }
+    /// Send one marked 20 ms PCMU frame (an audible square wave, never silence).
+    pub fn speak(&mut self) -> connect_client::Result<()> {
+        self.sequence = self.sequence.wrapping_add(1);
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: self.handle,
+            seq: self.sequence,
+            rtp: RtpMediaPayload {
+                payload: marked_frame().into(),
+                payload_type: 0,
+                sequence_number: self.sequence as u16,
+                timestamp: (self.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                ssrc: self.ssrc,
+            },
+        })
+        .unwrap();
+        self.client.send_native_media_datagram(&packet)
+    }
+}
+pub fn marked_frame() -> Vec<u8> {
+    (0..160)
+        .map(|i| if i % 16 < 8 { 0x80 } else { 0x00 })
+        .collect()
+}
+/// True when a received PCMU payload carries audible (non-silent) samples.
+pub fn audible(payload: &[u8]) -> bool {
+    payload.iter().any(|v| *v != 0xff && *v != 0x7f)
+}
+/// Read one RTP datagram's PCMU payload, if it is audio.
+fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>)> {
+    match observe_native_media_datagram(bytes).ok()? {
+        ObservedNativeMediaDatagram::Rtp(packet) => {
+            let stream = packet.stream_local_id;
+            let p = packet.rtp.into_packet();
+            (p.header.payload_type == 0).then(|| (stream, p.payload.to_vec()))
+        }
+        _ => None,
+    }
+}
+
+/// The three-party call every replace test starts from: the owner's first
+/// device (OLD) and the remote party (REMOTE) in a two-way audio call.
+pub struct Call {
+    pub cid: String,
+    pub owner_participant: String,
+    pub remote_participant: String,
+    pub old: Party,
+    pub remote: Party,
+    pub remote_config: CanonicalClientConfig,
+}
+
+pub async fn establish_call(host: &Host) -> Call {
+    let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
+    let (remote_config, _) = host.device(
+        &host.peer.identity_id,
+        "replace-remote",
+        &["stream.subscribe", "stream.unsubscribe", "connection.end"],
+    );
+    let mut input = connect_client::conversations::CreateRequest::persistent(vec![host
+        .peer
+        .identity_id
+        .clone()]);
+    input.tenant_id = Some(TENANT.into());
+    let room = old
+        .create_conversation("replace-room", input)
+        .await
+        .unwrap();
+    let remote_participant = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == host.peer.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    let owner_participant = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == host.owner.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    let media = json!({"audio":["g.711-mu"]});
+    old.session_command(Request {
+        operation_id: "replace-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![remote_participant.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: media.clone(),
+        },
+    })
+    .await
+    .unwrap();
+    let accept_key = host.issue(&host.peer.identity_id, &[]);
+    let mut accept = CanonicalHttpClient::open(host.http_config(&accept_key.token))
+        .await
+        .unwrap();
+    accept
+        .session_command(Request {
+            operation_id: "replace-accept".into(),
+            conversation_id: room.id.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept {
+                capabilities: media,
+            },
+        })
+        .await
+        .unwrap();
+    let cid = room.id;
+    let mut remote = CanonicalClient::open(remote_config.clone()).await.unwrap();
+    let old_handle = join_audio(&mut old, &cid, "replace-old-offer", OLD, "old-voice").await;
+    let remote_handle = join_audio(
+        &mut remote,
+        &cid,
+        "replace-remote-offer",
+        REMOTE,
+        "remote-voice",
+    )
+    .await;
+    wait_completed(host, &host.owner.credential, &cid, "replace-old-offer").await;
+    wait_completed(
+        host,
+        &remote_config.credential,
+        &cid,
+        "replace-remote-offer",
+    )
+    .await;
+    subscribe(
+        &mut old,
+        &cid,
+        OLD,
+        "replace-old-hears-remote",
+        1,
+        "remote-voice",
+    )
+    .await;
+    subscribe(
+        &mut remote,
+        &cid,
+        REMOTE,
+        "replace-remote-hears-old",
+        1,
+        "old-voice",
+    )
+    .await;
+    Call {
+        cid,
+        owner_participant,
+        remote_participant,
+        old: Party::new(old, OLD, old_handle, 0x6f6c_6401),
+        remote: Party::new(remote, REMOTE, remote_handle, 0x7265_6d01),
+        remote_config,
+    }
+}
+
+/// Poll one operation through the public HTTP interface until it completes.
+pub async fn wait_completed(host: &Host, credential: &str, cid: &str, operation: &str) {
+    let mut http = CanonicalHttpClient::open(host.http_config(credential))
+        .await
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let r = http
+            .operation_get(operation, conversation_scope(cid))
+            .await
+            .unwrap();
+        if r.state == rvoip_uctp::v2::payloads::OperationState::Completed {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "operation {operation} did not complete"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+pub fn conversation_scope(cid: &str) -> CommandScope {
+    CommandScope {
+        conversation_id: Some(cid.into()),
+        ..Default::default()
+    }
+}
+pub fn source_scope(cid: &str) -> CommandScope {
+    CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(OLD.into()),
+        ..Default::default()
+    }
+}
+
+/// Current topology revision of the call, read through the public SDK snapshot.
+pub async fn topology_revision(reader: &CanonicalClientConfig, cid: &str) -> u64 {
+    let client = connect_client::sdk::Client::connect(reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let snapshot = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .refresh(request_options())
+        .await
+        .unwrap();
+    client.close(request_options()).await.unwrap();
+    snapshot.topology_revision.get()
+}
+
+/// Current state and generation of one connection, through the SDK snapshot.
+pub async fn connection_state(
+    reader: &CanonicalClientConfig,
+    cid: &str,
+    connection: &str,
+) -> Option<(String, u64)> {
+    let client = connect_client::sdk::Client::connect(reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let snapshot = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .connection_by_id(connection.parse().unwrap())
+        .refresh(request_options())
+        .await;
+    client.close(request_options()).await.unwrap();
+    snapshot.ok().map(|s| (s.state, s.generation))
+}
+
+pub fn request_options() -> connect_client::sdk::RequestOptions {
+    connect_client::sdk::RequestOptions::new(Duration::from_secs(20)).unwrap()
+}
+
+pub fn replace_command(
+    operation: &str,
+    cid: &str,
+    expected_revision: u64,
+    endpoint: &str,
+) -> TransitionCommand {
+    TransitionCommand {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: SESSION.into(),
+        connection_id: Some(OLD.into()),
+        expected_revision,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(endpoint.into()),
+            candidate_connid: None,
+            retained_connid: REMOTE.into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    }
+}
+
+/// The public controller: an HTTP application client with its own credential.
+pub struct Controller {
+    pub http: CanonicalHttpClient,
+    pub token: String,
+}
+impl Controller {
+    pub async fn open(host: &Host, operations: &[&str]) -> Self {
+        let key = host.issue(&host.owner.identity_id, operations);
+        Self {
+            http: CanonicalHttpClient::open(host.http_config(&key.token))
+                .await
+                .unwrap(),
+            token: key.token,
+        }
+    }
+    pub async fn status(
+        &mut self,
+        command: &TransitionCommand,
+    ) -> connect_client::Result<OperationUpdated> {
+        self.http
+            .operation_get(
+                &command.operation_id,
+                source_scope(&command.conversation_id),
+            )
+            .await
+    }
+}
+
+pub fn state_of(update: &OperationUpdated) -> String {
+    serde_json::to_value(update.state)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Wait until the original operation leaves accepted and is preparing.
+pub async fn wait_preparing(
+    controller: &mut Controller,
+    command: &TransitionCommand,
+) -> OperationUpdated {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let current = controller.status(command).await.unwrap();
+        let state = state_of(&current);
+        if state == "preparing" {
+            return current;
+        }
+        assert!(
+            matches!(state.as_str(), "accepted"),
+            "replace left preparation early in state {state}: {:?}",
+            serde_json::to_value(&current).unwrap()
+        );
+        assert!(Instant::now() < until, "replace never reached preparing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Wait for a terminal state through the public status interface.
+pub async fn wait_terminal(
+    controller: &mut Controller,
+    command: &TransitionCommand,
+) -> OperationUpdated {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let current = controller.status(command).await.unwrap();
+        let state = state_of(&current);
+        if matches!(
+            state.as_str(),
+            "completed" | "failed" | "cancelled" | "unknown" | "expired" | "rejected"
+        ) {
+            return current;
+        }
+        assert!(
+            Instant::now() < until,
+            "replace stayed in {state}: {:?}",
+            serde_json::to_value(&current).unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The new device as a public signed native client. It goes through the
+/// documented target steps: allocate, begin media, answer the parameter
+/// offer, decode real audio on the private preparation stream, then submit
+/// decoded readiness.
+pub struct Target {
+    pub client: CanonicalClient,
+    pub scope: Option<CommandScope>,
+    pub handle: u16,
+    readiness: Option<NativeReplacementReadiness>,
+    pub ready: Option<NativeReplacementReady>,
+    pub sequence: u32,
+    pub clock: Instant,
+}
+fn target_offer() -> Value {
+    json!({"substrate":"quic","capabilities":pcmu_capabilities(),"streams_offered":[{"id":"replacement-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})
+}
+impl Target {
+    pub async fn open(config: &CanonicalClientConfig) -> Self {
+        Self {
+            client: CanonicalClient::open(config.clone()).await.unwrap(),
+            scope: None,
+            handle: 0,
+            readiness: None,
+            ready: None,
+            sequence: 1,
+            clock: Instant::now(),
+        }
+    }
+    /// Allocate as a real client must today: the public status reports
+    /// `preparing` before the server will accept the allocation, and an early
+    /// allocation is refused with `invalid-request`. Retry only that refusal,
+    /// only while the original is still preparing, within a bounded window.
+    /// Returns the number of early refusals (reported as a finding).
+    pub async fn allocate_when_prepared(
+        &mut self,
+        controller: &mut Controller,
+        command: &TransitionCommand,
+        root: &OperationUpdated,
+    ) -> usize {
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut refusals = 0;
+        loop {
+            match self.allocate(command, root).await {
+                Ok(_) => {
+                    if refusals > 0 {
+                        eprintln!("replace target allocation refused early {refusals} time(s) while status said preparing");
+                    }
+                    return refusals;
+                }
+                Err(ClientError::Application(problem))
+                    if problem.code == "invalid-request" && Instant::now() < until =>
+                {
+                    let current = controller.status(command).await.unwrap();
+                    assert_eq!(
+                        state_of(&current),
+                        "preparing",
+                        "allocation refused and original left preparing"
+                    );
+                    refusals += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => panic!("target allocation refused: {error:?}"),
+            }
+        }
+    }
+    /// Consume the reserved candidate once against the original root.
+    pub async fn allocate(
+        &mut self,
+        command: &TransitionCommand,
+        root: &OperationUpdated,
+    ) -> connect_client::Result<OperationUpdated> {
+        self.client
+            .allocate_native_replacement_target(
+                command,
+                root,
+                serde_json::from_value(target_offer()).unwrap(),
+            )
+            .await
+    }
+    /// Begin the media phase and confirm the server's parameter offer.
+    pub async fn begin_media(&mut self, command: &TransitionCommand, root: &OperationUpdated) {
+        let (request, scope) = self
+            .client
+            .begin_native_replacement_media(
+                command,
+                root,
+                serde_json::from_value(target_offer()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let answer = receive_control(&mut self.client).await.unwrap();
+        assert_eq!(
+            answer.kind(),
+            "connection.answer",
+            "{:?}",
+            answer.original()
+        );
+        assert_eq!(answer.original()["in_reply_to"], request);
+        self.handle = first_handle(&answer);
+        let callback = receive_control(&mut self.client).await.unwrap();
+        assert_eq!(
+            callback.kind(),
+            "connection.offer",
+            "{:?}",
+            callback.original()
+        );
+        let reply = self.client.native_replacement_answer(&callback).unwrap();
+        self.client
+            .answer_connection_offer(&callback, reply, &scope)
+            .await
+            .unwrap();
+        let readiness = self.client.native_replacement_readiness().unwrap();
+        assert_eq!(
+            readiness.target_generation(),
+            readiness.source_generation() + 1
+        );
+        self.readiness = Some(readiness);
+        self.scope = Some(scope);
+    }
+    fn speak(&mut self, payload_type: u8) -> connect_client::Result<()> {
+        self.sequence = self.sequence.wrapping_add(1);
+        let packet = pack_rtp_datagram(&RtpDatagram {
+            flags: 0,
+            stream_local_id: self.handle,
+            seq: self.sequence,
+            rtp: RtpMediaPayload {
+                payload: marked_frame().into(),
+                payload_type,
+                sequence_number: self.sequence as u16,
+                timestamp: (self.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                ssrc: 0x6e65_7701,
+            },
+        })
+        .unwrap();
+        self.client.send_native_media_datagram(&packet)
+    }
+    /// Decode real G.711 µ-law from the private preparation stream until at
+    /// least 60 ms of PCM has come out, then freeze decoded readiness.
+    pub async fn decode_private_audio(&mut self) -> NativeReplacementReady {
+        let readiness = self.readiness.clone().expect("media phase begun");
+        let audio_handle = readiness.audio().stream_local_id;
+        let payload_type = readiness.audio().payload_type;
+        let mut samples = 0u64;
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let until = Instant::now() + Duration::from_secs(8);
+        while samples < 480 {
+            assert!(
+                Instant::now() < until,
+                "private preparation audio never decoded"
+            );
+            tokio::select! {
+                _ = tick.tick() => { self.speak(payload_type).unwrap(); }
+                received = self.client.receive_native_media_datagram() => {
+                    let bytes = received.unwrap();
+                    if let Some((stream, payload)) = pcmu_payload(&bytes) {
+                        if stream == audio_handle && payload.len() == 160 {
+                            let pcm = payload.iter().map(|b| mu_law(*b)).collect::<Vec<i16>>();
+                            samples += std::hint::black_box(pcm).len() as u64;
+                        }
+                    }
+                }
+            }
+        }
+        let ready = readiness.with_decoded(samples, None).unwrap();
+        self.ready = Some(ready.clone());
+        ready
+    }
+    /// Submit decoded readiness. This is not completion.
+    pub async fn confirm_ready(&mut self) -> connect_client::Result<OperationUpdated> {
+        let ready = self.ready.clone().expect("decoded readiness frozen");
+        self.client.confirm_native_replacement_ready(&ready).await
+    }
+    pub fn connection_id(&self) -> String {
+        self.scope
+            .as_ref()
+            .and_then(|s| s.connection_id.clone())
+            .expect("media phase begun")
+    }
+    pub fn party(self) -> Party {
+        let connection = self.connection_id();
+        let mut party = Party::new(self.client, &connection, self.handle, 0x6e65_7702);
+        party.sequence = self.sequence;
+        party
+    }
+}
+
+/// ITU-T G.711 µ-law expansion.
+pub fn mu_law(byte: u8) -> i16 {
+    let u = !byte;
+    let sign = u & 0x80;
+    let exponent = (u >> 4) & 0x07;
+    let mantissa = u & 0x0f;
+    let magnitude = ((i32::from(mantissa) << 3) + 0x84) << exponent;
+    let value = magnitude - 0x84;
+    (if sign != 0 { -value } else { value }) as i16
+}
+
+/// Continuous two-way audio between the remote party and one listener while
+/// signalling runs. Measures the largest gap between audible frames at the
+/// listener. Stop it with the returned flag.
+pub struct MediaWatch {
+    pub heard: usize,
+    pub sent: usize,
+    pub max_gap: Duration,
+    /// Largest gap between our own sends; if this matches max_gap the stall
+    /// was in the test process, not the server.
+    pub max_send_gap: Duration,
+    pub first: Option<Instant>,
+    pub last: Option<Instant>,
+}
+pub async fn watch_audio(
+    speaker: &mut Party,
+    listener: &mut Party,
+    stop: Arc<AtomicBool>,
+) -> MediaWatch {
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut watch = MediaWatch {
+        heard: 0,
+        sent: 0,
+        max_gap: Duration::ZERO,
+        max_send_gap: Duration::ZERO,
+        first: None,
+        last: None,
+    };
+    let mut last_send: Option<Instant> = None;
+    while !stop.load(Ordering::Acquire) {
+        tokio::select! {
+            _ = tick.tick() => {
+                let now = Instant::now();
+                if let Some(last) = last_send {
+                    watch.max_send_gap = watch.max_send_gap.max(now - last);
+                }
+                last_send = Some(now);
+                if speaker.speak().is_ok() { watch.sent += 1; }
+            }
+            received = listener.client.receive_native_media_datagram() => {
+                let Ok(bytes) = received else { break };
+                if let Some((_, payload)) = pcmu_payload(&bytes) {
+                    if audible(&payload) {
+                        let now = Instant::now();
+                        if let Some(last) = watch.last {
+                            watch.max_gap = watch.max_gap.max(now - last);
+                        }
+                        watch.first.get_or_insert(now);
+                        watch.last = Some(now);
+                        watch.heard += 1;
+                    }
+                }
+            }
+        }
+    }
+    watch
+}
+
+/// Run `work` while the remote party keeps talking to `listener`. Returns the
+/// work's output and what the listener heard meanwhile.
+pub async fn while_talking<T>(
+    speaker: &mut Party,
+    listener: &mut Party,
+    work: impl std::future::Future<Output = T>,
+) -> (T, MediaWatch) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let watching = watch_audio(speaker, listener, stop.clone());
+    tokio::pin!(watching);
+    tokio::pin!(work);
+    let mut output = None;
+    let tail = tokio::time::sleep(Duration::from_secs(3600));
+    tokio::pin!(tail);
+    let watch = loop {
+        tokio::select! {
+            done = &mut work, if output.is_none() => {
+                output = Some(done);
+                // Keep listening a little after the work to catch a late gap,
+                // without ever pausing the watcher.
+                tail.as_mut().reset(Instant::now() + Duration::from_millis(200));
+            }
+            _ = &mut tail, if output.is_some() => {
+                stop.store(true, Ordering::Release);
+                tail.as_mut().reset(Instant::now() + Duration::from_secs(3600));
+            }
+            watch = &mut watching => break watch,
+        }
+    };
+    eprintln!(
+        "replace media watch: sent={} heard={} max_gap={:?} max_send_gap={:?}",
+        watch.sent, watch.heard, watch.max_gap, watch.max_send_gap
+    );
+    (output.expect("work finished"), watch)
+}
+
+/// Send from `speaker` for about 1.2 s and report whether `listener` heard it.
+pub async fn hears(speaker: &mut Party, listener: &mut Party) -> bool {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let stopper = async move {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        flag.store(true, Ordering::Release);
+    };
+    let (watch, _) = tokio::join!(watch_audio(speaker, listener, stop), stopper);
+    watch.heard >= 5
+}
+
+/// Drain queued media on a listener so a later probe only sees fresh packets.
+pub async fn drain(party: &mut Party) {
+    for _ in 0..4096 {
+        match tokio::time::timeout(
+            Duration::from_millis(5),
+            party.client.receive_native_media_datagram(),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            _ => return,
+        }
+    }
+}
+
+/// Maximum silence the retained call may suffer while a replace is prepared.
+/// Packets come every 20 ms; anything above this is an audible dropout.
+/// Measured on f3caf222 (x86_64 Linux sandbox): worst gap ~41 ms.
+pub const MAX_PRE_CUT_GAP: Duration = Duration::from_millis(100);

@@ -800,6 +800,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-media"
+version = "0.1.0"
+dependencies = [
+ "connect-protocol",
+ "connect-session-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "connect-media-conformance"
 version = "0.1.0"
 dependencies = [
@@ -846,6 +855,7 @@ dependencies = [
 name = "connect-orchestration"
 version = "0.1.0"
 dependencies = [
+ "connect-orchestration",
  "serde",
  "serde_json",
  "sha2",
@@ -978,6 +988,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-media",
  "connect-orchestration",
  "connect-protocol",
  "connect-session-runtime",

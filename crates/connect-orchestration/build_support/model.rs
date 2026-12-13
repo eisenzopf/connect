@@ -339,7 +339,20 @@ fn check_footprint(m: &Chart, row: &Row) -> Result<(), String> {
     Ok(())
 }
 
+/// Full validation: the chart's own structure plus its references into the
+/// documentation (contract audit families, proof ledger, contract paths).
 pub fn validate(m: &Chart, refs: &References, root: &Path) -> Result<(), String> {
+    validate_with(m, Some(refs), root)
+}
+
+/// The chart's own structure only: no documentation file is read, so a
+/// documentation edit cannot break a build that does not ask for it.
+#[allow(dead_code)] // Used by build.rs when feature `docs-validation` is off.
+pub fn validate_structure(m: &Chart) -> Result<(), String> {
+    validate_with(m, None, Path::new(""))
+}
+
+fn validate_with(m: &Chart, refs: Option<&References>, root: &Path) -> Result<(), String> {
     check(
         m.format == "connect-orchestration-design/1" && !m.encoding.is_empty(),
         "model",
@@ -376,23 +389,29 @@ pub fn validate(m: &Chart, refs: &References, root: &Path) -> Result<(), String>
             .events
             .get(&row.on)
             .ok_or_else(|| format!("{}: unknown event {}", row.id, row.on))?;
-        check(
-            refs.families.contains_key(&row.family),
-            &row.id,
-            "unknown ORCH family",
-        )?;
-        check(refs.proofs.contains(&row.proof), &row.id, "unknown proof")?;
-        distinct(&row.contract_paths, 1, &row.id)?;
-        for path in &row.contract_paths {
-            let clean_decision = path.starts_with("docs/decisions/")
-                && Path::new(path)
-                    .components()
-                    .all(|p| matches!(p, std::path::Component::Normal(_)));
+        if let Some(refs) = refs {
             check(
-                refs.contracts.contains(path) || clean_decision && root.join(path).is_file(),
+                refs.families.contains_key(&row.family),
                 &row.id,
-                &format!("unresolved contract {path}"),
+                "unknown ORCH family",
             )?;
+            check(refs.proofs.contains(&row.proof), &row.id, "unknown proof")?;
+        }
+        distinct(&row.contract_paths, 1, &row.id)?;
+        // Contract paths resolve against the documentation (or a clean
+        // docs/decisions record) only when references are checked.
+        if let Some(refs) = refs {
+            for path in &row.contract_paths {
+                let clean_decision = path.starts_with("docs/decisions/")
+                    && Path::new(path)
+                        .components()
+                        .all(|p| matches!(p, std::path::Component::Normal(_)));
+                check(
+                    refs.contracts.contains(path) || clean_decision && root.join(path).is_file(),
+                    &row.id,
+                    &format!("unresolved contract {path}"),
+                )?;
+            }
         }
         check_footprint(m, row)?;
         distinct(&row.guards, 1, &row.id)?;
@@ -435,7 +454,7 @@ pub fn validate(m: &Chart, refs: &References, root: &Path) -> Result<(), String>
             .or_default()
             .insert(event.source.clone());
     }
-    for (name, inputs) in &refs.families {
+    for (name, inputs) in refs.iter().flat_map(|refs| &refs.families) {
         check(
             families
                 .get(name)

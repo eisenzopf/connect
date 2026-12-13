@@ -1,0 +1,19 @@
+[package]
+name = "connect-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Connect media paths over owner snapshots: values in, effects out. No storage, no rvoip."
+
+# Deliberately no connect-store, connect-durable or connect-service
+# or rvoip dependency: the compiler enforces that media paths make no Store
+# call.
+[dependencies]
+connect-protocol = { path = "../connect-protocol" }
+connect-session-runtime = { path = "../connect-session-runtime" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

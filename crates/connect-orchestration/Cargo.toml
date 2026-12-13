@@ -6,6 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Check the chart's references into docs/developer (contract audit, proof
+# ledger) and docs/decisions at build time. Off for dependents, so a docs
+# edit cannot break their build; this crate's tests turn it on.
+docs-validation = []
+
 [dependencies]
 serde.workspace = true
 
@@ -15,6 +21,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+connect-orchestration = { path = ".", features = ["docs-validation"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
