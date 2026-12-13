@@ -362,13 +362,15 @@ fn duplicates_are_refused() {
 }
 
 #[test]
-fn unknown_operations_rehold_their_reservations() {
+fn rehold_follows_how_each_operation_ends() {
     let mut a = op("a", OperationPhase::Committing); // closes Unknown now
     a.reservation = reserve("t1", 2);
     let mut b = op("b", OperationPhase::Unknown); // already Unknown
     b.reservation = reserve("t1", 1);
     let mut c = op("c", OperationPhase::Accepted); // closes Interrupted
     c.reservation = reserve("t1", 1);
+    let mut h = op("h", OperationPhase::Interrupted); // already Interrupted
+    h.reservation = reserve("t2", 4);
     let mut d = op("d", OperationPhase::Accepted); // closes Expired
     d.reservation = reserve("t1", 1);
     d.expires_at = Some(1);
@@ -377,7 +379,7 @@ fn unknown_operations_rehold_their_reservations() {
     e.epoch = LIVE.into();
     b.cancel_requested = true;
     let g = op("g", OperationPhase::Committing); // never reserved
-    let plan = run(&[a, b, c, d, e, g], &[]);
+    let plan = run(&[a, b, c, d, e, g, h], &[]);
     assert_eq!(
         plan.rehold,
         vec![
@@ -393,6 +395,18 @@ fn unknown_operations_rehold_their_reservations() {
                 reservation: reserve("t1", 1).unwrap(),
                 cancel_requested: true,
             },
+            Rehold {
+                record: "c".into(),
+                original: OriginalId::new("orig-c").unwrap(),
+                reservation: reserve("t1", 1).unwrap(),
+                cancel_requested: false,
+            },
+            Rehold {
+                record: "h".into(),
+                original: OriginalId::new("orig-h").unwrap(),
+                reservation: reserve("t2", 4).unwrap(),
+                cancel_requested: false,
+            },
         ]
     );
 }
@@ -407,6 +421,81 @@ fn an_external_effect_makes_its_reservation_rehold() {
     );
     assert_eq!(plan.rehold.len(), 1);
     assert_eq!(plan.rehold[0].reservation, reserve("t9", 3).unwrap());
+}
+
+/// An Interrupted original that is never retried must still be able to finish
+/// as failed `expired` when the quota is otherwise full, and its finish journals
+/// to every recipient. Three recipients: `r` = 4, and the finish writes 4
+/// journal rows (three `connection_retired` plus the operation fact) and one
+/// receipt. The held entry is passed through `Budget::other`, the stopgap until
+/// capacity can insert directly in the unknown phase.
+#[test]
+fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
+    use crate::capacity::{Budget, CapacityLedger, Scope, Units};
+    const RECIPIENTS: u16 = 3;
+    let r = RECIPIENTS + 1;
+    let mut a = op("a", OperationPhase::Accepted);
+    a.reservation = reserve("t1", r);
+    a.expires_at = Some(500);
+    // First restart, before the deadline: closes Interrupted and is re-held.
+    let plan = run_at(std::slice::from_ref(&a), &[], 100);
+    assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Interrupted);
+    let held = plan.rehold[0].units();
+    let finish = Units {
+        journal: u64::from(r),
+        receipts: 1,
+    };
+
+    // The store is otherwise full: every free unit is the held entry.
+    const LIMIT: u64 = 1_000;
+    let budgets = |outside: Units, used: Units| {
+        (
+            Budget {
+                limit: LIMIT,
+                consumed: LIMIT - held.journal + used.journal,
+                other: outside.journal,
+            },
+            Budget {
+                limit: LIMIT,
+                consumed: LIMIT - held.receipts + used.receipts,
+                other: outside.receipts,
+            },
+        )
+    };
+    let ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
+    let none = Units::default();
+
+    // While it is held, other work of any size is refused.
+    let (journal, receipts) = budgets(held, none);
+    let one_row = Units {
+        journal: 1,
+        receipts: 0,
+    };
+    assert!(!ledger.fits(Scope::All, journal, receipts, one_row));
+
+    // The deadline passes; the close-out is Expired, holds nothing more, and
+    // its finish fits once the operation's own entry is released for it.
+    let mut interrupted = a.clone();
+    interrupted.phase = OperationPhase::Interrupted;
+    interrupted.revision += 1;
+    let later = run_at(&[interrupted], &[], 600);
+    assert_eq!(op_close(&later, "a").unwrap().0, OperationClose::Expired);
+    assert!(later.rehold.is_empty());
+    let (journal, receipts) = budgets(none, none);
+    assert!(ledger.fits(Scope::All, journal, receipts, finish));
+
+    // Counter-case, a flat two-unit share: other work takes the rest of the
+    // room and the finish no longer fits, leaving the operation Interrupted.
+    let flat = Units {
+        journal: 2,
+        receipts: 1,
+    };
+    let taken = Units {
+        journal: held.journal - flat.journal,
+        receipts: held.receipts - flat.receipts,
+    };
+    let (journal, receipts) = budgets(none, taken);
+    assert!(!ledger.fits(Scope::All, journal, receipts, finish));
 }
 
 #[test]
@@ -763,19 +852,28 @@ fn property_recovery_reaches_a_fixed_point_in_one_pass() {
 }
 
 #[test]
-fn property_rehold_is_exactly_the_unknown_reservations() {
+fn property_rehold_is_exactly_the_unfinished_reservations() {
     for seed in 0..CASES {
         let mut rng = Rng(seed);
         let (ops, effects) = generate(&mut rng);
         let plan = run_at(&ops, &effects, 100);
         let (after, after_fx) = apply(&ops, &effects, &plan);
-        // Oracle from the applied state, not from the code's branch: a dead
-        // operation that is Unknown after the pass, with units to hold.
+        // Oracle from the applied state, not from the code's branch: every
+        // dead operation still unfinished after the pass, with a reservation,
+        // is held again in the unknown phase.
         let mut expected: Vec<_> = after
             .iter()
-            .filter(|o| &*o.epoch == DEAD && o.phase == OperationPhase::Unknown)
+            .filter(|o| &*o.epoch == DEAD)
             .filter_map(|o| {
                 let r = o.reservation.clone()?;
+                assert!(
+                    matches!(
+                        o.phase,
+                        OperationPhase::Unknown | OperationPhase::Interrupted
+                    ),
+                    "seed {seed}: dead operation left {:?}",
+                    o.phase
+                );
                 Some((o.record.clone(), r.tenant, r.reserve, o.cancel_requested))
             })
             .collect();
