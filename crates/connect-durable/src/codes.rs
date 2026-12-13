@@ -96,6 +96,8 @@ codes! {
         /// `dtmf.send` raised by received SIP DTMF: ledger version 0 and no
         /// native row, so no budget term.
         ReceivedDtmf = 28,
+        AssistantSession = 29,
+        AssistantContextUpdate = 30,
     }
 }
 
@@ -179,6 +181,10 @@ pub const CAPACITY: &[(Command, &[CapacityKind])] = &[
     (Command::StreamReconcile, &[K::Stream]),
     (Command::TelephoneOffer, &[K::Operation]),
     (Command::ReceivedDtmf, &[]),
+    // The assistant path holds no budgeted row in budget.rs: its receipt
+    // row is not counted and it writes no ledger-v1 operation.
+    (Command::AssistantSession, &[]),
+    (Command::AssistantContextUpdate, &[]),
 ];
 
 impl Command {

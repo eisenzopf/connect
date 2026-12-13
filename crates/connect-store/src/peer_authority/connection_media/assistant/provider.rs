@@ -49,12 +49,14 @@ pub struct AssistantProviderApplied {
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
 mod observations;
+mod receipt;
 mod updates;
 pub use initialization::AssistantProviderInitialization;
 pub use observations::{
     AssistantContextFailure, AssistantProviderClosed, AssistantProviderEnd,
     AssistantProviderRejected,
 };
+pub use receipt::{AssistantObservationOrigin, AssistantReceiptIndex, OwnedAssistantMemory};
 pub use updates::{
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,

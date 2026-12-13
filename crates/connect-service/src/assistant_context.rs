@@ -371,3 +371,67 @@ impl Service {
         })
     }
 }
+
+impl Service {
+    /// The assistant owner path's host, on the service's one durable writer
+    /// ([`Service::durable`]). The first call runs start-up recovery.
+    pub async fn assistant_host(&self) -> Result<Arc<crate::AssistantHost>> {
+        self.assistant_host
+            .get_or_try_init(|| async {
+                let durable = self.durable()?;
+                crate::session_runtime::durable_recovery::recover(&durable)
+                    .await
+                    .map_err(|_| Error::storage())?;
+                let port: Arc<dyn crate::session_runtime::assistant_durable::AssistantDurable> =
+                    durable;
+                Ok(crate::AssistantHost::new(port, self.store.clone()))
+            })
+            .await
+            .cloned()
+    }
+    /// Record (or find) the receipt row of an owner-path assistant request
+    /// and drop the context read before any provider IO.
+    pub async fn assistant_receipt(
+        &self,
+        operation_id: String,
+        read: AssistantContextRead,
+    ) -> Result<connect_store::AssistantReceiptIndex> {
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        let store = self.store.clone();
+        let delivery = format!("actx_{}", uuid::Uuid::new_v4());
+        tokio::task::spawn_blocking(move || {
+            store.record_assistant_receipt(&operation_id, &delivery, read.inner)
+        })
+        .await
+        .map_err(|_| Error::storage())?
+    }
+    /// Bind a fresh provider reference to an owner-path receipt row before
+    /// the session adopts it; `conflict` when another lane holds it.
+    pub async fn assistant_reference(&self, delivery: &str, reference: &str) -> Result<()> {
+        let store = self.store.clone();
+        let (delivery, reference) = (delivery.to_owned(), reference.to_owned());
+        tokio::task::spawn_blocking(move || store.record_assistant_reference(&delivery, &reference))
+            .await
+            .map_err(|_| Error::storage())?
+    }
+    /// Overlay connect-durable receipts on owner-path listing rows.
+    pub(crate) async fn overlay_assistant_receipts(
+        &self,
+        page: &mut connect_protocol::ContextDeliveryPage,
+    ) -> Result<()> {
+        if !page
+            .deliveries
+            .iter()
+            .any(|d| d.lifecycle.is_none() && d.provider == "vapi")
+        {
+            return Ok(());
+        }
+        let host = self.assistant_host().await?;
+        for receipt in &mut page.deliveries {
+            host.overlay(receipt).await?;
+        }
+        Ok(())
+    }
+}

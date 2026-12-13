@@ -5,6 +5,7 @@ use crate::{
     AuthorityMode, AuthorityScope, PrivateProviderApplied, PrivateProviderContext,
     PrivateProviderMediaRead,
 };
+use rusqlite::OptionalExtension;
 use std::sync::Arc;
 #[derive(Clone)]
 pub(super) enum Memory {
@@ -15,6 +16,14 @@ pub(super) enum Memory {
     Private {
         context: PrivateProviderContext,
         applied: Arc<PrivateProviderApplied>,
+    },
+    /// An owner-path public session (D6): bound to its accepted origin; its
+    /// liveness and memory are the owner's, never a provider ledger row.
+    Owned {
+        delivery: String,
+        provider_ref: String,
+        bound: Arc<crate::AssistantObservationOrigin>,
+        live: Arc<dyn crate::OwnedAssistantMemory>,
     },
 }
 pub(crate) struct Facts {
@@ -37,22 +46,37 @@ impl Memory {
             Self::Private { context, applied } => {
                 ("private", context.delivery_id(), applied.provider_ref())
             }
+            Self::Owned {
+                delivery,
+                provider_ref,
+                ..
+            } => ("public", delivery, provider_ref),
         }
     }
     pub(super) fn contains_question(&self, c: &Connection, question: &str) -> Result<bool> {
+        if let Self::Owned { live, .. } = self {
+            let deliveries = live.deliveries().ok_or_else(Error::forbidden)?;
+            let mut statement = c
+                .prepare("SELECT selection_json FROM context_deliveries WHERE id=?1")
+                .map_err(|_| Error::storage())?;
+            for delivery in deliveries {
+                let encoded: Option<String> = statement
+                    .query_row([&delivery], |r| r.get(0))
+                    .optional()
+                    .map_err(|_| Error::storage())?;
+                let Some(encoded) = encoded else { continue };
+                if has_question(&encoded, question)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
         let rows = statement
             .query_map([self.identity().1], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?;
         for encoded in rows {
-            let view: connect_protocol::ContextView =
-                serde_json::from_str(&encoded.map_err(|_| Error::storage())?)
-                    .map_err(|_| Error::storage())?;
-            if view
-                .items
-                .iter()
-                .any(|i| i.kind == "message" && i.source_id == question)
-            {
+            if has_question(&encoded.map_err(|_| Error::storage())?, question)? {
                 return Ok(true);
             }
         }
@@ -65,6 +89,9 @@ impl Memory {
             }
             Self::Private { context, applied } => {
                 store.private_provider_observation_facts(c, context, applied)
+            }
+            Self::Owned { bound, live, .. } => {
+                store.owned_assistant_observation_facts(c, bound, live.as_ref())
             }
         }
     }
@@ -89,6 +116,14 @@ impl Memory {
         }
         Ok(facts.scopes)
     }
+}
+fn has_question(encoded: &str, question: &str) -> Result<bool> {
+    let view: connect_protocol::ContextView =
+        serde_json::from_str(encoded).map_err(|_| Error::storage())?;
+    Ok(view
+        .items
+        .iter()
+        .any(|i| i.kind == "message" && i.source_id == question))
 }
 fn unavailable(error: &Error) -> bool {
     matches!(
@@ -225,6 +260,61 @@ impl Store {
         };
         let interval = read.observation_interval(context)?;
         self.publish_observation_inner(source, event, data, Some(interval))
+    }
+    /// Owner-path public session (D6). The destination and audience are the
+    /// accepted origin's; the owner answers liveness and memory. No provider
+    /// ledger row is read.
+    pub fn bind_owned_assistant_observation_source(
+        &self,
+        publisher: &str,
+        delivery: &str,
+        provider_ref: &str,
+        bound: Arc<crate::AssistantObservationOrigin>,
+        live: Arc<dyn crate::OwnedAssistantMemory>,
+        capabilities: ObservationCapabilities,
+        activity: Arc<dyn SessionObservationActivity>,
+        work: Option<crate::TaskObservationBinding>,
+    ) -> Result<SessionObservationSource> {
+        let memory = Memory::Owned {
+            delivery: delivery.to_owned(),
+            provider_ref: provider_ref.to_owned(),
+            bound,
+            live,
+        };
+        let facts = {
+            let c = self.connection()?;
+            memory.facts(self, &c)?
+        };
+        let participants = facts
+            .audience
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect::<Vec<_>>();
+        self.bind_observation_source_inner(
+            publisher,
+            &facts.connection,
+            "vapi",
+            delivery,
+            &participants,
+            capabilities,
+            Some(memory),
+            Some(activity),
+            work,
+        )
+    }
+    /// Publication acquires its own authority without waiting; no media
+    /// read interval is held by the owner path.
+    pub fn publish_owned_assistant_observation(
+        &self,
+        source: &SessionObservationSource,
+        event: &str,
+        data: ObservationDraft,
+    ) -> Result<String> {
+        let route = self.observation_route(source)?;
+        let Some(Memory::Owned { .. }) = &route.memory else {
+            return Err(Error::forbidden());
+        };
+        self.publish_observation_inner(source, event, data, None)
     }
     /// The private purpose and original pair come from its captured context.
     /// This API cannot convert a public instance into a private observation source.

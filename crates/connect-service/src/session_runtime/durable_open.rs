@@ -69,8 +69,6 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
 }
 
 /// Open connect-durable on the Store's file with this process's owner epoch.
-// First called through Service::durable by the switched assistant path.
-#[allow(dead_code)]
 pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durable> {
     let (installation_id, id_secret) = installation(state).map_err(|_| durable::Error::Storage)?;
     durable::Durable::open(
@@ -92,8 +90,6 @@ impl crate::Service {
     /// The one connect-durable writer, opened on the Store's file the first
     /// time a switched command family asks. A failed open is not remembered:
     /// the next caller tries again. Start-up recovery is the caller's.
-    // First called by the switched assistant path.
-    #[allow(dead_code)]
     pub(crate) fn durable(&self) -> connect_protocol::Result<std::sync::Arc<durable::Durable>> {
         let mut slot = self
             .durable
@@ -113,7 +109,6 @@ impl crate::Service {
 
 /// A test configuration: fixed installation, the given owner epoch, metered.
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
     durable::Config {
         meter: true,

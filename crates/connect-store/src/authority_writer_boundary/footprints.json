@@ -876,7 +876,8 @@
         "updated_at",
         "sequence",
         "owner_id",
-        "state_revision"
+        "state_revision",
+        "operation_id"
       ]
     },
     "conversation_closure_facts": {

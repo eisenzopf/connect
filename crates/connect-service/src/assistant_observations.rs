@@ -8,9 +8,9 @@ use connect_protocol::{
     Error, Result,
 };
 use connect_store::{
-    AssistantProviderApplied, AssistantProviderContext, PrivateProviderApplied,
-    PrivateProviderContext, PrivateProviderMediaRead, SessionObservationActivity,
-    SessionObservationSource,
+    AssistantObservationOrigin, AssistantProviderApplied, AssistantProviderContext,
+    OwnedAssistantMemory, PrivateProviderApplied, PrivateProviderContext, PrivateProviderMediaRead,
+    SessionObservationActivity, SessionObservationSource,
 };
 use rvoip_core::ids::ConnectionId;
 use std::sync::{
@@ -81,7 +81,74 @@ impl ProviderObservationSource {
         self.owner.0.closed.store(true, Ordering::Release);
     }
 }
+/// The owner-path session's live memory, answered by the host's runtime
+/// state. A dropped host answers nothing.
+struct HostMemory {
+    host: Weak<crate::AssistantHost>,
+    delivery: String,
+}
+impl OwnedAssistantMemory for HostMemory {
+    fn deliveries(&self) -> Option<Vec<String>> {
+        self.host.upgrade()?.memory(&self.delivery)
+    }
+}
 impl Service {
+    /// Owner-path public session (D6): bound to the accepted origin; the
+    /// host's live state answers liveness and memory, and the native source
+    /// must stay the same media entry. No provider ledger row is read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_owned_assistant_observation_source(
+        &self,
+        publisher: &str,
+        host: &Arc<crate::AssistantHost>,
+        delivery: &str,
+        provider_ref: &str,
+        bound: Arc<AssistantObservationOrigin>,
+        capabilities: ObservationCapabilities,
+        work: Option<connect_store::TaskObservationBinding>,
+    ) -> Result<ProviderObservationSource> {
+        let runtime = self
+            .canonical_runtime
+            .get()
+            .ok_or_else(|| Error::new("not-ready", "Canonical runtime is not installed"))?;
+        let entry = runtime
+            .media
+            .assistant_source(bound.connection_id(), bound.generation())?;
+        let owner = Owner(Arc::new(Activity {
+            closed: AtomicBool::new(false),
+            runtime: Arc::downgrade(runtime),
+            entry,
+        }));
+        owner.0.check()?;
+        let live = Arc::new(HostMemory {
+            host: Arc::downgrade(host),
+            delivery: delivery.to_owned(),
+        });
+        let source = self.store.bind_owned_assistant_observation_source(
+            publisher,
+            delivery,
+            provider_ref,
+            bound,
+            live,
+            capabilities,
+            owner.0.clone(),
+            work,
+        )?;
+        Ok(ProviderObservationSource { source, owner })
+    }
+    pub fn publish_owned_assistant_observation(
+        &self,
+        source: &ProviderObservationSource,
+        event: &str,
+        data: ObservationDraft,
+    ) -> Result<String> {
+        source.owner.0.check()?;
+        let id = self
+            .store
+            .publish_owned_assistant_observation(&source.source, event, data)?;
+        self.notify_changed();
+        Ok(id)
+    }
     pub fn bind_assistant_observation_source(
         &self,
         publisher: &str,

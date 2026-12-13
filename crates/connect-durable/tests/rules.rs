@@ -150,6 +150,8 @@ fn o2_capacity_kind_is_one_table_derived_from_what_each_command_writes() {
         (Command::StreamReconcile, &[Stream]),
         (Command::TelephoneOffer, &[Operation]),
         (Command::ReceivedDtmf, &[]),
+        (Command::AssistantSession, &[]),
+        (Command::AssistantContextUpdate, &[]),
     ];
     // Every command code appears exactly once, in the crate's table and in
     // the pinned copy, with the same terms.

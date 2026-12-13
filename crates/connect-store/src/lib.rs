@@ -127,31 +127,31 @@ pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
 pub use peer_authority::{
-    AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
-    AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,
-    AssistantProviderEnd, AssistantProviderExport, AssistantProviderInitialization,
-    AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
-    AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
-    AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
-    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
-    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
-    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
-    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataProjection,
-    NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
-    NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
-    NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativePrivateConsultationSeal, NativeReconciliationRead, NativeReplacementActivation,
-    NativeReplacementInstallationGuard, NativeReplacementInstallationObservation,
-    NativeReplacementPacketProjection, NativeReplacementPreparationRead,
-    NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
-    NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
-    NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard, PeerAuthorityRequest,
-    PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand,
-    PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand, PeerSessionProjection,
-    PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
-    SipAudienceOrigin, SipAudienceRead,
+    AssistantContextFailure, AssistantObservationOrigin, AssistantProviderApplied,
+    AssistantProviderAttempt, AssistantProviderClosed, AssistantProviderContext,
+    AssistantProviderCreated, AssistantProviderEnd, AssistantProviderExport,
+    AssistantProviderInitialization, AssistantProviderRead, AssistantProviderRejected,
+    AssistantProviderTiming, AssistantProviderUpdate, AssistantProviderUpdateApplied,
+    AssistantProviderUpdateExport, AssistantProviderUpdateRejected, AssistantProviderUpdateStatus,
+    AssistantReceiptIndex, ConsultationMediaOrigin, EstablishedRtpFootprint, EstablishedRtpFormat,
+    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
+    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
+    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
+    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
+    NativeCredentialRefreshTarget, NativeDataProjection, NativeDataRead, NativeDataWriter,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin,
+    NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
+    NativeMediaSnapshotStamp, NativePrivateConsultationSeal, NativeReconciliationRead,
+    NativeReplacementActivation, NativeReplacementInstallationGuard,
+    NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
+    NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
+    NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
+    NativeSignalRead, NativeStreamProjection, NativeVideoRestoreRead, OwnedAssistantMemory,
+    PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConnectionProjection,
+    PeerConversationCommand, PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
+    PeerReadReceiptCommand, PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead,
+    PeerSubscriptionSource, SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
@@ -235,7 +235,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 143;
+pub const SCHEMA_VERSION: u32 = 144;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -796,6 +796,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/143_journal_append_alone.sql"))
             .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/144_assistant_receipt_operations.sql"
+        ))
+        .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }

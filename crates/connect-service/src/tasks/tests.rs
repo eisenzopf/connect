@@ -87,6 +87,7 @@ impl Fixture {
             readiness: Arc::default(),
             changed: Default::default(),
             commits: Default::default(),
+            assistant_host: tokio::sync::OnceCell::new(),
             runtime: Default::default(),
             wait_boundary: Some((reached.clone(), release.clone())),
             blocking_boundary: None,

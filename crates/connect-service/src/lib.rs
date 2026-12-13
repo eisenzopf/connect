@@ -74,6 +74,10 @@ pub(crate) mod orchestration_owner;
 // Observation-only projection (RT-6 step 2); the decision moves in step 4.
 #[allow(dead_code)]
 mod session_runtime;
+pub use connect_session_runtime::assistant as assistant_runtime;
+pub use session_runtime::assistant_host::{
+    AssistantHost, Session as AssistantSession, Started as AssistantStarted,
+};
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
@@ -168,6 +172,9 @@ pub struct Service {
     runtime: connect_store::DiscoveryRuntime,
     /// The one connect-durable writer ([`Service::durable`]).
     pub(crate) durable: session_runtime::durable_open::DurableSlot,
+    /// connect-durable beside the Store and the assistant owner path's host,
+    /// opened (with start-up recovery) once.
+    assistant_host: tokio::sync::OnceCell<Arc<AssistantHost>>,
     #[cfg(test)]
     wait_boundary: Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>,
     #[cfg(test)]
@@ -203,6 +210,7 @@ impl Service {
             changed: tokio::sync::Notify::new(),
             commits: Default::default(),
             readiness,
+            assistant_host: tokio::sync::OnceCell::new(),
             #[cfg(test)]
             wait_boundary: None,
             #[cfg(test)]
@@ -1166,6 +1174,11 @@ impl Service {
         tokio::pin!(wake);
         wake.as_mut().enable();
         let mut result = self.run(credential_id.clone(), operation.clone()).await;
+        if let Ok(Outcome::ContextDeliveries(page)) = &mut result {
+            if let Err(error) = self.overlay_assistant_receipts(page).await {
+                result = Err(error);
+            }
+        }
         if let Ok(Outcome::Health {
             readiness,
             operational,
@@ -1535,6 +1548,7 @@ mod tests {
             durable: Default::default(),
             changed: tokio::sync::Notify::new(),
             commits: Default::default(),
+            assistant_host: tokio::sync::OnceCell::new(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),
             wait_boundary: Some((reached.clone(), release.clone())),
             blocking_boundary: None,

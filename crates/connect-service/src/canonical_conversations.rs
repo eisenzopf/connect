@@ -118,6 +118,10 @@ impl Service {
         if outcome.is_ok() {
             self.notify_changed();
         }
+        let mut outcome = outcome;
+        if let Ok(Outcome::ContextDeliveries(page)) = &mut outcome {
+            self.overlay_assistant_receipts(page).await?;
+        }
         outcome
     }
 }
