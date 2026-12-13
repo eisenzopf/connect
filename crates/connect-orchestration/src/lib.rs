@@ -6,6 +6,7 @@
 //! Packet delivery, effect execution, clocks and storage live outside this crate.
 
 pub mod compiler;
+pub mod typed;
 
 pub use compiler::{production_model, Effect, EffectOutcomeKind, EventId, Model};
 

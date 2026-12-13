@@ -846,6 +846,7 @@ dependencies = [
 name = "connect-orchestration"
 version = "0.1.0"
 dependencies = [
+ "connect-orchestration",
  "serde",
  "serde_json",
  "sha2",

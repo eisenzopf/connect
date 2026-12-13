@@ -4,6 +4,8 @@ use std::fmt::Write;
 
 pub struct Generated {
     pub dispatch: String,
+    #[allow(dead_code)] // Read by build.rs; tests that include this file may not.
+    pub typed: String,
     pub registry: String,
     pub table: String,
     pub diagram: String,
@@ -367,9 +369,354 @@ pub fn generate(m: &Chart, digest: &str) -> Result<Generated, String> {
     });
     Ok(Generated {
         dispatch: dispatch(m, digest)?,
+        typed: typed(m)?,
         registry: serde_json::to_string_pretty(&registry).map_err(|e| e.to_string())? + "\n",
         table: table(m, digest),
         diagram: diagram(m, digest),
         html: html(m, digest),
     })
+}
+
+// ---- typed per-region step functions --------------------------------------
+
+fn snake(id: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in id.chars().enumerate() {
+        if c == '.' || c == '-' || c == ':' {
+            out.push('_');
+        } else if c.is_ascii_uppercase() {
+            if i > 0 && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Regions that move together: connected by any row naming both (in `from`
+/// or `assign`). Every row of an event lies in one group, because the chart
+/// compiler requires sibling rows to share a region with disjoint states.
+pub(crate) fn region_groups(m: &Chart) -> Vec<Vec<String>> {
+    let names: Vec<&String> = m.regions.keys().collect();
+    let mut parent: Vec<usize> = (0..names.len()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let index = |name: &String| names.iter().position(|n| *n == name).unwrap();
+    for row in &m.transitions {
+        let regions: Vec<usize> = row
+            .from
+            .keys()
+            .chain(row.assign.keys())
+            .map(index)
+            .collect();
+        for pair in regions.windows(2) {
+            let (a, b) = (find(&mut parent, pair[0]), find(&mut parent, pair[1]));
+            parent[a] = b;
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+    for (i, name) in names.iter().enumerate() {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push((*name).clone());
+    }
+    groups.into_values().collect()
+}
+
+/// A group's module name: its region named by the most rows (ties by name).
+fn group_name(m: &Chart, regions: &[String]) -> String {
+    let rows = |r: &String| {
+        m.transitions
+            .iter()
+            .filter(|row| row.from.contains_key(r) || row.assign.contains_key(r))
+            .count()
+    };
+    let best = regions
+        .iter()
+        .max_by(|a, b| rows(a).cmp(&rows(b)).then(b.cmp(a)))
+        .expect("non-empty group");
+    snake(best)
+}
+
+fn typed_group(rust: &mut String, m: &Chart, regions: &[String]) -> Result<(), String> {
+    let name = group_name(m, regions);
+    let rows: Vec<&Row> = m
+        .transitions
+        .iter()
+        .filter(|row| row.from.keys().any(|r| regions.contains(r)))
+        .collect();
+    let events: BTreeSet<&String> = rows.iter().map(|row| &row.on).collect();
+    let mut guards: Vec<&String> = Vec::new();
+    for row in &rows {
+        for g in &row.guards {
+            if !guards.contains(&g) {
+                guards.push(g);
+            }
+        }
+    }
+    guards.sort();
+    writeln!(
+        rust,
+        "/// Typed step for the regions {regions:?}.\npub mod {name} {{\nuse super::{{Effect, EventId, Refusal, Step}};"
+    )
+    .unwrap();
+    writeln!(rust, "pub const REGIONS: &[&str] = &{regions:?};").unwrap();
+    for region in regions {
+        let def = &m.regions[region];
+        let ty = rust_variant(region)?;
+        writeln!(
+            rust,
+            "#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\npub enum {ty} {{"
+        )
+        .unwrap();
+        for state in &def.states {
+            writeln!(rust, "{},", rust_variant(state)?).unwrap();
+        }
+        writeln!(rust, "}}\nimpl {ty} {{").unwrap();
+        writeln!(
+            rust,
+            "pub const INITIAL: Self = Self::{};",
+            rust_variant(&def.initial)?
+        )
+        .unwrap();
+        write!(rust, "pub const ALL: &'static [Self] = &[").unwrap();
+        for state in &def.states {
+            write!(rust, "Self::{}, ", rust_variant(state)?).unwrap();
+        }
+        writeln!(rust, "];").unwrap();
+        writeln!(
+            rust,
+            "pub const fn name(self) -> &'static str {{ match self {{"
+        )
+        .unwrap();
+        for state in &def.states {
+            writeln!(rust, "Self::{} => {state:?},", rust_variant(state)?).unwrap();
+        }
+        writeln!(rust, "}} }}").unwrap();
+        writeln!(
+            rust,
+            "pub fn parse(name: &str) -> Option<Self> {{ match name {{"
+        )
+        .unwrap();
+        for state in &def.states {
+            writeln!(rust, "{state:?} => Some(Self::{}),", rust_variant(state)?).unwrap();
+        }
+        writeln!(rust, "_ => None, }} }} }}").unwrap();
+    }
+    writeln!(
+        rust,
+        "/// The group's region values. The caller keeps all other data.\n#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\npub struct State {{"
+    )
+    .unwrap();
+    for region in regions {
+        writeln!(rust, "pub {}: {},", snake(region), rust_variant(region)?).unwrap();
+    }
+    writeln!(
+        rust,
+        "}}\nimpl Default for State {{ fn default() -> Self {{ Self {{"
+    )
+    .unwrap();
+    for region in regions {
+        writeln!(
+            rust,
+            "{}: {}::INITIAL,",
+            snake(region),
+            rust_variant(region)?
+        )
+        .unwrap();
+    }
+    writeln!(rust, "}} }} }}\nimpl State {{").unwrap();
+    writeln!(
+        rust,
+        "/// (region, state) names, in `REGIONS` order.\npub const fn names(&self) -> [(&'static str, &'static str); {}] {{ [",
+        regions.len()
+    )
+    .unwrap();
+    for region in regions {
+        writeln!(rust, "({region:?}, self.{}.name()),", snake(region)).unwrap();
+    }
+    writeln!(rust, "] }}").unwrap();
+    writeln!(
+        rust,
+        "/// Every combination of region values (for exhaustive checks).\npub fn all() -> impl Iterator<Item = Self> {{\nlet mut out = Vec::new();"
+    )
+    .unwrap();
+    for region in regions {
+        writeln!(
+            rust,
+            "for {} in {}::ALL {{",
+            snake(region),
+            rust_variant(region)?
+        )
+        .unwrap();
+    }
+    let fields = regions
+        .iter()
+        .map(|r| format!("{0}: *{0}", snake(r)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(rust, "out.push(Self {{ {fields} }});").unwrap();
+    for _ in regions {
+        rust.push('}');
+    }
+    writeln!(rust, "\nout.into_iter()\n}} }}").unwrap();
+    writeln!(
+        rust,
+        "/// Events with a row in this group.\n#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]\npub enum Event {{"
+    )
+    .unwrap();
+    for event in &events {
+        writeln!(rust, "{},", rust_variant(event)?).unwrap();
+    }
+    writeln!(rust, "}}\nimpl Event {{").unwrap();
+    write!(rust, "pub const ALL: &'static [Self] = &[").unwrap();
+    for event in &events {
+        write!(rust, "Self::{}, ", rust_variant(event)?).unwrap();
+    }
+    writeln!(rust, "];").unwrap();
+    writeln!(
+        rust,
+        "/// The chart's event identity (the string interpreter's `EventId`).\npub const fn id(self) -> EventId {{ match self {{"
+    )
+    .unwrap();
+    for event in &events {
+        let v = rust_variant(event)?;
+        writeln!(rust, "Self::{v} => EventId::{v},").unwrap();
+    }
+    writeln!(rust, "}} }}").unwrap();
+    writeln!(
+        rust,
+        "pub fn from_id(id: EventId) -> Option<Self> {{ match id {{"
+    )
+    .unwrap();
+    for event in &events {
+        let v = rust_variant(event)?;
+        writeln!(rust, "EventId::{v} => Some(Self::{v}),").unwrap();
+    }
+    writeln!(rust, "_ => None, }} }} }}").unwrap();
+    writeln!(
+        rust,
+        "/// One method per chart guard this group's rows use. The caller answers\n/// each from its own owner state; the step asks in the row's declared order\n/// and stops at the first `false`.\npub trait Guards {{"
+    )
+    .unwrap();
+    for g in &guards {
+        let meaning = &m.guards[*g].meaning;
+        writeln!(
+            rust,
+            "/// `{g}`: {}\nfn {}(&self, event: Event) -> bool;",
+            meaning.replace('\n', " "),
+            snake(g)
+        )
+        .unwrap();
+    }
+    writeln!(rust, "}}").unwrap();
+    writeln!(
+        rust,
+        "/// Same decision as `Model::decide_typed` for this group, with typed\n/// state and caller-supplied guard results. No allocation.\npub fn step(state: State, event: Event, guards: &impl Guards) -> Result<(State, Step), Refusal> {{\nmatch event {{"
+    )
+    .unwrap();
+    for event in &events {
+        writeln!(rust, "Event::{} => {{", rust_variant(event)?).unwrap();
+        for row in rows.iter().filter(|r| &r.on == *event) {
+            let mut cond = Vec::new();
+            for (region, states) in &row.from {
+                let ty = rust_variant(region)?;
+                let alts = states
+                    .iter()
+                    .map(|s| rust_variant(s).map(|v| format!("{ty}::{v}")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                cond.push(format!(
+                    "matches!(state.{}, {})",
+                    snake(region),
+                    alts.join(" | ")
+                ));
+            }
+            writeln!(rust, "if {} {{", cond.join(" && ")).unwrap();
+            for g in &row.guards {
+                writeln!(
+                    rust,
+                    "if !guards.{}(event) {{ return Err(Refusal::GuardRejected({g:?})); }}",
+                    snake(g)
+                )
+                .unwrap();
+            }
+            let assigns = row
+                .assign
+                .iter()
+                .map(|(region, value)| {
+                    Ok(format!(
+                        "{}: {}::{}",
+                        snake(region),
+                        rust_variant(region)?,
+                        rust_variant(value)?
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let next = if assigns.is_empty() {
+                "state".to_string()
+            } else if assigns.len() == regions.len() {
+                format!("State {{ {} }}", assigns.join(", "))
+            } else {
+                format!("State {{ {}, ..state }}", assigns.join(", "))
+            };
+            let effects = row
+                .emit
+                .iter()
+                .map(|e| rust_variant(e).map(|v| format!("Effect::{v}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            writeln!(
+                rust,
+                "return Ok(({next}, Step {{ id: {:?}, effects: &[{}] }}));\n}}",
+                row.id,
+                effects.join(", ")
+            )
+            .unwrap();
+        }
+        writeln!(rust, "Err(Refusal::OutOfState)\n}}").unwrap();
+    }
+    writeln!(rust, "}} }}").unwrap();
+    // Test double: every guard answers true except those named.
+    writeln!(
+        rust,
+        "#[cfg(test)]\npub(crate) struct Script<'a>(pub &'a [&'a str]);\n#[cfg(test)]\nimpl Guards for Script<'_> {{"
+    )
+    .unwrap();
+    for g in &guards {
+        writeln!(
+            rust,
+            "fn {}(&self, _: Event) -> bool {{ !self.0.contains(&{g:?}) }}",
+            snake(g)
+        )
+        .unwrap();
+    }
+    writeln!(rust, "}}").unwrap();
+    writeln!(rust, "}}").unwrap();
+    Ok(())
+}
+
+/// Typed per-region-group step functions, beside the string interpreter.
+pub fn typed(m: &Chart) -> Result<String, String> {
+    let mut rust = String::from(
+        "// Generated from orchestration/connect.yaml by build_support/generate.rs.\n",
+    );
+    let mut names = BTreeSet::new();
+    for regions in region_groups(m) {
+        if !names.insert(group_name(m, &regions)) {
+            return Err(format!("duplicate group module for {regions:?}"));
+        }
+        typed_group(&mut rust, m, &regions)?;
+    }
+    rust.push_str("/// Invoke `$mac!(group_module)` for every group.\n#[cfg(test)]\nmacro_rules! for_each_group { ($mac:ident) => {\n");
+    for name in &names {
+        writeln!(rust, "$mac!({name});").unwrap();
+    }
+    rust.push_str("}; }\n");
+    Ok(rust)
 }
