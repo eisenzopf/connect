@@ -16,11 +16,15 @@ fn op(record: &str, phase: OperationPhase) -> OperationRecord {
     }
 }
 
-fn reserve(tenant: &str, reserve: u16) -> Option<Reservation> {
+fn held(tenant: &str, kind: Reserved) -> Option<Reservation> {
     Some(Reservation {
         tenant: TenantId::new(tenant).unwrap(),
-        reserve,
+        kind,
     })
+}
+
+fn reserve(tenant: &str, reserve: u16) -> Option<Reservation> {
+    held(tenant, Reserved::Native { reserve })
 }
 
 fn fx(effect: &str, record: &str, reach: Reach, phase: EffectPhase) -> EffectRecord {
@@ -367,6 +371,7 @@ fn rehold_follows_how_each_operation_ends() {
     a.reservation = reserve("t1", 2);
     let mut b = op("b", OperationPhase::Unknown); // already Unknown
     b.reservation = reserve("t1", 1);
+    b.cancel_requested = true;
     let mut c = op("c", OperationPhase::Accepted); // closes Interrupted
     c.reservation = reserve("t1", 1);
     let mut h = op("h", OperationPhase::Interrupted); // already Interrupted
@@ -377,36 +382,27 @@ fn rehold_follows_how_each_operation_ends() {
     let mut e = op("e", OperationPhase::Committing); // live: already held
     e.reservation = reserve("t1", 1);
     e.epoch = LIVE.into();
-    b.cancel_requested = true;
     let g = op("g", OperationPhase::Committing); // never reserved
     let plan = run(&[a, b, c, d, e, g, h], &[]);
+    let entry = |record: &str, tenant: &str, reserve: u16, cancel_requested: bool| Rehold {
+        record: record.into(),
+        original: OriginalId::new(format!("orig-{record}")).unwrap(),
+        tenant: TenantId::new(tenant).unwrap(),
+        kind: Kind::Native {
+            reserve,
+            phase: Phase::InFlight {
+                unknown: true,
+                cancel_requested,
+            },
+        },
+    };
     assert_eq!(
         plan.rehold,
         vec![
-            Rehold {
-                record: "a".into(),
-                original: OriginalId::new("orig-a").unwrap(),
-                reservation: reserve("t1", 2).unwrap(),
-                cancel_requested: false,
-            },
-            Rehold {
-                record: "b".into(),
-                original: OriginalId::new("orig-b").unwrap(),
-                reservation: reserve("t1", 1).unwrap(),
-                cancel_requested: true,
-            },
-            Rehold {
-                record: "c".into(),
-                original: OriginalId::new("orig-c").unwrap(),
-                reservation: reserve("t1", 1).unwrap(),
-                cancel_requested: false,
-            },
-            Rehold {
-                record: "h".into(),
-                original: OriginalId::new("orig-h").unwrap(),
-                reservation: reserve("t2", 4).unwrap(),
-                cancel_requested: false,
-            },
+            entry("a", "t1", 2, false),
+            entry("b", "t1", 1, true),
+            entry("c", "t1", 1, false),
+            entry("h", "t2", 4, false),
         ]
     );
 }
@@ -420,121 +416,193 @@ fn an_external_effect_makes_its_reservation_rehold() {
         &[fx("e1", "a", Reach::External, EffectPhase::Submitting)],
     );
     assert_eq!(plan.rehold.len(), 1);
-    assert_eq!(plan.rehold[0].reservation, reserve("t9", 3).unwrap());
+    assert_eq!(plan.rehold[0].tenant, TenantId::new("t9").unwrap());
+    assert!(matches!(
+        plan.rehold[0].kind,
+        Kind::Native {
+            reserve: 3,
+            phase: Phase::InFlight { unknown: true, .. }
+        }
+    ));
 }
 
-/// An Interrupted original that is never retried must still be able to finish
-/// as failed `expired` when the quota is otherwise full, and its finish journals
-/// to every recipient. Three recipients: `r` = 4, and the finish writes 4
-/// journal rows (three `connection_retired` plus the operation fact) and one
-/// receipt. The held entry is passed through `Budget::other`, the stopgap until
-/// capacity can insert directly in the unknown phase.
+/// A stream operation left open across a restart is re-held as a stream in
+/// its later stage, as the store counts an unknown or interrupted stream
+/// today: 1 journal unit, plus 2 and one receipt unless a cancel was
+/// requested.
+#[test]
+fn stream_operations_rehold_as_later_stage_streams() {
+    let stream = |record: &str, phase: OperationPhase, cancel_requested: bool| {
+        let mut o = op(record, phase);
+        o.reservation = held("t1", Reserved::Stream);
+        o.cancel_requested = cancel_requested;
+        o
+    };
+    let mut expired = stream("x", OperationPhase::Preparing, false);
+    expired.expires_at = Some(1);
+    let plan = run(
+        &[
+            stream("a", OperationPhase::Accepted, false), // closes Interrupted
+            stream("b", OperationPhase::Committing, false), // closes Unknown
+            stream("c", OperationPhase::Unknown, true),   // already Unknown, cancelled
+            expired,
+        ],
+        &[],
+    );
+    let kinds: Vec<_> = plan
+        .rehold
+        .iter()
+        .map(|h| (&*h.record, h.kind, h.units()))
+        .collect();
+    let later = |cancel_requested| Kind::Stream {
+        stage: StreamStage::Later,
+        cancel_requested,
+    };
+    assert_eq!(
+        kinds,
+        vec![
+            (
+                "a",
+                later(false),
+                Units {
+                    journal: 3,
+                    receipts: 1
+                }
+            ),
+            (
+                "b",
+                later(false),
+                Units {
+                    journal: 3,
+                    receipts: 1
+                }
+            ),
+            (
+                "c",
+                later(true),
+                Units {
+                    journal: 1,
+                    receipts: 0
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn state_independent_kinds_rehold_unchanged() {
+    let mut ops = Vec::new();
+    for (i, kind) in [
+        Reserved::Operation,
+        Reserved::DataWrite,
+        Reserved::DtmfDelivery,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut o = op(&format!("k{i}"), OperationPhase::Committing);
+        o.reservation = held("t1", kind);
+        ops.push(o);
+    }
+    let plan = run(&ops, &[]);
+    let kinds: Vec<_> = plan.rehold.iter().map(|h| h.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![Kind::Operation, Kind::DataWrite, Kind::DtmfDelivery]
+    );
+}
+
+/// The quota-full expiry, for a native offer to three recipients and for a
+/// stream: an un-retried Interrupted operation must still be able to write
+/// its finish as failed `expired` when the store is otherwise full. Native:
+/// `r` = 4, the finish writes 4 journal rows (three `connection_retired` plus
+/// the operation fact) and one receipt. Stream: the finish is sized as the
+/// room the store keeps for it today in a later stage (3 journal rows, one
+/// receipt).
 #[test]
 fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
-    use crate::capacity::{Budget, CapacityLedger, Scope, Units};
+    use crate::capacity::{Budget, CapacityLedger, Scope};
     const RECIPIENTS: u16 = 3;
     let r = RECIPIENTS + 1;
-    let mut a = op("a", OperationPhase::Accepted);
-    a.reservation = reserve("t1", r);
-    a.expires_at = Some(500);
-    // First restart, before the deadline: closes Interrupted and is re-held.
-    let plan = run_at(std::slice::from_ref(&a), &[], 100);
-    assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Interrupted);
-    let held = plan.rehold[0].units();
-    let finish = Units {
-        journal: u64::from(r),
-        receipts: 1,
-    };
-
-    // The store is otherwise full: every free unit is the held entry.
-    const LIMIT: u64 = 1_000;
-    let budgets = |outside: Units, used: Units| {
+    let cases = [
         (
-            Budget {
-                limit: LIMIT,
-                consumed: LIMIT - held.journal + used.journal,
-                other: outside.journal,
+            held("t1", Reserved::Native { reserve: r }),
+            Units {
+                journal: u64::from(r),
+                receipts: 1,
             },
-            Budget {
-                limit: LIMIT,
-                consumed: LIMIT - held.receipts + used.receipts,
-                other: outside.receipts,
+        ),
+        (
+            held("t1", Reserved::Stream),
+            Units {
+                journal: 3,
+                receipts: 1,
             },
-        )
-    };
-    let ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
-    let none = Units::default();
-
-    // While it is held, other work of any size is refused.
-    let (journal, receipts) = budgets(held, none);
-    let one_row = Units {
-        journal: 1,
-        receipts: 0,
-    };
-    assert!(!ledger.fits(Scope::All, journal, receipts, one_row));
-
-    // The deadline passes; the close-out is Expired, holds nothing more, and
-    // its finish fits once the operation's own entry is released for it.
-    let mut interrupted = a.clone();
-    interrupted.phase = OperationPhase::Interrupted;
-    interrupted.revision += 1;
-    let later = run_at(&[interrupted], &[], 600);
-    assert_eq!(op_close(&later, "a").unwrap().0, OperationClose::Expired);
-    assert!(later.rehold.is_empty());
-    let (journal, receipts) = budgets(none, none);
-    assert!(ledger.fits(Scope::All, journal, receipts, finish));
-
-    // Counter-case, a flat two-unit share: other work takes the rest of the
-    // room and the finish no longer fits, leaving the operation Interrupted.
-    let flat = Units {
-        journal: 2,
-        receipts: 1,
-    };
-    let taken = Units {
-        journal: held.journal - flat.journal,
-        receipts: held.receipts - flat.receipts,
-    };
-    let (journal, receipts) = budgets(none, taken);
-    assert!(!ledger.fits(Scope::All, journal, receipts, finish));
-}
-
-#[test]
-fn rehold_entries_drive_the_capacity_ledger_into_the_unknown_form() {
-    use crate::capacity::{units, Budget, CapacityLedger, Phase, Scope};
-    let mut a = op("a", OperationPhase::Committing);
-    a.reservation = reserve("t1", 3);
-    a.cancel_requested = true;
-    let plan = run(&[a], &[]);
-    let ample = Budget {
-        limit: u64::MAX,
-        consumed: 0,
-        other: 0,
-    };
-    let mut ledger = CapacityLedger::new();
-    for h in &plan.rehold {
-        ledger
-            .admit(
-                h.record.clone(),
-                h.reservation.tenant.clone(),
-                h.reservation.reserve,
-                Default::default(),
-                Scope::All,
-                ample,
-                ample,
-            )
+        ),
+    ];
+    for (reservation, finish) in cases {
+        let mut a = op("a", OperationPhase::Accepted);
+        a.reservation = reservation;
+        a.expires_at = Some(500);
+        // First restart, before the deadline: closes Interrupted, re-held.
+        let plan = run_at(std::slice::from_ref(&a), &[], 100);
+        assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Interrupted);
+        let entry = &plan.rehold[0];
+        let mut ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
+        let held = ledger
+            .rehold(entry.record.clone(), entry.tenant.clone(), entry.kind)
             .unwrap();
-        ledger.uncertain(&h.record).unwrap();
-        if h.cancel_requested {
-            ledger.cancel_requested(&h.record).unwrap();
-        }
+        assert_eq!(held, entry.units());
+
+        // The store is otherwise full: every free unit is the held entry.
+        const LIMIT: u64 = 1_000;
+        let budgets = |used: Units| {
+            (
+                Budget {
+                    limit: LIMIT,
+                    consumed: LIMIT - held.journal + used.journal,
+                    other: 0,
+                },
+                Budget {
+                    limit: LIMIT,
+                    consumed: LIMIT - held.receipts + used.receipts,
+                    other: 0,
+                },
+            )
+        };
+        let none = Units::default();
+        let one_row = Units {
+            journal: 1,
+            receipts: 0,
+        };
+        // While it is held, other work of any size is refused.
+        let (journal, receipts) = budgets(none);
+        assert!(!ledger.fits(Scope::All, journal, receipts, one_row));
+
+        // The deadline passes: Expired, nothing more held, and the finish
+        // fits once the operation's own entry is released for it.
+        let mut interrupted = a.clone();
+        interrupted.phase = OperationPhase::Interrupted;
+        interrupted.revision += 1;
+        let later = run_at(&[interrupted], &[], 600);
+        assert_eq!(op_close(&later, "a").unwrap().0, OperationClose::Expired);
+        assert!(later.rehold.is_empty());
+        assert_eq!(ledger.release(&entry.record), Some(held));
+        assert!(ledger.fits(Scope::All, journal, receipts, finish));
+
+        // Counter-case, a flat two-unit share: other work takes the rest of
+        // the room and the finish no longer fits.
+        let flat = Units {
+            journal: 2,
+            receipts: 1,
+        };
+        let taken = Units {
+            journal: held.journal - flat.journal,
+            receipts: held.receipts - flat.receipts,
+        };
+        let (journal, receipts) = budgets(taken);
+        assert!(!ledger.fits(Scope::All, journal, receipts, finish));
     }
-    let expected = Phase::InFlight {
-        unknown: true,
-        cancel_requested: true,
-    };
-    let held: Box<str> = "a".into();
-    assert_eq!(ledger.phase(&held), Some(expected));
-    assert_eq!(ledger.held(Scope::All), units(3, expected));
 }
 
 // ---- property tests over generated inputs ----
@@ -590,7 +658,18 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
             expires_at: (rng.below(2) == 0).then(|| rng.below(200)),
             reservation: match rng.below(3) {
                 0 => None,
-                n => reserve(if n == 1 { "t1" } else { "t2" }, 1 + rng.below(4) as u16),
+                n => held(
+                    if n == 1 { "t1" } else { "t2" },
+                    match rng.below(5) {
+                        0 => Reserved::Stream,
+                        1 => Reserved::Operation,
+                        2 => Reserved::DataWrite,
+                        3 => Reserved::DtmfDelivery,
+                        _ => Reserved::Native {
+                            reserve: 1 + rng.below(4) as u16,
+                        },
+                    },
+                ),
             },
             cancel_requested: rng.below(3) == 0,
         })
@@ -860,7 +939,9 @@ fn property_rehold_is_exactly_the_unfinished_reservations() {
         let (after, after_fx) = apply(&ops, &effects, &plan);
         // Oracle from the applied state, not from the code's branch: every
         // dead operation still unfinished after the pass, with a reservation,
-        // is held again in the unknown phase.
+        // is held again with the units budget.rs charges an operation whose
+        // state is no longer accepted or preparing (written from its SQL, not
+        // from capacity's tables).
         let mut expected: Vec<_> = after
             .iter()
             .filter(|o| &*o.epoch == DEAD)
@@ -874,19 +955,22 @@ fn property_rehold_is_exactly_the_unfinished_reservations() {
                     "seed {seed}: dead operation left {:?}",
                     o.phase
                 );
-                Some((o.record.clone(), r.tenant, r.reserve, o.cancel_requested))
+                let open = u64::from(!o.cancel_requested);
+                let (journal, receipts) = match r.kind {
+                    Reserved::Native { reserve } => (u64::from(reserve) + open, open),
+                    Reserved::Stream => (1 + 2 * open, open),
+                    Reserved::Operation => (1, 1),
+                    Reserved::DataWrite | Reserved::DtmfDelivery => (1, 0),
+                };
+                Some((o.record.clone(), r.tenant, journal, receipts))
             })
             .collect();
         let mut got: Vec<_> = plan
             .rehold
             .iter()
             .map(|h| {
-                (
-                    h.record.clone(),
-                    h.reservation.tenant.clone(),
-                    h.reservation.reserve,
-                    h.cancel_requested,
-                )
+                let u = h.units();
+                (h.record.clone(), h.tenant.clone(), u.journal, u.receipts)
             })
             .collect();
         expected.sort();
