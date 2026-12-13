@@ -377,27 +377,15 @@ async fn unanswered_offer_retried_with_same_operation_id() {
     r.f.server.shutdown().await.unwrap();
 }
 
-/// A restart ends every live connection. Receipts survive; retrying an old
-/// operation returns its outcome without a new exchange; clients rejoin with
-/// new connections and audio flows again.
-#[tokio::test]
-async fn server_restart_ends_live_connections_and_clients_rejoin() {
-    let mut r = room(guest_scope(), vec![]).await;
-    establish_call(&mut r).await;
-    // A second offer from the guest is left unconfirmed across the restart.
-    begin_offer(
-        &mut r.guest,
-        &r.cid,
-        "guest-pending",
-        "guest-pending-offer",
-        "guest-extra",
-    )
-    .await;
-
-    // Abrupt stop: no graceful drain stands in for restart recovery.
+/// Stop the server abruptly (no graceful drain stands in for restart
+/// recovery) and start its successor on the same installation.
+async fn restart(mut r: Room) -> Room {
     drop(r.f.server);
     r.host.close();
     r.guest.close();
+    for (client, _, _) in &r.extras {
+        client.close();
+    }
     let end = tokio::time::Instant::now() + Duration::from_secs(8);
     r.f.server = loop {
         match RunningCanonicalServer::start(r.f.config.clone()).await {
@@ -415,6 +403,27 @@ async fn server_restart_ends_live_connections_and_clients_rejoin() {
     };
     r.f.client.endpoint = r.f.server.address;
     r.guest_config.endpoint = r.f.server.address;
+    r
+}
+
+/// A restart ends every live connection. Receipts survive; retrying an old
+/// operation returns its outcome without a new exchange; clients rejoin with
+/// new connections and audio flows again.
+#[tokio::test]
+async fn server_restart_ends_live_connections_and_clients_rejoin() {
+    let mut r = room(guest_scope(), vec![]).await;
+    establish_call(&mut r).await;
+    // A second offer from the guest is left unconfirmed across the restart.
+    begin_offer(
+        &mut r.guest,
+        &r.cid,
+        "guest-pending",
+        "guest-pending-offer",
+        "guest-extra",
+    )
+    .await;
+
+    let r = restart(r).await;
 
     let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
     assert!(
@@ -425,9 +434,8 @@ async fn server_restart_ends_live_connections_and_clients_rejoin() {
         operation_state(&r.f, &r.f.client.credential, &r.cid, "host-offer").await,
         Some(OperationState::Completed)
     );
-    // Today an unconfirmed offer is Failed after a restart. Under the runtime
-    // contract it becomes Interrupted (work still in the process) or Unknown
-    // (work that left it). All three are terminal and never Completed.
+    // The unconfirmed offer never completes. Its exact outcome under the
+    // runtime contract is checked by `unconfirmed_offer_after_restart_is_interrupted_or_unknown`.
     let pending = operation_state(
         &r.f,
         &r.guest_config.credential,
@@ -435,7 +443,6 @@ async fn server_restart_ends_live_connections_and_clients_rejoin() {
         "guest-pending-offer",
     )
     .await;
-    eprintln!("unconfirmed offer after restart: {pending:?}");
     assert!(
         matches!(
             pending,
@@ -736,5 +743,50 @@ async fn refused_offer_retried_after_permission_is_granted() {
     client.close();
     r.host.close();
     r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// After a restart an offer that was answered but never confirmed ends
+/// Interrupted (in-process work; recorded as Failed with code `interrupted`)
+/// or Unknown (work that left the process). Never a plain Failed or Completed.
+///
+/// FINDING B2-F3 (f3caf222): the record is a plain `failed` with no problem
+/// code. Ignored so the suite stays green on the current code; un-ignore at
+/// the switch.
+#[tokio::test]
+#[ignore = "finding B2-F3: restart records a plain Failed for an unconfirmed offer on f3caf222"]
+async fn unconfirmed_offer_after_restart_is_interrupted_or_unknown() {
+    let mut r = room(guest_scope(), vec![]).await;
+    begin_offer(
+        &mut r.guest,
+        &r.cid,
+        "guest-pending",
+        "guest-pending-offer",
+        "guest-extra",
+    )
+    .await;
+    let r = restart(r).await;
+    // An unconfirmed offer cannot survive its server. Under the runtime
+    // contract it ends Interrupted (work still in the process; recorded as
+    // Failed with code `interrupted`) or Unknown (work that left it). A plain
+    // Failed, or Completed, is not acceptable.
+    let pending = operation_record(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-pending-offer",
+    )
+    .await
+    .expect("the unconfirmed offer keeps a record");
+    eprintln!("unconfirmed offer after restart: {pending}");
+    let state = pending["state"].as_str().unwrap_or_default();
+    let code = pending["problem"]["code"].as_str().unwrap_or_default();
+    assert!(
+        state == "unknown"
+            || state == "interrupted"
+            || (state == "failed" && code == "interrupted"),
+        "after restart an unconfirmed offer must be Interrupted or Unknown: {pending}"
+    );
+
     r.f.server.shutdown().await.unwrap();
 }

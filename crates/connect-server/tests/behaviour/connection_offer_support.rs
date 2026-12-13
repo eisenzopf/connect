@@ -197,6 +197,28 @@ pub(super) async fn operation_state(
         .map(|record| record.state)
 }
 
+/// The operation's whole public record (state, result and problem), as its
+/// submitter reads it over HTTP.
+pub(super) async fn operation_record(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+) -> Option<Value> {
+    let mut client = http(f, credential).await;
+    client
+        .operation_get(
+            operation,
+            CommandScope {
+                conversation_id: Some(cid.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()
+        .map(|record| serde_json::to_value(record).unwrap())
+}
+
 pub(super) async fn wait_operation(
     f: &Fixture,
     credential: &str,
