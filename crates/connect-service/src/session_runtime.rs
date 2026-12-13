@@ -603,6 +603,9 @@ pub(crate) fn session_key(tenant: Option<&str>, session: &str) -> Option<Session
 
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
+pub(crate) mod durable_binding;
+pub(crate) mod durable_sink;
+pub(crate) mod replace;
 pub(crate) mod shadow_replace;
 pub(crate) mod shadow_status;
 

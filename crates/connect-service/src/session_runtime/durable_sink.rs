@@ -17,10 +17,8 @@
 //! finishes as Failed with code `expired`. No receipt or notice reports a
 //! command done before its finish has committed.
 //!
-//! The trait binds to `connect-durable` when that crate lands. Until then the
-//! service uses [`StoreSink`] (a temporary adapter onto connect-store's
-//! existing operation and journal writers, recorded as a boundary exception)
-//! and tests use [`MemorySink`].
+//! The service binds the trait to `connect-durable`
+//! ([`super::durable_binding::DurableBinding`]); tests use [`MemorySink`].
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -117,6 +115,8 @@ pub(crate) struct JournalNote {
     pub(crate) recipient: String,
     pub(crate) kind: &'static str,
     pub(crate) body_json: String,
+    /// The recipient's active participant and epoch, as the owner knew them.
+    pub(crate) membership: Option<(String, u64)>,
 }
 
 /// The durable view of one command, as recorded.
@@ -379,8 +379,9 @@ mod tests {
         };
         let note = JournalNote {
             recipient: "idn".into(),
-            kind: "operation.updated",
+            kind: "operation_updated",
             body_json: "{}".into(),
+            membership: None,
         };
         sink.finish(&accepted, &done, std::slice::from_ref(&note))
             .unwrap();

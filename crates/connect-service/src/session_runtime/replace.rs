@@ -155,8 +155,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .into_iter()
             .map(|recipient| JournalNote {
                 recipient,
-                kind: "operation.updated",
+                kind: "operation_updated",
                 body_json: body.clone(),
+                membership: None,
             })
             .collect();
         match self.sink.finish(&accepted, &outcome, &journal) {
