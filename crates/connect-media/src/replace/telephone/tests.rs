@@ -1172,7 +1172,7 @@ fn an_allocation_failure_finishes_failed_with_nothing_dialed() {
         durable.finish,
         Some(Finish::Failed {
             stage: Stage::Allocation,
-            problem: Problem::Unproven
+            problem: FinishProblem::Uncertain
         })
     );
 }
@@ -1217,7 +1217,7 @@ fn a_failure_after_the_dial_tears_the_call_down_before_it_finishes() {
             let expected = if gone {
                 Finish::Failed {
                     stage: *stage,
-                    problem: Problem::Unproven,
+                    problem: FinishProblem::Uncertain,
                 }
             } else {
                 Finish::Unknown
@@ -1403,7 +1403,7 @@ fn an_unpublished_cut_tears_the_call_down_then_finishes_failed() {
         finish_of(&mut leg),
         vec![Durable::Finish(Finish::Failed {
             stage: Stage::Commit,
-            problem: Problem::CutUnpublished
+            problem: FinishProblem::NotPublished
         })]
     );
 }
@@ -1472,7 +1472,7 @@ fn a_lost_target_before_the_cut_finishes_failed_at_its_latest_step() {
             finish_of(&mut leg),
             vec![Durable::Finish(Finish::Failed {
                 stage: latest,
-                problem: Problem::TargetLost
+                problem: FinishProblem::TargetLost
             })]
         );
         assert_eq!(
@@ -1510,7 +1510,7 @@ fn a_lost_target_awaiting_teardown_finishes_failed_at_the_failed_step() {
         finish_of(&mut leg),
         vec![Durable::Finish(Finish::Failed {
             stage: Stage::Phase(Step::Attach),
-            problem: Problem::Unproven
+            problem: FinishProblem::Uncertain
         })]
     );
 }
@@ -1706,7 +1706,7 @@ fn endings() -> [(&'static str, End, Finish); 3] {
             deadline,
             Finish::Failed {
                 stage: Stage::Submission,
-                problem: Problem::Expired,
+                problem: FinishProblem::Expired,
             },
         ),
         (
@@ -1714,7 +1714,7 @@ fn endings() -> [(&'static str, End, Finish); 3] {
             revoked,
             Finish::Failed {
                 stage: Stage::Submission,
-                problem: Problem::CredentialRevoked,
+                problem: FinishProblem::CredentialRevoked,
             },
         ),
     ]
@@ -1819,7 +1819,7 @@ fn a_deadline_after_answer_fails_expired_at_the_latest_step() {
         finish_of(&mut leg),
         vec![Durable::Finish(Finish::Failed {
             stage: Stage::Phase(Step::Attach),
-            problem: Problem::Expired
+            problem: FinishProblem::Expired
         })]
     );
 }
@@ -1857,15 +1857,6 @@ fn a_lost_leg_while_ending_keeps_the_ending() {
         );
         assert_eq!(finish_of(&mut leg), vec![Durable::Finish(finish)], "{name}");
     }
-}
-
-#[test]
-fn every_problem_has_its_code() {
-    assert_eq!(Problem::Expired.code(), "expired");
-    assert_eq!(Problem::CredentialRevoked.code(), "credential_revoked");
-    assert_eq!(Problem::Unproven.code(), "uncertain");
-    assert_eq!(Problem::TargetLost.code(), "target_lost");
-    assert_eq!(Problem::CutUnpublished.code(), "not_published");
 }
 
 #[test]
@@ -1987,8 +1978,7 @@ fn durable_records_become_the_builders_durable_effects() {
     let dial = effect(Durable::BeginDial {
         revision: 4,
         call_id: "c1".into(),
-    })
-    .unwrap();
+    });
     assert_eq!(
         dial,
         MediaEffect::DialBegun {
@@ -1998,49 +1988,54 @@ fn durable_records_become_the_builders_durable_effects() {
         }
     );
     assert!(dial.is_durable());
+    let cut = effect(Durable::BeginCut { revision: 5 });
     assert_eq!(
-        effect(Durable::BeginCut { revision: 5 }),
-        Some(MediaEffect::CutBegun {
+        cut,
+        MediaEffect::CutBegun {
             original: "op-1".into(),
             revision: 5
-        })
+        }
     );
+    assert!(cut.is_durable());
+    let failed = |stage, problem| {
+        (
+            Finish::Failed { stage, problem },
+            FinishOutcome::Failed {
+                stage: match stage {
+                    Stage::Submission => "submission",
+                    _ => "attach",
+                }
+                .into(),
+                problem,
+            },
+        )
+    };
     for (finish, outcome) in [
-        (Finish::Interrupted, Some(FinishOutcome::Interrupted)),
-        (Finish::Unknown, Some(FinishOutcome::Unknown)),
-        (
-            Finish::Failed {
-                stage: Stage::Phase(Step::Attach),
-                problem: Problem::Unproven,
-            },
-            Some(FinishOutcome::Failed {
-                stage: "attach".into(),
-            }),
-        ),
-        // FinishOutcome cannot hold these yet (gap G5).
-        (Finish::Cancelled, None),
-        (
-            Finish::Failed {
-                stage: Stage::Submission,
-                problem: Problem::Expired,
-            },
-            None,
-        ),
+        (Finish::Interrupted, FinishOutcome::Interrupted),
+        (Finish::Unknown, FinishOutcome::Unknown),
+        (Finish::Cancelled, FinishOutcome::Cancelled),
+        failed(Stage::Phase(Step::Attach), FinishProblem::Uncertain),
+        failed(Stage::Submission, FinishProblem::Expired),
+        failed(Stage::Submission, FinishProblem::CredentialRevoked),
+        failed(Stage::Submission, FinishProblem::TargetLost),
+        failed(Stage::Submission, FinishProblem::NotPublished),
     ] {
-        assert_eq!(finish.outcome(), outcome.clone(), "{finish:?}");
+        assert_eq!(finish.outcome(), outcome, "{finish:?}");
+        let e = effect(Durable::Finish(finish));
+        assert!(e.is_durable());
         assert_eq!(
-            effect(Durable::Finish(finish)),
-            outcome.map(|outcome| MediaEffect::Finished {
+            e,
+            MediaEffect::Finished {
                 original: "op-1".into(),
                 outcome
-            })
+            }
         );
     }
     let committed = Finish::Committed {
         movement: Box::new(movement()),
         stream_revision: 5,
     };
-    let Some(FinishOutcome::Committed { result_json }) = committed.outcome() else {
+    let FinishOutcome::Committed { result_json } = committed.outcome() else {
         panic!("committed maps to Committed");
     };
     let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();

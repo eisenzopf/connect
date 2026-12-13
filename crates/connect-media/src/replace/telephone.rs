@@ -17,9 +17,8 @@
 //! [`MediaEffect`]s for the owner's memory; none of them is a durable write.
 //! The durable records are queued as [`Durable`](crate::replace::telephone::Durable), taken with
 //! [`Leg::take_durable`](crate::replace::telephone::Leg::take_durable), and handed over as the builder's durable effects
-//! ([`Durable::effect`](crate::replace::telephone::Durable::effect): `DialBegun`, `CutBegun`, `Finished`). The typed list
-//! stays because `FinishOutcome` cannot yet hold a cancel or a failure's
-//! problem code (see the C4 report). After a crash,
+//! ([`Durable::effect`](crate::replace::telephone::Durable::effect): `DialBegun`, `CutBegun`, `Finished`), every one
+//! of them durable. Problem codes are connect-media's `FinishProblem`. After a crash,
 //! [`recover`](crate::replace::telephone::recover()) decides from those records alone: a begun dial with no finish
 //! ends Unknown and is torn down by its recorded Call-ID, never redialed.
 //!
@@ -44,7 +43,7 @@
 //! path: the route's credential must hold `sip_dial`
 //! ([`LiveRoute::authorizes_transfer`](crate::replace::live::LiveRoute::authorizes_transfer)), and the target's secret reference must
 //! name this route.
-use crate::replace::effect::{FinishOutcome, MediaEffect, OwnerEvent};
+use crate::replace::effect::{FinishOutcome, FinishProblem, MediaEffect, OwnerEvent};
 use crate::replace::lease::Lease;
 use crate::replace::live::{LiveRefusal, LiveRoute, Preparation, ReplaceContext, ReplaceLive};
 use connect_protocol::provisioning::EndpointTransport;
@@ -371,15 +370,10 @@ pub enum Durable {
 
 impl Durable {
     /// This record as the builder's durable [`MediaEffect`]
-    /// ([`MediaEffect::is_durable`] holds for it). `None` only for a finish
-    /// [`FinishOutcome`] cannot hold yet: [`Finish::Cancelled`], and
-    /// [`Finish::Failed`] with a problem other than [`Problem::Unproven`]
-    /// (`FinishOutcome::Failed` has no problem code). The owner must not drop
-    /// those: it records them from the typed [`Finish`] (gap G5 in the C4
-    /// report).
-    pub fn effect(&self, original: &str) -> Option<MediaEffect> {
+    /// ([`MediaEffect::is_durable`] holds for every one of them).
+    pub fn effect(&self, original: &str) -> MediaEffect {
         let original = original.to_owned();
-        Some(match self {
+        match self {
             Durable::BeginDial { revision, call_id } => MediaEffect::DialBegun {
                 original,
                 revision: *revision,
@@ -391,32 +385,30 @@ impl Durable {
             },
             Durable::Finish(finish) => MediaEffect::Finished {
                 original,
-                outcome: finish.outcome()?,
+                outcome: finish.outcome(),
             },
-        })
+        }
     }
 }
 
 impl Finish {
-    /// The builder's [`FinishOutcome`] for this finish, where it can hold it.
-    pub fn outcome(&self) -> Option<FinishOutcome> {
-        Some(match self {
+    /// The builder's [`FinishOutcome`] for this finish.
+    pub fn outcome(&self) -> FinishOutcome {
+        match self {
             Finish::Committed {
                 movement,
                 stream_revision,
             } => FinishOutcome::Committed {
                 result_json: movement.result_json(*stream_revision),
             },
-            Finish::Failed {
-                stage,
-                problem: Problem::Unproven,
-            } => FinishOutcome::Failed {
+            Finish::Failed { stage, problem } => FinishOutcome::Failed {
                 stage: stage.name().to_owned(),
+                problem: *problem,
             },
-            Finish::Failed { .. } | Finish::Cancelled => return None,
+            Finish::Cancelled => FinishOutcome::Cancelled,
             Finish::Interrupted => FinishOutcome::Interrupted,
             Finish::Unknown => FinishOutcome::Unknown,
-        })
+        }
     }
 }
 
@@ -461,7 +453,10 @@ pub enum Finish {
     /// The cut never applied, so the replace did not apply: `stage` is the
     /// latest step begun (allocation if none), `problem` says why. Any
     /// dialed call was proven gone first.
-    Failed { stage: Stage, problem: Problem },
+    Failed {
+        stage: Stage,
+        problem: FinishProblem,
+    },
     /// The submitter cancelled before the cut began (D1); any dialed call
     /// was proven gone first.
     Cancelled,
@@ -470,34 +465,6 @@ pub enum Finish {
     /// A dial or the cut began and its outcome is unknown (the dialed call
     /// could not be proven gone, or the cut's result is not known).
     Unknown,
-}
-
-/// Why a telephone replace failed: the operation's problem code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Problem {
-    /// A step began and the adapter could not prove its outcome.
-    Unproven,
-    /// The SIP leg went away before the cut applied.
-    TargetLost,
-    /// Core reported the cut explicitly unpublished.
-    CutUnpublished,
-    /// The route's deadline passed before the cut (D2).
-    Expired,
-    /// The route credential was revoked before the cut.
-    CredentialRevoked,
-}
-
-impl Problem {
-    /// The problem code the operation reports.
-    pub fn code(self) -> &'static str {
-        match self {
-            Problem::Unproven => "uncertain",
-            Problem::TargetLost => "target_lost",
-            Problem::CutUnpublished => "not_published",
-            Problem::Expired => "expired",
-            Problem::CredentialRevoked => "credential_revoked",
-        }
-    }
 }
 
 /// How a replace that is tearing its dialed call down will finish once the
@@ -511,7 +478,7 @@ struct Ending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EndAs {
     Cancelled,
-    Failed(Problem),
+    Failed(FinishProblem),
 }
 
 impl Ending {
@@ -786,13 +753,13 @@ impl Leg {
         match stage {
             Stage::Allocation => self.finish(Finish::Failed {
                 stage,
-                problem: Problem::Unproven,
+                problem: FinishProblem::Uncertain,
             }),
             Stage::Commit => self.finish(Finish::Unknown),
             _ => {
                 self.ending = Some(Ending {
                     stage,
-                    finish: EndAs::Failed(Problem::Unproven),
+                    finish: EndAs::Failed(FinishProblem::Uncertain),
                 })
             }
         }
@@ -934,7 +901,7 @@ impl Leg {
     /// problem `expired`, never Unknown, unless a dialed call cannot be
     /// proven gone. Same order and refusals as [`Leg::cancel`].
     fn deadline(&mut self) -> Result<Progress, Refusal> {
-        self.end(EndAs::Failed(Problem::Expired))
+        self.end(EndAs::Failed(FinishProblem::Expired))
     }
 
     /// From [`OwnerEvent::RouteRevoked`]: the route credential was revoked
@@ -942,7 +909,7 @@ impl Leg {
     /// problem `credential_revoked`. Same order and refusals as
     /// [`Leg::cancel`].
     fn route_revoked(&mut self) -> Result<Progress, Refusal> {
-        self.end(EndAs::Failed(Problem::CredentialRevoked))
+        self.end(EndAs::Failed(FinishProblem::CredentialRevoked))
     }
 
     fn end(&mut self, finish: EndAs) -> Result<Progress, Refusal> {
@@ -1110,7 +1077,7 @@ impl Leg {
                         self.settle(Stage::Commit, Status::Uncertain)?;
                         self.ending = Some(Ending {
                             stage: Stage::Commit,
-                            finish: EndAs::Failed(Problem::CutUnpublished),
+                            finish: EndAs::Failed(FinishProblem::NotPublished),
                         });
                         Ok(Some(Progress::CutUnpublished))
                     }
@@ -1144,7 +1111,7 @@ impl Leg {
                 // revocation, an unproven step) keeps its outcome.
                 let ending = self.ending.unwrap_or(Ending {
                     stage,
-                    finish: EndAs::Failed(Problem::TargetLost),
+                    finish: EndAs::Failed(FinishProblem::TargetLost),
                 });
                 self.finish(ending.finish());
                 Ok(Some(Progress::TelephoneUncertain { stage }))
