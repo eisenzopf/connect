@@ -222,3 +222,52 @@ fn revocation_after_the_switch_over_ends_the_moved_connection() {
         .map_or(true, |read| !read.current()));
     assert_eq!(setup_rows(&m), (3, 3));
 }
+
+/// Ported from the removed positive-capture test
+/// existing_or_claimed_dormant_candidate_cannot_enter_positive_commit_reader_path:
+/// the commit capture no longer writes, so the collision is now caught where
+/// the candidate is first written, at the switch-over. A row already holding
+/// the candidate's id (live or retired) refuses it with nothing written, and
+/// the held setup stays in memory.
+#[test]
+fn a_candidate_id_already_in_use_is_refused_at_the_switch_over() {
+    for state in ["preparing", "retired"] {
+        let m = fixture(true);
+        let capture = captured(&m);
+        m.f.store
+            .record_native_replacement_committed(&capture)
+            .unwrap();
+        let target = capture.activation().target();
+        {
+            let writer = m.f.controlled_conversation_writer(0);
+            let c = m.f.store.connection_with_authority(&writer).unwrap();
+            c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,revision) SELECT ?1,session_id,participant_id,membership_epoch,identity_id,tenant_id,?2,1,'preparing',0 FROM connections WHERE id=?3",params![target.connection.connection_id,target.connection.endpoint_id,m.sources[0].connection_id()]).unwrap();
+            if state == "retired" {
+                c.execute(
+                    "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
+                    [&target.connection.connection_id],
+                )
+                .unwrap();
+            }
+        }
+        let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+        assert!(
+            m.f.store
+                .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+                .is_err(),
+            "{state} candidate id was published over"
+        );
+        assert_eq!(
+            Store::inspect_snapshot(m.f.store.path()).unwrap(),
+            before,
+            "{state}"
+        );
+        assert_eq!(setup_rows(&m), (0, 0), "{state}");
+        assert!(
+            m.f.store
+                .try_native_media_read(capture.activation().origin(), None)
+                .is_err(),
+            "{state}"
+        );
+    }
+}

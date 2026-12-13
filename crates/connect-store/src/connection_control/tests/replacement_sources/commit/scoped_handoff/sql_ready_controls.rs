@@ -3,6 +3,18 @@ use super::*;
 use crate::authority_writer_boundary::phase_ledger::scoped::{self, Plan, Table, Transition};
 use rusqlite::{types::Value, Connection};
 
+/// The index of a held setup row the real plan inserts. Panics if there is
+/// none, so a setup fault can never pass against a plan without setup rows.
+fn setup_row(plan: &Plan<'_>, table: Table) -> usize {
+    plan.transitions
+        .iter()
+        .position(|t| {
+            let (kind, old, _) = t.rows_for_test();
+            kind == table && old.is_none()
+        })
+        .expect("real production plan inserts held setup rows")
+}
+
 fn replace_row(
     c: &Connection,
     plan: &mut Plan<'_>,
@@ -106,6 +118,19 @@ fn scoped_final_ready_constructor_rejects_forged_future_rows_under_actual_curren
         "result",
         "extra-scope",
         "foreign-row",
+        // The setup steps held in memory are written here, at the switch-over,
+        // so this permit carries the counterexamples of the removed CommitBegin
+        // and positive-capture permits: a held row that differs from memory,
+        // belongs to another operation, is duplicated, missing, or replaces an
+        // existing row is refused.
+        "setup-effect-state",
+        "setup-effect-observation",
+        "setup-effect-foreign-operation",
+        "setup-step-attempt",
+        "setup-step-unstarted",
+        "setup-step-duplicate",
+        "setup-effect-missing",
+        "setup-step-replaces-row",
     ] {
         let mut p = captured
             .scoped_ready_plan_for_test(&m.f.store, &tx, &proof)
@@ -243,6 +268,61 @@ fn scoped_final_ready_constructor_rejects_forged_future_rows_under_actual_curren
                 new.set("revision", Value::Integer(999)).unwrap();
                 p.transitions
                     .push(Transition::new(&tx, Some(&foreign), Some(&new)).unwrap());
+            }
+            "setup-effect-state" => replace_row(
+                &tx,
+                &mut p,
+                Table::Effects,
+                "state",
+                Value::Text("unknown".into()),
+                |_| true,
+            ),
+            "setup-effect-observation" => replace_row(
+                &tx,
+                &mut p,
+                Table::Effects,
+                "observation_json",
+                Value::Text("{\"forged\":true}".into()),
+                |_| true,
+            ),
+            "setup-effect-foreign-operation" => replace_row(
+                &tx,
+                &mut p,
+                Table::Effects,
+                "operation_record_id",
+                Value::Text("foreign-operation-record".into()),
+                |_| true,
+            ),
+            "setup-step-attempt" => replace_row(
+                &tx,
+                &mut p,
+                Table::ReplacementSteps,
+                "attempt_id",
+                Value::Text("foreign-attempt".into()),
+                |_| true,
+            ),
+            "setup-step-unstarted" => replace_row(
+                &tx,
+                &mut p,
+                Table::ReplacementSteps,
+                "started",
+                Value::Integer(0),
+                |_| true,
+            ),
+            "setup-step-duplicate" => {
+                let step = setup_row(&p, Table::ReplacementSteps);
+                let (_, _, new) = p.transitions[step].rows_for_test();
+                p.transitions
+                    .push(Transition::new(&tx, None, Some(&new)).unwrap());
+            }
+            "setup-effect-missing" => {
+                let effect = setup_row(&p, Table::Effects);
+                p.transitions.remove(effect);
+            }
+            "setup-step-replaces-row" => {
+                let step = setup_row(&p, Table::ReplacementSteps);
+                let (_, _, new) = p.transitions[step].rows_for_test();
+                p.transitions[step] = Transition::new(&tx, Some(&new), Some(&new)).unwrap();
             }
             _ => unreachable!(),
         }
@@ -614,4 +694,107 @@ fn scoped_final_ready_closed_inputs_preserve_unit_expiry_and_exact_capture_valid
             .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
             .unwrap();
     assert_eq!(published.connection_id(), target.connection.connection_id);
+}
+
+fn scoped_row_active(c: &Connection) -> i64 {
+    c.query_row(
+        &format!(
+            "SELECT {}('scoped-row-active','operation_effects','insert','scoped-handoff',NULL,NULL,NULL)",
+            crate::authority_writer_boundary::phase_ledger::FUNCTION
+        ),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Ported from the removed CommitBegin test
+/// `scoped_rollback_and_expiry_cannot_revive_rows_or_clear_a_new_nonce`:
+/// the switch-over's scoped row program ends at a SQLite rollback, a stale
+/// permit's Drop cannot clear a newer one, COMMIT refuses while a program is
+/// still live, and the program ends at its own cutoff.
+#[test]
+fn scoped_ready_row_program_ends_at_rollback_commit_refusal_and_its_cutoff() {
+    let setup = setup(true);
+    let m = &setup.movement;
+    let captured = activation_barrier::captured(m);
+    let target = captured.activation().target();
+    let mut required = {
+        let c = m.f.store.connection().unwrap();
+        captured
+            .commit_ledger_authority_decision(&m.f.store, &c, None)
+            .unwrap()
+            .0
+    };
+    required.extend([
+        crate::AuthorityScope::connection(
+            m.sources[0].connection_id(),
+            crate::AuthorityMode::Write,
+        )
+        .unwrap(),
+        crate::AuthorityScope::connection(
+            &target.connection.connection_id,
+            crate::AuthorityMode::Write,
+        )
+        .unwrap(),
+        crate::AuthorityScope::record(
+            &captured.commit_ledger_key().record,
+            crate::AuthorityMode::Write,
+        )
+        .unwrap(),
+    ]);
+    let proof = m.f.store.try_acquire_authority(&required).unwrap();
+    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    let boundary = &m.f.store.authority_writer_boundary;
+    let mut c = m.f.store.connection().unwrap();
+    c.bind_available_mutation_authority(&m.f.store, &proof)
+        .unwrap();
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let plan = |tx: &Connection| {
+        captured
+            .scoped_ready_plan_for_test(&m.f.store, tx, &proof)
+            .unwrap()
+    };
+    assert_eq!(scoped_row_active(&tx), 0);
+    let old = boundary
+        .native_scoped_mutation_ledger(&m.f.store, &tx, &proof, plan(&tx))
+        .unwrap();
+    assert_eq!(scoped_row_active(&tx), 1);
+    // A legal rollback/new transaction while the old Rust permit lives on:
+    // the rollback hook must end the old row program.
+    tx.execute_batch("ROLLBACK; BEGIN IMMEDIATE").unwrap();
+    assert_eq!(scoped_row_active(&tx), 0, "rollback kept the old row program");
+    let fresh = boundary
+        .native_scoped_mutation_ledger(&m.f.store, &tx, &proof, plan(&tx))
+        .unwrap();
+    assert_eq!(scoped_row_active(&tx), 1);
+    drop(old);
+    assert_eq!(scoped_row_active(&tx), 1, "stale permit Drop cleared a newer nonce");
+    // COMMIT with an unfinished row program must refuse and roll back,
+    // never publish part of the switch-over.
+    assert!(tx.execute_batch("COMMIT").is_err());
+    assert_eq!(scoped_row_active(&tx), 0);
+    drop(fresh);
+    tx.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut expiring = plan(&tx);
+    let expires = crate::now() + 1;
+    assert!(expiring.until.is_some_and(|limit| expires < limit));
+    expiring.until = Some(expires);
+    let permit = boundary
+        .native_scoped_mutation_ledger(&m.f.store, &tx, &proof, expiring)
+        .unwrap();
+    assert_eq!(scoped_row_active(&tx), 1);
+    let watchdog = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while crate::now() < expires && std::time::Instant::now() < watchdog {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(crate::now() >= expires, "clock did not cross the cutoff");
+    assert_eq!(scoped_row_active(&tx), 0, "row program outlived its cutoff");
+    drop(permit);
+    tx.rollback().unwrap();
+    drop(c);
+    drop(proof);
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
 }
