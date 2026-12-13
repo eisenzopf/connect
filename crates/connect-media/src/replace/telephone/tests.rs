@@ -1861,3 +1861,59 @@ fn recovery_after_a_cancel_began_never_redials() {
         }
     );
 }
+
+#[test]
+fn no_step_begins_while_ending() {
+    for (name, end, finish) in endings() {
+        for upto in [
+            Stage::Resources,
+            Stage::Phase(Step::Activate),
+            Stage::Commit,
+        ] {
+            let mut leg = leg_until(upto);
+            drop(leg.take_durable());
+            assert!(end(&mut leg).unwrap().is_some(), "{name} {upto:?}");
+            let before = leg.clone();
+            for stage in [upto, Stage::Phase(Step::Readiness), Stage::Commit] {
+                assert_eq!(
+                    leg.begin(&live(), &gate(), stage),
+                    Err(Refusal::Forbidden),
+                    "{name} {upto:?} {stage:?}"
+                );
+            }
+            assert_eq!(leg, before, "{name} {upto:?}");
+            assert_eq!(leg.take_durable(), vec![], "{name} {upto:?}");
+            leg.torn_down(true).unwrap();
+            let expected = match finish.clone() {
+                Finish::Failed { problem, .. } => Finish::Failed {
+                    stage: leg.steps.keys().next_back().copied().unwrap(),
+                    problem,
+                },
+                other => other,
+            };
+            assert_eq!(
+                finish_of(&mut leg),
+                vec![Durable::Finish(expected)],
+                "{name} {upto:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_step_begins_after_an_unpublished_cut_or_an_unproven_step() {
+    let mut leg = committing();
+    leg.event(&live(), &cut_result("op-1", CutOutcome::Unpublished))
+        .unwrap();
+    assert_eq!(
+        leg.begin(&live(), &gate(), Stage::Commit),
+        Err(Refusal::Forbidden)
+    );
+    let mut leg = leg_until(Stage::Resources);
+    leg.begin(&live(), &gate(), Stage::Resources).unwrap();
+    leg.uncertain(Stage::Resources).unwrap();
+    assert_eq!(
+        leg.begin(&live(), &gate(), Stage::Phase(Step::Attach)),
+        Err(Refusal::Forbidden)
+    );
+}
