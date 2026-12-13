@@ -2057,9 +2057,9 @@ async fn bounded_conversation(
             for p in &pool[active..active + departed] {
                 revision = tx.member_depart(w(*p, revision))?;
             }
-            for i in 0..invited {
+            for p in pool.iter().take(invited) {
                 let (_, next) =
-                    tx.invitation_issue(w(pool[i], revision), Role::Observer, 4_000_000_000_000)?;
+                    tx.invitation_issue(w(*p, revision), Role::Observer, 4_000_000_000_000)?;
                 revision = next;
             }
             Ok(conversation)
