@@ -1,11 +1,9 @@
-#![allow(clippy::unwrap_used)] // Integration assertions deliberately panic.
-//! Behaviour of SIP calls seen only through public interfaces: the Connect
-//! client, the server's Store operations and a real SIP peer. No SQL, no
-//! table names, no fault triggers. These hold before and after live call
-//! state leaves SQLite.
+//! Inbound SIP calls bridged to a Vapi assistant, seen only through public
+//! interfaces: the Connect client, the server's Store operations and a real
+//! SIP peer. No SQL, no table names, no fault triggers.
 
-mod gate3_support;
-
+use crate::gate3_support::FakeVapi;
+use crate::sip_support::{free_udp_address, peer, until};
 use connect_client::{ClientConfig, ConnectClient};
 use connect_protocol::{Operation, Outcome};
 use connect_server::{
@@ -14,37 +12,8 @@ use connect_server::{
     runtime::RunningServer,
 };
 use connect_store::{Scope, Store, VoiceRoute};
-use gate3_support::FakeVapi;
 use rvoip_sip::{AudioFrame, Config as SipConfig, StreamPeer};
-use std::future::Future;
 use std::time::Duration;
-
-fn free_udp_address() -> std::net::SocketAddr {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
-/// Wait for `check` to answer, with growing pauses (no fixed-interval loop).
-async fn until<T, F, Fut>(limit: Duration, mut check: F) -> T
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Option<T>>,
-{
-    tokio::time::timeout(limit, async {
-        let mut pause = Duration::from_millis(5);
-        loop {
-            if let Some(value) = check().await {
-                return value;
-            }
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(Duration::from_millis(200));
-        }
-    })
-    .await
-    .expect("condition within its deadline")
-}
 
 /// One installation with a Vapi-bridged SIP route, restartable on its state.
 struct Call {
@@ -174,7 +143,10 @@ impl Call {
         call
     }
 
+    /// Each boot gets its own provider fake: a stopped server's adapter and
+    /// its queued observations never leak into the next boot's calls.
     async fn boot(&mut self) {
+        self.fake = FakeVapi::start().await;
         let server = RunningServer::start_with_vapi_media(
             self.config.clone(),
             None,
@@ -236,14 +208,6 @@ impl Call {
             server.shutdown().await.unwrap();
         }
     }
-}
-
-async fn peer(name: &str) -> (StreamPeer, std::net::SocketAddr) {
-    let address = free_udp_address();
-    let peer = StreamPeer::with_config(SipConfig::local(name, address.port()))
-        .await
-        .unwrap();
-    (peer, address)
 }
 
 /// Audio crosses the call both ways.
@@ -311,7 +275,6 @@ async fn inbound_call_without_a_live_route_credential_is_not_answered() {
 }
 
 #[tokio::test]
-#[ignore = "fails at f3caf222: after a restart on the same state the rejoined inbound call is answered but its audio send fails at once; cause not yet classified (server vs reused FakeVapi adapter)"]
 async fn inbound_call_ends_when_the_server_stops_and_a_new_call_succeeds_after_restart() {
     let mut f = Call::start().await;
     let (mut caller, _) = peer("restart-caller").await;
