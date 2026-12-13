@@ -27,11 +27,16 @@ cargo run --locked --offline -p connect-orchestration --example export_review --
 
 The original handoff records the model release number and the SHA-256 of the exact chart bytes compiled into the writer. The build checks that pair against the [release catalog](native-handoff-recovery.json). Each reader accepts its own exact pair and the pairs explicitly listed as readable predecessors for native handoff history. There is no transitive compatibility inference. This decision concerns the recorded handoff witness. Current authorization and physical publication checks still apply independently.
 
-| Compiled reader | V1 original | V2 original |
-| --- | --- | --- |
-| V1 | Supported | Unsupported |
-| V2 | Supported | Supported |
+| Compiled reader | V1 original | V2 original | V3 original |
+| --- | --- | --- | --- |
+| V1 | Supported | Unsupported | Unsupported |
+| V2 | Supported | Supported | Unsupported |
+| V3 | Supported | Supported | Supported |
 
 V2 adds the release number to the authored chart. The [compatibility test](../crates/connect-orchestration/tests/native_handoff_model_versions.rs) compares every other chart field against the [frozen V1 source](history/v1.yaml), including all transition rows, guards, effects and wire bindings. It verifies the V1 bytes against the original CR-03 review, verifies the compiled V2 digest, and rejects swapped version/digest pairs and unreviewed edges.
+
+V3 adds the session runtime rules the owner approved on December 13, 2026 (D1–D14, with D7 corrected so that only operations ending Unknown are re-held at restart) and the legitimate runtime transitions that V2 did not state. It changes and removes nothing: every V2 region keeps its initial state, scope and states as a prefix, every V2 event, guard, effect, fact and wire binding is byte-for-byte equal, and the 145 V2 transitions are the first 145 V3 transitions in the same order. Where an approved rule replaces a V2 rule for the same input, the V2 row stays for the existing service path and the V3 rule uses its own input name; both are listed in the [V3 change record](history/v3-changes.md). The [frozen V2 source](history/v2.yaml) is the reviewed V2 release, and the [compatibility test](../crates/connect-orchestration/tests/native_handoff_model_versions.rs) checks this superset property, which is why V3 lists V1 and V2 as readable predecessors. `scripts/check-orchestration-model.py` checks the same property against the reviewed V1 reference copy.
+
+The [V3 change record](history/v3-changes.md) lists each V3 addition with its approved rule or inventory row and the runtime code it states. Transitions do not carry a note field (the chart format rejects unknown fields), so each row's rule reference is kept in that record.
 
 For the two-release Mac qualification, build an ordinary installation from the current checkout. In a second isolated checkout of the same source revision, copy `orchestration/history/v1.yaml` to `orchestration/connect.yaml` before building. Leave the release catalog as shipped. Both binaries include original-model persistence. The only chart input that differs between them is the selected release. Historical installations that predate the recorded identity require their own recovery evidence.
