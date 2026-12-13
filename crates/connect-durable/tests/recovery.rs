@@ -33,7 +33,6 @@ fn crash_child() {
                         &mut handle,
                         EffectIntent {
                             provider: Provider::SipInitial,
-                            idempotency_key: b"invite-op-crash",
                             provider_ref: None,
                         },
                     )?;
@@ -80,11 +79,15 @@ async fn crash_while_committing_closes_unknown_and_never_resubmits() {
     let (closed, unknown) = recover(&durable).await;
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].state, OperationState::Unknown);
+    assert_eq!(closed[0].status(), Ok(Status::Unknown));
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].state, EffectState::Unknown);
     let fx = fixture_again(&durable).await;
     let journal = durable
-        .read(move |r| r.journal_after(fx.owner, 0, 10))
+        .read(move |r| {
+            // The child's conversation: the first key of the first block.
+            r.journal_after(fx.owner, &[ConversationKey::new(BLOCK_KEYS)], 0, 10)
+        })
         .await
         .expect("read")
         .value;
@@ -139,6 +142,19 @@ async fn crash_before_any_send_fails_interrupted_and_the_retry_starts_again() {
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].state, OperationState::Failed);
     assert_eq!(closed[0].code, Some(FailureCode::Interrupted));
+    // Recovery maps the stored pair back; a dropped code would not read
+    // as Interrupted.
+    assert_eq!(closed[0].status(), Ok(Status::Interrupted));
+    let reread = durable
+        .read({
+            let op = closed[0].op;
+            move |r| r.operation_by_key(op)
+        })
+        .await
+        .expect("read")
+        .value
+        .expect("row");
+    assert_eq!(reread.status(), Ok(Status::Interrupted));
     assert!(unknown.is_empty());
 
     let fx = fixture_again(&durable).await;
@@ -211,7 +227,6 @@ async fn recovery_leaves_the_current_process_rows_alone() {
                 &mut handle,
                 EffectIntent {
                     provider: Provider::SipInitial,
-                    idempotency_key: b"k-live",
                     provider_ref: None,
                 },
             )
@@ -229,11 +244,9 @@ async fn recovery_leaves_the_current_process_rows_alone() {
 fn a_prepared_or_in_process_attempt_cannot_be_written() {
     let EffectIntent {
         provider: _,
-        idempotency_key: _,
         provider_ref: _,
     } = EffectIntent {
         provider: Provider::SipInitial,
-        idempotency_key: b"k",
         provider_ref: None,
     };
     let source = include_str!("../src/external_effects.rs");
@@ -243,7 +256,7 @@ fn a_prepared_or_in_process_attempt_cannot_be_written() {
         .collect();
     assert_eq!(inserts.len(), 1, "one insert path");
     assert!(
-        inserts[0].ends_with("VALUES(?1,?2,?3,?4,1,?5,?6,?7)"),
+        inserts[0].ends_with("VALUES(?1,?2,?3,1,?4,?5,?6)"),
         "{}",
         inserts[0]
     );
@@ -257,4 +270,89 @@ fn a_prepared_or_in_process_attempt_cannot_be_written() {
             "external_effects code mentions {phase}"
         );
     }
+}
+
+/// An Accepted row past its deadline closes as Failed with code `expired`,
+/// and reads back as Expired.
+#[tokio::test]
+async fn an_expired_operation_is_written_failed_expired_and_mapped_back() {
+    let path = db("expired");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let id = b"op-expired".to_vec();
+    durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                expires_at: Some(1_000),
+                ..intent(fx, &id)
+            })
+            .map(accepted)
+        })
+        .await
+        .expect("accept");
+    durable.close();
+    let durable = open(&path);
+    let (closed, _) = recover(&durable).await;
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].state, OperationState::Failed);
+    assert_eq!(closed[0].code, Some(FailureCode::Expired));
+    assert_eq!(closed[0].status(), Ok(Status::Expired));
+    // An expired operation is not retryable: the retry replays it.
+    let fx = fixture_again(&durable).await;
+    let replay = durable
+        .write(move |tx| tx.accept(intent(fx, b"op-expired")))
+        .await
+        .expect("retry")
+        .value;
+    let Accept::Replay(record) = replay else {
+        panic!("expired is final")
+    };
+    assert_eq!(record.status(), Ok(Status::Expired));
+}
+
+/// The mapping both ways, and its counter-tests: every status round-trips,
+/// and a dropped or misplaced code is refused rather than read as another
+/// status.
+#[test]
+fn status_codes_round_trip_and_a_dropped_code_fails() {
+    let all = [
+        Status::Accepted,
+        Status::Committing,
+        Status::Succeeded,
+        Status::Failed(FailureCode::Refused),
+        Status::Failed(FailureCode::Timeout),
+        Status::Interrupted,
+        Status::Expired,
+        Status::Cancelled,
+        Status::Unknown,
+    ];
+    for status in all {
+        let (state, code) = status.stored();
+        assert_eq!(Status::from_stored(state, code), Ok(status), "{status:?}");
+    }
+    assert_eq!(
+        Status::Interrupted.stored(),
+        (OperationState::Failed, Some(FailureCode::Interrupted))
+    );
+    assert_eq!(
+        Status::Expired.stored(),
+        (OperationState::Failed, Some(FailureCode::Expired))
+    );
+    assert_ne!(Status::Interrupted.stored(), Status::Expired.stored());
+    // Dropped code.
+    assert!(Status::from_stored(OperationState::Failed, None).is_err());
+    // Misplaced code.
+    for state in [
+        OperationState::Accepted,
+        OperationState::Committing,
+        OperationState::Succeeded,
+        OperationState::Cancelled,
+        OperationState::Unknown,
+    ] {
+        assert!(Status::from_stored(state, Some(FailureCode::Interrupted)).is_err());
+    }
+    // There is a cancelled state and no cancel-requested column.
+    assert_eq!(OperationState::Cancelled.code(), 5);
+    let migration = include_str!("../migrations/001_durable.sql");
+    assert!(!migration.contains("cancel_requested"));
 }

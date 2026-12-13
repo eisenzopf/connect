@@ -1,6 +1,11 @@
-//! The only writer of `durable_conversations`, `durable_members` and
-//! `durable_invitations`: conversation membership and invitations, the
-//! durable records behind the runtime owner's loaded conversation.
+//! The only writer of `durable_conversations`, `durable_sessions`,
+//! `durable_members` and `durable_invitations`: conversation membership and
+//! invitations, the durable records behind the runtime owner's loaded
+//! conversation.
+//!
+//! Conversations and sessions are keyed by runtime-assigned keys
+//! ([`crate::blocks`]): a new one is one INSERT of its key row, with no text
+//! column and no UNIQUE index, because the external ID is the encoded key.
 //!
 //! Every membership or invitation write names the conversation `revision`
 //! it was decided on (`base_revision`). The writer refuses a stale one with
@@ -17,9 +22,10 @@
 //! accepted. Size limits (256 active members, 1024 member records, 256
 //! pending invitations) are the owner's, enforced in memory; the load refuses
 //! a conversation beyond them.
+use crate::blocks;
 use crate::check::{self, now_ms, storage};
-use crate::codes::{InvitationState, Role};
-use crate::keys::{ConversationKey, InvitationKey, Keys, PrincipalKey, TenantKey};
+use crate::codes::{InvitationState, KeyKind, Role};
+use crate::keys::{ConversationKey, InvitationKey, Keys, PrincipalKey, SessionKey, TenantKey};
 use crate::worker::{State, Tx, Undo};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -55,6 +61,10 @@ impl LiveConversations {
                 self.map.remove(&key);
             }
         }
+    }
+    /// The tenant of a loaded conversation.
+    pub(crate) fn tenant(&self, key: i64) -> Option<i64> {
+        self.map.get(&key).map(|c| c.tenant)
     }
     pub(crate) fn restore(&mut self, key: i64, revision: u64) {
         if let Some(entry) = self.map.get_mut(&key) {
@@ -105,7 +115,6 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
             .map(|v| v.unwrap_or(0))
             .map_err(storage)
     };
-    keys.conversation = max("SELECT max(conversation_k) FROM durable_conversations")?;
     keys.invitation = max("SELECT max(invite_k) FROM durable_invitations")?;
     Ok(())
 }
@@ -119,28 +128,69 @@ fn conversation_row(c: &Connection, key: i64) -> Result<Option<(i64, u64)>> {
 }
 
 impl Tx<'_> {
-    /// Rule M1: a new conversation at revision 0. One INSERT; the external
-    /// ID is [`ConversationKey::external`].
-    pub fn new_conversation(&mut self, tenant: TenantKey) -> Result<ConversationKey> {
+    /// Rule M1: a new conversation at revision 0, under the key the runtime
+    /// took from a reserved block. One INSERT; a reused key is refused.
+    pub fn new_conversation(
+        &mut self,
+        tenant: TenantKey,
+        key: ConversationKey,
+    ) -> Result<ConversationKey> {
         check::assigned(tenant.0, self.keys.tenant, "tenant key")?;
-        let key = self.keys.conversation + 1;
-        self.sql
+        blocks::reserved(self.keys, KeyKind::Conversation, key.0, "conversation key")?;
+        let inserted = self
+            .sql
             .prepare_cached("INSERT INTO durable_conversations(conversation_k,tenant_k,revision) VALUES(?1,?2,0)")
             .map_err(storage)?
-            .execute(params![key, tenant.0])
-            .map_err(storage)?;
-        self.keys.conversation = key;
+            .execute(params![key.0, tenant.0]);
+        match inserted {
+            Ok(1) => {}
+            Err(error) if check::is_unique_violation(&error) => {
+                return Err(Error::Conflict("conversation key is already used"))
+            }
+            _ => return Err(Error::Storage),
+        }
         self.bytes += 24;
-        Ok(ConversationKey(key))
+        Ok(key)
+    }
+
+    /// Rule M1b: a session opened in a conversation, under the key the
+    /// runtime took from a reserved block. One INSERT.
+    pub fn new_session(
+        &mut self,
+        conversation: ConversationKey,
+        key: SessionKey,
+    ) -> Result<SessionKey> {
+        blocks::reserved(
+            self.keys,
+            KeyKind::Conversation,
+            conversation.0,
+            "conversation key",
+        )?;
+        blocks::reserved(self.keys, KeyKind::Session, key.0, "session key")?;
+        let inserted = self
+            .sql
+            .prepare_cached("INSERT INTO durable_sessions(session_k,conversation_k) VALUES(?1,?2)")
+            .map_err(storage)?
+            .execute(params![key.0, conversation.0]);
+        match inserted {
+            Ok(1) => {}
+            Err(error) if check::is_unique_violation(&error) => {
+                return Err(Error::Conflict("session key is already used"))
+            }
+            _ => return Err(Error::Storage),
+        }
+        self.bytes += 16;
+        Ok(key)
     }
 
     /// Rule M2: the base revision is current and the principal belongs to
     /// the conversation's tenant. Returns the current revision. No statement
     /// for a loaded conversation; one read otherwise.
     fn base(&mut self, write: &MemberWrite) -> Result<u64> {
-        check::assigned(
+        blocks::reserved(
+            self.keys,
+            KeyKind::Conversation,
             write.conversation.0,
-            self.keys.conversation,
             "conversation key",
         )?;
         check::assigned(write.principal.key, self.keys.principal, "principal key")?;
@@ -292,7 +342,12 @@ impl Tx<'_> {
 /// Rule M8: the load snapshot, one query per table, bounded. Pins the
 /// conversation's revision in the live map.
 pub(crate) fn load(state: &mut State, conversation: ConversationKey) -> Result<Snapshot> {
-    check::assigned(conversation.0, state.keys.conversation, "conversation key")?;
+    blocks::reserved(
+        &state.keys,
+        KeyKind::Conversation,
+        conversation.0,
+        "conversation key",
+    )?;
     let c = &state.connection;
     let (tenant, revision) = conversation_row(c, conversation.0)?.ok_or(Error::NotFound)?;
     let records = i64::try_from(MAX_MEMBER_RECORDS + 1).map_err(|_| Error::Storage)?;
@@ -357,4 +412,22 @@ pub(crate) fn load(state: &mut State, conversation: ConversationKey) -> Result<S
         members,
         invitations,
     })
+}
+
+impl crate::worker::Reads<'_> {
+    /// The conversation a session belongs to.
+    pub fn session_conversation(&self, session: SessionKey) -> Result<Option<ConversationKey>> {
+        self.sql
+            .prepare_cached("SELECT conversation_k FROM durable_sessions WHERE session_k=?1")
+            .map_err(storage)?
+            .query_row([session.0], |r| r.get(0))
+            .optional()
+            .map(|k| k.map(ConversationKey))
+            .map_err(storage)
+    }
+
+    /// The tenant a conversation belongs to.
+    pub fn conversation_tenant(&self, conversation: ConversationKey) -> Result<Option<TenantKey>> {
+        conversation_row(self.sql, conversation.0).map(|row| row.map(|(t, _)| TenantKey(t)))
+    }
 }

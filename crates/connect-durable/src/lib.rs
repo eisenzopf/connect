@@ -8,24 +8,30 @@
 //! runtime's durable intents into calls on [`Durable`]. This crate knows no
 //! live state and depends on neither the runtime nor `connect-store`.
 //!
-//! # Schema (normalized for carrier write rates)
+//! # Schema v3 (normalized for carrier write rates)
 //!
-//! - INTEGER keys everywhere, assigned densely by the one writer from an
-//!   in-memory counter seeded at open from `max(key)` ([`keys`]). No
-//!   AUTOINCREMENT, no UUID column or index. Server-issued IDs are the
-//!   encoded key.
-//! - Fixed vocabularies are INTEGER codes defined once in Rust ([`codes`]).
-//! - Client-supplied strings (tenant, principal) are interned in small
-//!   dictionaries; the writer's map holds only pinned, live entries
-//!   ([`dictionaries`]).
-//! - The journal stores each fact once and one narrow `WITHOUT ROWID`
-//!   delivery row per recipient ([`journal`]). The budget unit is the
-//!   delivery row, counted in O(1) from each event's `delivery_total`.
+//! - INTEGER keys everywhere, and no string-to-key map on the write path
+//!   ([`keys`]). Provisioning writes `tenant_k` and `principal_k`; the
+//!   runtime passes them from its credential binding. The runtime assigns
+//!   `conversation_k`, `session_k` and `call_k` from durable blocks of 2^20
+//!   ([`blocks`]). This writer assigns `op_k`, `effect_k`, `seq` and
+//!   `invite_k` densely inside the transaction.
+//! - External IDs are a keyed 64-bit permutation of the key under the
+//!   installation secret ([`IdCodec`]): not enumerable, and a forged ID
+//!   decodes to a key that is not live.
+//! - Fixed vocabularies are INTEGER codes defined once in Rust ([`codes`]),
+//!   including the one capacity table derived from `budget.rs`.
+//! - The journal is clustered by sequence ([`journal`]): an event row plus
+//!   one `(conversation_k, seq)` index entry, and delivery rows keyed
+//!   `(seq, recipient_k)` appended together. Per-period tables are dropped
+//!   whole.
+//! - The provider idempotency key is derived from the installation ID and
+//!   `effect_k`; there is no unique index on it.
+//! - The operation-ID unique index is a backstop behind the owner's
+//!   in-memory window.
 //! - No inline JSON in hot tables. A stored outcome payload goes to a side
 //!   table only when present.
-//! - Append-only where the data is history (journal, call ends); an UPDATE
-//!   only on a hot row (an operation finishing seconds after accept).
-//!
+
 //! # Rules
 //!
 //! - One writer module per table. Nothing else issues SQL against it.
@@ -35,7 +41,7 @@
 //! - No caches of row contents and no polling: callers await a completion,
 //!   and [`Durable::wait_outcome`] / [`Durable::wait_journal`] are woken by
 //!   the commit that satisfies them. The only in-memory maps hold live
-//!   entries (pinned names, loaded conversations' revisions).
+//!   entries (loaded conversations' revisions, per-tenant counts).
 //! - One ordered worker thread, behind a bounded queue, with group commit
 //!   ([`worker`]): queued jobs share one transaction and one fsync; each job
 //!   has its own savepoint, completion and error. Media never calls this
@@ -69,9 +75,9 @@
 //! The journal: connect-store's `journal` table keeps its one writer until
 //! the event readers move. When the first command family moves, the readers
 //! move to `durable_journal_*` in the same change, the first durable `seq`
-//! is seeded above the old journal's highest sequence (a retention-ledger
-//! row with that `through_seq`) so client cursors stay monotonic, and the old
-//! table and its writer are deleted.
+//! is seeded above the old journal's highest sequence (the first period's
+//! `first_seq`) so client cursors stay monotonic, and the old table and its
+//! writer are deleted.
 //!
 //! See `README.md` for the API walk-through.
 
@@ -81,35 +87,41 @@ mod check;
 mod meter;
 mod schema;
 
+pub mod blocks;
 pub mod call_records;
 pub mod codes;
-pub mod dictionaries;
 pub mod external_effects;
+pub mod ids;
 pub mod journal;
 pub mod keys;
 pub mod membership;
 pub mod operations;
+pub mod provisioning;
 pub mod worker;
 
+pub use blocks::{KeyAllocator, KeyBlock};
 pub use call_records::{AnsweredCall, CallAnswered, CallRecord};
 pub use check::MAX_KEY_BYTES;
 pub use codes::{
-    CapacityKind, Command, Direction, EffectState, EndReason, EventKind, FailureCode,
-    InvitationState, OperationState, Provider, ResourceKind, Role, SourceKind,
+    Capacity, CapacityKind, Command, Direction, EffectState, EndReason, EventKind, FailureCode,
+    InvitationState, KeyKind, OperationState, Provider, ResourceKind, Role, SourceKind, CAPACITY,
 };
-pub use external_effects::{EffectIntent, EffectRecord, Settlement};
+pub use external_effects::{idempotency_key, EffectIntent, EffectRecord, Settlement};
+pub use ids::IdCodec;
 pub use journal::{
-    Basis, JournalEvent, JournalRecord, Membership, Recipient, Resource, RetentionReport, Source,
+    Basis, JournalEvent, JournalRecord, Membership, Period, PeriodReport, Recipient, Resource,
+    Source, TenantCounts,
 };
 pub use keys::{
-    event_id, CallKey, ConversationKey, EffectKey, InvitationKey, OpKey, PrincipalKey, SessionKey,
-    TenantKey,
+    CallKey, ConversationKey, EffectKey, EventKey, InvitationKey, OpKey, PrincipalKey, ServerKey,
+    SessionKey, TenantKey, BLOCK_BITS, BLOCK_KEYS,
 };
 pub use membership::{Invitation, Member, MemberWrite, Snapshot};
 pub use operations::{
     Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
+    Status,
 };
-pub use schema::TABLES;
+pub use schema::{PERIOD_TABLES, TABLES};
 pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Pin, Reads, Tx};
 
 /// Why a durable call did not complete. Messages carry no row contents.

@@ -1,44 +1,55 @@
-//! The only writer of `durable_journal_events`, `durable_journal_deliveries`
-//! and `durable_journal_retention`.
+//! The only writer of the journal: `durable_journal_periods`,
+//! `durable_tenant_period_totals`, and each period's
+//! `durable_journal_events_p<N>` and `durable_journal_deliveries_p<N>`.
 //!
-//! A fact is written once as an event row, then as one narrow delivery row
-//! per recipient, in one multi-row INSERT (two statements for up to
-//! [`DELIVERY_ROWS`] recipients). The body, resource and correlation are never
-//! repeated per recipient. Recipient checks (membership epoch, resource
-//! revision, provenance) run in Rust before the write, against the
-//! [`Basis`] the caller decided on. Events and deliveries are never updated.
+//! # Layout: clustered by sequence
 //!
-//! # Budget unit: the delivery row
+//! A fact is one event row, keyed by `seq`, plus one index entry
+//! `(conversation_k, seq)`, then one multi-row INSERT of its delivery rows
+//! into `deliveries (seq, recipient_k, recipient_epoch)`, `WITHOUT ROWID`
+//! with `PRIMARY KEY (seq, recipient_k)`. Sequences are dense and assigned
+//! by this writer, so every insert is at the right edge of its b-tree: all
+//! of a fact's delivery rows land together on the same page or pages, and
+//! a fact costs page writes per event, not per recipient. The v2 layout
+//! (`PRIMARY KEY (recipient_k, seq)`) wrote one leaf per recipient;
+//! `tests/pages.rs` measures both.
 //!
-//! Every event carries `delivery_total`, the cumulative number of deliveries
-//! through and including that event, so the live delivery count is O(1):
-//! the newest event's total minus the total at the newest removed event
-//! (kept in the retention ledger), minus deliveries an unfinished retention
-//! already removed. Event sequences are dense and retention removes only a
-//! prefix, so the event count is `max(seq) - through_seq`.
+//! Recipient checks (membership epoch, resource revision, provenance) run in
+//! Rust before the write, against the [`Basis`] the caller decided on.
+//! Events and deliveries are never updated.
 //!
-//! # Retention
+//! # Reads
 //!
-//! [`crate::Durable::retain_journal`] runs off the write path as separate,
-//! small worker jobs, each its own transaction:
-//! 1. record the target sequence in the ledger;
-//! 2. sweep deliveries at or below it, one batch of recipient keys per job
-//!    (`recipient_k IN (...) AND seq <= target`, a primary-key range per
-//!    recipient), adding each batch's count to the ledger's `pending_removed`;
-//! 3. delete events by `seq` range, one batch per job, moving `through_seq`
-//!    and `through_total` up and taking that range's deliveries out of
-//!    `pending_removed`.
+//! Live delivery is pushed from memory and never reads this table. A
+//! recipient catching up names its conversations (from the live owner, or
+//! the activation load); for each, the read range-scans events by
+//! `(conversation_k, seq > cursor)` and point-checks `(seq, recipient_k)`.
 //!
-//! The counters are exact after every job, and a crash resumes from the
-//! ledger.
+//! # Retention: periods dropped whole
+//!
+//! Journal rows live in per-period tables. [`crate::Durable::close_period`]
+//! closes the current period and opens the next: it records the period's
+//! last sequence, delivery total and operation key, and writes each
+//! tenant's totals for the period once (one row per tenant that had
+//! operations or deliveries in it). There is no timer: the service calls it
+//! on its retention schedule. [`crate::Durable::drop_period`] drops the
+//! oldest closed period's two tables whole; nothing is deleted row by row.
+//!
+//! # Counters
+//!
+//! Every event carries `delivery_total`, the cumulative delivery count
+//! through it. Sequences are dense and periods drop oldest first, so the
+//! event count is `max(seq) - dropped_seq` and the delivery count is
+//! `last delivery_total - dropped_total`: O(1), exact after every commit.
 use crate::check::{self, now_ms, storage, to_i64};
-use crate::codes::{EventKind, ResourceKind, SourceKind};
-use crate::keys::{ConversationKey, Keys, OpKey, PrincipalKey};
-use crate::operations::OperationLink;
-use crate::worker::{Reads, Tally, Tx};
-use crate::{dictionaries, Error, Result};
+use crate::codes::{EventKind, KeyKind, ResourceKind, SourceKind};
+use crate::keys::{ConversationKey, Keys, OpKey, PrincipalKey, TenantKey};
+use crate::operations::{self, OperationLink};
+use crate::worker::{Reads, State, Tally, Tx};
+use crate::{blocks, Error, Result};
 use rusqlite::types::Value;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::HashMap;
 
 /// Delivery rows in one INSERT. A larger audience uses one more statement
 /// per batch.
@@ -47,6 +58,8 @@ pub const DELIVERY_ROWS: usize = 256;
 pub const READ_LIMIT: usize = 1000;
 /// Most recipients one event may have.
 pub const MAX_RECIPIENTS: usize = 4096;
+/// Most conversations one catch-up read names.
+pub const MAX_READ_CONVERSATIONS: usize = 1024;
 
 /// The recipient's active membership in the event's conversation, as the
 /// caller knew it when it decided.
@@ -87,6 +100,9 @@ pub struct Basis {
 
 #[derive(Clone, Copy, Debug)]
 pub struct JournalEvent<'a> {
+    /// The conversation's tenant, as the owner holds it. Checked against
+    /// the loaded conversation when it is loaded.
+    pub tenant: TenantKey,
     pub conversation: ConversationKey,
     pub kind: EventKind,
     pub resource: Resource,
@@ -121,57 +137,238 @@ pub struct JournalRecord {
 }
 
 impl JournalRecord {
-    /// The external event ID, derived from the sequence.
-    pub fn id(&self) -> String {
-        crate::keys::event_id(self.seq)
+    /// The event's key, for [`crate::IdCodec::encode`].
+    pub fn event(&self) -> crate::keys::EventKey {
+        crate::keys::EventKey(self.seq)
     }
 }
 
-/// Retention result.
+/// A journal period, as the catalog records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub period: i64,
+    pub first_seq: i64,
+    /// Set when the period closes.
+    pub last_seq: Option<i64>,
+    /// Highest `op_k` assigned when the period closed.
+    pub last_op_k: Option<i64>,
+    pub last_delivery_total: Option<i64>,
+    pub dropped: bool,
+}
+
+/// What closing or dropping a period did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RetentionReport {
-    pub deliveries_removed: i64,
-    pub events_removed: i64,
-    pub jobs: u64,
-    /// Summed cost of the jobs (metered configs only).
+pub struct PeriodReport {
+    pub period: i64,
+    pub events: i64,
+    pub deliveries: i64,
+    /// Per-tenant total rows written (close) or read (drop).
+    pub tenant_rows: i64,
     pub cost: crate::Cost,
 }
 
-pub(crate) fn seed(c: &rusqlite::Connection, keys: &mut Keys, tally: &mut Tally) -> Result<()> {
+/// One tenant's live counts: the R5b per-tenant `consumed` terms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TenantCounts {
+    /// Rows in `durable_operations` for the tenant.
+    pub operations: i64,
+    /// Delivery rows of the tenant's events, in periods not dropped.
+    pub deliveries: i64,
+}
+
+fn events_table(period: i64) -> String {
+    format!("durable_journal_events_p{period}")
+}
+
+fn deliveries_table(period: i64) -> String {
+    format!("durable_journal_deliveries_p{period}")
+}
+
+fn create_period_tables(c: &Connection, period: i64) -> Result<()> {
+    let events = events_table(period);
+    let deliveries = deliveries_table(period);
+    c.execute_batch(&format!(
+        "CREATE TABLE {events} (
+ seq INTEGER PRIMARY KEY,
+ tenant_k INTEGER NOT NULL,
+ conversation_k INTEGER NOT NULL,
+ kind INTEGER NOT NULL,
+ op_k INTEGER,
+ resource_kind INTEGER NOT NULL,
+ resource_k INTEGER NOT NULL,
+ resource_revision INTEGER NOT NULL,
+ source_kind INTEGER NOT NULL,
+ correlation BLOB NOT NULL,
+ body BLOB,
+ observed_at INTEGER NOT NULL,
+ delivery_total INTEGER NOT NULL
+);
+CREATE INDEX {events}_conversation ON {events}(conversation_k,seq);
+CREATE TABLE {deliveries} (
+ seq INTEGER NOT NULL,
+ recipient_k INTEGER NOT NULL,
+ recipient_epoch INTEGER NOT NULL,
+ PRIMARY KEY(seq,recipient_k)
+) WITHOUT ROWID;"
+    ))
+    .map_err(storage)
+}
+
+fn period_row(r: &Row<'_>) -> rusqlite::Result<Period> {
+    Ok(Period {
+        period: r.get(0)?,
+        first_seq: r.get(1)?,
+        last_seq: r.get(2)?,
+        last_op_k: r.get(3)?,
+        last_delivery_total: r.get(4)?,
+        dropped: r.get::<_, Option<i64>>(5)?.is_some(),
+    })
+}
+
+fn periods(c: &Connection) -> Result<Vec<Period>> {
+    c.prepare_cached("SELECT period,first_seq,last_seq,last_op_k,last_delivery_total,dropped_at FROM durable_journal_periods ORDER BY period")
+        .map_err(storage)?
+        .query_map([], period_row)
+        .map_err(storage)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(storage)
+}
+
+/// The catalog and counters at open: one read of the (small) period
+/// catalog and one of the newest event. A fresh file gets period 1 here.
+pub(crate) fn seed(
+    c: &Connection,
+    keys: &mut Keys,
+    tally: &mut Tally,
+    out: &mut Vec<Period>,
+) -> Result<()> {
+    let mut found = periods(c)?;
+    if found.iter().all(|p| p.last_seq.is_some()) {
+        // No open period (fresh file): open period 1 in its own transaction.
+        let next = found.last().map_or(1, |p| p.period + 1);
+        let first = found.last().and_then(|p| p.last_seq).unwrap_or(0) + 1;
+        c.execute_batch("BEGIN IMMEDIATE").map_err(storage)?;
+        let opened = create_period_tables(c, next).and_then(|()| {
+            c.execute(
+                "INSERT INTO durable_journal_periods(period,first_seq,opened_at) VALUES(?1,?2,?3)",
+                params![next, first, now_ms()],
+            )
+            .map(|_| ())
+            .map_err(storage)
+        });
+        match opened {
+            Ok(()) => c.execute_batch("COMMIT").map_err(storage)?,
+            Err(error) => {
+                let _ = c.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        found = periods(c)?;
+    }
+    let current = *found.last().ok_or(Error::Storage)?;
+    if current.last_seq.is_some() {
+        return Err(Error::Storage);
+    }
+    let closed = found.iter().rev().find(|p| p.last_seq.is_some()).copied();
+    let dropped = found.iter().rev().find(|p| p.dropped).copied();
     let newest: Option<(i64, i64)> = c
         .query_row(
-            "SELECT seq,delivery_total FROM durable_journal_events ORDER BY seq DESC LIMIT 1",
+            &format!(
+                "SELECT seq,delivery_total FROM {} ORDER BY seq DESC LIMIT 1",
+                events_table(current.period)
+            ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(storage)?;
-    type Ledger = (i64, i64, Option<i64>, i64, Option<i64>);
-    let ledger: Option<Ledger> = c
-        .query_row(
-            "SELECT through_seq,through_total,pending_through,pending_removed,sweep_cursor FROM durable_journal_retention WHERE ledger=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()
-        .map_err(storage)?;
-    let (through_seq, through_total, pending_through, pending_removed, sweep_cursor) =
-        ledger.unwrap_or((0, 0, None, 0, None));
-    let (seq, total) = newest.unwrap_or((through_seq, through_total));
-    keys.seq = seq.max(through_seq);
-    tally.last_delivery_total = total.max(through_total);
-    tally.through_seq = through_seq;
-    tally.through_total = through_total;
-    tally.pending_through = pending_through;
-    tally.pending_removed = pending_removed;
-    tally.sweep_cursor = sweep_cursor;
+    let before = closed.map_or((0, 0), |p| {
+        (p.last_seq.unwrap_or(0), p.last_delivery_total.unwrap_or(0))
+    });
+    let (seq, total) = newest.unwrap_or(before);
+    keys.seq = seq.max(current.first_seq - 1);
+    tally.last_delivery_total = total;
+    tally.period = current.period;
+    tally.closed_op_k = closed.and_then(|p| p.last_op_k).unwrap_or(0);
+    tally.dropped_seq = dropped.and_then(|p| p.last_seq).unwrap_or(0);
+    tally.dropped_total = dropped.and_then(|p| p.last_delivery_total).unwrap_or(0);
+    *out = found;
     Ok(())
+}
+
+/// Per-tenant counts at open: the closed periods' totals rows (operations
+/// for every closed period, deliveries for those not dropped), plus a scan
+/// of the current period only, minus each tenant's purged operations.
+pub(crate) fn rebuild_tenants(
+    c: &Connection,
+    tally: &Tally,
+    keys: &Keys,
+    periods: &[Period],
+) -> Result<HashMap<i64, TenantCounts>> {
+    let mut counts: HashMap<i64, TenantCounts> = HashMap::new();
+    let dropped: Vec<i64> = periods
+        .iter()
+        .filter(|p| p.dropped)
+        .map(|p| p.period)
+        .collect();
+    let mut statement = c
+        .prepare("SELECT period,tenant_k,operations,deliveries FROM durable_tenant_period_totals")
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(storage)?;
+    for row in rows {
+        let (period, tenant, operations, deliveries) = row.map_err(storage)?;
+        let entry = counts.entry(tenant).or_default();
+        entry.operations += operations;
+        if !dropped.contains(&period) {
+            entry.deliveries += deliveries;
+        }
+    }
+    for (tenant, accepted) in operations::tenant_accepts(c, tally.closed_op_k, keys.op)? {
+        counts.entry(tenant).or_default().operations += accepted;
+    }
+    for (tenant, deliveries) in tenant_deliveries(c, tally.period)? {
+        counts.entry(tenant).or_default().deliveries += deliveries;
+    }
+    for (tenant, purged) in operations::tenant_purges(c)? {
+        counts.entry(tenant).or_default().operations -= purged;
+    }
+    counts.retain(|_, v| *v != TenantCounts::default());
+    Ok(counts)
+}
+
+/// Delivery rows per tenant in one period: a scan of that period.
+fn tenant_deliveries(c: &Connection, period: i64) -> Result<Vec<(i64, i64)>> {
+    c.prepare(&format!(
+        "SELECT e.tenant_k,count(*) FROM {} d JOIN {} e ON e.seq=d.seq GROUP BY e.tenant_k",
+        deliveries_table(period),
+        events_table(period)
+    ))
+    .map_err(storage)?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    .map_err(storage)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(storage)
 }
 
 /// Rules J1 to J6: every check before any statement. Returns the frozen
 /// epoch per recipient (0 when it has no membership) and the correlation.
 fn checked<'e>(event: &JournalEvent<'e>, keys: &Keys) -> Result<(Vec<i64>, &'e [u8], SourceKind)> {
-    check::assigned(event.conversation.0, keys.conversation, "conversation key")?;
+    check::assigned(event.tenant.0, keys.tenant, "tenant key")?;
+    blocks::reserved(
+        keys,
+        KeyKind::Conversation,
+        event.conversation.0,
+        "conversation key",
+    )?;
     check::payload(event.body, check::MAX_BODY, "body")?;
     if event.resource.key < 1 {
         return Err(Error::Invalid("resource key"));
@@ -237,9 +434,10 @@ fn checked<'e>(event: &JournalEvent<'e>, keys: &Keys) -> Result<(Vec<i64>, &'e [
     Ok((epochs, correlation, kind))
 }
 
-fn deliveries_sql(rows: usize) -> String {
-    let mut sql = String::from(
-        "INSERT INTO durable_journal_deliveries(recipient_k,seq,recipient_epoch) VALUES ",
+fn deliveries_sql(period: i64, rows: usize) -> String {
+    let mut sql = format!(
+        "INSERT INTO {}(seq,recipient_k,recipient_epoch) VALUES ",
+        deliveries_table(period)
     );
     for row in 0..rows {
         if row > 0 {
@@ -252,9 +450,15 @@ fn deliveries_sql(rows: usize) -> String {
 
 impl Tx<'_> {
     /// Append one fact: every check, then one event INSERT and one
-    /// multi-row delivery INSERT. Returns the event's sequence.
+    /// multi-row delivery INSERT (per 256 recipients), both at the right
+    /// edge of their b-trees. Returns the event's sequence.
     pub fn append(&mut self, event: &JournalEvent<'_>) -> Result<i64> {
         let (epochs, correlation, source_kind) = checked(event, self.keys)?;
+        if let Some(tenant) = self.live.conversations.tenant(event.conversation.0) {
+            if tenant != event.tenant.0 {
+                return Err(Error::Forbidden("conversation belongs to another tenant"));
+            }
+        }
         let resource_bytes;
         let correlation = if correlation.is_empty() {
             resource_bytes = event.resource.key.to_be_bytes();
@@ -262,14 +466,16 @@ impl Tx<'_> {
         } else {
             correlation
         };
+        let period = self.tally.period;
         let seq = self.keys.seq + 1;
         let fanout = i64::try_from(event.recipients.len()).map_err(|_| Error::Storage)?;
         let total = self.tally.last_delivery_total + fanout;
         self.sql
-            .prepare_cached("INSERT INTO durable_journal_events(seq,conversation_k,kind,op_k,resource_kind,resource_k,resource_revision,source_kind,correlation,body,observed_at,delivery_total) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")
+            .prepare_cached(&format!("INSERT INTO {}(seq,tenant_k,conversation_k,kind,op_k,resource_kind,resource_k,resource_revision,source_kind,correlation,body,observed_at,delivery_total) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)", events_table(period)))
             .map_err(storage)?
             .execute(params![
                 seq,
+                event.tenant.0,
                 event.conversation.0,
                 event.kind,
                 event.operation.map(|o| o.op),
@@ -287,13 +493,13 @@ impl Tx<'_> {
         for chunk in event.recipients.chunks(DELIVERY_ROWS) {
             let mut values = Vec::with_capacity(chunk.len() * 3);
             for (i, recipient) in chunk.iter().enumerate() {
-                values.push(Value::Integer(recipient.recipient.key));
                 values.push(Value::Integer(seq));
+                values.push(Value::Integer(recipient.recipient.key));
                 values.push(Value::Integer(epochs[done + i]));
             }
             let inserted = self
                 .sql
-                .prepare_cached(&deliveries_sql(chunk.len()))
+                .prepare_cached(&deliveries_sql(period, chunk.len()))
                 .and_then(|mut s| s.execute(rusqlite::params_from_iter(values)));
             if !matches!(inserted, Ok(n) if n == chunk.len()) {
                 // The event row is already written.
@@ -303,6 +509,7 @@ impl Tx<'_> {
         }
         self.keys.seq = seq;
         self.tally.last_delivery_total = total;
+        self.tenant_add(event.tenant.0, 0, fanout);
         self.bytes += 64
             + correlation.len()
             + event.body.map_or(0, <[u8]>::len)
@@ -331,174 +538,233 @@ fn record(r: &Row<'_>) -> rusqlite::Result<JournalRecord> {
     })
 }
 
+/// The recipient's entries after `after` in the named conversations, in
+/// sequence order: per live period whose range reaches past the cursor, per
+/// conversation, one index range scan joined by a point check on the
+/// delivery primary key.
 pub(crate) fn after(
-    c: &rusqlite::Connection,
+    c: &Connection,
+    periods: &[Period],
     recipient: i64,
+    conversations: &[ConversationKey],
     after: i64,
     limit: usize,
 ) -> Result<Vec<JournalRecord>> {
-    let limit = i64::try_from(limit.min(READ_LIMIT)).map_err(|_| Error::Invalid("limit"))?;
-    c.prepare_cached("SELECT d.seq,d.recipient_epoch,e.conversation_k,e.kind,e.op_k,e.resource_kind,e.resource_k,e.resource_revision,e.source_kind,e.correlation,e.body,e.observed_at FROM durable_journal_deliveries d JOIN durable_journal_events e ON e.seq=d.seq WHERE d.recipient_k=?1 AND d.seq>?2 ORDER BY d.seq LIMIT ?3")
+    if conversations.len() > MAX_READ_CONVERSATIONS {
+        return Err(Error::Invalid("too many conversations in one read"));
+    }
+    let limit = limit.min(READ_LIMIT);
+    let bound = i64::try_from(limit).map_err(|_| Error::Invalid("limit"))?;
+    let mut found: Vec<JournalRecord> = Vec::new();
+    for period in periods.iter().filter(|p| !p.dropped) {
+        if period.last_seq.is_some_and(|last| last <= after) {
+            continue;
+        }
+        let sql = format!("SELECT e.seq,d.recipient_epoch,e.conversation_k,e.kind,e.op_k,e.resource_kind,e.resource_k,e.resource_revision,e.source_kind,e.correlation,e.body,e.observed_at FROM {} e JOIN {} d ON d.seq=e.seq AND d.recipient_k=?1 WHERE e.conversation_k=?2 AND e.seq>?3 ORDER BY e.seq LIMIT ?4", events_table(period.period), deliveries_table(period.period));
+        let mut statement = c.prepare_cached(&sql).map_err(storage)?;
+        for conversation in conversations {
+            let rows = statement
+                .query_map(params![recipient, conversation.0, after, bound], record)
+                .map_err(storage)?;
+            for row in rows {
+                found.push(row.map_err(storage)?);
+            }
+        }
+        if found.len() >= limit {
+            break;
+        }
+    }
+    found.sort_unstable_by_key(|r| r.seq);
+    found.truncate(limit);
+    Ok(found)
+}
+
+impl State {
+    fn period_transaction<R>(
+        &mut self,
+        body: impl FnOnce(&Connection, &Tally, &Keys) -> Result<R>,
+    ) -> Result<R> {
+        let c = &self.connection;
+        c.execute_batch("BEGIN IMMEDIATE").map_err(storage)?;
+        match body(c, &self.tally, &self.keys) {
+            Ok(value) => match c.execute_batch("COMMIT") {
+                Ok(()) => Ok(value),
+                Err(_) => {
+                    let _ = c.execute_batch("ROLLBACK");
+                    Err(Error::Storage)
+                }
+            },
+            Err(error) => {
+                let _ = c.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    /// Close the current period: record its bounds, write each tenant's
+    /// totals for it once, and open the next period's tables.
+    pub(crate) fn close_period(&mut self) -> Result<PeriodReport> {
+        let before = crate::meter::snapshot();
+        let period = self.tally.period;
+        let report = self.period_transaction(|c, tally, keys| {
+            let mut totals: HashMap<i64, (i64, i64)> = HashMap::new();
+            for (tenant, operations) in
+                operations::tenant_accepts(c, tally.closed_op_k, keys.op)?
+            {
+                totals.entry(tenant).or_default().0 += operations;
+            }
+            for (tenant, deliveries) in tenant_deliveries(c, period)? {
+                totals.entry(tenant).or_default().1 += deliveries;
+            }
+            let mut rows: Vec<(i64, (i64, i64))> = totals.into_iter().collect();
+            rows.sort_unstable();
+            for (tenant, (operations, deliveries)) in &rows {
+                c.prepare_cached("INSERT INTO durable_tenant_period_totals(period,tenant_k,operations,deliveries) VALUES(?1,?2,?3,?4)")
+                    .map_err(storage)?
+                    .execute(params![period, tenant, operations, deliveries])
+                    .map_err(storage)?;
+            }
+            let changed = c
+                .prepare_cached("UPDATE durable_journal_periods SET last_seq=?2,last_op_k=?3,last_delivery_total=?4,closed_at=?5 WHERE period=?1 AND last_seq IS NULL")
+                .map_err(storage)?
+                .execute(params![period, keys.seq, keys.op, tally.last_delivery_total, now_ms()])
+                .map_err(storage)?;
+            if changed != 1 {
+                return Err(Error::Storage);
+            }
+            create_period_tables(c, period + 1)?;
+            c.prepare_cached(
+                "INSERT INTO durable_journal_periods(period,first_seq,opened_at) VALUES(?1,?2,?3)",
+            )
+            .map_err(storage)?
+            .execute(params![period + 1, keys.seq + 1, now_ms()])
+            .map_err(storage)?;
+            let first = self_first_seq(c, period)?;
+            Ok(PeriodReport {
+                period,
+                events: keys.seq - (first - 1),
+                deliveries: rows.iter().map(|(_, (_, d))| d).sum(),
+                tenant_rows: i64::try_from(rows.len()).map_err(|_| Error::Storage)?,
+                cost: crate::Cost::default(),
+            })
+        })?;
+        self.tally.period = period + 1;
+        self.tally.closed_op_k = self.keys.op;
+        self.periods = periods(&self.connection)?;
+        self.publish();
+        Ok(PeriodReport {
+            cost: crate::meter::since(before),
+            ..report
+        })
+    }
+
+    /// Drop the oldest closed period that is not dropped yet: its two
+    /// tables go whole. The counters and the tenants' delivery counts move
+    /// by the period's recorded totals.
+    pub(crate) fn drop_period(&mut self, period: i64) -> Result<PeriodReport> {
+        let before = crate::meter::snapshot();
+        let oldest = self
+            .periods
+            .iter()
+            .find(|p| !p.dropped)
+            .copied()
+            .ok_or(Error::NotFound)?;
+        if oldest.period != period {
+            return Err(Error::Conflict("periods are dropped oldest first"));
+        }
+        let (Some(last_seq), Some(last_total)) = (oldest.last_seq, oldest.last_delivery_total)
+        else {
+            return Err(Error::Conflict("the current period cannot be dropped"));
+        };
+        let previous_total = self.tally.dropped_total;
+        let previous_seq = self.tally.dropped_seq;
+        let tenants = self.period_transaction(|c, _, _| {
+            let tenants: Vec<(i64, i64)> = c
+                .prepare_cached(
+                    "SELECT tenant_k,deliveries FROM durable_tenant_period_totals WHERE period=?1",
+                )
+                .map_err(storage)?
+                .query_map([period], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(storage)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(storage)?;
+            c.execute_batch(&format!(
+                "DROP TABLE {}; DROP TABLE {};",
+                deliveries_table(period),
+                events_table(period)
+            ))
+            .map_err(storage)?;
+            c.prepare_cached("UPDATE durable_journal_periods SET dropped_at=?2 WHERE period=?1")
+                .map_err(storage)?
+                .execute(params![period, now_ms()])
+                .map_err(storage)?;
+            Ok(tenants)
+        })?;
+        for (tenant, deliveries) in &tenants {
+            let entry = self.live.tenants.entry(*tenant).or_default();
+            entry.deliveries -= deliveries;
+            if *entry == TenantCounts::default() {
+                self.live.tenants.remove(tenant);
+            }
+        }
+        self.tally.dropped_seq = last_seq;
+        self.tally.dropped_total = last_total;
+        self.periods = periods(&self.connection)?;
+        self.publish();
+        Ok(PeriodReport {
+            period,
+            events: last_seq - previous_seq,
+            deliveries: last_total - previous_total,
+            tenant_rows: i64::try_from(tenants.len()).map_err(|_| Error::Storage)?,
+            cost: crate::meter::since(before),
+        })
+    }
+}
+
+fn self_first_seq(c: &Connection, period: i64) -> Result<i64> {
+    c.prepare_cached("SELECT first_seq FROM durable_journal_periods WHERE period=?1")
         .map_err(storage)?
-        .query_map(params![recipient, after, limit], record)
-        .map_err(storage)?
-        .collect::<rusqlite::Result<Vec<_>>>()
+        .query_row([period], |r| r.get(0))
         .map_err(storage)
 }
 
-fn write_ledger(tx: &Tx<'_>) -> Result<()> {
-    let t = *tx.tally;
-    tx.sql
-        .prepare_cached("INSERT INTO durable_journal_retention(ledger,through_seq,through_total,pending_through,pending_removed,sweep_cursor) VALUES(1,?1,?2,?3,?4,?5) ON CONFLICT(ledger) DO UPDATE SET through_seq=excluded.through_seq,through_total=excluded.through_total,pending_through=excluded.pending_through,pending_removed=excluded.pending_removed,sweep_cursor=excluded.sweep_cursor")
-        .map_err(storage)?
-        .execute(params![t.through_seq, t.through_total, t.pending_through, t.pending_removed, t.sweep_cursor])
-        .map_err(storage)?;
-    Ok(())
-}
-
-/// Step 1: record the target. Resuming the same target is allowed.
-fn retention_start(tx: &mut Tx<'_>, through: i64) -> Result<()> {
-    match tx.tally.pending_through {
-        Some(pending) if pending == through => return Ok(()),
-        Some(_) => return Err(Error::Conflict("another retention is in progress")),
-        None => {}
-    }
-    if through <= tx.tally.through_seq || through > tx.keys.seq {
-        return Err(Error::Invalid("retention target"));
-    }
-    tx.tally.pending_through = Some(through);
-    tx.tally.pending_removed = 0;
-    tx.tally.sweep_cursor = Some(0);
-    write_ledger(tx)
-}
-
-/// Step 2: one batch of the delivery sweep. Returns the deliveries removed,
-/// or None when the sweep is complete.
-fn retention_sweep(tx: &mut Tx<'_>, batch: usize) -> Result<Option<i64>> {
-    let (Some(through), Some(cursor)) = (tx.tally.pending_through, tx.tally.sweep_cursor) else {
-        return Ok(None);
-    };
-    let recipients = dictionaries::principal_keys_after(tx.sql, cursor, batch)?;
-    let Some(last) = recipients.last().copied() else {
-        tx.tally.sweep_cursor = None;
-        write_ledger(tx)?;
-        return Ok(None);
-    };
-    let mut sql =
-        String::from("DELETE FROM durable_journal_deliveries WHERE seq<=? AND recipient_k IN (");
-    for i in 0..recipients.len() {
-        if i > 0 {
-            sql.push(',');
-        }
-        sql.push('?');
-    }
-    sql.push(')');
-    let mut values = vec![Value::Integer(through)];
-    values.extend(recipients.into_iter().map(Value::Integer));
-    let removed = tx
-        .sql
-        .prepare_cached(&sql)
-        .map_err(storage)?
-        .execute(rusqlite::params_from_iter(values))
-        .map_err(storage)?;
-    let removed = i64::try_from(removed).map_err(|_| Error::Storage)?;
-    tx.tally.pending_removed += removed;
-    tx.tally.sweep_cursor = Some(last);
-    write_ledger(tx)?;
-    Ok(Some(removed))
-}
-
-/// Step 3: delete one range of events. Returns the events removed, or None
-/// when the target is reached.
-fn retention_events(tx: &mut Tx<'_>, batch: i64) -> Result<Option<i64>> {
-    let Some(through) = tx.tally.pending_through else {
-        return Ok(None);
-    };
-    if tx.tally.sweep_cursor.is_some() {
-        return Err(Error::Conflict("the delivery sweep is not complete"));
-    }
-    let low = tx.tally.through_seq + 1;
-    let high = (tx.tally.through_seq + batch).min(through);
-    let total: i64 = tx
-        .sql
-        .prepare_cached("SELECT delivery_total FROM durable_journal_events WHERE seq=?1")
-        .map_err(storage)?
-        .query_row([high], |r| r.get(0))
-        .map_err(storage)?;
-    let removed = tx
-        .sql
-        .prepare_cached("DELETE FROM durable_journal_events WHERE seq BETWEEN ?1 AND ?2")
-        .map_err(storage)?
-        .execute(params![low, high])
-        .map_err(storage)?;
-    let removed = i64::try_from(removed).map_err(|_| Error::Storage)?;
-    if removed != high - low + 1 {
-        return tx.poison(Error::Storage);
-    }
-    tx.tally.pending_removed -= total - tx.tally.through_total;
-    tx.tally.through_seq = high;
-    tx.tally.through_total = total;
-    if high == through {
-        tx.tally.pending_through = None;
-        tx.tally.pending_removed = 0;
-    }
-    write_ledger(tx)?;
-    Ok(Some(removed))
-}
-
 impl crate::Durable {
-    /// Remove every event and delivery at or below `through_seq`, in small
-    /// batches, each its own transaction on the worker and never grouped
-    /// with intents. `batch` bounds the recipient keys swept, and the
-    /// events deleted, per job.
-    pub async fn retain_journal(&self, through_seq: i64, batch: usize) -> Result<RetentionReport> {
-        if batch == 0 || batch > 4096 {
-            return Err(Error::Invalid("retention batch"));
-        }
-        let span = i64::try_from(batch).map_err(|_| Error::Invalid("retention batch"))?;
-        let start = self
-            .write_solo(move |tx| retention_start(tx, through_seq))
-            .await?;
-        let mut report = RetentionReport {
-            jobs: 1,
-            cost: start.cost,
-            ..RetentionReport::default()
-        };
-        loop {
-            let done = self
-                .write_solo(move |tx| retention_sweep(tx, batch))
-                .await?;
-            report.jobs += 1;
-            report.cost = report.cost + done.cost;
-            match done.value {
-                Some(removed) => report.deliveries_removed += removed,
-                None => break,
-            }
-        }
-        loop {
-            let done = self
-                .write_solo(move |tx| retention_events(tx, span))
-                .await?;
-            report.jobs += 1;
-            report.cost = report.cost + done.cost;
-            match done.value {
-                Some(removed) => report.events_removed += removed,
-                None => break,
-            }
-        }
-        Ok(report)
+    /// Close the current journal period and open the next. Writes each
+    /// tenant's totals for the closed period once. Its own transaction on
+    /// the worker, never grouped with intents. No timer calls it: the
+    /// service does, on its retention schedule.
+    pub async fn close_period(&self) -> Result<PeriodReport> {
+        self.other(|state| state.close_period()).await
+    }
+
+    /// Drop the oldest closed period's tables whole.
+    pub async fn drop_period(&self, period: i64) -> Result<PeriodReport> {
+        self.other(move |state| state.drop_period(period)).await
+    }
+
+    /// The period catalog.
+    pub async fn periods(&self) -> Result<Vec<Period>> {
+        self.other(|state| Ok(state.periods.clone())).await
     }
 }
 
 impl Reads<'_> {
-    /// The recipient's entries after `after_seq`, in sequence order: a
-    /// primary-key range scan joined to the events.
+    /// The recipient's entries after `after_seq` in the named conversations
+    /// (from the live owner or the activation load), in sequence order.
     pub fn journal_after(
         &self,
         recipient: PrincipalKey,
+        conversations: &[ConversationKey],
         after_seq: i64,
         limit: usize,
     ) -> Result<Vec<JournalRecord>> {
-        after(self.sql, recipient.key, after_seq, limit)
+        after(
+            self.sql,
+            self.periods,
+            recipient.key,
+            conversations,
+            after_seq,
+            limit,
+        )
     }
 }

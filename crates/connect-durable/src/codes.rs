@@ -43,21 +43,36 @@ macro_rules! codes {
 }
 
 codes! {
-    /// A mutating command, as the operation row records it.
+    /// A mutating command, as the operation row records it. Each code names
+    /// one command *and* the path that runs it, because the capacity budget
+    /// (`connect-store/src/tasks/budget.rs`) depends on the tables the path
+    /// writes: a native `connection.offer` and a SIP `connection.offer` are
+    /// different codes.
     Command {
+        /// `connection.offer` over a native connection: writes
+        /// `native_offer_operations` (a `native_admission_sources` row).
         ConnectionOffer = 1,
+        /// `connection.replace`: a ledger-version-1 operation and, once
+        /// allocated, `native_replacement_lifetimes` (a
+        /// `native_admission_sources` row).
         ConnectionReplace = 2,
+        /// `connection.update` over a native stream.
         ConnectionUpdate = 3,
+        /// `connection.end` over a native stream.
         ConnectionEnd = 4,
         SessionInvite = 5,
         SessionAccept = 6,
         SessionReject = 7,
         SessionCancel = 8,
         SessionEnd = 9,
+        /// `session.handoff`: a ledger-version-1 operation only.
         SessionHandoff = 10,
+        /// `session.consult`: a ledger-version-1 operation only.
         SessionConsult = 11,
+        /// `session.consult.return`: a ledger-version-1 operation only.
         SessionConsultReturn = 12,
         SessionUpdate = 13,
+        /// `message.send` to a conversation (not a native stream).
         MessageSend = 14,
         ConversationParticipantAdd = 15,
         ConversationParticipantUpdate = 16,
@@ -65,54 +80,119 @@ codes! {
         ConversationHistoryShare = 18,
         ConversationClose = 19,
         ParticipantProvision = 20,
-        NativeDataWrite = 21,
-        NativeDtmfDelivery = 22,
-        NativeStream = 23,
+        /// `message.send` over a native stream: a stream operation plus one
+        /// `native_data_writes` row per target.
+        StreamData = 21,
+        /// `dtmf.send` over a native stream: a stream operation plus one
+        /// `native_dtmf_deliveries` row per target.
+        StreamDtmf = 22,
+        StreamSubscribe = 23,
+        StreamUnsubscribe = 24,
+        CapabilityAdvertise = 25,
+        StreamReconcile = 26,
+        /// `connection.offer` of an initial SIP call: a ledger-version-1
+        /// operation, no native row.
+        TelephoneOffer = 27,
+        /// `dtmf.send` raised by received SIP DTMF: ledger version 0 and no
+        /// native row, so no budget term.
+        ReceivedDtmf = 28,
     }
 }
 
 codes! {
-    /// The runtime capacity kind an operation holds (`capacity::Kind` in
-    /// connect-session-runtime). Never stored: [`Command::capacity_kind`] is
-    /// the one mapping, so a rehold after restart derives it from the row's
+    /// The runtime capacity kind an entry holds (`capacity::Kind` in
+    /// connect-session-runtime). Never stored: [`Command::capacity`] is the
+    /// one mapping, so a rehold after restart derives it from the row's
     /// command code.
     CapacityKind {
+        /// A `native_admission_sources` row (native offer or replacement).
         Native = 1,
+        /// A `native_stream_operations` row.
         Stream = 2,
+        /// A ledger-version-1 operation that is not terminal.
         Operation = 3,
+        /// A `native_data_writes` row without a disposition (per target).
         DataWrite = 4,
-        DtmfDelivery = 5,
+        /// A `native_dtmf_deliveries` row without a disposition (per target).
+        Dtmf = 5,
     }
 }
 
+/// What one command writes, term by term, as `budget.rs` sums it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capacity {
+    /// The kind the operation row itself holds: the first term. None when
+    /// the command writes no budget term (it consumes only stored rows).
+    pub kind: Option<CapacityKind>,
+    /// Every budget term the command's path writes, the operation's own
+    /// first, then per-target entries.
+    pub terms: &'static [CapacityKind],
+}
+
+use CapacityKind as K;
+
+/// The one capacity table, filled from what each command's path writes
+/// in connect-store (December 13, 2026):
+///
+/// | budget.rs term | written by |
+/// |---|---|
+/// | `operations WHERE ledger_version=1` | `transitions/mod.rs` (replace, handoff, consult, consult return), `initial_telephone.rs` (SIP offer) |
+/// | `native_admission_sources` | `native_offers.rs` (`native_offer_operations`), replacement allocation (`native_replacement_lifetimes`) |
+/// | `native_stream_operations` | `transitions/native_streams.rs` and its codec/reconcile paths |
+/// | `native_data_writes` | stream `message.send`, per target |
+/// | `native_dtmf_deliveries` | stream `dtmf.send`, per target |
+///
+/// Every other command (ledger version 0, no native row) writes no term.
+/// `tests/rules.rs` pins this table and checks every command code against
+/// it exactly once.
+pub const CAPACITY: &[(Command, &[CapacityKind])] = &[
+    (Command::ConnectionOffer, &[K::Native]),
+    (Command::ConnectionReplace, &[K::Native, K::Operation]),
+    (Command::ConnectionUpdate, &[K::Stream]),
+    (Command::ConnectionEnd, &[K::Stream]),
+    (Command::SessionInvite, &[]),
+    (Command::SessionAccept, &[]),
+    (Command::SessionReject, &[]),
+    (Command::SessionCancel, &[]),
+    (Command::SessionEnd, &[]),
+    (Command::SessionHandoff, &[K::Operation]),
+    (Command::SessionConsult, &[K::Operation]),
+    (Command::SessionConsultReturn, &[K::Operation]),
+    (Command::SessionUpdate, &[]),
+    (Command::MessageSend, &[]),
+    (Command::ConversationParticipantAdd, &[]),
+    (Command::ConversationParticipantUpdate, &[]),
+    (Command::ConversationParticipantRemove, &[]),
+    (Command::ConversationHistoryShare, &[]),
+    (Command::ConversationClose, &[]),
+    (Command::ParticipantProvision, &[]),
+    (Command::StreamData, &[K::Stream, K::DataWrite]),
+    (Command::StreamDtmf, &[K::Stream, K::Dtmf]),
+    (Command::StreamSubscribe, &[K::Stream]),
+    (Command::StreamUnsubscribe, &[K::Stream]),
+    (Command::CapabilityAdvertise, &[K::Stream]),
+    (Command::StreamReconcile, &[K::Stream]),
+    (Command::TelephoneOffer, &[K::Operation]),
+    (Command::ReceivedDtmf, &[]),
+];
+
 impl Command {
-    /// The capacity kind of this command. Only `Native` operations carry a
-    /// terminal reserve; every other kind stores NULL.
-    pub fn capacity_kind(self) -> CapacityKind {
-        match self {
-            Self::ConnectionOffer | Self::ConnectionReplace => CapacityKind::Native,
-            Self::NativeStream => CapacityKind::Stream,
-            Self::NativeDataWrite => CapacityKind::DataWrite,
-            Self::NativeDtmfDelivery => CapacityKind::DtmfDelivery,
-            Self::ConnectionUpdate
-            | Self::ConnectionEnd
-            | Self::SessionInvite
-            | Self::SessionAccept
-            | Self::SessionReject
-            | Self::SessionCancel
-            | Self::SessionEnd
-            | Self::SessionHandoff
-            | Self::SessionConsult
-            | Self::SessionConsultReturn
-            | Self::SessionUpdate
-            | Self::MessageSend
-            | Self::ConversationParticipantAdd
-            | Self::ConversationParticipantUpdate
-            | Self::ConversationParticipantRemove
-            | Self::ConversationHistoryShare
-            | Self::ConversationClose
-            | Self::ParticipantProvision => CapacityKind::Operation,
+    /// What this command writes per the capacity table. Only a command
+    /// whose operation holds `Native` carries a terminal reserve.
+    pub fn capacity(self) -> Capacity {
+        let terms = CAPACITY
+            .iter()
+            .find(|(command, _)| *command == self)
+            .map_or(&[][..], |(_, terms)| *terms);
+        Capacity {
+            kind: terms.first().copied(),
+            terms,
         }
+    }
+
+    /// The kind the operation row holds, if any.
+    pub fn capacity_kind(self) -> Option<CapacityKind> {
+        self.capacity().kind
     }
 }
 
@@ -267,5 +347,14 @@ codes! {
         Accepted = 2,
         Rejected = 3,
         Revoked = 4,
+    }
+}
+
+codes! {
+    /// A runtime-owned keyspace, handed out in reserved blocks.
+    KeyKind {
+        Conversation = 1,
+        Session = 2,
+        Call = 3,
     }
 }

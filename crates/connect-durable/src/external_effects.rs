@@ -7,9 +7,14 @@
 //! provider's answer once (one statement). At restart the service closes a
 //! submitting row of a dead process as Unknown with
 //! [`Tx::close_effect_unknown`]; a status answer may later settle it. Nothing
-//! moves a row back to Submitting, and a second begin with the same
-//! `(provider, idempotency_key)` is refused, also after Unknown, so an
-//! attempt is never resubmitted. Observations go to logs, not columns.
+//! moves a row back to Submitting, so an attempt is never resubmitted.
+//! Observations go to logs, not columns.
+//!
+//! The provider idempotency key is derived, never stored: the installation
+//! ID followed by `effect_k` ([`idempotency_key`]). `effect_k` is dense and
+//! writer-assigned, so the key is unique per installation by construction,
+//! there is no `UNIQUE(provider, idempotency_key)` index, and the INSERT is
+//! an append on the primary key.
 use crate::check::{self, now_ms, storage};
 use crate::codes::{EffectState, Provider};
 use crate::keys::{EffectKey, Keys, OpKey};
@@ -21,10 +26,20 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 #[derive(Clone, Copy, Debug)]
 pub struct EffectIntent<'a> {
     pub provider: Provider,
-    /// Unique per provider; the provider's own idempotency key when it has
-    /// one. 1 to 128 bytes.
-    pub idempotency_key: &'a [u8],
     pub provider_ref: Option<&'a str>,
+}
+
+/// Bytes of a derived idempotency key: the 16-byte installation ID and the
+/// 8-byte big-endian `effect_k`.
+pub const IDEMPOTENCY_KEY_BYTES: usize = 24;
+
+/// The provider idempotency key of an attempt: installation ID, then
+/// `effect_k`. Sent with the attempt and re-derived for a status query.
+pub fn idempotency_key(installation: &[u8; 16], effect: EffectKey) -> [u8; IDEMPOTENCY_KEY_BYTES] {
+    let mut key = [0u8; IDEMPOTENCY_KEY_BYTES];
+    key[..16].copy_from_slice(installation);
+    key[16..].copy_from_slice(&effect.0.to_be_bytes());
+    key
 }
 
 /// The provider's answer.
@@ -39,7 +54,8 @@ pub struct EffectRecord {
     pub effect: EffectKey,
     pub op: OpKey,
     pub provider: Provider,
-    pub idempotency_key: Vec<u8>,
+    /// Derived: [`idempotency_key`].
+    pub idempotency_key: [u8; IDEMPOTENCY_KEY_BYTES],
     pub state: EffectState,
     pub owner_epoch: u64,
     pub provider_ref: Option<String>,
@@ -47,29 +63,31 @@ pub struct EffectRecord {
     pub settled_at: Option<i64>,
 }
 
-const COLUMNS: &str =
-    "effect_k,op_k,provider,idempotency_key,state,owner_epoch,provider_ref,created_at,settled_at";
+const COLUMNS: &str = "effect_k,op_k,provider,state,owner_epoch,provider_ref,created_at,settled_at";
 
-fn record(r: &Row<'_>) -> rusqlite::Result<EffectRecord> {
-    Ok(EffectRecord {
-        effect: EffectKey(r.get(0)?),
-        op: OpKey(r.get(1)?),
-        provider: r.get(2)?,
-        idempotency_key: r.get(3)?,
-        state: r.get(4)?,
-        owner_epoch: r.get(5)?,
-        provider_ref: r.get(6)?,
-        created_at: r.get(7)?,
-        settled_at: r.get(8)?,
-    })
+fn record(installation: &[u8; 16]) -> impl Fn(&Row<'_>) -> rusqlite::Result<EffectRecord> + '_ {
+    move |r| {
+        let effect = EffectKey(r.get(0)?);
+        Ok(EffectRecord {
+            effect,
+            op: OpKey(r.get(1)?),
+            provider: r.get(2)?,
+            idempotency_key: idempotency_key(installation, effect),
+            state: r.get(3)?,
+            owner_epoch: r.get(4)?,
+            provider_ref: r.get(5)?,
+            created_at: r.get(6)?,
+            settled_at: r.get(7)?,
+        })
+    }
 }
 
-fn read(c: &Connection, effect: i64) -> Result<Option<EffectRecord>> {
+fn read(c: &Connection, installation: &[u8; 16], effect: i64) -> Result<Option<EffectRecord>> {
     c.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM durable_external_effects WHERE effect_k=?1"
     ))
     .map_err(storage)?
-    .query_row([effect], record)
+    .query_row([effect], record(installation))
     .optional()
     .map_err(storage)
 }
@@ -89,33 +107,27 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
 impl Tx<'_> {
     /// Rules E1 to E3: write the attempt as Submitting and mark the
     /// operation Committing (two statements). The handle follows the new
-    /// revision. Commit before sending.
+    /// revision. Commit before sending, with [`idempotency_key`].
     pub fn begin_effect(
         &mut self,
         operation: &mut Accepted,
         effect: EffectIntent<'_>,
     ) -> Result<EffectKey> {
-        check::key_bytes(effect.idempotency_key, "idempotency_key")?;
         check::optional_id(effect.provider_ref, "provider_ref")?;
         let key = self.keys.effect + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_external_effects(effect_k,op_k,provider,idempotency_key,state,owner_epoch,provider_ref,created_at) VALUES(?1,?2,?3,?4,1,?5,?6,?7)")
+            .prepare_cached("INSERT INTO durable_external_effects(effect_k,op_k,provider,state,owner_epoch,provider_ref,created_at) VALUES(?1,?2,?3,1,?4,?5,?6)")
             .map_err(storage)?
-            .execute(params![key, operation.op, effect.provider, effect.idempotency_key, self.epoch, effect.provider_ref, now_ms()]);
-        match inserted {
-            Ok(1) => {}
-            Ok(_) => return Err(Error::Storage),
-            Err(error) if check::is_unique_violation(&error) => {
-                return Err(Error::Conflict("external effect was already submitted"))
-            }
-            Err(error) => return Err(storage(error)),
+            .execute(params![key, operation.op, effect.provider, self.epoch, effect.provider_ref, now_ms()]);
+        if !matches!(inserted, Ok(1)) {
+            return Err(Error::Storage);
         }
         if let Err(error) = operations::mark_committing(self, operation) {
             return self.poison(error);
         }
         self.keys.effect = key;
-        self.bytes += 56 + effect.idempotency_key.len() + effect.provider_ref.map_or(0, str::len);
+        self.bytes += 48 + effect.provider_ref.map_or(0, str::len);
         Ok(EffectKey(key))
     }
 
@@ -136,11 +148,11 @@ impl Tx<'_> {
             .sql
             .prepare_cached(&format!("UPDATE durable_external_effects SET state=?2,provider_ref=COALESCE(provider_ref,?3),settled_at=?4 WHERE effect_k=?1 AND state IN (1,4) RETURNING {COLUMNS}"))
             .map_err(storage)?
-            .query_row(params![effect.0, state, provider_ref, now_ms()], record)
+            .query_row(params![effect.0, state, provider_ref, now_ms()], record(self.installation))
             .optional()
             .map_err(storage)?;
         let Some(settled) = settled else {
-            return match read(self.sql, effect.0)? {
+            return match read(self.sql, self.installation, effect.0)? {
                 None => Err(Error::NotFound),
                 Some(_) => Err(Error::Conflict("external effect is already settled")),
             };
@@ -168,7 +180,7 @@ impl Tx<'_> {
             .sql
             .prepare_cached(&format!("UPDATE durable_external_effects SET state=4 WHERE effect_k=?1 AND state=1 AND owner_epoch=?2 RETURNING {COLUMNS}"))
             .map_err(storage)?
-            .query_row(params![effect.0, from], record)
+            .query_row(params![effect.0, from], record(self.installation))
             .optional()
             .map_err(storage)?
             .ok_or(Error::Conflict("external effect changed since it was read"))?;
@@ -179,7 +191,7 @@ impl Tx<'_> {
 
 impl Reads<'_> {
     pub fn effect(&self, effect: EffectKey) -> Result<Option<EffectRecord>> {
-        read(self.sql, effect.0)
+        read(self.sql, self.installation, effect.0)
     }
 
     /// Attempts restart recovery judges: Submitting and Unknown, from the
@@ -188,7 +200,7 @@ impl Reads<'_> {
         self.sql
             .prepare_cached(&format!("SELECT {COLUMNS} FROM durable_external_effects WHERE state IN (1,4) ORDER BY effect_k"))
             .map_err(storage)?
-            .query_map([], record)
+            .query_map([], record(self.installation))
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)

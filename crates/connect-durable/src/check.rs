@@ -72,30 +72,3 @@ pub(crate) fn is_unique_violation(error: &rusqlite::Error) -> bool {
 pub(crate) fn to_i64(value: u64, what: &'static str) -> Result<i64> {
     i64::try_from(value).map_err(|_| Error::Invalid(what))
 }
-
-/// Encode a writer-assigned key as a server-issued external ID: a fixed
-/// prefix and the key in lowercase hex. The key is the identity; there is
-/// no text column or index behind it.
-pub(crate) fn encode(prefix: &str, key: i64) -> String {
-    format!("{prefix}{key:x}")
-}
-
-pub(crate) fn decode(prefix: &str, text: &str) -> Result<i64> {
-    let digits = text
-        .strip_prefix(prefix)
-        .ok_or(Error::Invalid("external ID prefix"))?;
-    if digits.is_empty() || digits.len() > 16 || digits.starts_with('0') {
-        return Err(Error::Invalid("external ID"));
-    }
-    if !digits
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(Error::Invalid("external ID"));
-    }
-    let key = i64::from_str_radix(digits, 16).map_err(|_| Error::Invalid("external ID"))?;
-    if key < 1 {
-        return Err(Error::Invalid("external ID"));
-    }
-    Ok(key)
-}

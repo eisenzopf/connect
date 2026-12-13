@@ -6,7 +6,10 @@ use connect_durable::*;
 
 async fn journal_count(durable: &Durable, fx: Fixture) -> usize {
     durable
-        .read(move |r| r.journal_after(fx.owner, 0, 1000).map(|e| e.len()))
+        .read(move |r| {
+            r.journal_after(fx.owner, &[fx.conversation], 0, 1000)
+                .map(|e| e.len())
+        })
         .await
         .expect("read")
         .value
@@ -94,7 +97,11 @@ async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
         .expect("non-native, NULL reserve");
     let record = stored(&durable, fx, b"op-3").await.expect("row");
     assert_eq!(record.terminal_reserve, None);
-    assert_eq!(record.capacity_kind(), CapacityKind::Operation);
+    assert_eq!(
+        record.capacity().kind,
+        None,
+        "message.send writes no budget term"
+    );
     durable.close();
     let c = rusqlite::Connection::open(&path).expect("open");
     let nulls: i64 = c
@@ -108,31 +115,84 @@ async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
     assert_eq!(count(&path, "durable_operations"), 1);
 }
 
+/// The capacity table follows what each command's path writes in
+/// connect-store, per `budget.rs`. This pins it: a change to any row is a
+/// deliberate edit here.
 #[test]
-fn o2_capacity_kind_is_one_mapping_from_the_command_code() {
-    // Every command maps; only offer and replace are native, and the codes
-    // round-trip, so a rehold after restart derives the kind from the row.
+fn o2_capacity_kind_is_one_table_derived_from_what_each_command_writes() {
+    use CapacityKind::*;
+    let pinned: &[(Command, &[CapacityKind])] = &[
+        (Command::ConnectionOffer, &[Native]),
+        (Command::ConnectionReplace, &[Native, Operation]),
+        (Command::ConnectionUpdate, &[Stream]),
+        (Command::ConnectionEnd, &[Stream]),
+        (Command::SessionInvite, &[]),
+        (Command::SessionAccept, &[]),
+        (Command::SessionReject, &[]),
+        (Command::SessionCancel, &[]),
+        (Command::SessionEnd, &[]),
+        (Command::SessionHandoff, &[Operation]),
+        (Command::SessionConsult, &[Operation]),
+        (Command::SessionConsultReturn, &[Operation]),
+        (Command::SessionUpdate, &[]),
+        (Command::MessageSend, &[]),
+        (Command::ConversationParticipantAdd, &[]),
+        (Command::ConversationParticipantUpdate, &[]),
+        (Command::ConversationParticipantRemove, &[]),
+        (Command::ConversationHistoryShare, &[]),
+        (Command::ConversationClose, &[]),
+        (Command::ParticipantProvision, &[]),
+        (Command::StreamData, &[Stream, DataWrite]),
+        (Command::StreamDtmf, &[Stream, Dtmf]),
+        (Command::StreamSubscribe, &[Stream]),
+        (Command::StreamUnsubscribe, &[Stream]),
+        (Command::CapabilityAdvertise, &[Stream]),
+        (Command::StreamReconcile, &[Stream]),
+        (Command::TelephoneOffer, &[Operation]),
+        (Command::ReceivedDtmf, &[]),
+    ];
+    // Every command code appears exactly once, in the crate's table and in
+    // the pinned copy, with the same terms.
+    assert_eq!(CAPACITY.len(), Command::ALL.len());
+    assert_eq!(pinned.len(), Command::ALL.len());
+    for command in Command::ALL {
+        let rows: Vec<_> = CAPACITY.iter().filter(|(c, _)| c == command).collect();
+        assert_eq!(rows.len(), 1, "{command:?} appears once");
+        let expected = pinned
+            .iter()
+            .find(|(c, _)| c == command)
+            .map(|(_, t)| *t)
+            .expect("pinned");
+        let capacity = command.capacity();
+        assert_eq!(capacity.terms, expected, "{command:?}");
+        // The operation's own kind is its first term.
+        assert_eq!(capacity.kind, expected.first().copied(), "{command:?}");
+        assert_eq!(command.capacity_kind(), capacity.kind);
+        // Per-target kinds never hold an operation row.
+        assert!(
+            !matches!(capacity.kind, Some(DataWrite | Dtmf)),
+            "{command:?}"
+        );
+        assert_eq!(Command::from_code(command.code()), Ok(*command));
+    }
+    // Native is not assumed for handoff or consult: they write only their
+    // ledger-version-1 operation row.
+    for command in [
+        Command::SessionHandoff,
+        Command::SessionConsult,
+        Command::SessionConsultReturn,
+    ] {
+        assert_eq!(command.capacity_kind(), Some(Operation), "{command:?}");
+    }
     let native: Vec<Command> = Command::ALL
         .iter()
         .copied()
-        .filter(|c| c.capacity_kind() == CapacityKind::Native)
+        .filter(|c| c.capacity_kind() == Some(Native))
         .collect();
     assert_eq!(
         native,
         vec![Command::ConnectionOffer, Command::ConnectionReplace]
     );
-    assert_eq!(Command::NativeStream.capacity_kind(), CapacityKind::Stream);
-    assert_eq!(
-        Command::NativeDataWrite.capacity_kind(),
-        CapacityKind::DataWrite
-    );
-    assert_eq!(
-        Command::NativeDtmfDelivery.capacity_kind(),
-        CapacityKind::DtmfDelivery
-    );
-    for command in Command::ALL {
-        assert_eq!(Command::from_code(command.code()), Ok(*command));
-    }
     assert!(Command::from_code(0).is_err());
 }
 
@@ -143,7 +203,7 @@ async fn o3_keys_the_writer_never_assigned_are_refused() {
     let error = durable
         .write(move |tx| {
             tx.accept(AcceptIntent {
-                session: Some(SessionKey::from_external("se_ff")?),
+                session: Some(SessionKey::new(5)),
                 ..intent(fx, b"op-1")
             })
             .map(|_| ())
@@ -151,12 +211,19 @@ async fn o3_keys_the_writer_never_assigned_are_refused() {
         .await
         .expect_err("unassigned session");
     assert_eq!(error, Error::Invalid("session key"));
-    assert!(ConversationKey::from_external("cv_0").is_err());
-    assert!(ConversationKey::from_external("se_1").is_err());
-    assert_eq!(
-        ConversationKey::from_external(&fx.conversation.external()),
-        Ok(fx.conversation)
-    );
+    // A key in a block nobody reserved yet is refused the same way.
+    let beyond = fx.blocks[1].end() + BLOCK_KEYS * 8;
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                session: Some(SessionKey::new(beyond)),
+                ..intent(fx, b"op-2")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("unreserved block");
+    assert_eq!(error, Error::Invalid("session key"));
 }
 
 #[tokio::test]
@@ -346,7 +413,7 @@ async fn o10_close_out_applies_only_to_its_state_and_read_revision() {
     );
     handle = durable
         .write(move |tx| {
-            tx.begin_effect(&mut handle, effect(b"k-1"))?;
+            tx.begin_effect(&mut handle, effect())?;
             Ok(handle)
         })
         .await
@@ -445,7 +512,7 @@ async fn j1_malformed_events_are_refused_before_any_statement() {
                             correlation: &long,
                         })
                     }
-                    _ => e.conversation = ConversationKey::from_external("cv_ff")?,
+                    _ => e.conversation = ConversationKey::new(7),
                 }
                 Ok(tx.append(&e))
             })
@@ -480,13 +547,13 @@ async fn j2_correlation_is_up_to_128_bytes_and_stored_binary() {
         .expect("128 bytes")
         .value;
     let stored = durable
-        .read(move |r| r.journal_after(fx.owner, 0, 10))
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
         .await
         .expect("read")
         .value;
     assert_eq!(stored[0].seq, seq);
     assert_eq!(stored[0].correlation, vec![0xEE; 128]);
-    assert_eq!(stored[0].id(), event_id(seq));
+    assert_eq!(stored[0].event(), EventKey::seq(seq));
 }
 
 #[tokio::test]
@@ -551,7 +618,7 @@ async fn j2_recipient_membership_must_match_the_basis() {
         .await
         .expect("kept");
     let stored = durable
-        .read(move |r| r.journal_after(fx.owner, 0, 10))
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
         .await
         .expect("read")
         .value;
@@ -616,7 +683,7 @@ async fn j5_operation_events_name_their_operation_and_derive_provenance() {
         .await
         .expect("linked event");
     let stored = durable
-        .read(move |r| r.journal_after(fx.owner, 0, 10))
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
         .await
         .expect("read")
         .value;
@@ -630,47 +697,38 @@ async fn j6_a_fact_is_one_event_and_one_delivery_row_per_recipient() {
     let path = db("j6");
     let durable = open(&path);
     let fx = fixture(&durable).await;
-    let recipients = durable
-        .write(move |tx| {
-            let mut r = vec![member(fx)];
-            for n in 0..15 {
-                let p = tx.principal(fx.tenant, &format!("viewer-{n}"))?;
-                r.push(Recipient {
-                    recipient: p,
-                    epoch: None,
-                    membership: None,
-                });
-            }
-            Ok(r)
-        })
-        .await
-        .expect("principals")
-        .value;
+    let mut recipients = vec![member(fx)];
+    for p in principals(&durable, fx, "viewer", 15).await {
+        recipients.push(Recipient {
+            recipient: p,
+            epoch: None,
+            membership: None,
+        });
+    }
     let done = durable
         .write(move |tx| tx.append(&event(fx, EventKind::ConnectionReplaced, None, &recipients)))
         .await
         .expect("append");
     assert_eq!(done.cost.data_statements(), 2);
-    assert_eq!(count(&path, "durable_journal_events"), 1);
-    assert_eq!(count(&path, "durable_journal_deliveries"), 16);
+    assert_eq!(count(&path, "durable_journal_events_p1"), 1);
+    assert_eq!(count(&path, "durable_journal_deliveries_p1"), 16);
     assert_eq!(durable.counters().journal_deliveries, 16);
     assert_eq!(durable.counters().journal_events, 1);
 }
 
 // ---- external effects ----
 
-fn effect(key: &[u8]) -> EffectIntent<'_> {
+fn effect() -> EffectIntent<'static> {
     EffectIntent {
         provider: Provider::SipInitial,
-        idempotency_key: key,
         provider_ref: None,
     }
 }
 
-async fn begun(durable: &Durable, fx: Fixture, op: &str, key: &'static [u8]) -> EffectKey {
+async fn begun(durable: &Durable, fx: Fixture, op: &str) -> EffectKey {
     let mut handle = accept(durable, fx, op).await;
     durable
-        .write(move |tx| tx.begin_effect(&mut handle, effect(key)))
+        .write(move |tx| tx.begin_effect(&mut handle, effect()))
         .await
         .expect("begin")
         .value
@@ -682,10 +740,18 @@ async fn e1_malformed_effect_is_refused() {
     let fx = fixture(&durable).await;
     let mut handle = accept(&durable, fx, "op-1").await;
     let error = durable
-        .write(move |tx| tx.begin_effect(&mut handle, effect(&[0u8; 129])))
+        .write(move |tx| {
+            tx.begin_effect(
+                &mut handle,
+                EffectIntent {
+                    provider_ref: Some(""),
+                    ..effect()
+                },
+            )
+        })
         .await
-        .expect_err("key too long");
-    assert_eq!(error, Error::Invalid("idempotency_key"));
+        .expect_err("empty provider ref");
+    assert_eq!(error, Error::Invalid("provider_ref"));
 }
 
 #[tokio::test]
@@ -695,7 +761,7 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
     let fx = fixture(&durable).await;
     let mut handle = accept(&durable, fx, "op-1").await;
     let done = durable
-        .write(move |tx| tx.begin_effect(&mut handle, effect(b"k-1")))
+        .write(move |tx| tx.begin_effect(&mut handle, effect()))
         .await
         .expect("begin");
     assert_eq!(done.cost.data_statements(), 2);
@@ -713,37 +779,55 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
     assert_eq!(state, EffectState::Submitting.code());
 }
 
+/// The idempotency key is derived from the installation ID and effect_k:
+/// distinct for every attempt by construction, with no unique index.
 #[tokio::test]
-async fn e3_an_effect_key_is_never_submitted_twice() {
-    let durable = open(&db("e3"));
+async fn e3_the_idempotency_key_is_derived_and_never_indexed() {
+    let path = db("e3");
+    let durable = open(&path);
     let fx = fixture(&durable).await;
-    let first = begun(&durable, fx, "op-1", b"k-1").await;
-    let mut handle = accept(&durable, fx, "op-2").await;
-    let error = durable
-        .write(move |tx| tx.begin_effect(&mut handle, effect(b"k-1")))
+    let first = begun(&durable, fx, "op-1").await;
+    let second = begun(&durable, fx, "op-2").await;
+    let read = durable
+        .read(move |r| Ok((r.effect(first)?, r.effect(second)?)))
         .await
-        .expect_err("same provider key");
-    assert_eq!(
-        error,
-        Error::Conflict("external effect was already submitted")
+        .expect("read")
+        .value;
+    let (a, b) = (read.0.expect("first"), read.1.expect("second"));
+    assert_ne!(a.idempotency_key, b.idempotency_key);
+    assert_eq!(a.idempotency_key, durable.idempotency_key(first));
+    assert_eq!(a.idempotency_key[..16], TEST_INSTALLATION);
+    assert_eq!(a.idempotency_key[16..], first.get().to_be_bytes());
+    durable.close();
+    let c = rusqlite::Connection::open(&path).expect("open");
+    let columns: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('durable_external_effects') WHERE name='idempotency_key'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("columns");
+    assert_eq!(columns, 0, "derived, not stored");
+    let unique: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_list('durable_external_effects') WHERE \"unique\"=1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("indexes");
+    assert_eq!(unique, 0, "no UNIQUE(provider, idempotency_key)");
+    // Another installation derives different keys for the same effect_k.
+    assert_ne!(
+        idempotency_key(&[0x22; 16], first),
+        idempotency_key(&TEST_INSTALLATION, first)
     );
-    durable
-        .write(move |tx| tx.settle_effect(first, Settlement::Failed, None))
-        .await
-        .expect("settle");
-    let mut handle = accept(&durable, fx, "op-3").await;
-    let error = durable
-        .write(move |tx| tx.begin_effect(&mut handle, effect(b"k-1")))
-        .await
-        .expect_err("resubmission after settle");
-    assert!(matches!(error, Error::Conflict(_)));
 }
 
 #[tokio::test]
 async fn e4_settle_once() {
     let durable = open(&db("e4"));
     let fx = fixture(&durable).await;
-    let fx_key = begun(&durable, fx, "op-1", b"k-1").await;
+    let fx_key = begun(&durable, fx, "op-1").await;
     durable
         .write(move |tx| tx.settle_effect(fx_key, Settlement::Confirmed, Some("ref-1")))
         .await
@@ -768,7 +852,7 @@ async fn e6_known_provider_reference_is_never_replaced_even_if_the_error_is_igno
                 &mut handle,
                 EffectIntent {
                     provider_ref: Some("ref-1"),
-                    ..effect(b"k-1")
+                    ..effect()
                 },
             )
         })
@@ -799,14 +883,15 @@ async fn e6_known_provider_reference_is_never_replaced_even_if_the_error_is_igno
 #[tokio::test]
 async fn e7_settling_an_unknown_effect_is_not_found() {
     let durable = open(&db("e7"));
+    let fx = fixture(&durable).await;
+    let _real = begun(&durable, fx, "op-1").await;
+    // A forged ID decodes to a key that is not live.
+    // (About half of all 64-bit values decode to a positive key.)
+    let forged: EffectKey = (0xffu64..)
+        .find_map(|n| durable.ids().decode(&format!("fx_{n:016x}")).ok())
+        .expect("well-formed");
     let error = durable
-        .write(|tx| {
-            tx.settle_effect(
-                EffectKey::from_external("fx_9")?,
-                Settlement::Confirmed,
-                None,
-            )
-        })
+        .write(move |tx| tx.settle_effect(forged, Settlement::Confirmed, None))
         .await
         .expect_err("unknown id");
     assert_eq!(error, Error::NotFound);
@@ -816,7 +901,7 @@ async fn e7_settling_an_unknown_effect_is_not_found() {
 async fn e8_close_out_never_touches_an_attempt_of_this_process() {
     let durable = open(&db("e8"));
     let fx = fixture(&durable).await;
-    let fx_key = begun(&durable, fx, "op-1", b"k-1").await;
+    let fx_key = begun(&durable, fx, "op-1").await;
     let current = durable.owner_epoch();
     let error = durable
         .write(move |tx| tx.close_effect_unknown(fx_key, current))
@@ -834,6 +919,7 @@ async fn e8_close_out_never_touches_an_attempt_of_this_process() {
 
 fn answered(fx: Fixture, call_id: &str, answered_at: i64) -> CallAnswered<'_> {
     CallAnswered {
+        call: fx.new_call_key(),
         call_id,
         tenant: fx.tenant,
         conversation: fx.conversation,
@@ -858,7 +944,7 @@ async fn c1_malformed_call_is_refused() {
                 match what {
                     "call_id" => call.call_id = "",
                     "answered_at" => call.answered_at = 0,
-                    _ => call.parent = Some(CallKey::from_external("cl_5")?),
+                    _ => call.parent = Some(CallKey::new(5)),
                 }
                 tx.call_answered(call)
             })
@@ -943,81 +1029,226 @@ async fn c3_a_call_ends_once_with_one_insert_and_never_before_its_answer() {
     assert_eq!(count(&path, "durable_call_ends"), 1);
 }
 
-// ---- dictionaries ----
+// ---- provisioning and runtime keys ----
 
 #[tokio::test]
-async fn d1_the_name_map_holds_only_live_entries_and_a_miss_is_one_read() {
-    let durable = open(&db("d1"));
+async fn p1_provisioning_writes_keys_once_and_the_write_path_takes_integers() {
+    let path = db("p1");
+    let durable = open(&path);
     let fx = fixture(&durable).await;
+    // Provisioning a known name is refused; it never returns the old key.
+    let error = durable
+        .write(|tx| tx.provision_tenant("tenant-1"))
+        .await
+        .expect_err("duplicate tenant");
+    assert_eq!(error, Error::Conflict("tenant is already provisioned"));
+    let error = durable
+        .write(move |tx| tx.provision_principal(fx.tenant, "identity-1"))
+        .await
+        .expect_err("duplicate principal");
+    assert_eq!(error, Error::Conflict("principal is already provisioned"));
+    // The call path takes the integer keys the binding carries: no read.
+    let owner = PrincipalKey::new(TenantKey::new(fx.tenant.get()), fx.owner.get());
+    let done = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                owner,
+                ..intent(fx, b"op-1")
+            })
+            .map(accepted)
+        })
+        .await
+        .expect("accept");
+    assert_eq!(done.cost.data_statements(), 1);
+    // The writer keeps no name map: only loaded conversations and tenant
+    // counts are live.
     assert_eq!(
         durable.live_sizes().await.expect("sizes"),
         LiveSizes {
             tenants: 1,
-            principals: 1,
             conversations: 0
         }
     );
-    // A hit: no statement, one more pin.
-    let hit = durable
-        .write(move |tx| tx.principal(fx.tenant, "identity-1"))
+    // An unprovisioned principal key is refused without a read.
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                owner: PrincipalKey::new(fx.tenant, 999),
+                ..intent(fx, b"op-2")
+            })
+            .map(|_| ())
+        })
         .await
-        .expect("hit");
-    assert_eq!(hit.value, fx.owner);
-    assert_eq!(hit.cost.data_statements(), 0);
-    // Releasing both pins empties the map entry.
-    durable
-        .release(vec![Pin::Principal(fx.owner), Pin::Principal(fx.owner)])
-        .await
-        .expect("release");
-    assert_eq!(durable.live_sizes().await.expect("sizes").principals, 0);
-    // A miss on an existing name: exactly one indexed read, no write.
-    let miss = durable
-        .write(move |tx| tx.principal(fx.tenant, "identity-1"))
-        .await
-        .expect("miss");
-    assert_eq!(miss.value, fx.owner);
-    assert_eq!(miss.cost.data_statements(), 1);
-    // A new name: one read, one INSERT.
-    let new = durable
-        .write(move |tx| tx.principal(fx.tenant, "identity-2"))
-        .await
-        .expect("new");
-    assert_eq!(new.cost.data_statements(), 2);
-    // Many transient principals, each released, leave nothing behind.
-    for n in 0..100 {
-        let p = durable
-            .write(move |tx| tx.principal(fx.tenant, &format!("transient-{n}")))
-            .await
-            .expect("transient")
-            .value;
-        durable
-            .release(vec![Pin::Principal(p)])
-            .await
-            .expect("release");
-    }
-    assert_eq!(durable.live_sizes().await.expect("sizes").principals, 2);
+        .expect_err("unprovisioned");
+    assert_eq!(error, Error::Invalid("owner key"));
 }
 
 #[tokio::test]
-async fn d2_a_rolled_back_job_leaves_no_map_entry_or_key_gap() {
-    let path = db("d2");
-    let durable = open(&path);
+async fn p2_a_rolled_back_provisioning_leaves_no_key_gap() {
+    let durable = open(&db("p2"));
     let fx = fixture(&durable).await;
     let error = durable
         .write(move |tx| {
-            tx.principal(fx.tenant, "ghost")?;
+            tx.provision_principal(fx.tenant, "ghost")?;
             Err::<(), _>(Error::Invalid("caller gave up"))
         })
         .await
         .expect_err("rolled back");
     assert_eq!(error, Error::Invalid("caller gave up"));
-    assert_eq!(durable.live_sizes().await.expect("sizes").principals, 1);
     let next = durable
-        .write(move |tx| tx.principal(fx.tenant, "real"))
+        .write(move |tx| tx.provision_principal(fx.tenant, "real"))
         .await
         .expect("next")
         .value;
     assert_eq!(next.get(), fx.owner.get() + 1, "keys stay dense");
+}
+
+/// Runtime keys: one INSERT per block of 2^20, a restart skips to a fresh
+/// block, and a key outside every reserved block is refused.
+#[tokio::test]
+async fn b1_runtime_keys_come_from_reserved_blocks_and_a_restart_skips_ahead() {
+    let path = db("b1");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut allocator = KeyAllocator::new(KeyKind::Conversation);
+    assert_eq!(allocator.take(), None, "an empty allocator needs a block");
+    let reserved = durable
+        .write(|tx| tx.reserve_block(KeyKind::Conversation))
+        .await
+        .expect("reserve");
+    assert_eq!(reserved.cost.data_statements(), 1);
+    allocator.fill(reserved.value).expect("fill");
+    assert_eq!(allocator.remaining(), BLOCK_KEYS);
+    let first = allocator.take().expect("key");
+    let second = allocator.take().expect("key");
+    assert_eq!(second, first + 1);
+    durable
+        .write(move |tx| {
+            tx.new_conversation(fx.tenant, ConversationKey::new(first))?;
+            tx.new_conversation(fx.tenant, ConversationKey::new(second))
+        })
+        .await
+        .expect("two conversations, no block write");
+    // A reused key is refused by the primary key.
+    let error = durable
+        .write(move |tx| tx.new_conversation(fx.tenant, ConversationKey::new(first)))
+        .await
+        .expect_err("reused");
+    assert_eq!(error, Error::Conflict("conversation key is already used"));
+    // Beyond every reserved block: refused before any statement.
+    let beyond = reserved.value.end() + BLOCK_KEYS;
+    let done = durable
+        .write(move |tx| Ok(tx.new_conversation(fx.tenant, ConversationKey::new(beyond))))
+        .await
+        .expect("job");
+    assert_eq!(done.value, Err(Error::Invalid("conversation key")));
+    assert_eq!(done.cost.data_statements(), 0);
+    // Restart: the runtime reserves a fresh block before assigning, so the
+    // keys handed out before the crash (committed or not) never repeat.
+    durable.close();
+    let durable = open(&path);
+    let fresh = durable
+        .write(|tx| tx.reserve_block(KeyKind::Conversation))
+        .await
+        .expect("reserve")
+        .value;
+    assert_eq!(fresh.block, reserved.value.block + 1);
+    assert!(fresh.first() > second);
+    // A rolled-back reservation returns its number.
+    let error = durable
+        .write(|tx| {
+            tx.reserve_block(KeyKind::Session)?;
+            Err::<(), _>(Error::Invalid("gave up"))
+        })
+        .await
+        .expect_err("rolled back");
+    assert_eq!(error, Error::Invalid("gave up"));
+    let session = durable
+        .write(|tx| tx.reserve_block(KeyKind::Session))
+        .await
+        .expect("reserve")
+        .value;
+    assert_eq!(session.block, fx.blocks[1].block + 1);
+    assert_eq!(count(&path, "durable_key_blocks"), 6);
+}
+
+/// IDs are a keyed permutation: round-trip, not enumerable, keyspaces
+/// separated, and forged or enumerated IDs decode to keys that are not
+/// live.
+#[tokio::test]
+async fn b2_external_ids_are_a_keyed_permutation_and_forgeries_are_not_live() {
+    let path = db("b2");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let ids = durable.ids().clone();
+    let id = ids.encode(fx.conversation);
+    assert!(id.starts_with("cv_") && id.len() == 3 + 16, "{id}");
+    assert_eq!(ids.decode::<ConversationKey>(&id), Ok(fx.conversation));
+    // The same integer encodes differently per keyspace, and neighbours are
+    // unrelated.
+    let as_session = ids.encode(SessionKey::new(fx.conversation.get()));
+    assert_ne!(&as_session[3..], &id[3..]);
+    let next = ids.encode(ConversationKey::new(fx.conversation.get() + 1));
+    let differing = id[3..]
+        .bytes()
+        .zip(next[3..].bytes())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(differing >= 8, "{id} vs {next}");
+    // Another secret, another permutation.
+    let other = IdCodec::new(&[0x43; 32]).expect("codec");
+    assert_ne!(other.encode(fx.conversation), id);
+    assert!(
+        IdCodec::new(&[0; 32]).is_err(),
+        "an all-zero secret is refused"
+    );
+    // Malformed IDs.
+    for bad in [
+        "cv_",
+        "cv_1",
+        "se_0123456789abcdef",
+        "cv_0123456789ABCDEF",
+        &id[..18],
+    ] {
+        assert!(ids.decode::<ConversationKey>(bad).is_err(), "{bad}");
+    }
+    // Permutation: encode/decode round-trips over a sample of the domain.
+    for raw in [1u64, 2, 3, 1 << 20, (1 << 40) + 7, u64::MAX, u64::MAX - 1] {
+        let block = ids.permute(1, raw);
+        assert_eq!(ids.unpermute(1, block), raw);
+    }
+    // Enumerate 200,000 sequential IDs (and the flipped-bit neighbours of the
+    // real one): none decodes to a live conversation key.
+    let live = fx.conversation.get();
+    let lo = fx.blocks[0].first();
+    let hi = fx.blocks[0].end();
+    let mut in_block = 0;
+    for n in 0..200_000u64 {
+        let forged = format!("cv_{n:016x}");
+        if let Ok(key) = ids.decode::<ConversationKey>(&forged) {
+            assert_ne!(key.get(), live, "{forged}");
+            if (lo..hi).contains(&key.get()) {
+                in_block += 1;
+            }
+        }
+    }
+    assert_eq!(in_block, 0, "no forged ID lands in a reserved block");
+    let block = u64::from_str_radix(&id[3..], 16).expect("hex");
+    for bit in 0..64 {
+        let forged = format!("cv_{:016x}", block ^ (1 << bit));
+        if let Ok(key) = ids.decode::<ConversationKey>(&forged) {
+            assert!(!(lo..hi).contains(&key.get()), "{forged}");
+        }
+    }
+    // A forged ID resolves to nothing: no row, and the writer refuses it.
+    let forged: ConversationKey = (0xaau64..)
+        .find_map(|n| ids.decode(&format!("cv_{n:016x}")).ok())
+        .expect("a well-formed forgery");
+    let snapshot = durable.load_conversation(forged).await;
+    assert!(
+        matches!(snapshot, Err(Error::Invalid(_) | Error::NotFound)),
+        "{snapshot:?}"
+    );
 }
 
 // ---- membership ----
@@ -1130,14 +1361,7 @@ async fn m3_admission_depart_and_return_follow_the_epoch() {
 async fn m4_a_principal_of_another_tenant_is_refused() {
     let durable = open(&db("m4"));
     let fx = fixture(&durable).await;
-    let stranger = durable
-        .write(|tx| {
-            let other = tx.tenant("tenant-2")?;
-            tx.principal(other, "identity-1")
-        })
-        .await
-        .expect("stranger")
-        .value;
+    let stranger = provisioned(&durable, "tenant-2", "identity-1").await;
     let error = durable
         .write(move |tx| tx.member_admit(write(fx, stranger, 0), Role::Member, 1))
         .await
@@ -1232,11 +1456,11 @@ async fn m6_invitations_close_once_and_expiry_is_computed() {
 async fn m8_the_load_refuses_a_conversation_beyond_its_bounds() {
     let durable = open(&db("m8"));
     let fx = fixture(&durable).await;
+    let members = principals(&durable, fx, "member", 257).await;
     durable
         .write(move |tx| {
             let mut revision = 0;
-            for n in 0..=256u32 {
-                let p = tx.principal(fx.tenant, &format!("member-{n}"))?;
+            for p in members {
                 revision = tx.member_admit(write(fx, p, revision), Role::Member, 1)?;
             }
             Ok(())
@@ -1361,7 +1585,11 @@ async fn w3_waiters_are_woken_by_the_commit_not_by_polling() {
     };
     let journal = {
         let durable = durable.clone();
-        tokio::spawn(async move { durable.wait_journal(fx.owner, 0).await })
+        tokio::spawn(async move {
+            durable
+                .wait_journal(fx.owner, vec![fx.conversation], 0)
+                .await
+        })
     };
     tokio::task::yield_now().await;
     let link = handle.link();
@@ -1377,10 +1605,11 @@ async fn w3_waiters_are_woken_by_the_commit_not_by_polling() {
     assert_eq!(record.state, OperationState::Succeeded);
     let entries = journal.await.expect("join").expect("journal");
     assert_eq!(entries.len(), 1);
-    let error = durable
-        .wait_outcome(OpKey::from_external("op_99").expect("key"))
-        .await
-        .expect_err("unknown");
+    let forged: OpKey = durable
+        .ids()
+        .decode("op_0000000000000099")
+        .expect("well-formed");
+    let error = durable.wait_outcome(forged).await.expect_err("unknown");
     assert_eq!(error, Error::NotFound);
 }
 

@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use connect_durable::*;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 pub const DIGEST: [u8; 32] = [7; 32];
 pub const OTHER_DIGEST: [u8; 32] = [9; 32];
@@ -22,13 +22,27 @@ pub fn db(name: &str) -> PathBuf {
     path
 }
 
+/// Fixed test installation ID (never a real installation's).
+pub const TEST_INSTALLATION: [u8; 16] = [0x11; 16];
+/// Fixed test secret for the ID codec (never a real installation's).
+pub const TEST_SECRET: [u8; 32] = [0x42; 32];
+
+/// The test installation's config: unmetered, fixed test ID and secret.
+pub fn plain() -> Config {
+    Config {
+        installation_id: TEST_INSTALLATION,
+        id_secret: TEST_SECRET,
+        ..Config::default()
+    }
+}
+
 /// A metered config with an owner epoch unique to this open.
 pub fn metered() -> Config {
     static EPOCH: AtomicU64 = AtomicU64::new(1);
     Config {
         meter: true,
         owner_epoch: (u64::from(std::process::id()) << 20) + EPOCH.fetch_add(1, Ordering::Relaxed),
-        ..Config::default()
+        ..plain()
     }
 }
 
@@ -36,28 +50,78 @@ pub fn open(path: &std::path::Path) -> Durable {
     Durable::open(path, metered()).expect("open")
 }
 
-/// The keys one test works with: a tenant, its principal, a conversation
-/// and a session. The tenant and principal stay pinned.
+/// The keys one test works with: a tenant and its principal (provisioned
+/// once per file), a fresh block per runtime keyspace (reserved at every
+/// fixture, as a restart does), and a conversation and session from them.
 #[derive(Clone, Copy, Debug)]
 pub struct Fixture {
     pub tenant: TenantKey,
     pub owner: PrincipalKey,
     pub conversation: ConversationKey,
     pub session: SessionKey,
+    pub blocks: [KeyBlock; 3],
+}
+
+static NEXT_KEY: AtomicI64 = AtomicI64::new(1);
+
+impl Fixture {
+    /// A runtime key not used before, from this fixture's block.
+    pub fn key(&self, kind: KeyKind) -> i64 {
+        let block = self.blocks[kind.code() as usize - 1];
+        block.first() + NEXT_KEY.fetch_add(1, Ordering::Relaxed)
+    }
+    pub fn new_conversation_key(&self) -> ConversationKey {
+        ConversationKey::new(self.key(KeyKind::Conversation))
+    }
+    pub fn new_session_key(&self) -> SessionKey {
+        SessionKey::new(self.key(KeyKind::Session))
+    }
+    pub fn new_call_key(&self) -> CallKey {
+        CallKey::new(self.key(KeyKind::Call))
+    }
+}
+
+/// Provision `tenant`/`principal` unless the file already has them
+/// (provisioning reads; never on the call path).
+pub async fn provisioned(durable: &Durable, tenant: &str, principal: &str) -> PrincipalKey {
+    let (tenant, principal) = (tenant.to_owned(), principal.to_owned());
+    durable
+        .write(move |tx| {
+            let found = tx.reads().tenant_by_id(&tenant)?;
+            let t = match found {
+                Some(t) => t,
+                None => tx.provision_tenant(&tenant)?,
+            };
+            let found = tx.reads().principal_by_id(t, &principal)?;
+            match found {
+                Some(p) => Ok(p),
+                None => tx.provision_principal(t, &principal),
+            }
+        })
+        .await
+        .expect("provision")
+        .value
 }
 
 pub async fn fixture(durable: &Durable) -> Fixture {
+    let owner = provisioned(durable, "tenant-1", "identity-1").await;
     durable
-        .write(|tx| {
-            let tenant = tx.tenant("tenant-1")?;
-            let owner = tx.principal(tenant, "identity-1")?;
-            let conversation = tx.new_conversation(tenant)?;
-            let session = tx.new_session(conversation)?;
+        .write(move |tx| {
+            let blocks = [
+                tx.reserve_block(KeyKind::Conversation)?,
+                tx.reserve_block(KeyKind::Session)?,
+                tx.reserve_block(KeyKind::Call)?,
+            ];
+            let tenant = owner.tenant();
+            let conversation =
+                tx.new_conversation(tenant, ConversationKey::new(blocks[0].first()))?;
+            let session = tx.new_session(conversation, SessionKey::new(blocks[1].first()))?;
             Ok(Fixture {
                 tenant,
                 owner,
                 conversation,
                 session,
+                blocks,
             })
         })
         .await
@@ -65,10 +129,29 @@ pub async fn fixture(durable: &Durable) -> Fixture {
         .value
 }
 
-/// The same tenant and principal, re-resolved after a reopen (a miss: one
-/// read each), with a fresh conversation and session.
+/// After a reopen: the same tenant and principal, fresh blocks, and a new
+/// conversation and session.
 pub async fn fixture_again(durable: &Durable) -> Fixture {
     fixture(durable).await
+}
+
+/// `n` more principals of the fixture's tenant, provisioned in one job.
+pub async fn principals(
+    durable: &Durable,
+    fx: Fixture,
+    prefix: &str,
+    n: usize,
+) -> Vec<PrincipalKey> {
+    let prefix = prefix.to_owned();
+    durable
+        .write(move |tx| {
+            (0..n)
+                .map(|i| tx.provision_principal(fx.tenant, &format!("{prefix}-{i}")))
+                .collect()
+        })
+        .await
+        .expect("principals")
+        .value
 }
 
 pub fn intent(fx: Fixture, operation_id: &[u8]) -> AcceptIntent<'_> {
@@ -117,6 +200,7 @@ pub fn event<'a>(
     recipients: &'a [Recipient],
 ) -> JournalEvent<'a> {
     JournalEvent {
+        tenant: fx.tenant,
         conversation: fx.conversation,
         kind,
         resource: Resource {

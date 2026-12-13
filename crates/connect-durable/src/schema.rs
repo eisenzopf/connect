@@ -8,8 +8,11 @@ use rusqlite::{Connection, OptionalExtension};
 const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/001_durable.sql"))];
 
 /// Every table this crate owns. Each has exactly one writer module.
+/// Per-period journal tables are named by [`PERIOD_TABLES`] plus the
+/// period number and are not listed here.
 pub const TABLES: &[&str] = &[
     "durable_schema",
+    "durable_key_blocks",
     "durable_tenants",
     "durable_principals",
     "durable_sessions",
@@ -19,13 +22,17 @@ pub const TABLES: &[&str] = &[
     "durable_operations",
     "durable_operation_outcomes",
     "durable_operation_purges",
-    "durable_journal_events",
-    "durable_journal_deliveries",
-    "durable_journal_retention",
+    "durable_tenant_purges",
+    "durable_journal_periods",
+    "durable_tenant_period_totals",
     "durable_external_effects",
     "durable_call_answers",
     "durable_call_ends",
 ];
+
+/// Prefixes of the per-period journal tables (`<prefix><period>`), owned
+/// by `journal.rs` and dropped whole.
+pub const PERIOD_TABLES: &[&str] = &["durable_journal_events_p", "durable_journal_deliveries_p"];
 
 /// Bring the schema to the latest version and refuse a file whose durable
 /// tables carry a trigger or view: their rules belong to the Rust writers.

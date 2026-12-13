@@ -23,21 +23,27 @@
 //! # Counters (R5b)
 //!
 //! The worker is the one owner of the live-operation, journal-event and
-//! journal-delivery counters. They are derived from the dense key bounds and
-//! the two maintenance ledgers ([`Tally`]), changed only by committed jobs,
-//! and published to atomics after COMMIT. At open they are rebuilt from
-//! `max(key)` and the ledger rows: O(1), no COUNT(*) and no row written per
-//! admission. A job that rolls back restores the bounds it moved, so keys
-//! stay dense. The queued term of R5b's `committed + queued` is held by the
+//! journal-delivery counters. They are derived from the dense key bounds,
+//! the purge ledger and the period catalog ([`Tally`]), changed only by
+//! committed jobs, and published to atomics after COMMIT. At open they are
+//! rebuilt from `max(key)`, the ledger row and the catalog: O(1), no
+//! COUNT(*) and no row written per admission. A job that rolls back (its
+//! savepoint, its lone transaction, or a whole group whose COMMIT or
+//! transaction failed) restores the bounds it moved, so keys stay dense.
+//!
+//! Per-tenant counts (operations and deliveries, R5b's per-tenant
+//! `consumed`) are kept in memory, changed by the same jobs and undone with
+//! them, and rebuilt at open from the closed periods' totals plus a scan of
+//! the current period ([`crate::journal`]). The queued term of R5b's `committed + queued` is held by the
 //! runtime's capacity module, which admits before it queues (boundary
 //! ruling, 2026-12-13); the writer publishes the committed term.
 use crate::check::storage;
-use crate::dictionaries::Interner;
-use crate::journal::{self, JournalRecord};
+use crate::ids::IdCodec;
+use crate::journal::{self, JournalRecord, Period, TenantCounts};
 use crate::keys::{ConversationKey, Keys, OpKey, PrincipalKey, TenantKey};
 use crate::membership::{self, LiveConversations, Snapshot};
 use crate::operations::{self, OperationRecord};
-use crate::{call_records, dictionaries, external_effects, meter, schema, Error, Result};
+use crate::{blocks, external_effects, meter, provisioning, schema, Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::Path;
@@ -68,6 +74,12 @@ pub struct Config {
     /// off the write path. 0 runs none (the file's other connections, or
     /// close, still checkpoint).
     pub checkpoint_every: u32,
+    /// This installation's ID: the prefix of every derived provider
+    /// idempotency key. All zero is refused.
+    pub installation_id: [u8; 16],
+    /// This installation's secret for [`IdCodec`]. Never stored in the
+    /// database and never logged. All zero is refused.
+    pub id_secret: [u8; 32],
 }
 
 impl Default for Config {
@@ -82,6 +94,8 @@ impl Default for Config {
             group_jobs: 256,
             group_bytes: 1024 * 1024,
             checkpoint_every: 1000,
+            installation_id: [0; 16],
+            id_secret: [0; 32],
         }
     }
 }
@@ -144,61 +158,75 @@ struct Published {
     journal_deliveries: AtomicI64,
 }
 
-/// The maintenance ledgers' state, mirrored in memory.
+/// The purge ledger and the period catalog's bounds, mirrored in memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    /// Operation rows ever purged (`durable_operation_purges.removed_total`).
-    pub removed_total: i64,
+    /// Operation rows ever purged (`durable_operation_purges.purged_total`).
+    pub purged_total: i64,
     /// `delivery_total` of the newest event.
     pub last_delivery_total: i64,
-    /// Every event at or below this sequence is gone.
-    pub through_seq: i64,
-    /// `delivery_total` of the event at `through_seq`.
-    pub through_total: i64,
-    /// A retention in progress: its target sequence.
-    pub pending_through: Option<i64>,
-    /// Deliveries at or below `pending_through` already removed.
-    pub pending_removed: i64,
-    /// Next principal key above which the delivery sweep continues; None once
-    /// the sweep is complete.
-    pub sweep_cursor: Option<i64>,
+    /// The open journal period.
+    pub period: i64,
+    /// Highest `op_k` of the newest closed period: purge stops there.
+    pub closed_op_k: i64,
+    /// Every event at or below this sequence is in a dropped period.
+    pub dropped_seq: i64,
+    /// `delivery_total` at `dropped_seq`.
+    pub dropped_total: i64,
 }
 
 impl Tally {
     fn counters(&self, keys: &Keys) -> Counters {
         Counters {
-            live_operations: keys.op - self.removed_total,
-            journal_events: keys.seq - self.through_seq,
-            journal_deliveries: self.last_delivery_total
-                - self.through_total
-                - self.pending_removed,
+            live_operations: keys.op - self.purged_total,
+            journal_events: keys.seq - self.dropped_seq,
+            journal_deliveries: self.last_delivery_total - self.dropped_total,
         }
     }
 }
 
 /// In-memory state that must be undone when a job rolls back.
 pub(crate) enum Undo {
-    Tenant(i64),
-    Principal(i64),
-    Revision { conversation: i64, old: u64 },
+    Revision {
+        conversation: i64,
+        old: u64,
+    },
+    Tenant {
+        tenant: i64,
+        operations: i64,
+        deliveries: i64,
+    },
 }
 
-/// Maps that hold only live entries: pinned names and loaded conversations.
+/// Live maps: loaded conversations' revisions and per-tenant counts. No
+/// string-to-key map exists.
 #[derive(Default)]
 pub(crate) struct Live {
-    pub names: Interner,
     pub conversations: LiveConversations,
+    pub tenants: HashMap<i64, TenantCounts>,
 }
 
 impl Live {
+    fn tenant_add(&mut self, tenant: i64, operations: i64, deliveries: i64) {
+        let entry = self.tenants.entry(tenant).or_default();
+        entry.operations += operations;
+        entry.deliveries += deliveries;
+        if *entry == TenantCounts::default() {
+            self.tenants.remove(&tenant);
+        }
+    }
+
     fn undo(&mut self, undo: Vec<Undo>) {
         for entry in undo.into_iter().rev() {
             match entry {
-                Undo::Tenant(key) => self.names.unpin_tenant(key),
-                Undo::Principal(key) => self.names.unpin_principal(key),
                 Undo::Revision { conversation, old } => {
                     self.conversations.restore(conversation, old)
                 }
+                Undo::Tenant {
+                    tenant,
+                    operations,
+                    deliveries,
+                } => self.tenant_add(tenant, -operations, -deliveries),
             }
         }
     }
@@ -208,6 +236,8 @@ impl Live {
 /// its SQL.
 pub struct Tx<'c> {
     pub(crate) sql: &'c Connection,
+    pub(crate) installation: &'c [u8; 16],
+    pub(crate) periods: &'c [Period],
     pub(crate) epoch: i64,
     pub(crate) keys: &'c mut Keys,
     pub(crate) tally: &'c mut Tally,
@@ -223,7 +253,30 @@ impl Tx<'_> {
     /// Reads inside this transaction, for example the unfinished rows that
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {
-        Reads { sql: self.sql }
+        Reads {
+            sql: self.sql,
+            installation: self.installation,
+            periods: self.periods,
+        }
+    }
+
+    /// Count a change to a tenant's live operations or deliveries; undone
+    /// if the job rolls back.
+    pub(crate) fn tenant_add(&mut self, tenant: i64, operations: i64, deliveries: i64) {
+        self.live.tenant_add(tenant, operations, deliveries);
+        self.undo.push(Undo::Tenant {
+            tenant,
+            operations,
+            deliveries,
+        });
+    }
+
+    /// Test fault: abort the whole transaction from inside a job, as an I/O
+    /// error would. Every job of the group fails and every counter the group
+    /// moved is restored.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_abort_transaction(&mut self) {
+        let _ = self.sql.execute_batch("ROLLBACK");
     }
 
     /// A writer found a violation after its statement ran: this job's
@@ -237,21 +290,21 @@ impl Tx<'_> {
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
     pub(crate) sql: &'c Connection,
+    pub(crate) installation: &'c [u8; 16],
+    pub(crate) periods: &'c [Period],
 }
 
 /// A pin to drop with [`Durable::release`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pin {
-    Tenant(TenantKey),
-    Principal(PrincipalKey),
     Conversation(ConversationKey),
 }
 
 /// Sizes of the live maps, for tests and metrics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveSizes {
+    /// Tenants with live operations or deliveries.
     pub tenants: usize,
-    pub principals: usize,
     pub conversations: usize,
 }
 
@@ -273,10 +326,16 @@ enum Job {
     Other(Box<dyn FnOnce(&mut State) + Send>),
 }
 
-type JournalWaiter = (i64, oneshot::Sender<Vec<JournalRecord>>);
+type JournalWaiter = (
+    i64,
+    Vec<ConversationKey>,
+    oneshot::Sender<Vec<JournalRecord>>,
+);
 
 pub(crate) struct State {
     pub(crate) connection: Connection,
+    installation: [u8; 16],
+    pub(crate) periods: Vec<Period>,
     epoch: i64,
     pub(crate) keys: Keys,
     pub(crate) tally: Tally,
@@ -294,7 +353,10 @@ pub(crate) struct State {
 /// The durable store: a handle to the worker. Share it behind an `Arc`.
 pub struct Durable {
     epoch: u64,
+    installation: [u8; 16],
+    ids: IdCodec,
     open_cost: Cost,
+    tenant_rebuild_cost: Cost,
     published: Arc<Published>,
     sender: Option<mpsc::Sender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -354,16 +416,17 @@ fn checkpointer(path: &Path, config: &Config) -> Result<std::sync::mpsc::SyncSen
 
 /// Seed the key bounds and the ledgers: each writer reads its own tables'
 /// `max(key)` and ledger row. O(1) in the number of rows.
-fn seed(connection: &Connection) -> Result<(Keys, Tally)> {
+fn seed(connection: &Connection) -> Result<(Keys, Tally, Vec<Period>)> {
     let mut keys = Keys::default();
     let mut tally = Tally::default();
-    dictionaries::seed(connection, &mut keys)?;
+    let mut periods = Vec::new();
+    blocks::seed(connection, &mut keys)?;
+    provisioning::seed(connection, &mut keys)?;
     membership::seed(connection, &mut keys)?;
     operations::seed(connection, &mut keys, &mut tally)?;
-    journal::seed(connection, &mut keys, &mut tally)?;
+    journal::seed(connection, &mut keys, &mut tally, &mut periods)?;
     external_effects::seed(connection, &mut keys)?;
-    call_records::seed(connection, &mut keys)?;
-    Ok((keys, tally))
+    Ok((keys, tally, periods))
 }
 
 impl Durable {
@@ -380,6 +443,11 @@ impl Durable {
             .ok()
             .filter(|e| *e > 0)
             .ok_or(Error::Invalid("owner epoch"))?;
+        if config.installation_id.iter().all(|b| *b == 0) {
+            return Err(Error::Invalid("installation ID"));
+        }
+        let ids = IdCodec::new(&config.id_secret)?;
+        let installation = config.installation_id;
         let (sender, mut receiver) = mpsc::channel::<Job>(config.queue);
         let (ready, opened) = std::sync::mpsc::sync_channel(1);
         let path = path.to_owned();
@@ -391,16 +459,24 @@ impl Durable {
             .spawn(move || {
                 let opened = open_connection(&path, &config).and_then(|connection| {
                     let before = meter::snapshot();
-                    let (keys, tally) = seed(&connection)?;
+                    let (keys, tally, periods) = seed(&connection)?;
                     let cost = meter::since(before);
+                    let before = meter::snapshot();
+                    let tenants = journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
+                    let rebuild = meter::since(before);
                     let checkpoint = if config.checkpoint_every > 0 {
                         Some(checkpointer(&path, &config)?)
                     } else {
                         None
                     };
-                    Ok((connection, keys, tally, cost, checkpoint))
+                    Ok((
+                        connection,
+                        (keys, tally, periods, tenants),
+                        (cost, rebuild),
+                        checkpoint,
+                    ))
                 });
-                let (connection, keys, tally, cost, checkpoint) = match opened {
+                let (connection, (keys, tally, periods, tenants), cost, checkpoint) = match opened {
                     Ok(opened) => opened,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -409,10 +485,15 @@ impl Durable {
                 };
                 let mut state = State {
                     connection,
+                    installation,
+                    periods,
                     epoch,
                     keys,
                     tally,
-                    live: Live::default(),
+                    live: Live {
+                        conversations: LiveConversations::default(),
+                        tenants,
+                    },
                     published: shared,
                     outcome_waiters: HashMap::new(),
                     journal_waiters: HashMap::new(),
@@ -427,10 +508,13 @@ impl Durable {
                 state.serve(&mut receiver);
             })
             .map_err(|_| Error::Storage)?;
-        let open_cost = opened.recv().map_err(|_| Error::Storage)??;
+        let (open_cost, tenant_rebuild_cost) = opened.recv().map_err(|_| Error::Storage)??;
         Ok(Self {
             epoch: owner_epoch,
+            installation,
+            ids,
             open_cost,
+            tenant_rebuild_cost,
             published,
             sender: Some(sender),
             thread: Some(thread),
@@ -446,6 +530,56 @@ impl Durable {
     /// configs only): constant in the number of stored rows.
     pub fn open_cost(&self) -> Cost {
         self.open_cost
+    }
+
+    /// What rebuilding the per-tenant counts cost at open: the closed
+    /// periods' totals rows plus a scan of the current period.
+    pub fn tenant_rebuild_cost(&self) -> Cost {
+        self.tenant_rebuild_cost
+    }
+
+    /// The codec for server-issued external IDs.
+    pub fn ids(&self) -> &IdCodec {
+        &self.ids
+    }
+
+    /// The installation ID: the prefix of derived idempotency keys.
+    pub fn installation_id(&self) -> [u8; 16] {
+        self.installation
+    }
+
+    /// The provider idempotency key of an attempt.
+    pub fn idempotency_key(
+        &self,
+        effect: crate::EffectKey,
+    ) -> [u8; external_effects::IDEMPOTENCY_KEY_BYTES] {
+        external_effects::idempotency_key(&self.installation, effect)
+    }
+
+    /// One tenant's live counts, as of the last commit.
+    pub async fn tenant_counts(&self, tenant: TenantKey) -> Result<TenantCounts> {
+        self.other(move |state| {
+            Ok(state
+                .live
+                .tenants
+                .get(&tenant.0)
+                .copied()
+                .unwrap_or_default())
+        })
+        .await
+    }
+
+    /// Every tenant's live counts, as of the last commit.
+    pub async fn all_tenant_counts(&self) -> Result<HashMap<TenantKey, TenantCounts>> {
+        self.other(|state| {
+            Ok(state
+                .live
+                .tenants
+                .iter()
+                .map(|(k, v)| (TenantKey(*k), *v))
+                .collect())
+        })
+        .await
     }
 
     /// The counters as of the last commit: one atomic load each.
@@ -511,7 +645,7 @@ impl Durable {
         Ok(Pending(done))
     }
 
-    async fn other<R: Send + 'static>(
+    pub(crate) async fn other<R: Send + 'static>(
         &self,
         body: impl FnOnce(&mut State) -> Result<R> + Send + 'static,
     ) -> Result<R> {
@@ -533,6 +667,8 @@ impl Durable {
             let before = meter::snapshot();
             let value = body(&Reads {
                 sql: &state.connection,
+                installation: &state.installation,
+                periods: &state.periods,
             })?;
             Ok(Done {
                 value,
@@ -543,15 +679,12 @@ impl Durable {
         .await
     }
 
-    /// Drop pins taken by [`Tx::tenant`], [`Tx::principal`] or
-    /// [`Durable::load_conversation`]. An entry leaves its map when its last
-    /// pin is dropped.
+    /// Drop pins taken by [`Durable::load_conversation`]. An entry leaves
+    /// its map when its last pin is dropped.
     pub async fn release(&self, pins: Vec<Pin>) -> Result<()> {
         self.other(move |state| {
             for pin in pins {
                 match pin {
-                    Pin::Tenant(key) => state.live.names.unpin_tenant(key.0),
-                    Pin::Principal(key) => state.live.names.unpin_principal(key.key),
                     Pin::Conversation(key) => state.live.conversations.unpin(key.0),
                 }
             }
@@ -564,8 +697,7 @@ impl Durable {
     pub async fn live_sizes(&self) -> Result<LiveSizes> {
         self.other(|state| {
             Ok(LiveSizes {
-                tenants: state.live.names.tenants(),
-                principals: state.live.names.principals(),
+                tenants: state.live.tenants.len(),
                 conversations: state.live.conversations.len(),
             })
         })
@@ -608,11 +740,13 @@ impl Durable {
         woken.await.map_err(|_| Error::Closed)
     }
 
-    /// The recipient's journal entries after `after_seq`; waits for the
-    /// commit that delivers one if there are none yet.
+    /// The recipient's journal entries after `after_seq` in the named
+    /// conversations; waits for the commit that delivers one if there are
+    /// none yet.
     pub async fn wait_journal(
         &self,
         recipient: PrincipalKey,
+        conversations: Vec<ConversationKey>,
         after_seq: i64,
     ) -> Result<Vec<JournalRecord>> {
         let woken = self
@@ -620,7 +754,9 @@ impl Durable {
                 let (waiter, woken) = oneshot::channel();
                 let entries = journal::after(
                     &state.connection,
+                    &state.periods,
                     recipient.key,
+                    &conversations,
                     after_seq,
                     journal::READ_LIMIT,
                 )?;
@@ -629,7 +765,7 @@ impl Durable {
                         .journal_waiters
                         .entry(recipient.key)
                         .or_default()
-                        .push((after_seq, waiter));
+                        .push((after_seq, conversations, waiter));
                 } else {
                     let _ = waiter.send(entries);
                 }
@@ -735,7 +871,7 @@ impl State {
             .map_err(storage)
     }
 
-    fn publish(&self) {
+    pub(crate) fn publish(&self) {
         let counters = self.tally.counters(&self.keys);
         let p = &self.published;
         p.live_operations
@@ -773,6 +909,8 @@ impl State {
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
                     sql: &self.connection,
+                    installation: &self.installation,
+                    periods: &self.periods,
                     epoch: self.epoch,
                     keys: &mut self.keys,
                     tally: &mut self.tally,
@@ -914,11 +1052,28 @@ impl State {
         appended.sort_unstable();
         appended.dedup();
         for recipient in appended {
-            for (after, waiter) in self.journal_waiters.remove(&recipient).unwrap_or_default() {
-                if let Ok(entries) =
-                    journal::after(&self.connection, recipient, after, journal::READ_LIMIT)
-                {
-                    let _ = waiter.send(entries);
+            for (after, conversations, waiter) in
+                self.journal_waiters.remove(&recipient).unwrap_or_default()
+            {
+                match journal::after(
+                    &self.connection,
+                    &self.periods,
+                    recipient,
+                    &conversations,
+                    after,
+                    journal::READ_LIMIT,
+                ) {
+                    // Delivered in a conversation the waiter did not name:
+                    // keep waiting.
+                    Ok(entries) if entries.is_empty() => self
+                        .journal_waiters
+                        .entry(recipient)
+                        .or_default()
+                        .push((after, conversations, waiter)),
+                    Ok(entries) => {
+                        let _ = waiter.send(entries);
+                    }
+                    Err(_) => {}
                 }
             }
         }

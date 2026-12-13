@@ -6,10 +6,13 @@
 //!
 //! The SIP Call-ID is stored as plain text with no index: a Call-ID can
 //! repeat across legs, and legs are addressed by their [`CallKey`].
-//! Answering a leg once is the runtime's rule; the writer appends.
+//! Matching a retransmit by Call-ID uses the runtime's in-memory index of
+//! live calls, never this table. `call_k` is runtime-assigned from a reserved
+//! block ([`crate::blocks`]); a key used twice is refused by the primary key.
+use crate::blocks;
 use crate::check::{self, storage};
-use crate::codes::{Direction, EndReason};
-use crate::keys::{CallKey, ConversationKey, Keys, OpKey, SessionKey, TenantKey};
+use crate::codes::{Direction, EndReason, KeyKind};
+use crate::keys::{CallKey, ConversationKey, OpKey, SessionKey, TenantKey};
 use crate::operations::OperationLink;
 use crate::worker::{Reads, Tx};
 use crate::{Error, Result};
@@ -17,6 +20,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CallAnswered<'a> {
+    /// The leg's key, taken by the runtime from a reserved block.
+    pub call: CallKey,
     /// The SIP Call-ID.
     pub call_id: &'a str,
     pub tenant: TenantKey,
@@ -98,16 +103,6 @@ fn read(c: &Connection, call: i64) -> Result<Option<CallRecord>> {
         .map_err(storage)
 }
 
-pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
-    keys.call = c
-        .query_row("SELECT max(call_k) FROM durable_call_answers", [], |r| {
-            r.get::<_, Option<i64>>(0)
-        })
-        .map_err(storage)?
-        .unwrap_or(0);
-    Ok(())
-}
-
 impl Tx<'_> {
     /// Rules C1 and C2: one INSERT when a leg is answered.
     pub fn call_answered(&mut self, call: CallAnswered<'_>) -> Result<AnsweredCall> {
@@ -116,19 +111,21 @@ impl Tx<'_> {
         check::id(call.to_uri, "to_uri")?;
         check::time(call.answered_at, "answered_at")?;
         check::assigned(call.tenant.0, self.keys.tenant, "tenant key")?;
-        check::assigned(
+        blocks::reserved(
+            self.keys,
+            KeyKind::Conversation,
             call.conversation.0,
-            self.keys.conversation,
             "conversation key",
         )?;
         if let Some(session) = call.session {
-            check::assigned(session.0, self.keys.session, "session key")?;
+            blocks::reserved(self.keys, KeyKind::Session, session.0, "session key")?;
         }
         if let Some(parent) = call.parent {
-            check::assigned(parent.0, self.keys.call, "parent call key")?;
+            blocks::reserved(self.keys, KeyKind::Call, parent.0, "parent call key")?;
         }
-        let key = self.keys.call + 1;
-        self.sql
+        blocks::reserved(self.keys, KeyKind::Call, call.call.0, "call key")?;
+        let key = call.call.0;
+        let inserted = self.sql
             .prepare_cached("INSERT INTO durable_call_answers(call_k,call_id,tenant_k,conversation_k,session_k,op_k,parent_call_k,direction,from_uri,to_uri,answered_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")
             .map_err(storage)?
             .execute(params![
@@ -143,9 +140,14 @@ impl Tx<'_> {
                 call.from_uri,
                 call.to_uri,
                 call.answered_at
-            ])
-            .map_err(storage)?;
-        self.keys.call = key;
+            ]);
+        match inserted {
+            Ok(1) => {}
+            Err(error) if check::is_unique_violation(&error) => {
+                return Err(Error::Conflict("call key is already used"))
+            }
+            _ => return Err(Error::Storage),
+        }
         self.bytes += 64 + call.call_id.len() + call.from_uri.len() + call.to_uri.len();
         Ok(AnsweredCall {
             call: key,

@@ -70,18 +70,19 @@ fn one_writer_module_per_table() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let owner = [
         ("durable_schema", "schema.rs"),
-        ("durable_tenants", "dictionaries.rs"),
-        ("durable_principals", "dictionaries.rs"),
-        ("durable_sessions", "dictionaries.rs"),
+        ("durable_key_blocks", "blocks.rs"),
+        ("durable_tenants", "provisioning.rs"),
+        ("durable_principals", "provisioning.rs"),
+        ("durable_sessions", "membership.rs"),
         ("durable_conversations", "membership.rs"),
         ("durable_members", "membership.rs"),
         ("durable_invitations", "membership.rs"),
         ("durable_operations", "operations.rs"),
         ("durable_operation_outcomes", "operations.rs"),
         ("durable_operation_purges", "operations.rs"),
-        ("durable_journal_events", "journal.rs"),
-        ("durable_journal_deliveries", "journal.rs"),
-        ("durable_journal_retention", "journal.rs"),
+        ("durable_tenant_purges", "operations.rs"),
+        ("durable_journal_periods", "journal.rs"),
+        ("durable_tenant_period_totals", "journal.rs"),
         ("durable_external_effects", "external_effects.rs"),
         ("durable_call_answers", "call_records.rs"),
         ("durable_call_ends", "call_records.rs"),
@@ -113,6 +114,28 @@ fn one_writer_module_per_table() {
                 panic!("{file} issues SQL against {table}, owned by {writer}");
             }
         }
+        // Per-period journal tables are named only in journal.rs.
+        for prefix in PERIOD_TABLES {
+            assert!(
+                file == "journal.rs"
+                    || file == "schema.rs"
+                    || file == "lib.rs"
+                    || !code.contains(prefix),
+                "{file} names {prefix}"
+            );
+        }
+        if file == "journal.rs" {
+            // Period tables are inserted, read, created and dropped whole:
+            // never updated or deleted from row by row.
+            for verb in [
+                "UPDATE {",
+                "DELETE FROM {",
+                "UPDATE durable_journal_e",
+                "UPDATE durable_journal_d",
+            ] {
+                assert!(!code.contains(verb), "journal.rs contains {verb}");
+            }
+        }
         // History is append-only: no UPDATE of events, deliveries or call
         // rows anywhere, and no DELETE outside retention and purge.
         for verb in [
@@ -121,6 +144,8 @@ fn one_writer_module_per_table() {
             "UPDATE durable_call_answers",
             "UPDATE durable_call_ends",
             "DELETE FROM durable_external_effects",
+            "DELETE FROM durable_key_blocks",
+            "UPDATE durable_key_blocks",
             "DELETE FROM durable_call_answers",
             "DELETE FROM durable_call_ends",
             "DELETE FROM durable_tenants",
@@ -192,7 +217,7 @@ async fn the_schema_has_no_triggers_or_views_and_refuses_them() {
     // Counter-test: a trigger added behind the writers' back is refused.
     connection
         .execute_batch(
-            "CREATE TRIGGER durable_sneak BEFORE INSERT ON durable_journal_events BEGIN SELECT 1; END;",
+            "CREATE TRIGGER durable_sneak BEFORE INSERT ON durable_journal_events_p1 BEGIN SELECT 1; END;",
         )
         .expect("trigger");
     drop(connection);
@@ -227,6 +252,7 @@ async fn sharing_the_file_leaves_other_tables_and_user_version_alone() {
         .collect::<rusqlite::Result<_>>()
         .expect("rows");
     let mut expected: Vec<String> = TABLES.iter().map(|t| t.to_string()).collect();
+    expected.extend(PERIOD_TABLES.iter().map(|p| format!("{p}1")));
     expected.push("journal".into());
     expected.sort();
     assert_eq!(tables, expected);
