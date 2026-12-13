@@ -479,7 +479,18 @@ mod tests {
         assert_eq!(a.drains.load(Ordering::SeqCst), 1);
         assert_eq!(b.drains.load(Ordering::SeqCst), 1);
         assert!(a.cancels.load(Ordering::SeqCst) > 0 && b.cancels.load(Ordering::SeqCst) > 0);
-        service.drain_canonical_runtime().await.unwrap();
+        // The runtime drain retries every retained original host. Host `a`
+        // still cannot confirm cleanup, so the runtime must not claim retirement.
+        assert_eq!(
+            service
+                .drain_canonical_runtime()
+                .await
+                .expect_err("uncertain host cleanup is incomplete shutdown")
+                .code,
+            "shutdown-incomplete"
+        );
+        assert_eq!(a.drains.load(Ordering::SeqCst), 2);
+        assert_eq!(b.drains.load(Ordering::SeqCst), 2);
     }
     #[tokio::test]
     async fn host_registry_refuses_duplicate_names_capacity_and_retired_runtime() {
