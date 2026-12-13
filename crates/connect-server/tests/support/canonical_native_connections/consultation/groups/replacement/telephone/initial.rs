@@ -1151,6 +1151,10 @@ async fn unanswered_public_status_case(mode: UnansweredEnd) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(settled["state"], expected, "{mode:?}: {settled}");
+    if mode == UnansweredEnd::NoAnswer {
+        // Ruling D2: a deadline fails as expired.
+        assert_eq!(settled["problem"]["code"], "expired", "{settled}");
+    }
     // Stable: a later read reports the same terminal state.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let again = serde_json::to_value(client.operation_get(&leg, scope()).await.unwrap()).unwrap();
