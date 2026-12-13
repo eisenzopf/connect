@@ -681,7 +681,9 @@ impl Leg {
         gate: &Gate,
         stage: Stage,
     ) -> Result<Progress, Refusal> {
-        if !live.current(&gate.lease) || self.finished {
+        // A replace that is ending (cancel, deadline, revocation, an
+        // unproven step, an unpublished cut) begins nothing more.
+        if !live.current(&gate.lease) || self.finished || self.ending.is_some() {
             return Err(Refusal::Forbidden);
         }
         if gate.busy {
