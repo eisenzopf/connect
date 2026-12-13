@@ -655,6 +655,24 @@ impl Line {
         self.client.close();
         self.f.server.shutdown().await.unwrap();
     }
+
+    /// The installation's SQLite file (connect-store and connect-durable
+    /// share it), for genuine storage fault fixtures.
+    pub(crate) fn database_path(&self) -> std::path::PathBuf {
+        self.f.server.store.path().to_owned()
+    }
+
+    /// The server's worker supervision (not exposed through the canonical
+    /// client).
+    pub(crate) fn readiness(&self) -> std::sync::Arc<connect_service::readiness::OperationalReadiness> {
+        self.f.server.service.readiness.clone()
+    }
+
+    /// Stop the server and return its shutdown result unchecked.
+    pub(crate) async fn shutdown_result(self) -> Result<(), String> {
+        self.client.close();
+        self.f.server.shutdown().await.map_err(|e| e.to_string())
+    }
 }
 
 /// Run one provisioning command, retrying the same logical operation while

@@ -2,6 +2,8 @@
 //! SIP and telephone behaviour through public client/server interfaces and a
 //! real SIP peer only. No SQL, no table names, no fault triggers.
 mod gate3_support;
+#[path = "behaviour/sip_admission.rs"]
+mod sip_admission;
 #[path = "behaviour/sip_inbound.rs"]
 mod sip_inbound;
 #[path = "behaviour/sip_native.rs"]
