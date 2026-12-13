@@ -641,6 +641,7 @@ pub(crate) mod durable;
 
 #[path = "sip_legs/media.rs"]
 pub(crate) mod media;
+pub(crate) mod signal;
 
 #[cfg(test)]
 #[path = "sip_legs/tests.rs"]

@@ -68,7 +68,7 @@ pub(crate) fn target(
         endpoint,
     })
 }
-fn member(
+pub(crate) fn member(
     principal: &AuthenticatedPrincipal,
     value: &connect_protocol::membership::MemberView,
     revision: u64,

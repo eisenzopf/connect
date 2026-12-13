@@ -63,6 +63,9 @@ impl LegLive {
     pub(crate) fn is_live(&self) -> bool {
         self.0.load(Ordering::Acquire) == LIVE
     }
+    pub(crate) fn is_dead(&self) -> bool {
+        self.0.load(Ordering::Acquire) == DEAD
+    }
 }
 
 /// What admission established about the phone member, once, at placement.
@@ -85,7 +88,8 @@ pub(crate) struct RuntimeLegPolicy {
     facts: Arc<LegFacts>,
     view: Arc<RouteView>,
     live: Arc<LegLive>,
-    proof: arc_swap::ArcSwapOption<PreparedMediaObservation>,
+    /// Set when Core commits the leg's prepared media; shared with leases.
+    proof: Arc<arc_swap::ArcSwapOption<PreparedMediaObservation>>,
 }
 
 /// The gate's answer for one leg at one instant.
@@ -118,6 +122,18 @@ impl RuntimeLegPolicy {
 
     fn gate(&self) -> Gate {
         self.gate_of(&self.view.current())
+    }
+
+    /// Admission into the Core conference happens before the answer, so a
+    /// pending leg is admitted by the Session gate alone; a dead one never.
+    fn admission_gate(&self) -> Gate {
+        let table = self.view.current();
+        let a = &self.facts.attachment;
+        let open = !self.live.is_dead();
+        Gate {
+            uplink: open && table.sends(a),
+            downlink: open && table.receives(a.as_str()),
+        }
     }
 
     fn scope(&self, scope: &MediaScope<'_>) -> ControlResult<()> {
@@ -187,6 +203,7 @@ impl RuntimeLegPolicy {
                 view: self.view.clone(),
                 live: self.live.clone(),
                 proof: self.proof.load_full(),
+                slot: self.proof.clone(),
             },
             owner: self.owner(gate)?,
             epoch,
@@ -253,6 +270,8 @@ struct PolicyRef {
     view: Arc<RouteView>,
     live: Arc<LegLive>,
     proof: Option<Arc<PreparedMediaObservation>>,
+    /// The policy's own proof slot, filled by `control_prepared`.
+    slot: Arc<arc_swap::ArcSwapOption<PreparedMediaObservation>>,
 }
 
 impl PolicyRef {
@@ -261,7 +280,7 @@ impl PolicyRef {
             facts: self.facts.clone(),
             view: self.view.clone(),
             live: self.live.clone(),
-            proof: arc_swap::ArcSwapOption::new(self.proof.clone()),
+            proof: Arc::new(arc_swap::ArcSwapOption::new(self.proof.clone())),
         };
         policy.owner(policy.gate())
     }
@@ -290,9 +309,10 @@ impl MediaAuthorityLease for Lease {
         &self,
         prepared: &Arc<PreparedMediaObservation>,
     ) -> ControlResult<Box<MediaOwner>> {
-        Ok(Box::new(
-            prepared.activate_for_commit(self.policy.rederive()?)?,
-        ))
+        let owner = prepared.activate_for_commit(self.policy.rederive()?)?;
+        // Later owners carry the committed observation (as the old leg did).
+        self.policy.slot.store(Some(prepared.clone()));
+        Ok(Box::new(owner))
     }
 }
 
@@ -385,6 +405,7 @@ impl MediaPolicy for RuntimeLegPolicy {
                 view: self.view.clone(),
                 live: self.live.clone(),
                 proof: self.proof.load_full(),
+                slot: self.proof.clone(),
             },
             owner,
             epoch: Arc::new(LegEpoch {
@@ -475,7 +496,7 @@ impl ParticipantControlLease for LegControl {
         {
             return Err(ParticipantControlError::Authority);
         }
-        let gate = p.gate();
+        let gate = p.admission_gate();
         if !gate.uplink && !gate.downlink {
             return Err(ParticipantControlError::Authority);
         }

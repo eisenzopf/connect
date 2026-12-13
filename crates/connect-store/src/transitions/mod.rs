@@ -7,6 +7,7 @@ mod telephone_signals;
 pub use telephone_signals::{SipNativeSignalRead, SipSignalOrigin, SipSignalRead};
 pub(crate) mod provider_sessions;
 pub use initial_telephone::{
+    InitialTelephoneAdmission,
     InitialTelephoneAnswerCapture, InitialTelephoneAnswerRecorded, InitialTelephoneAttempt,
     InitialTelephoneMediaOrigin, InitialTelephoneMediaRead, InitialTelephoneNativeRead,
     InitialTelephoneNativeSignalRead, InitialTelephoneOrigin, InitialTelephoneParent,

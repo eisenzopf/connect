@@ -507,3 +507,49 @@ impl Store {
         Ok(origin)
     }
 }
+
+/// The one admission read of a runtime SIP leg (boundary entries 2 and 3):
+/// the same authority and member checks as [`Store::prepare_initial_telephone`]
+/// in one read transaction, writing nothing. The runtime snapshots these
+/// facts once, when it places the leg; no later decision reads the Store.
+#[derive(Clone)]
+pub struct InitialTelephoneAdmission {
+    pub source: InitialTelephoneSource,
+    pub endpoint_actor: Actor,
+    pub route_actor: Actor,
+    /// Unix seconds: the earliest expiry of the caller, endpoint and route.
+    pub expires_at: i64,
+    pub conversation_revision: u64,
+}
+impl Store {
+    pub fn initial_telephone_admission(
+        &self,
+        credential: &str,
+        mut request: session_control::Request,
+        target: &str,
+        policy: &InitialTelephonePolicy,
+    ) -> Result<InitialTelephoneAdmission> {
+        request.normalize()?;
+        let mut c = self.connection()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|_| Error::storage())?;
+        let actor = actor_from_connection(&tx, credential)?;
+        let (source, endpoint_actor, route_actor, expires_at) =
+            source(self, &tx, &actor, &request, target, policy)?;
+        let conversation_revision: u64 = tx
+            .query_row(
+                "SELECT revision FROM conversations WHERE id=?1",
+                [&source.conversation_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        Ok(InitialTelephoneAdmission {
+            source,
+            endpoint_actor,
+            route_actor,
+            expires_at,
+            conversation_revision,
+        })
+    }
+}
