@@ -19,6 +19,8 @@ enum Mode {
     Unknown,
     /// Never answers the creation.
     Stall,
+    /// Creates, then never acknowledges the export.
+    StallExport,
 }
 
 #[derive(Clone)]
@@ -51,7 +53,7 @@ async fn create(
             std::future::pending::<()>().await;
             unreachable!()
         }
-        Mode::Ack | Mode::LostAck => Json(json!({"id":s.reference,"transport":{"websocketCallUrl":format!("{}/{}/transport",s.base.replace("http:","ws:"),s.reference)}})).into_response(),
+        Mode::Ack | Mode::LostAck | Mode::StallExport => Json(json!({"id":s.reference,"transport":{"websocketCallUrl":format!("{}/{}/transport",s.base.replace("http:","ws:"),s.reference)}})).into_response(),
     }
 }
 
@@ -86,6 +88,9 @@ async fn transport(mut socket: WebSocket, s: Provider) {
         if s.mode == Mode::LostAck {
             let _ = socket.close().await;
             return;
+        }
+        if s.mode == Mode::StallExport {
+            continue;
         }
         let body = value["message"]["content"].as_str().unwrap().to_owned();
         socket.send(Message::Text(json!({"type":"conversation-update","messagesOpenAIFormatted":[{"role":"system","content":body}]}).to_string().into())).await.unwrap();
@@ -386,6 +391,10 @@ pub(super) struct RestartCase {
     stall: Running,
     conversation: String,
     delivery: String,
+    /// A second session whose creation the provider confirmed before the
+    /// restart; its export is still unanswered. Owner path only: the old
+    /// path admits one provider session at a time.
+    confirmed: Option<(Running, String)>,
 }
 
 pub(super) async fn begin_restart(f: &Fixture, key: &str, endpoint: &str) -> RestartCase {
@@ -406,10 +415,30 @@ pub(super) async fn begin_restart(f: &Fixture, key: &str, endpoint: &str) -> Res
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     drop(session);
+    if std::env::var_os("CONNECT_ASSISTANT_OWNER_PATH").is_none() {
+        return RestartCase {
+            stall,
+            conversation,
+            delivery,
+            confirmed: None,
+        };
+    }
+    let confirmed = provider(Mode::StallExport, "behaviour-restart-confirmed").await;
+    let session = start(f, key, endpoint, "behaviour-restart-confirmed", &confirmed)
+        .await
+        .unwrap();
+    let confirmed_delivery = session.delivery_id().to_owned();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while confirmed.provider.exports.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < until, "export never sent");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(session);
     RestartCase {
         stall,
         conversation,
         delivery,
+        confirmed: Some((confirmed, confirmed_delivery)),
     }
 }
 
@@ -421,7 +450,29 @@ pub(super) async fn after_restart(f: &Fixture, case: RestartCase) {
     assert!(lifecycle.creation_admitted && !lifecycle.creation_confirmed);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(case.stall.provider.creations.load(Ordering::SeqCst), 1);
+    // A creation the provider confirmed before the restart stays confirmed,
+    // with its reference; the unanswered export is not claimed delivered.
+    let Some((running, confirmed_delivery)) = case.confirmed else {
+        println!("assistant behaviour: restart kept the result and never resubmitted the creation");
+        case.stall.task.abort();
+        let _ = case.stall.task.await;
+        return;
+    };
+    let confirmed = receipt(f, &case.conversation, &confirmed_delivery).await;
+    assert_eq!(confirmed.state, "uncertain");
+    assert_eq!(
+        confirmed.provider_ref.as_deref(),
+        Some("behaviour-restart-confirmed")
+    );
+    let lifecycle = confirmed.lifecycle.as_ref().unwrap();
+    assert!(lifecycle.creation_admitted && lifecycle.creation_confirmed);
+    assert!(!lifecycle.delivery_confirmed);
+    assert_eq!(running.provider.creations.load(Ordering::SeqCst), 1);
+    assert_eq!(running.provider.exports.load(Ordering::SeqCst), 1);
     println!("assistant behaviour: restart kept the result and never resubmitted the creation");
+    println!("assistant behaviour: restart kept a confirmed creation and never resubmitted it");
     case.stall.task.abort();
     let _ = case.stall.task.await;
+    running.task.abort();
+    let _ = running.task.await;
 }

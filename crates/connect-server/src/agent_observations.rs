@@ -84,6 +84,12 @@ impl AgentObservationConfig {
 enum Memory {
     Public(AssistantProviderContext, Arc<AssistantProviderApplied>),
     Private(PrivateProviderContext, Arc<PrivateProviderApplied>),
+    /// Owner-path public session (D6): the host's live state is the memory.
+    Owned {
+        host: Arc<connect_service::AssistantHost>,
+        delivery: String,
+        bound: Arc<connect_store::AssistantObservationOrigin>,
+    },
 }
 pub(crate) struct Capture {
     source: Arc<ProviderObservationSource>,
@@ -131,6 +137,26 @@ impl Capture {
         )
         .await
     }
+    /// Owner-path public session: bind after the context was delivered.
+    pub(crate) async fn owned(
+        service: &Arc<Service>,
+        config: Option<&AgentObservationConfig>,
+        host: &Arc<connect_service::AssistantHost>,
+        session: &connect_service::AssistantSession,
+        provider_ref: &str,
+    ) -> Result<Option<Self>> {
+        Self::bind(
+            service,
+            config,
+            Memory::Owned {
+                host: host.clone(),
+                delivery: session.delivery.clone(),
+                bound: session.observation.clone(),
+            },
+            provider_ref,
+        )
+        .await
+    }
     async fn bind(
         service: &Arc<Service>,
         config: Option<&AgentObservationConfig>,
@@ -145,6 +171,7 @@ impl Capture {
             let s = service.clone();
             let c = config.clone();
             let m = memory.clone();
+            let reference = provider_ref.to_owned();
             let result = tokio::task::spawn_blocking(move || match m {
                 Memory::Public(ctx, receipt) => s.bind_assistant_observation_source_with_work(
                     &c.publisher,
@@ -157,6 +184,19 @@ impl Capture {
                     &c.publisher,
                     &ctx,
                     receipt,
+                    c.capabilities,
+                    c.work,
+                ),
+                Memory::Owned {
+                    host,
+                    delivery,
+                    bound,
+                } => s.bind_owned_assistant_observation_source(
+                    &c.publisher,
+                    &host,
+                    &delivery,
+                    &reference,
+                    bound,
                     c.capabilities,
                     c.work,
                 ),
@@ -296,6 +336,9 @@ async fn publish(
                 Memory::Private(ctx, receipt) => {
                     let read = s.store.try_private_provider_media_read(&ctx, &receipt).map_err(|e|{tracing::debug!(phase="private-read",code=%e.code,"Agent observation refused");e})?;
                     s.publish_private_observation(&origin, &read, &event, data).map_err(|e|{tracing::debug!(phase="private-publish",code=%e.code,"Agent observation refused");e})
+                }
+                Memory::Owned { .. } => {
+                    s.publish_owned_assistant_observation(&origin, &event, data)
                 }
             });
             let result = attempt.await;

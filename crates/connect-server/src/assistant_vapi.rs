@@ -151,6 +151,10 @@ impl AssistantVapiContextSession {
         // Keep the large setup state out of every caller's async state machine.
         // The original task, cancellation and cleanup remain in the same flow.
         Box::pin(async move {
+            if owner::enabled() {
+                return owner::session(service, operation_id, selection, profile, secrets, audio)
+                    .await;
+            }
             let transport = profile.transport();
             let validation = transport.validate();
             let svc = service.clone();
@@ -638,6 +642,7 @@ async fn run(
 }
 mod initialization;
 mod media;
+mod owner;
 mod updates;
 async fn monitor(
     service: &Arc<Service>,

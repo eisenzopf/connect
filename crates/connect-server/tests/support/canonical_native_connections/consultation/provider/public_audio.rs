@@ -457,15 +457,42 @@ async fn verify_one(
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let delivery = job.delivery_id().to_owned();
     assert!(job.shutdown().await.is_err());
     assert_eq!(provider.ended.load(Ordering::SeqCst), 1);
     let before = provider.received.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(provider.received.load(Ordering::SeqCst), before);
+    // The provider call's closure is read from the public receipt, the
+    // native connection's retirement from the Connection itself.
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let (state,closed):(String,bool)=c.query_row("SELECT v.state,p.closed_at IS NOT NULL FROM native_assistant_providers p JOIN connections v ON v.id=p.connection_id WHERE p.connection_id=?1",[&conn],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let state: String = c
+        .query_row("SELECT state FROM connections WHERE id=?1", [&conn], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(state, "retired");
-    assert!(closed);
+    let op = connect_client::application::ApplicationOperation::try_from(
+        connect_protocol::Operation::ContextDeliveries {
+            conversation_id: cid.into(),
+            before: None,
+            limit: 100,
+        },
+    )
+    .unwrap();
+    let connect_protocol::Outcome::ContextDeliveries(page) = api.execute(op).await.unwrap() else {
+        panic!()
+    };
+    let closed = page
+        .deliveries
+        .iter()
+        .find(|d| d.id == delivery)
+        .and_then(|d| d.lifecycle.as_ref())
+        .is_some_and(|l| l.closed);
+    assert!(
+        closed,
+        "revoked audio provider call was not recorded closed"
+    );
     println!("actual public provider audio: {timing:?}; owned signed peer; pre-ACK packets={pre_ack_packets}; initial native frames={received}; update resumed native frames={resumed}; provider frames={before}; exact update/replay receipts; context revocation closed provider and drained owned peer");
     server.abort();
     let _ = server.await;
