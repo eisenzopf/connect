@@ -323,34 +323,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let scope = membership
             .as_ref()
             .and_then(|m| self.owner_scope(original, &held, m));
-        ReplaceLive {
-            original: original.as_str().to_owned(),
-            revision: held.revision,
-            leases: self.lease_snapshot(),
-            origin: held.scope.request.clone().map(|request| ReplaceOrigin {
-                record_id: original.as_str().to_owned(),
-                request,
-                credential: held.credential.clone(),
-                digest: held.digest.clone(),
-            }),
-            credential: Some(LiveCredential {
-                credential_id: held.credential.clone(),
-                identity_id: held.identity.clone(),
-                tenant_id: held.tenant.clone(),
-                scopes: if held.may_replace {
-                    vec![super::replace_submit::COMMAND_TYPE.to_owned()]
-                } else {
-                    Vec::new()
-                },
-                // An unknown expiry is no authority (never "forever").
-                expires_at: held.credential_expires_at.unwrap_or(i64::MIN),
-            }),
-            context: scope
-                .zip(held.target.as_ref())
-                .map(|(scope, target)| ReplaceContext::of(&scope, target)),
-            membership,
-            ..ReplaceLive::default()
-        }
+        assemble(original, &held, self.lease_snapshot(), membership, scope)
     }
 
     fn lease_snapshot(
@@ -454,8 +427,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     /// The moving participant's membership as the Session owner holds it
-    /// now: its published permit (epoch) and whether the incumbent
-    /// attachment is still active. None when the owner holds no permit.
+    /// now: its published permit (epoch), its projected Session role and
+    /// whether the incumbent attachment is still active. None when the
+    /// owner holds no permit or no role.
     /// Requests and command payloads never fill this.
     fn membership(
         &self,
@@ -464,6 +438,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         old: &ConnectionId,
     ) -> Option<CurrentMembership> {
         let owner = self.owner()?;
+        // The Session role as the owner's projection holds it; without one
+        // there is no membership to act on (never a default role).
+        let role = owner.role_of(old)?;
         owner
             .read(slot, |s| {
                 let permit = s.permit_of(participant)?;
@@ -474,7 +451,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 Some(CurrentMembership {
                     participant_id: participant.as_str().to_owned(),
                     membership_epoch: permit.epoch,
-                    presence: if present { "present" } else { "away" }.into(),
+                    presence: role.to_string(),
+                    present,
                     current: true,
                 })
             })
@@ -778,6 +756,50 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             }
         });
         true
+    }
+}
+
+/// The one constructor of the media path's snapshot in connect-service. Its
+/// inputs are owner memory ([`Held`]: session-runtime IDs, admission's
+/// request and the bound [`TargetEndpoint`]), the owner's lease generations,
+/// membership and [`OwnerScope`]: owner and connect-media types only.
+/// connect-media cannot name a Store type (no dependency; see the
+/// `compile_fail` example on [`ReplaceLive`]), and this signature admits
+/// none, so no Store row can reach the snapshot.
+fn assemble(
+    original: &OriginalId,
+    held: &Held,
+    leases: std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64>,
+    membership: Option<CurrentMembership>,
+    scope: Option<OwnerScope>,
+) -> ReplaceLive {
+    ReplaceLive {
+        original: original.as_str().to_owned(),
+        revision: held.revision,
+        leases,
+        origin: held.scope.request.clone().map(|request| ReplaceOrigin {
+            record_id: original.as_str().to_owned(),
+            request,
+            credential: held.credential.clone(),
+            digest: held.digest.clone(),
+        }),
+        credential: Some(LiveCredential {
+            credential_id: held.credential.clone(),
+            identity_id: held.identity.clone(),
+            tenant_id: held.tenant.clone(),
+            scopes: if held.may_replace {
+                vec![super::replace_submit::COMMAND_TYPE.to_owned()]
+            } else {
+                Vec::new()
+            },
+            // An unknown expiry is no authority (never "forever").
+            expires_at: held.credential_expires_at.unwrap_or(i64::MIN),
+        }),
+        context: scope
+            .zip(held.target.as_ref())
+            .map(|(scope, target)| ReplaceContext::of(&scope, target)),
+        membership,
+        ..ReplaceLive::default()
     }
 }
 

@@ -1021,11 +1021,11 @@ impl Policy {
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
-        self.project_attach(&connection);
+        self.project_attach(&connection, &read.target().session.actor.role);
         Ok(connection)
     }
     /// Shadow projection only: the Store path still decides every move.
-    fn project_attach(&self, connection: &Connection) {
+    fn project_attach(&self, connection: &Connection, role: &str) {
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -1043,11 +1043,12 @@ impl Policy {
         match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
             Ok(slot) => {
                 owner.project_owner(
-                    id,
+                    id.clone(),
                     origin.connection_id(),
                     &connection.principal.subject,
                     slot,
                 );
+                owner.project_role(id, role);
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }

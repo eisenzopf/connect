@@ -215,6 +215,10 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
             ((), Vec::new())
         })
         .unwrap();
+    // The registry projects each participant's Session role with the
+    // attachment (canonical_media's project_attach).
+    replacer.owner().project_role(c("laptop"), "speaker");
+    replacer.owner().project_role(c("bob"), "speaker");
     Rig {
         carriers,
         replacer,
@@ -1282,20 +1286,162 @@ async fn held_media_authority_is_fresh_and_never_assumed() {
     r.stop.cancel();
 }
 
-/// E-c: no Store replacement read can fill the snapshot. The adapter holds
-/// no conversion from a Store row, and the carriers name no Store type.
-#[test]
-fn no_store_replacement_row_reaches_the_snapshot() {
-    let adapter = include_str!("replace_media_adapter.rs");
-    let carriers = include_str!("replace.rs");
-    for source in [adapter, carriers] {
-        for forbidden in [
-            "connect_store",
-            "store::Native",
-            "store::Telephone",
-            "NativeReplacementContext",
-        ] {
-            assert!(!source.contains(forbidden), "{forbidden}");
-        }
+/// A telephone target's audio rights under the snapshot's context, as the
+/// telephone adapter derives them (`ControlFacts::role` = context role).
+fn phone_may_send_audio(context: &ReplaceContext) -> bool {
+    use connect_media::replace::live::LiveRoute;
+    use connect_media::replace::telephone::{
+        control_authority, ControlFacts, ControlScope, Member, Target,
+    };
+    let route = LiveRoute {
+        route_ref: "route-1".into(),
+        credential_scopes: vec!["sip_dial".into()],
+        target_secret_ref: Some("route-1".into()),
+        credential_id: "route-cred".into(),
+        identity_id: context.target_route_owner_id.clone(),
+        recipients: Default::default(),
+        expires_at: i64::MAX,
+        sip_authority: "pbx.example".into(),
+    };
+    let member = Member {
+        identity_id: context.identity_id.clone(),
+        participant_id: context.participant_id.clone(),
+        epoch: context.membership_epoch,
+    };
+    let grant = control_authority(
+        &route,
+        &ControlScope {
+            stopping: false,
+            cancelled: false,
+            committed: false,
+            expired: false,
+            has_plan: false,
+            intent_matches: true,
+            conversation_id: context.conversation_id.clone(),
+            session_id: context.session_id.clone(),
+            same_operator_credential: true,
+        },
+        &ControlFacts {
+            conversation_id: context.conversation_id.clone(),
+            session_id: context.session_id.clone(),
+            target_principal_id: context.target_route_owner_id.clone(),
+            target_principal_expired: false,
+            source: member.clone(),
+            role: context.role.clone(),
+            source_receives_audio: true,
+            source_sends_audio: true,
+        },
+        context,
+        &Target {
+            route_owner_id: context.target_route_owner_id.clone(),
+            member,
+            endpoint_id: context.target_endpoint_id.clone(),
+            device_id: context.target_device_id.clone(),
+            destination: route.destination(&context.target_address),
+        },
+    )
+    .expect("authorized telephone target");
+    grant.may_send_audio
+}
+
+fn telephone(device: &str) -> connect_media::replace::TargetEndpoint {
+    connect_media::replace::TargetEndpoint {
+        transport: connect_protocol::provisioning::EndpointTransport::Telephone,
+        address: "1001".into(),
+        secret_ref: Some("route-1".into()),
+        ..endpoint(device)
     }
+}
+
+/// E-c fix (validator, security): the snapshot's role is the Session role
+/// the owner's projection holds, never the attachment's presence. An
+/// observer moved to a phone cannot send audio; a speaker can; and with no
+/// projected role there is no membership and no context at all.
+#[tokio::test]
+async fn an_observer_moved_to_a_phone_cannot_send_audio() {
+    let r = rig();
+    let owner = r.replacer.owner().clone();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_role(c("laptop"), "observer");
+    r.replacer
+        .submit(r.slot, &grant(), scoped("op-observer"))
+        .unwrap();
+    let original = o("op-observer");
+    assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
+
+    let live = r.carriers.snapshot(Some(&original));
+    let membership = live.membership.clone().unwrap();
+    assert_eq!(membership.presence, "observer", "the Session role");
+    assert!(membership.present, "attachment presence is separate");
+    let context = live.context.clone().unwrap();
+    assert_eq!(context.role, "observer");
+    assert!(
+        !phone_may_send_audio(&context),
+        "an observer sends no audio"
+    );
+    // Every other reader of the role sees the same Session role.
+    let target = crate::session_runtime::replace_media_adapter::target_member(
+        &live,
+        "idn-alice",
+        "cnv",
+        connect_protocol::provisioning::IdentityKind::Human,
+    )
+    .unwrap();
+    assert_eq!(target.role, "observer");
+    let c2 =
+        crate::session_runtime::replace_media_adapter::owner_member(&live, "idn-alice").unwrap();
+    assert!(c2.present);
+
+    // The registry projects speaker: the same move may send audio.
+    owner.project_role(c("laptop"), "speaker");
+    let speaker = r.carriers.snapshot(Some(&original)).context.unwrap();
+    assert_eq!(speaker.role, "speaker");
+    assert!(phone_may_send_audio(&speaker));
+
+    // Counter: presence never stands in for the role. Without a projected
+    // role the owner holds no membership, so there is no context to act on.
+    owner.project_detach(r.slot, &c("laptop")).unwrap();
+    owner
+        .turn(r.slot, |s| {
+            let _ = s.attach(c("laptop"), p("alice"));
+            ((), Vec::new())
+        })
+        .unwrap();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    let unroled = r.carriers.snapshot(Some(&original));
+    assert!(unroled.membership.is_none());
+    assert!(unroled.context.is_none());
+    r.stop.cancel();
+}
+
+/// E-c fix: the snapshot's one constructor takes owner memory only.
+#[tokio::test]
+async fn the_snapshot_is_assembled_from_owner_memory_only() {
+    let r = rig();
+    let original = o("op-assemble");
+    let held = Held {
+        revision: 3,
+        slot: r.slot,
+        participant: p("alice"),
+        old: c("laptop"),
+        conversation: "cnv".into(),
+        session: "ses".into(),
+        credential: "cred".into(),
+        digest: "dig".into(),
+        identity: "idn-alice".into(),
+        tenant: "tnt".into(),
+        may_replace: false,
+        credential_expires_at: None,
+        scope: ReplaceScope::default(),
+        target: None,
+    };
+    let live = assemble(&original, &held, Default::default(), None, None);
+    assert_eq!((live.original.as_str(), live.revision), ("op-assemble", 3));
+    // No scope or target: no context; an unknown expiry is no authority.
+    assert!(live.context.is_none() && live.origin.is_none());
+    let credential = live.credential.unwrap();
+    assert!(credential.scopes.is_empty());
+    assert_eq!(credential.expires_at, i64::MIN);
+    r.stop.cancel();
 }

@@ -72,7 +72,7 @@ pub(crate) fn owner_member(
         identity_id: identity.to_owned(),
         membership_epoch: m.membership_epoch,
         active: m.current,
-        present: m.presence == "present",
+        present: m.present,
     })
 }
 

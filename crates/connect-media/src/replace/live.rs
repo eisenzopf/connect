@@ -101,7 +101,16 @@ pub struct TargetEndpoint {
 }
 
 impl ReplaceContext {
-    /// The context from the owner's scope and the bound target endpoint.
+    /// The context from the owner's scope and the bound target endpoint:
+    /// the only constructor besides a literal, and it takes connect-media
+    /// types only. A raw JSON row, for example, does not compile:
+    ///
+    /// ```compile_fail
+    /// use connect_media::replace::{ReplaceContext, TargetEndpoint};
+    /// fn from_row(row: &serde_json::Value, target: &TargetEndpoint) -> ReplaceContext {
+    ///     ReplaceContext::of(row, target)
+    /// }
+    /// ```
     pub fn of(scope: &OwnerScope, target: &TargetEndpoint) -> Self {
         Self {
             operation_record_id: scope.operation_record_id.clone(),
@@ -459,6 +468,15 @@ pub struct ReadyInputs {
 }
 
 /// Everything the media path reads, as one owner-filled snapshot.
+///
+/// Every field is a connect-media, connect-protocol or session-runtime
+/// value. This crate cannot name a Store type at all (connect-store is not
+/// a dependency), so neither the snapshot nor its constructors can hold one:
+///
+/// ```compile_fail
+/// // connect-store is not a dependency of connect-media.
+/// let _ = std::any::type_name::<connect_store::NativeReplacementContext>();
+/// ```
 #[derive(Clone, Default)]
 pub struct ReplaceLive {
     /// The replace's original operation ID.
@@ -498,8 +516,12 @@ pub struct ReplaceLive {
 pub struct CurrentMembership {
     pub participant_id: String,
     pub membership_epoch: u64,
-    /// The presence role the participant holds now.
+    /// The Session (presence) role the participant holds now, for example
+    /// `observer`: the owner's membership state, never the request and
+    /// never whether the device is attached.
     pub presence: String,
+    /// The incumbent attachment is still active (the appearance is current).
+    pub present: bool,
     /// Still a current member of the conversation.
     pub current: bool,
 }
@@ -595,6 +617,7 @@ mod tests {
             participant_id: "alice".into(),
             membership_epoch: 2,
             presence: "speaker".into(),
+            present: true,
             current: true,
         };
         live.membership = Some(member.clone());

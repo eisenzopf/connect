@@ -158,10 +158,21 @@ pub(crate) struct Attached {
 struct Projections {
     by_runtime: std::collections::HashMap<ConnectionId, (Arc<str>, Arc<str>, SlotRef)>,
     by_public: std::collections::HashMap<Arc<str>, ConnectionId>,
+    /// The Session role of the participant behind each attachment, as the
+    /// registry's authorized membership read projected it (the same
+    /// boundary exception as the permit's epoch).
+    roles: std::collections::HashMap<ConnectionId, Arc<str>>,
 }
 
 impl Projections {
+    /// The attachment ended: its owner, public ID and role go.
     fn remove(&mut self, connection: &ConnectionId) {
+        self.roles.remove(connection);
+        self.remove_owner(connection);
+    }
+
+    /// Re-projecting the owner keeps the projected role.
+    fn remove_owner(&mut self, connection: &ConnectionId) {
         if let Some((_, public, _)) = self.by_runtime.remove(connection) {
             if self.by_public.get(&public) == Some(connection) {
                 self.by_public.remove(&public);
@@ -333,7 +344,7 @@ impl SessionRuntime {
         slot: SlotRef,
     ) {
         let mut projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
-        projections.remove(&connection);
+        projections.remove_owner(&connection);
         let public: Arc<str> = public.into();
         projections
             .by_public
@@ -341,6 +352,27 @@ impl SessionRuntime {
         projections
             .by_runtime
             .insert(connection, (identity.into(), public, slot));
+    }
+
+    /// Projection: the Session role of the participant behind `connection`
+    /// (for example `observer`). Never taken from a request or from the
+    /// attachment's presence.
+    pub(crate) fn project_role(&self, connection: ConnectionId, role: &str) {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .roles
+            .insert(connection, role.into());
+    }
+
+    /// The Session role projected for an attached connection, from memory.
+    pub(crate) fn role_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .roles
+            .get(connection)
+            .cloned()
     }
 
     /// The identity behind an attached connection, from memory.
