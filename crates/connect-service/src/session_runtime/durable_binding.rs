@@ -5,45 +5,94 @@
 //! - `accept`: one operation row (`Tx::accept`);
 //! - `begin_external`: the attempt as Submitting plus the operation's move to
 //!   Committing (`Tx::begin_effect`), committed before the attempt is sent;
-//! - `finish`: the outcome and the client journal entries together
-//!   (`Tx::finish` then `Tx::append`, one commit).
+//! - `finish`: the outcome (`Tx::finish_kept`), then the client journal
+//!   entries through connect-store's one journal writer
+//!   ([`JournalWriter`], boundary entry 6), never `durable_journal`.
 //!
 //! The binding keeps the durable crate's `Accepted` handle of every open
-//! command so that only the accepting process can finish it, and only once.
+//! command so that only the accepting process can finish it. A finish whose
+//! write fails keeps the handle: the caller retries the same finish under the
+//! same operation ID once the writer recovers (ruling 3). A finish that
+//! committed but whose journal entries were not appended keeps them owed; the
+//! retry appends them, each once (stable entry IDs). If the process ends
+//! first, start-up recovery closes the operation.
+//!
 //! Methods block on the worker; they run on the service's durable lane
 //! (`spawn_blocking`), never in an owner turn or on a media path.
+//!
+//! Durable states (schema v1): a deadline is Failed with code `expired`
+//! (Unknown if an attempt was already sent); a cancel is Failed with code
+//! [`CANCELLED`], because v1 has no Cancelled state. Schema v2 adds a
+//! `cancelled` state: only [`finish_in`] and [`record_of`] change.
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableRecord, DurableSink, DurableState,
     ExternalAttempt, Finish, JournalNote, OperationKey,
 };
 use connect_durable as durable;
+use connect_store::RuntimeJournalEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Failure code of a cancelled command (the durable crate has no Cancelled
-/// state: a cancel is a failed outcome with this code).
+/// Failure code of a cancelled command (schema v1 has no Cancelled state: a
+/// cancel is a failed outcome with this code; v2 writes `cancelled`).
 pub(crate) const CANCELLED: &str = "cancelled";
 
+/// connect-store's single journal writer, as the binding uses it.
+pub(crate) trait JournalWriter: Send + Sync + 'static {
+    fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError>;
+}
+
+impl JournalWriter for connect_store::Store {
+    fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError> {
+        match self.append_runtime_journal(entries) {
+            Ok(_) => Ok(()),
+            // A failed COMMIT may still have reached the file; the stable
+            // entry IDs make the retry safe.
+            Err(error) if error.code == "storage" => Err(DurableError::Unknown),
+            Err(_) => Err(DurableError::Refused),
+        }
+    }
+}
+
 struct Open {
-    handle: durable::Accepted,
+    handle: Arc<durable::Accepted>,
     conversation: String,
+}
+
+/// A committed finish whose journal entries are not yet appended.
+struct Owed {
+    record: durable::OperationRecord,
+    outcome: Finish,
+    entries: Vec<RuntimeJournalEntry>,
 }
 
 pub(crate) struct DurableBinding {
     durable: Arc<durable::Durable>,
+    journal: Arc<dyn JournalWriter>,
     runtime: tokio::runtime::Handle,
     open: Mutex<HashMap<OperationKey, Open>>,
+    owed: Mutex<HashMap<OperationKey, Owed>>,
     spent: Mutex<durable::Cost>,
 }
 
 impl DurableBinding {
-    pub(crate) fn new(durable: Arc<durable::Durable>, runtime: tokio::runtime::Handle) -> Self {
+    pub(crate) fn new(
+        durable: Arc<durable::Durable>,
+        journal: Arc<dyn JournalWriter>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
         Self {
             durable,
+            journal,
             runtime,
             open: Mutex::new(HashMap::new()),
+            owed: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
         }
+    }
+
+    pub(crate) fn durable(&self) -> &Arc<durable::Durable> {
+        &self.durable
     }
 
     /// SQL work of every call so far (counted when the durable worker meters).
@@ -63,6 +112,10 @@ impl DurableBinding {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn owed(&self) -> std::sync::MutexGuard<'_, HashMap<OperationKey, Owed>> {
+        self.owed.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn write<R, F>(&self, body: F) -> Result<R, durable::Error>
     where
         F: for<'t, 'c> FnOnce(&'t mut durable::Tx<'c>) -> durable::Result<R> + Send + 'static,
@@ -71,6 +124,23 @@ impl DurableBinding {
         self.runtime
             .block_on(self.durable.write(body))
             .map(|done| self.charge(done))
+    }
+
+    /// Append what a committed finish owes the journal; keep it owed on error.
+    fn pay(&self, key: &OperationKey) -> Result<DurableRecord, DurableError> {
+        let Some(owed) = self.owed().remove(key) else {
+            return Err(DurableError::NotOpen);
+        };
+        match self.journal.append(&owed.entries) {
+            Ok(()) => Ok(record_of(&owed.record)),
+            Err(error) => {
+                self.owed().insert(key.clone(), owed);
+                Err(match error {
+                    DurableError::NotOpen => DurableError::Refused,
+                    other => other,
+                })
+            }
+        }
     }
 }
 
@@ -130,16 +200,17 @@ fn record_of(record: &durable::OperationRecord) -> DurableRecord {
     }
 }
 
-/// Finish an open attempt with `outcome`. `expired` and an unknown result
-/// after an attempt are restart-style close-outs in the durable crate, so they
-/// are applied conditionally on the revision read in the same transaction.
+/// Finish an open attempt with `outcome`, keeping the handle. `expired` and
+/// an unknown result after an attempt are restart-style close-outs in schema
+/// v1, so they are applied conditionally on the revision read in the same
+/// transaction.
 fn finish_in(
     tx: &mut durable::Tx<'_>,
-    handle: durable::Accepted,
+    handle: &durable::Accepted,
     outcome: &Finish,
 ) -> durable::Result<durable::OperationRecord> {
     use durable::{Close, OperationState as S, Outcome};
-    let close = |tx: &mut durable::Tx<'_>, handle: durable::Accepted, close: Close| {
+    let close = |tx: &mut durable::Tx<'_>, close: Close| {
         let current = tx
             .reads()
             .operation(handle.key())?
@@ -159,25 +230,74 @@ fn finish_in(
     };
     match outcome {
         Finish::Completed { result_json } => {
-            tx.finish(handle, Outcome::Succeeded(Some(result_json)))
+            tx.finish_kept(handle, Outcome::Succeeded(Some(result_json)))
         }
-        Finish::Failed { code } if code == durable::EXPIRED => close(tx, handle, Close::Expired),
-        Finish::Failed { code } => tx.finish(
+        Finish::Failed { code } if code == durable::EXPIRED => close(tx, Close::Expired),
+        Finish::Failed { code } => tx.finish_kept(
             handle,
             Outcome::Failed {
                 code,
                 outcome_json: None,
             },
         ),
-        Finish::Cancelled => tx.finish(
+        Finish::Cancelled => tx.finish_kept(
             handle,
             Outcome::Failed {
                 code: CANCELLED,
                 outcome_json: None,
             },
         ),
-        Finish::Unknown => close(tx, handle, Close::Unknown),
+        Finish::Unknown => close(tx, Close::Unknown),
     }
+}
+
+/// The client state a finished record reports.
+fn client_state(record: &DurableRecord) -> &'static str {
+    match record.state {
+        DurableState::Accepted => "accepted",
+        DurableState::Committing => "committing",
+        DurableState::Completed => "completed",
+        DurableState::Failed => "failed",
+        DurableState::Cancelled => "cancelled",
+        DurableState::Unknown => "unknown",
+    }
+}
+
+/// The finish's journal entries, with IDs stable across retries.
+fn entries_of(
+    record: &durable::OperationRecord,
+    conversation: &str,
+    journal: &[JournalNote],
+) -> Vec<RuntimeJournalEntry> {
+    let view = record_of(record);
+    journal
+        .iter()
+        .enumerate()
+        .map(|(n, note)| {
+            let outcome: serde_json::Value =
+                serde_json::from_str(&note.body_json).unwrap_or(serde_json::Value::Null);
+            RuntimeJournalEntry {
+                id: format!(
+                    "rt-{}-{}-{}-{n}",
+                    record.record_id, record.attempt, record.revision
+                ),
+                recipient: note.recipient.clone(),
+                conversation_id: conversation.to_owned(),
+                kind: note.kind.to_owned(),
+                data_json: serde_json::json!({
+                    "operation_id": record.key.operation_id,
+                    "record_id": record.record_id.to_string(),
+                    "command_type": record.command_type,
+                    "state": client_state(&view),
+                    "code": record.code,
+                    "outcome": outcome,
+                })
+                .to_string(),
+                resource_revision: record.revision,
+                membership: note.membership.clone(),
+            }
+        })
+        .collect()
 }
 
 impl DurableSink for DurableBinding {
@@ -188,6 +308,7 @@ impl DurableSink for DurableBinding {
         let conversation = record.conversation.clone();
         let session = record.session.clone();
         let intent = record.intent_json.clone();
+        let expires_at = record.expires_at;
         let accepted = self.write(move |tx| {
             tx.accept(durable::AcceptIntent {
                 key: &key,
@@ -196,7 +317,7 @@ impl DurableSink for DurableBinding {
                 conversation_id: Some(&conversation),
                 session_id: Some(&session),
                 intent_json: Some(&intent),
-                expires_at: None,
+                expires_at,
             })
         });
         match accepted {
@@ -208,7 +329,7 @@ impl DurableSink for DurableBinding {
                 self.lock().insert(
                     record.key.clone(),
                     Open {
-                        handle,
+                        handle: Arc::new(handle),
                         conversation: record.conversation.clone(),
                     },
                 );
@@ -225,53 +346,30 @@ impl DurableSink for DurableBinding {
         accepted: &AcceptedRef,
         attempt: &ExternalAttempt,
     ) -> Result<(), DurableError> {
-        // The durable crate's handle is not shareable, so the attempt is
-        // written by a transaction that borrows it back for its duration.
-        let open = self
-            .lock()
-            .remove(&accepted.key)
-            .ok_or(DurableError::NotOpen)?;
-        if open.handle.record_id().to_string() != accepted.record_id {
-            self.lock().insert(accepted.key.clone(), open);
-            return Err(DurableError::NotOpen);
-        }
+        let handle = match self.lock().get(&accepted.key) {
+            Some(open) if open.handle.record_id().to_string() == accepted.record_id => {
+                open.handle.clone()
+            }
+            _ => return Err(DurableError::NotOpen),
+        };
         let attempt = attempt.clone();
-        let Open {
-            handle,
-            conversation,
-        } = open;
-        let (handle, result) = self
-            .runtime
-            .block_on(self.durable.write(move |tx| {
-                let result = tx.begin_effect(
-                    &handle,
-                    durable::EffectIntent {
-                        id: &attempt.id,
-                        provider: attempt.provider,
-                        idempotency_key: &attempt.idempotency_key,
-                        provider_ref: None,
-                    },
-                );
-                match result {
-                    Ok(()) => Ok((handle, Ok(()))),
-                    // The same attempt was recorded before: idempotent.
-                    Err(durable::Error::Conflict(_)) => Ok((handle, Err(()))),
-                    Err(other) => Err(other),
-                }
-            }))
-            .map(|done| self.charge(done))
-            .map_err(error)?;
-        self.lock().insert(
-            accepted.key.clone(),
-            Open {
-                handle,
-                conversation,
-            },
-        );
-        // Err(()) is the same attempt recorded earlier: nothing new to send
-        // past what was already reserved, which is the caller's concern.
-        let _ = result;
-        Ok(())
+        self.write(move |tx| {
+            let result = tx.begin_effect(
+                &handle,
+                durable::EffectIntent {
+                    id: &attempt.id,
+                    provider: attempt.provider,
+                    idempotency_key: &attempt.idempotency_key,
+                    provider_ref: None,
+                },
+            );
+            match result {
+                // The same attempt was recorded before: idempotent.
+                Ok(()) | Err(durable::Error::Conflict(_)) => Ok(()),
+                Err(other) => Err(other),
+            }
+        })
+        .map_err(error)
     }
 
     fn finish(
@@ -280,12 +378,22 @@ impl DurableSink for DurableBinding {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError> {
-        let open = self.lock().remove(&accepted.key);
-        let Some(Open {
-            handle,
-            conversation,
-        }) = open
-        else {
+        // A committed finish with entries still owed: append them.
+        let owed = self
+            .owed()
+            .get(&accepted.key)
+            .map(|o| (o.record.record_id.to_string(), o.outcome.clone()));
+        if let Some((record_id, done)) = owed {
+            if record_id != accepted.record_id || done != *outcome {
+                return Err(DurableError::NotOpen);
+            }
+            return self.pay(&accepted.key);
+        }
+        let open = self
+            .lock()
+            .get(&accepted.key)
+            .map(|o| (o.handle.clone(), o.conversation.clone()));
+        let Some((handle, conversation)) = open else {
             // Already finished by this process: idempotent for the same
             // outcome, refused otherwise.
             let key = key_of(&accepted.key);
@@ -297,63 +405,31 @@ impl DurableSink for DurableBinding {
                 .ok_or(DurableError::NotOpen)?;
             let stored = record_of(&stored);
             return match (&stored.outcome, stored.state.is_final()) {
-                (Some(done), true) if done == outcome => Ok(stored),
+                (Some(done), true) if done == outcome && stored.accepted == *accepted => Ok(stored),
                 _ => Err(DurableError::NotOpen),
             };
         };
         if handle.record_id().to_string() != accepted.record_id {
             return Err(DurableError::NotOpen);
         }
-        let outcome = outcome.clone();
-        let journal = journal.to_vec();
-        let finished = self.write(move |tx| {
-            let finished = finish_in(tx, handle, &outcome)?;
-            if journal.is_empty() {
-                return Ok(finished);
-            }
-            let link = finished.link();
-            let ids: Vec<String> = journal
-                .iter()
-                .map(|_| uuid::Uuid::new_v4().to_string())
-                .collect();
-            let entries: Vec<durable::JournalEntry<'_>> = journal
-                .iter()
-                .zip(&ids)
-                .map(|(note, id)| {
-                    let membership =
-                        note.membership
-                            .as_ref()
-                            .map(|(participant, epoch)| durable::Membership {
-                                participant_id: participant,
-                                epoch: *epoch,
-                            });
-                    durable::JournalEntry {
-                        id,
-                        recipient: &note.recipient,
-                        conversation_id: &conversation,
-                        kind: note.kind,
-                        resource: durable::Resource {
-                            kind: "operation",
-                            id: link.operation_id(),
-                        },
-                        resource_revision: finished.revision,
-                        recipient_participant_id: membership.map(|m| m.participant_id),
-                        recipient_epoch: membership.map(|m| m.epoch),
-                        operation: Some(&link),
-                        source: None,
-                        body_json: Some(&note.body_json),
-                        observed_at: None,
-                        basis: durable::Basis {
-                            membership,
-                            resource_revision: finished.revision,
-                        },
-                    }
-                })
-                .collect();
-            tx.append(&entries)?;
-            Ok(finished)
-        });
-        finished.map(|r| record_of(&r)).map_err(error)
+        let written = outcome.clone();
+        let kept = handle.clone();
+        let finished = match self.write(move |tx| finish_in(tx, &kept, &written)) {
+            Ok(finished) => finished,
+            // The handle stays open: the caller retries this finish.
+            Err(other) => return Err(error(other)),
+        };
+        self.lock().remove(&accepted.key);
+        let entries = entries_of(&finished, &conversation, journal);
+        self.owed().insert(
+            accepted.key.clone(),
+            Owed {
+                record: finished,
+                outcome: outcome.clone(),
+                entries,
+            },
+        );
+        self.pay(&accepted.key)
     }
 
     fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {

@@ -40,6 +40,9 @@ pub(crate) struct AcceptRecord {
     pub(crate) conversation: String,
     pub(crate) session: String,
     pub(crate) intent_json: String,
+    /// The command's deadline, Unix milliseconds; recovery closes an
+    /// operation past it Expired instead of Interrupted.
+    pub(crate) expires_at: Option<i64>,
 }
 
 /// The durable handle of an accepted command, carried by the live move.
@@ -341,6 +344,7 @@ mod tests {
             conversation: "cnv".into(),
             session: "ses".into(),
             intent_json: "{}".into(),
+            expires_at: None,
         }
     }
 

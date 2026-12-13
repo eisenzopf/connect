@@ -29,6 +29,9 @@ struct Sink {
     memory: MemorySink,
     hold_finish: Mutex<bool>,
     released: Condvar,
+    /// The next this many finishes fail as if the writer were down.
+    failing_finishes: std::sync::atomic::AtomicU32,
+    finish_calls: std::sync::atomic::AtomicU32,
 }
 impl Sink {
     fn hold(&self) {
@@ -64,6 +67,14 @@ impl DurableSink for Sink {
             held = self.released.wait(held).unwrap();
         }
         drop(held);
+        self.finish_calls.fetch_add(1, Ordering::AcqRel);
+        if self
+            .failing_finishes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(DurableError::Unknown);
+        }
         self.memory.finish(a, outcome, journal)
     }
     fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
@@ -461,6 +472,7 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         conversation: "cnv".into(),
         session: "ses".into(),
         intent_json: "{}".into(),
+        expires_at: None,
     };
     let Accept::New(accepted) = r.sink.accept(&record).unwrap() else {
         panic!()
@@ -597,5 +609,52 @@ async fn a_replace_whose_terminal_reservation_does_not_fit_is_refused_and_writes
         r.replacer.submit(r.slot, &grant(), second),
         Err(ReplaceRefusal::Capacity)
     );
+    r.stop.cancel();
+}
+
+/// Ruling 3: a durable write failure must not lose the handle. The finish
+/// fails more times than the ordered worker retries; the carriers keep the
+/// accepted handle and the decided outcome, report Committing meanwhile, and
+/// finish the same record once the writer recovers.
+#[tokio::test]
+async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-down", 60_000))
+        .unwrap();
+    prepared(&r, "op-down").await;
+    let plan = ready_and_cut(&r, "op-down").await;
+    let key = submit("op-down", 0).key;
+    let accepted = r.sink.memory.record(&key).unwrap().accepted;
+    r.sink.failing_finishes.store(8, Ordering::Release);
+    r.replacer
+        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+    eventually("finish attempts fail", || {
+        r.sink.finish_calls.load(Ordering::Acquire) >= 4
+    })
+    .await;
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-down")),
+        ReplaceStatus::Committing,
+        "not reported done while the finish has not committed"
+    );
+    assert!(
+        r.carriers.held(&tenant()) != Units::default(),
+        "capacity still held"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while finished(&r, "op-down").is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "finish never retried"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let done = finished(&r, "op-down").unwrap();
+    assert_eq!(done.state, DurableState::Completed);
+    assert_eq!(done.accepted, accepted, "same operation ID and record");
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert_eq!(r.sink.writes().journal_entries, 2);
+    assert_eq!(r.carriers.held(&tenant()), Units::default());
     r.stop.cancel();
 }

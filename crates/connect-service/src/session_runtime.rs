@@ -606,6 +606,7 @@ pub(crate) mod replace_media_adapter;
 pub(crate) mod durable_binding;
 pub(crate) mod durable_sink;
 pub(crate) mod replace;
+pub(crate) mod replace_recovery;
 pub(crate) mod shadow_replace;
 pub(crate) mod shadow_status;
 

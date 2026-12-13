@@ -128,10 +128,24 @@ struct Live {
     result_json: Option<String>,
     /// In memory only: the cancel decision itself is never written.
     cancel_requested: bool,
+    /// A finish attempt is running; another waits for it.
+    finishing: bool,
+    /// The decided outcome whose finish did not commit. The accepted handle
+    /// is kept and the same finish is retried under the same operation ID
+    /// until the writer recovers (ruling 3); a restart closes it instead.
+    owed: Option<Finish>,
+    /// The retry task for `owed` is running.
+    retrying: bool,
 }
+
+/// First wait before retrying a finish that did not commit, doubled each
+/// time up to [`FINISH_RETRY_MAX`].
+const FINISH_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(50);
+const FINISH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The carriers of runtime-owned replaces.
 pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
+    me: Weak<Self>,
     sink: Arc<S>,
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
@@ -149,7 +163,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         fresh: Arc<dyn FreshAuthority>,
         budgets: Arc<dyn CapacityBudgets>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             sink,
             media,
             fresh,
@@ -162,6 +177,19 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 
     fn capacity(&self) -> std::sync::MutexGuard<'_, CapacityLedger<OriginalId>> {
         self.capacity.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Start-up recovery: hold again what an earlier process's Unknown or
+    /// Interrupted replace still owes, before any new admission.
+    pub(crate) fn rehold(
+        &self,
+        rehold: &[connect_session_runtime::recovery::Rehold],
+    ) -> Result<(), connect_session_runtime::capacity::CapacityError> {
+        let mut capacity = self.capacity();
+        for entry in rehold {
+            capacity.rehold(entry.original.clone(), entry.tenant.clone(), entry.kind)?;
+        }
+        Ok(())
     }
 
     /// Units the replace's in-flight reservation holds, if any.
@@ -178,9 +206,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn finish(&self, original: &OriginalId, outcome: Finish) -> DurableOutcome {
-        let (accepted, recipients) = {
-            let live = self.lock();
-            let Some(entry) = live.get(original) else {
+        let (accepted, recipients, outcome) = {
+            let mut live = self.lock();
+            let Some(entry) = live.get_mut(original) else {
                 return DurableOutcome::Committed;
             };
             if entry.finished.is_some() || entry.replayed.is_some() {
@@ -190,7 +218,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Never accepted: nothing durable to finish.
                 return DurableOutcome::Committed;
             };
-            (accepted, entry.recipients.clone())
+            if entry.finishing {
+                return DurableOutcome::Unknown;
+            }
+            entry.finishing = true;
+            // The first decided outcome is the one retried.
+            let outcome = entry.owed.clone().unwrap_or(outcome);
+            (accepted, entry.recipients.clone(), outcome)
         };
         let body = match &outcome {
             Finish::Completed { result_json } => result_json.clone(),
@@ -206,7 +240,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 membership: None,
             })
             .collect();
-        match self.sink.finish(&accepted, &outcome, &journal) {
+        let written = self.sink.finish(&accepted, &outcome, &journal);
+        let mut live = self.lock();
+        let entry = live.get_mut(original);
+        match written {
             Ok(record) => {
                 // The terminal facts are written: an unknown outcome keeps its
                 // reduced reservation until reconciliation, others release.
@@ -215,14 +252,67 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 } else {
                     self.capacity().release(original);
                 }
-                if let Some(entry) = self.lock().get_mut(original) {
+                if let Some(entry) = entry {
+                    entry.finishing = false;
+                    entry.owed = None;
                     entry.finished = Some(record);
                 }
                 DurableOutcome::Committed
             }
-            Err(DurableError::Unknown) => DurableOutcome::Unknown,
-            Err(_) => DurableOutcome::Refused,
+            Err(error) => {
+                // Keep the handle and the decided outcome; retry the same
+                // finish until the writer recovers.
+                if let Some(entry) = entry {
+                    entry.finishing = false;
+                    entry.owed = Some(outcome);
+                    if !entry.retrying {
+                        entry.retrying = self.retry_later(original.clone());
+                    }
+                }
+                match error {
+                    DurableError::Unknown => DurableOutcome::Unknown,
+                    _ => DurableOutcome::Refused,
+                }
+            }
         }
+    }
+
+    /// Start the retry of an owed finish. False when no runtime can run it.
+    fn retry_later(&self, original: OriginalId) -> bool {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        let me = self.me.clone();
+        handle.spawn(async move {
+            let mut delay = FINISH_RETRY_FIRST;
+            loop {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(FINISH_RETRY_MAX);
+                let Some(carriers) = me.upgrade() else { return };
+                let owed = carriers
+                    .lock()
+                    .get(&original)
+                    .and_then(|entry| entry.owed.clone());
+                let Some(outcome) = owed else {
+                    if let Some(entry) = carriers.lock().get_mut(&original) {
+                        entry.retrying = false;
+                    }
+                    return;
+                };
+                let attempt = original.clone();
+                let written =
+                    tokio::task::spawn_blocking(move || carriers.finish(&attempt, outcome)).await;
+                if matches!(written, Ok(DurableOutcome::Committed)) {
+                    if let Some(carriers) = me.upgrade() {
+                        if let Some(entry) = carriers.lock().get_mut(&original) {
+                            entry.retrying = false;
+                        }
+                    }
+                    return;
+                }
+            }
+        });
+        true
     }
 }
 
@@ -346,6 +436,26 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     }
 }
 
+/// The accepted intent as written: the command and the terminal reserve the
+/// admission took, so a restart can hold the same reservation again.
+/// (Schema v2 writes the reserve in its own column.)
+pub(crate) fn accepted_intent(intent_json: &str, reserve: u16) -> String {
+    let intent: serde_json::Value =
+        serde_json::from_str(intent_json).unwrap_or(serde_json::Value::Null);
+    serde_json::json!({ "intent": intent, TERMINAL_RESERVE: reserve }).to_string()
+}
+
+/// Wall time in Unix milliseconds, for the durable deadline.
+fn wall_ms() -> Option<u64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+}
+
+/// The accepted intent's terminal reserve field.
+pub(crate) const TERMINAL_RESERVE: &str = "terminal_reserve";
+
 /// The service's entry points for runtime-owned replaces.
 pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
     owner: Arc<SessionRuntime>,
@@ -399,8 +509,11 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     journal: 0,
                     receipts: 1,
                 };
-                self.carriers
-                    .capacity()
+                let mut capacity = self.carriers.capacity();
+                // With no live entry, a held reservation is a start-up
+                // re-hold of an earlier attempt: this retry replaces it.
+                capacity.release(&original);
+                capacity
                     .admit(
                         original.clone(),
                         tenant.clone(),
@@ -420,7 +533,10 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             digest: submit.digest.clone(),
                             conversation: submit.conversation.clone(),
                             session: submit.session.clone(),
-                            intent_json: submit.intent_json.clone(),
+                            intent_json: accepted_intent(&submit.intent_json, reserve),
+                            expires_at: wall_ms()
+                                .and_then(|now| now.checked_add(submit.within))
+                                .and_then(|at| i64::try_from(at).ok()),
                         },
                         credential: grant.credential.clone(),
                         fresh_at_switch: grant.revocable_elsewhere,
@@ -430,6 +546,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         finished: None,
                         result_json: None,
                         cancel_requested: false,
+                        finishing: false,
+                        owed: None,
+                        retrying: false,
                     },
                 );
             }
