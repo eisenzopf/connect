@@ -582,21 +582,13 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
 /// lost): handed to the media path in place of any polling.
 impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
-        let original = OriginalId::new(event_original(&event)).ok();
+        let original = OriginalId::new(event.original()).ok();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.event(slot, event, &live);
         self.take_effects(original.as_ref(), effects);
     }
 }
 
-fn event_original(event: &OwnerEvent) -> &str {
-    match event {
-        OwnerEvent::ReadinessChanged { original, .. }
-        | OwnerEvent::RoleChanged { original, .. }
-        | OwnerEvent::CutResult { original, .. }
-        | OwnerEvent::TargetLost { original, .. } => original,
-    }
-}
 
 /// The replace a media effect belongs to.
 fn effect_original(effect: &MediaEffect) -> &str {
