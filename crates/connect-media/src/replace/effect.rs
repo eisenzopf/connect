@@ -210,6 +210,13 @@ impl MediaEffect {
 
 /// How a replace finished, as the durable finish records it. Exactly one
 /// per replace.
+///
+/// Every telephone (C4) `Durable` value maps to a [`MediaEffect`] with no
+/// `Option`: `BeginDial` to [`MediaEffect::DialBegun`], `BeginCut` to
+/// [`MediaEffect::CutBegun`], and every `Finish` (committed, cancelled,
+/// interrupted, unknown, and failed with any problem) to
+/// [`MediaEffect::Finished`]. All of them are [`MediaEffect::is_durable`],
+/// so an owner applying them never drops a finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinishOutcome {
     /// The cut published. `result_json` is the operation result the record
@@ -248,6 +255,17 @@ pub enum FinishProblem {
     /// The route credential was revoked mid-replace. Stored as durable
     /// `Forbidden` with this code as the problem.
     CredentialRevoked,
+    /// C4 `Unproven`: a definite failure whose cause is uncertain. The cut
+    /// never began, so the replace did not apply (an outcome that may have
+    /// applied is [`FinishOutcome::Unknown`] instead). Stored as durable
+    /// `Unavailable`.
+    Uncertain,
+    /// The target connection went away before the cut. Stored as durable
+    /// `Refused`.
+    TargetLost,
+    /// The cut was definitely not published. Stored as durable
+    /// `ProviderFailed`.
+    NotPublished,
 }
 
 impl FinishProblem {
@@ -263,6 +281,24 @@ impl FinishProblem {
             FinishProblem::ProviderFailed => "provider-failed",
             FinishProblem::Timeout => "timeout",
             FinishProblem::CredentialRevoked => "credential-revoked",
+            FinishProblem::Uncertain => "uncertain",
+            FinishProblem::TargetLost => "target-lost",
+            FinishProblem::NotPublished => "not-published",
+        }
+    }
+
+    /// The connect-durable `FailureCode` variant this problem is stored as;
+    /// the record keeps [`code`](Self::code) as its problem.
+    pub fn stored_failure(self) -> &'static str {
+        match self {
+            FinishProblem::Expired => "Expired",
+            FinishProblem::Refused | FinishProblem::TargetLost => "Refused",
+            FinishProblem::Forbidden | FinishProblem::CredentialRevoked => "Forbidden",
+            FinishProblem::Conflict => "Conflict",
+            FinishProblem::Invalid => "Invalid",
+            FinishProblem::Unavailable | FinishProblem::Uncertain => "Unavailable",
+            FinishProblem::ProviderFailed | FinishProblem::NotPublished => "ProviderFailed",
+            FinishProblem::Timeout => "Timeout",
         }
     }
 }
@@ -398,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_expiry_and_revocation_finish_durably_with_their_codes() {
+    fn every_finish_outcome_is_durable_and_every_problem_has_a_code() {
         let finished = |outcome| MediaEffect::Finished {
             original: "op-1".into(),
             outcome,
@@ -407,12 +443,67 @@ mod tests {
             stage: "submission".into(),
             problem,
         };
-        for outcome in [
+        let problems = [
+            FinishProblem::Expired,
+            FinishProblem::Refused,
+            FinishProblem::Forbidden,
+            FinishProblem::Conflict,
+            FinishProblem::Invalid,
+            FinishProblem::Unavailable,
+            FinishProblem::ProviderFailed,
+            FinishProblem::Timeout,
+            FinishProblem::CredentialRevoked,
+            FinishProblem::Uncertain,
+            FinishProblem::TargetLost,
+            FinishProblem::NotPublished,
+        ];
+        let mut outcomes = vec![
+            FinishOutcome::Committed {
+                result_json: "{}".into(),
+            },
             FinishOutcome::Cancelled,
-            failed(FinishProblem::Expired),
-            failed(FinishProblem::CredentialRevoked),
+            FinishOutcome::Interrupted,
+            FinishOutcome::Unknown,
+        ];
+        outcomes.extend(problems.iter().map(|p| failed(*p)));
+        for outcome in outcomes {
+            // Exhaustive: a new variant must be added to this test.
+            match &outcome {
+                FinishOutcome::Committed { .. }
+                | FinishOutcome::Failed { .. }
+                | FinishOutcome::Cancelled
+                | FinishOutcome::Interrupted
+                | FinishOutcome::Unknown => {}
+            }
+            let effect = finished(outcome.clone());
+            assert!(effect.is_durable(), "{outcome:?} must reach the writer");
+            assert!(
+                matches!(effect, MediaEffect::Finished { outcome: ref back, .. } if *back == outcome)
+            );
+        }
+        let codes: std::collections::BTreeSet<_> = problems.iter().map(|p| p.code()).collect();
+        assert_eq!(codes.len(), problems.len(), "codes are distinct");
+        assert_eq!(FinishProblem::Uncertain.code(), "uncertain");
+        assert_eq!(FinishProblem::TargetLost.code(), "target-lost");
+        assert_eq!(FinishProblem::NotPublished.code(), "not-published");
+        // Every C4 failure kind keeps its own code and a durable failure.
+        for (problem, code, stored) in [
+            (FinishProblem::Uncertain, "uncertain", "Unavailable"),
+            (FinishProblem::Expired, "expired", "Expired"),
+            (
+                FinishProblem::CredentialRevoked,
+                "credential-revoked",
+                "Forbidden",
+            ),
+            (FinishProblem::TargetLost, "target-lost", "Refused"),
+            (
+                FinishProblem::NotPublished,
+                "not-published",
+                "ProviderFailed",
+            ),
         ] {
-            assert!(finished(outcome).is_durable());
+            assert_eq!((problem.code(), problem.stored_failure()), (code, stored));
+            assert!(finished(failed(problem)).is_durable());
         }
         assert_eq!(FinishProblem::Expired.code(), "expired");
         assert_eq!(
