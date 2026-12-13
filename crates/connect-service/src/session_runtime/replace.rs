@@ -15,9 +15,10 @@ use super::durable_sink::{
     ExternalAttempt, Finish, JournalNote, OperationKey,
 };
 use super::{Admitted, Carriers, DurableOutcome, SessionRuntime};
+use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
 use connect_session_runtime::{
     ConnectionId, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant, OriginalId,
-    ParticipantId, ReceiptState, SlotRef, TrackKey,
+    ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -36,6 +37,25 @@ pub(crate) trait ReplaceMedia: Send + Sync + 'static {
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
     fn still_authorized(&self, credential: &str) -> bool;
+}
+
+/// The journal and receipt budgets a tenant's admissions are checked
+/// against, as the service knows them (no storage read on the live path).
+pub(crate) trait CapacityBudgets: Send + Sync + 'static {
+    /// `(journal, receipts)`.
+    fn budgets(&self, tenant: &TenantId) -> (Budget, Budget);
+}
+
+/// Fixed budgets, for tests and single-tenant installations.
+pub(crate) struct FixedBudgets {
+    pub(crate) journal: Budget,
+    pub(crate) receipts: Budget,
+}
+
+impl CapacityBudgets for FixedBudgets {
+    fn budgets(&self, _tenant: &TenantId) -> (Budget, Budget) {
+        (self.journal, self.receipts)
+    }
 }
 
 /// What the service already holds in memory about the submitter.
@@ -78,6 +98,8 @@ pub(crate) enum ReplaceRefusal {
     Busy,
     Invalid,
     Stopped,
+    /// The capacity reservation for the replace's terminal facts does not fit.
+    Capacity,
 }
 
 /// The status a client may see.
@@ -87,6 +109,9 @@ pub(crate) enum ReplaceStatus {
     Preparing,
     /// The switch is decided or applied; the finish has not committed yet.
     Committing,
+    /// A cancel was requested and the finish has not committed. Never
+    /// reported as cancelled: only the committed finish record says that.
+    CancelRequested,
     Finished(DurableRecord),
 }
 
@@ -101,6 +126,8 @@ struct Live {
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
     result_json: Option<String>,
+    /// In memory only: the cancel decision itself is never written.
+    cancel_requested: bool,
 }
 
 /// The carriers of runtime-owned replaces.
@@ -110,17 +137,36 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     fresh: Arc<dyn FreshAuthority>,
     owner: OnceLock<Weak<SessionRuntime>>,
     live: Mutex<HashMap<OriginalId, Live>>,
+    /// Protected room for every admitted replace's terminal facts.
+    capacity: Mutex<CapacityLedger<OriginalId>>,
+    budgets: Arc<dyn CapacityBudgets>,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
-    pub(crate) fn new(sink: Arc<S>, media: Arc<M>, fresh: Arc<dyn FreshAuthority>) -> Arc<Self> {
+    pub(crate) fn new(
+        sink: Arc<S>,
+        media: Arc<M>,
+        fresh: Arc<dyn FreshAuthority>,
+        budgets: Arc<dyn CapacityBudgets>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             sink,
             media,
             fresh,
             owner: OnceLock::new(),
             live: Mutex::new(HashMap::new()),
+            capacity: Mutex::new(CapacityLedger::new()),
+            budgets,
         })
+    }
+
+    fn capacity(&self) -> std::sync::MutexGuard<'_, CapacityLedger<OriginalId>> {
+        self.capacity.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Units the replace's in-flight reservation holds, if any.
+    pub(crate) fn held(&self, tenant: &TenantId) -> Units {
+        self.capacity().held(Scope::Tenant(tenant))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OriginalId, Live>> {
@@ -162,6 +208,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .collect();
         match self.sink.finish(&accepted, &outcome, &journal) {
             Ok(record) => {
+                // The terminal facts are written: an unknown outcome keeps its
+                // reduced reservation until reconciliation, others release.
+                if record.state == DurableState::Unknown {
+                    let _ = self.capacity().uncertain(original);
+                } else {
+                    self.capacity().release(original);
+                }
                 if let Some(entry) = self.lock().get_mut(original) {
                     entry.finished = Some(record);
                 }
@@ -261,12 +314,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                         DurableOutcome::Committed
                     }
                     Ok(Accept::Replay(existing)) => {
+                        self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
                             entry.replayed = Some(existing);
                         }
                         DurableOutcome::Refused
                     }
                     Ok(Accept::Conflict) | Err(DurableError::Refused | DurableError::NotOpen) => {
+                        self.capacity().release(original);
                         DurableOutcome::Refused
                     }
                     Err(DurableError::Unknown) => DurableOutcome::Unknown,
@@ -331,6 +386,31 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     return Err(ReplaceRefusal::Conflict);
                 }
             } else {
+                let tenant =
+                    TenantId::new(&submit.key.tenant).map_err(|_| ReplaceRefusal::Invalid)?;
+                let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
+                // One unit per recipient of the finish, plus one (the
+                // runtime's `Resources::reserve` rule), at most 257.
+                let reserve = u16::try_from(submit.recipients.len() + 1)
+                    .unwrap_or(u16::MAX)
+                    .min(257);
+                // The accepted record is the admission's own receipt.
+                let immediate = Units {
+                    journal: 0,
+                    receipts: 1,
+                };
+                self.carriers
+                    .capacity()
+                    .admit(
+                        original.clone(),
+                        tenant.clone(),
+                        reserve,
+                        immediate,
+                        Scope::Tenant(&tenant),
+                        journal,
+                        receipts,
+                    )
+                    .map_err(|_| ReplaceRefusal::Capacity)?;
                 live.insert(
                     original.clone(),
                     Live {
@@ -349,6 +429,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         replayed: None,
                         finished: None,
                         result_json: None,
+                        cancel_requested: false,
                     },
                 );
             }
@@ -383,13 +464,25 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             durable: true,
             successor_may_receive: grant_sources,
         };
-        match self.owner.admit(slot, request) {
-            Ok(Ok(Admitted::Accepted | Admitted::Replay(_))) => Ok(self.status(slot, &original)),
-            Ok(Err(MoveError::Conflict)) => Err(ReplaceRefusal::Conflict),
-            Ok(Err(MoveError::Busy)) => Err(ReplaceRefusal::Busy),
-            Ok(Err(_)) => Err(ReplaceRefusal::Invalid),
-            Err(_) => Err(ReplaceRefusal::Stopped),
+        let refused = match self.owner.admit(slot, request) {
+            Ok(Ok(Admitted::Accepted | Admitted::Replay(_))) => {
+                return Ok(self.status(slot, &original))
+            }
+            Ok(Err(MoveError::Conflict)) => ReplaceRefusal::Conflict,
+            Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
+            Ok(Err(_)) => ReplaceRefusal::Invalid,
+            Err(_) => ReplaceRefusal::Stopped,
+        };
+        // Not admitted: nothing was written, so nothing stays reserved.
+        let mut live = self.carriers.lock();
+        if live
+            .get(&original)
+            .is_some_and(|l| l.accepted.is_none() && l.replayed.is_none())
+        {
+            live.remove(&original);
+            self.carriers.capacity().release(&original);
         }
+        Err(refused)
     }
 
     /// Ordinary status: owner memory plus the committed finish. A move the
@@ -404,6 +497,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 } else {
                     ReplaceStatus::Accepted
                 };
+            }
+            if entry.cancel_requested {
+                return ReplaceStatus::CancelRequested;
             }
         }
         match self
@@ -454,8 +550,24 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let _ = self.owner.project_detach(slot, connection);
     }
 
-    pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) {
+    /// Request a cancel. The answer is `CancelRequested` (pending) or the
+    /// committed finish; never "cancelled" before the finish commits. The
+    /// decision is memory only: the finish record is the one durable write.
+    pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
+        {
+            let mut live = self.carriers.lock();
+            match live.get_mut(original) {
+                Some(entry) if entry.finished.is_none() && entry.replayed.is_none() => {
+                    if !entry.cancel_requested {
+                        entry.cancel_requested = true;
+                        let _ = self.carriers.capacity().cancel_requested(original);
+                    }
+                }
+                _ => {}
+            }
+        }
         let _ = self.owner.cancel(slot, original);
+        self.status(slot, original)
     }
 
     /// Forget finished entries (bounded retention; the durable record keeps

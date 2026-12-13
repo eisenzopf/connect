@@ -94,6 +94,7 @@ impl FreshAuthority for Fresh {
 }
 
 struct Rig {
+    carriers: Arc<ReplaceCarriers<Sink, Media>>,
     replacer: Replacer<Sink, Media>,
     sink: Arc<Sink>,
     media: Arc<Media>,
@@ -102,14 +103,27 @@ struct Rig {
     stop: CancellationToken,
 }
 
+fn budget(limit: u64) -> Budget {
+    Budget {
+        limit,
+        consumed: 0,
+        other: 0,
+    }
+}
+
 fn rig() -> Rig {
+    rig_with(budget(1_000), budget(1_000))
+}
+
+fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     let sink = Arc::new(Sink::default());
     let media = Arc::new(Media::default());
     let fresh = Arc::new(Fresh(AtomicBool::new(true)));
-    let carriers = ReplaceCarriers::new(sink.clone(), media.clone(), fresh.clone());
+    let budgets = Arc::new(FixedBudgets { journal, receipts });
+    let carriers = ReplaceCarriers::new(sink.clone(), media.clone(), fresh.clone(), budgets);
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
-    let replacer = Replacer::new(owner, carriers);
+    let replacer = Replacer::new(owner, carriers.clone());
     let slot = replacer
         .owner()
         .open(SessionKey {
@@ -134,6 +148,7 @@ fn rig() -> Rig {
         })
         .unwrap();
     Rig {
+        carriers,
         replacer,
         sink,
         media,
@@ -464,5 +479,123 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         .unwrap()
         .iter()
         .any(|e| matches!(e, Effect::Prepare { .. })));
+    r.stop.cancel();
+}
+
+fn tenant() -> TenantId {
+    TenantId::new("tnt").unwrap()
+}
+
+#[tokio::test]
+async fn a_cancel_is_acknowledged_as_requested_until_the_finish_commits() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-cancel", 60_000))
+        .unwrap();
+    prepared(&r, "op-cancel").await;
+    r.sink.hold();
+    // The acknowledgement is pending, never "cancelled".
+    assert_eq!(
+        r.replacer.cancel(r.slot, &o("op-cancel")),
+        ReplaceStatus::CancelRequested
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-cancel")),
+        ReplaceStatus::CancelRequested
+    );
+    // Repeating the request changes nothing and writes nothing.
+    assert_eq!(
+        r.replacer.cancel(r.slot, &o("op-cancel")),
+        ReplaceStatus::CancelRequested
+    );
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            ..Default::default()
+        },
+        "the cancel decision is not written"
+    );
+    r.sink.release();
+    eventually("finish", || finished(&r, "op-cancel").is_some()).await;
+    let done = finished(&r, "op-cancel").unwrap();
+    assert_eq!(done.state, DurableState::Cancelled);
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 0,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    // After the finish a cancel answers from the record.
+    assert!(matches!(
+        r.replacer.cancel(r.slot, &o("op-cancel")),
+        ReplaceStatus::Finished(_)
+    ));
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn an_admitted_replace_holds_capacity_until_its_finish_commits() {
+    use connect_session_runtime::capacity::{units, Phase};
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-cap", 60_000))
+        .unwrap();
+    // Two recipients: reserve 3, in flight.
+    let in_flight = units(
+        3,
+        Phase::InFlight {
+            unknown: false,
+            cancel_requested: false,
+        },
+    );
+    assert_eq!(r.carriers.held(&tenant()), in_flight);
+    prepared(&r, "op-cap").await;
+    r.sink.hold();
+    r.replacer.cancel(r.slot, &o("op-cap"));
+    // The cancel request spends its reserved unit; the rest stays held for
+    // the terminal facts until the finish commits.
+    assert_eq!(
+        r.carriers.held(&tenant()),
+        units(
+            3,
+            Phase::InFlight {
+                unknown: false,
+                cancel_requested: true,
+            },
+        )
+    );
+    r.sink.release();
+    eventually("finish", || finished(&r, "op-cap").is_some()).await;
+    assert_eq!(r.carriers.held(&tenant()), Units::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_replace_whose_terminal_reservation_does_not_fit_is_refused_and_writes_nothing() {
+    // Reserve 3 in flight needs 2*3+1+1 = 8 journal units.
+    let r = rig_with(budget(7), budget(1_000));
+    assert_eq!(
+        r.replacer
+            .submit(r.slot, &grant(), submit("op-full", 60_000)),
+        Err(ReplaceRefusal::Capacity)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
+    assert_eq!(r.carriers.held(&tenant()), Units::default());
+    // Room for exactly one: the second is refused while the first is held.
+    let r = rig_with(budget(8), budget(1_000));
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-one", 60_000))
+        .unwrap();
+    let mut second = submit("op-two", 60_000);
+    second.new = c("tablet");
+    assert_eq!(
+        r.replacer.submit(r.slot, &grant(), second),
+        Err(ReplaceRefusal::Capacity)
+    );
     r.stop.cancel();
 }
