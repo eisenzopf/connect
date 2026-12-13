@@ -274,13 +274,26 @@ impl Store {
         };
         // Preserve the existing five-millisecond SQL admission bound. This
         // proof owns no file Writer during SQL admission/footprint derivation.
+        let began = std::time::Instant::now();
+        let caller_deadline = remaining.map(|remaining| began + remaining);
         let wait = replacement_capture_wait();
         let wait = remaining.map_or_else(|| wait.clone(), |remaining| wait.bounded(remaining));
-        let (c, scopes) = timing.step(0, || {
+        let (c, scopes, sql_remaining) = timing.step(0, || {
             let c = self.try_connection_with_wait(&wait)?;
+            // Snapshot before deriving, as capture and preview do: derivation
+            // owns no authority and is revalidated below, so its time must
+            // not spend the admission remainder. This narrows, never renews.
+            let sql_remaining =
+                std::time::Duration::from_millis(5).saturating_sub(began.elapsed());
             let scopes = derive(&c)?;
-            Ok((c, scopes))
+            Ok((c, scopes, sql_remaining))
         })?;
+        // The caller's own deadline still holds across the derivation.
+        let wait = replacement_capture_wait().bounded(sql_remaining);
+        let wait = caller_deadline.map_or_else(
+            || wait.clone(),
+            |deadline| wait.bounded(deadline.saturating_duration_since(std::time::Instant::now())),
+        );
         // None in Manager means immediate kernel/resource admission, NOT a
         // promise that internal metadata mutexes/filesystem calls cannot delay.
         let held = timing.step(1, || {
@@ -312,6 +325,43 @@ mod wait_tests {
     use crate::AuthorityMode;
     use connect_protocol::Limits;
     use std::{cell::Cell, time::Duration};
+
+    /// The publication's immediate projection, like the capture projection
+    /// above: deriving scopes owns no authority and is revalidated after
+    /// admission, so a slow derivation cannot spend the five-millisecond SQL
+    /// admission budget and come back as authority-busy with nothing held.
+    #[test]
+    fn immediate_projection_keeps_unused_wait_after_slow_scope_derivation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let scope =
+            AuthorityScope::identity("immediate-projection-owner", AuthorityMode::Read).unwrap();
+        let derivations = Cell::new(0);
+        let result = store.try_replacement_immediate_projection(None, None, |_| {
+            let previous = derivations.replace(derivations.get() + 1);
+            if previous == 0 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(vec![scope.clone()])
+        });
+        assert!(
+            result.is_ok(),
+            "pure derivation consumed the SQL admission budget: {:?}",
+            result.err().map(|e| e.code)
+        );
+        assert_eq!(derivations.get(), 2, "revalidated under current scope");
+        // The caller's own deadline still counts the derivation.
+        let result = store.try_replacement_immediate_projection(
+            None,
+            Some(Duration::from_millis(10)),
+            |_| {
+                std::thread::sleep(Duration::from_millis(25));
+                Ok(vec![scope.clone()])
+            },
+        );
+        assert_eq!(result.err().map(|e| e.code).as_deref(), Some("authority-busy"));
+    }
 
     #[test]
     fn passive_projection_keeps_unused_wait_after_slow_scope_derivation() {
