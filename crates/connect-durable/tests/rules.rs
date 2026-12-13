@@ -901,6 +901,59 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
 
 /// The idempotency key is derived from the installation ID and effect_k:
 /// distinct for every attempt by construction, with no unique index.
+/// Counter-test: a handle of another owner epoch (the process before a
+/// restart, or another writer) cannot begin an effect. The row is not
+/// marked Committing, keeps its owner epoch, and no effect row is written.
+#[tokio::test]
+async fn e2_a_handle_of_another_epoch_cannot_mark_committing_or_take_the_row() {
+    let path = db("e2s");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut stale = accept(&durable, fx, "op-1").await;
+    let before = stored(&durable, fx, b"op-1").await.expect("row");
+    durable.close();
+    // A new epoch, before close-out ran: the revision still matches.
+    let durable = open(&path);
+    assert_ne!(durable.owner_epoch(), before.owner_epoch);
+    let error = durable
+        .write(move |tx| tx.begin_effect(&mut stale, effect()))
+        .await
+        .expect_err("stale epoch");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let after = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!(
+        (after.state, after.revision, after.owner_epoch),
+        (OperationState::Accepted, 1, before.owner_epoch)
+    );
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+
+    // Another writer's handle (its own file, same key and revision).
+    let other = open(&db("e2s-other"));
+    let ofx = fixture(&other).await;
+    let mut foreign = accept(&other, ofx, "op-1").await;
+    assert_eq!(
+        (foreign.op(), foreign.revision()),
+        (after.op, after.revision)
+    );
+    let error = durable
+        .write(move |tx| tx.begin_effect(&mut foreign, effect()))
+        .await
+        .expect_err("non-owner");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let after = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!(
+        (after.state, after.revision, after.owner_epoch),
+        (OperationState::Accepted, 1, before.owner_epoch)
+    );
+    assert_eq!(count(&path, "durable_external_effects"), 0);
+}
+
 #[tokio::test]
 async fn e3_the_idempotency_key_is_derived_and_never_indexed() {
     let path = db("e3");
