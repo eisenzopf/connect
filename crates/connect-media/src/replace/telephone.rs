@@ -29,6 +29,13 @@
 //! reconciliation, never retried. Cut results and target loss arrive as
 //! [`OwnerEvent`]s ([`Leg::event`]); nothing here polls.
 //!
+//! Until the cut begins the owner can end the replace: [`Leg::cancel`] (D1,
+//! finishes Cancelled), [`Leg::deadline`] (D2, Failed with problem
+//! `expired`) and [`Leg::route_revoked`] (Failed with `credential_revoked`).
+//! A dialed call is torn down first and the finish waits until it is proven
+//! gone; a call not proven gone finishes Unknown. [`OwnerEvent`] has no
+//! deadline or revocation variant, so these are owner calls.
+//!
 //! Ruling 1 / (c), 2026-12-13: telephone transfer switches with the replace
 //! path (`Replacer::submit`). The route checks are unchanged from the Store
 //! path: the route's credential must hold `sip_dial`
@@ -406,14 +413,72 @@ pub enum Finish {
         movement: Box<Movement>,
         stream_revision: u64,
     },
-    /// The cut never began: this step's outcome was not proven, so the
-    /// replace did not apply. Any dialed call was torn down first.
-    Failed { stage: Stage },
+    /// The cut never applied, so the replace did not apply: `stage` is the
+    /// latest step begun (allocation if none), `problem` says why. Any
+    /// dialed call was proven gone first.
+    Failed { stage: Stage, problem: Problem },
+    /// The submitter cancelled before the cut began (D1); any dialed call
+    /// was proven gone first.
+    Cancelled,
     /// The server restarted before anything was dialed.
     Interrupted,
     /// A dial or the cut began and its outcome is unknown (the dialed call
     /// could not be proven gone, or the cut's result is not known).
     Unknown,
+}
+
+/// Why a telephone replace failed: the operation's problem code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// A step began and the adapter could not prove its outcome.
+    Unproven,
+    /// The SIP leg went away before the cut applied.
+    TargetLost,
+    /// Core reported the cut explicitly unpublished.
+    CutUnpublished,
+    /// The route's deadline passed before the cut (D2).
+    Expired,
+    /// The route credential was revoked before the cut.
+    CredentialRevoked,
+}
+
+impl Problem {
+    /// The problem code the operation reports.
+    pub fn code(self) -> &'static str {
+        match self {
+            Problem::Unproven => "uncertain",
+            Problem::TargetLost => "target_lost",
+            Problem::CutUnpublished => "not_published",
+            Problem::Expired => "expired",
+            Problem::CredentialRevoked => "credential_revoked",
+        }
+    }
+}
+
+/// How a replace that is tearing its dialed call down will finish once the
+/// call is proven gone (otherwise it finishes Unknown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ending {
+    stage: Stage,
+    finish: EndAs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndAs {
+    Cancelled,
+    Failed(Problem),
+}
+
+impl Ending {
+    fn finish(self) -> Finish {
+        match self.finish {
+            EndAs::Cancelled => Finish::Cancelled,
+            EndAs::Failed(problem) => Finish::Failed {
+                stage: self.stage,
+                problem,
+            },
+        }
+    }
 }
 
 /// Progress of one step, kept in owner memory only.
@@ -536,8 +601,8 @@ pub struct Leg {
     cut: CutRecord,
     durable: Vec<Durable>,
     finished: bool,
-    /// The step after the dial that failed, awaiting teardown.
-    failed: Option<Stage>,
+    /// How the replace ends once its dialed call is torn down.
+    ending: Option<Ending>,
 }
 
 /// The durable records a restarted server finds for one telephone replace.
@@ -669,9 +734,17 @@ impl Leg {
     pub fn uncertain(&mut self, stage: Stage) -> Result<Progress, Refusal> {
         self.settle(stage, Status::Uncertain)?;
         match stage {
-            Stage::Allocation => self.finish(Finish::Failed { stage }),
+            Stage::Allocation => self.finish(Finish::Failed {
+                stage,
+                problem: Problem::Unproven,
+            }),
             Stage::Commit => self.finish(Finish::Unknown),
-            _ => self.failed = Some(stage),
+            _ => {
+                self.ending = Some(Ending {
+                    stage,
+                    finish: EndAs::Failed(Problem::Unproven),
+                })
+            }
         }
         Ok(Progress::TelephoneUncertain { stage })
     }
@@ -772,7 +845,7 @@ impl Leg {
     /// A dialed call whose step after the dial failed is torn down once, by
     /// its recorded Call-ID (CANCEL while ringing, BYE once established).
     pub fn abandon(&mut self) -> Result<Progress, Refusal> {
-        if self.failed.is_none() || self.abandoned {
+        if self.ending.is_none() || self.abandoned {
             return Err(Refusal::Forbidden);
         }
         self.abandoned = true;
@@ -782,17 +855,64 @@ impl Leg {
     }
 
     /// The adapter reports the abandoned call's teardown. A call proven gone
-    /// finishes failed at the step that failed; otherwise unknown.
+    /// finishes as the ending decided (failed with its problem, or
+    /// cancelled); otherwise unknown.
     pub fn torn_down(&mut self, gone: bool) -> Result<(), Refusal> {
-        let Some(stage) = self.failed.filter(|_| self.abandoned && !self.finished) else {
+        let Some(ending) = self.ending.filter(|_| self.abandoned && !self.finished) else {
             return Err(Refusal::Forbidden);
         };
         self.finish(if gone {
-            Finish::Failed { stage }
+            ending.finish()
         } else {
             Finish::Unknown
         });
         Ok(())
+    }
+
+    /// D1: the submitter cancels. Refused once the cut has begun (its result
+    /// decides) or the replace is finished or already ending. With nothing
+    /// dialed the replace finishes Cancelled now and this returns `None`;
+    /// otherwise it returns the teardown of the recorded Call-ID (CANCEL
+    /// while ringing, BYE once established) and finishes Cancelled once
+    /// [`Leg::torn_down`] proves the call gone, Unknown if not.
+    pub fn cancel(&mut self) -> Result<Option<Progress>, Refusal> {
+        self.end(EndAs::Cancelled)
+    }
+
+    /// D2: the route's deadline passed before the cut. Finishes Failed with
+    /// problem `expired`, never Unknown, unless a dialed call cannot be
+    /// proven gone. Same order and refusals as [`Leg::cancel`].
+    pub fn deadline(&mut self) -> Result<Option<Progress>, Refusal> {
+        self.end(EndAs::Failed(Problem::Expired))
+    }
+
+    /// The route credential was revoked before the cut. Finishes Failed with
+    /// problem `credential_revoked`. Same order and refusals as
+    /// [`Leg::cancel`].
+    pub fn route_revoked(&mut self) -> Result<Option<Progress>, Refusal> {
+        self.end(EndAs::Failed(Problem::CredentialRevoked))
+    }
+
+    fn end(&mut self, finish: EndAs) -> Result<Option<Progress>, Refusal> {
+        if self.finished || self.ending.is_some() || self.steps.contains_key(&Stage::Commit) {
+            return Err(Refusal::Forbidden);
+        }
+        let stage = self
+            .steps
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(Stage::Allocation);
+        if let Some(s @ Status::Begun) = self.steps.get_mut(&stage) {
+            *s = Status::Uncertain;
+        }
+        let ending = Ending { stage, finish };
+        if !self.steps.contains_key(&Stage::Submission) {
+            self.finish(ending.finish());
+            return Ok(None);
+        }
+        self.ending = Some(ending);
+        self.abandon().map(Some)
     }
 
     pub fn abandoned(&self) -> bool {
@@ -936,7 +1056,10 @@ impl Leg {
                     CutOutcome::Uncertain => self.uncertain(Stage::Commit).map(Some),
                     CutOutcome::Unpublished => {
                         self.settle(Stage::Commit, Status::Uncertain)?;
-                        self.failed = Some(Stage::Commit);
+                        self.ending = Some(Ending {
+                            stage: Stage::Commit,
+                            finish: EndAs::Failed(Problem::CutUnpublished),
+                        });
                         Ok(Some(Progress::CutUnpublished))
                     }
                 }
@@ -953,10 +1076,11 @@ impl Leg {
                 if self.status(Stage::Commit) == Some(Status::Begun) {
                     return self.uncertain(Stage::Commit).map(Some);
                 }
-                let Some(stage) = self.failed.or(self.steps.keys().next_back().copied()) else {
+                let pending = self.ending.map(|e| e.stage);
+                let Some(stage) = pending.or(self.steps.keys().next_back().copied()) else {
                     return Ok(None);
                 };
-                if stage == Stage::Commit && self.failed.is_none() {
+                if stage == Stage::Commit && pending.is_none() {
                     // The cut applied; cleanup settles through connection_absent.
                     return Ok(None);
                 }
@@ -964,7 +1088,13 @@ impl Leg {
                     *s = Status::Uncertain;
                 }
                 self.abandoned = true;
-                self.finish(Finish::Failed { stage });
+                // The leg is gone: a pending ending (cancel, deadline,
+                // revocation, an unproven step) keeps its outcome.
+                let ending = self.ending.unwrap_or(Ending {
+                    stage,
+                    finish: EndAs::Failed(Problem::TargetLost),
+                });
+                self.finish(ending.finish());
                 Ok(Some(Progress::TelephoneUncertain { stage }))
             }
             _ => Ok(None),

@@ -1175,7 +1175,8 @@ fn an_allocation_failure_finishes_failed_with_nothing_dialed() {
     assert_eq!(
         durable.finish,
         Some(Finish::Failed {
-            stage: Stage::Allocation
+            stage: Stage::Allocation,
+            problem: Problem::Unproven
         })
     );
 }
@@ -1218,7 +1219,10 @@ fn a_failure_after_the_dial_tears_the_call_down_before_it_finishes() {
             durable.drain(&mut leg);
             assert!(!durable.cut_begun, "{stage:?}");
             let expected = if gone {
-                Finish::Failed { stage: *stage }
+                Finish::Failed {
+                    stage: *stage,
+                    problem: Problem::Unproven,
+                }
             } else {
                 Finish::Unknown
             };
@@ -1402,7 +1406,8 @@ fn an_unpublished_cut_tears_the_call_down_then_finishes_failed() {
     assert_eq!(
         finish_of(&mut leg),
         vec![Durable::Finish(Finish::Failed {
-            stage: Stage::Commit
+            stage: Stage::Commit,
+            problem: Problem::CutUnpublished
         })]
     );
 }
@@ -1469,7 +1474,10 @@ fn a_lost_target_before_the_cut_finishes_failed_at_its_latest_step() {
         );
         assert_eq!(
             finish_of(&mut leg),
-            vec![Durable::Finish(Finish::Failed { stage: latest })]
+            vec![Durable::Finish(Finish::Failed {
+                stage: latest,
+                problem: Problem::TargetLost
+            })]
         );
         assert_eq!(
             leg.status(latest),
@@ -1505,7 +1513,8 @@ fn a_lost_target_awaiting_teardown_finishes_failed_at_the_failed_step() {
     assert_eq!(
         finish_of(&mut leg),
         vec![Durable::Finish(Finish::Failed {
-            stage: Stage::Phase(Step::Attach)
+            stage: Stage::Phase(Step::Attach),
+            problem: Problem::Unproven
         })]
     );
 }
@@ -1662,5 +1671,193 @@ fn progress_maps_to_memory_effects_only() {
             generation: 1
         }),
         vec![MediaEffect::TelephoneConnectionCleanupSettled { original: o() }]
+    );
+}
+
+// ---- cancel (D1), deadline (D2), route revocation ----
+
+type End = fn(&mut Leg) -> Result<Option<Progress>, Refusal>;
+
+fn endings() -> [(&'static str, End, Finish); 3] {
+    [
+        ("cancel", Leg::cancel, Finish::Cancelled),
+        (
+            "deadline",
+            Leg::deadline,
+            Finish::Failed {
+                stage: Stage::Submission,
+                problem: Problem::Expired,
+            },
+        ),
+        (
+            "revoked",
+            Leg::route_revoked,
+            Finish::Failed {
+                stage: Stage::Submission,
+                problem: Problem::CredentialRevoked,
+            },
+        ),
+    ]
+}
+
+/// A leg whose INVITE is out and ringing (submission begun, not answered).
+fn ringing() -> Leg {
+    let mut leg = leg_until(Stage::Submission);
+    leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    leg
+}
+
+#[test]
+fn while_ringing_the_call_is_torn_down_then_the_replace_finishes() {
+    for (name, end, finish) in endings() {
+        let mut durable = FakeDurable::default();
+        let mut leg = ringing();
+        durable.drain(&mut leg);
+        assert_eq!(durable.dial.as_deref(), Some("c1"), "{name}");
+        assert_eq!(
+            end(&mut leg),
+            Ok(Some(Progress::TelephoneAbandoned {
+                call_id: "c1".into()
+            })),
+            "{name}"
+        );
+        assert_eq!(leg.status(Stage::Submission), Some(Status::Uncertain));
+        // Nothing is durable until the call is proven gone.
+        durable.drain(&mut leg);
+        assert_eq!(durable.finish, None, "{name}");
+        // A second ending, or another abandon, is refused.
+        assert_eq!(leg.cancel(), Err(Refusal::Forbidden), "{name}");
+        assert_eq!(leg.deadline(), Err(Refusal::Forbidden), "{name}");
+        assert_eq!(leg.abandon(), Err(Refusal::Forbidden), "{name}");
+        leg.torn_down(true).unwrap();
+        durable.drain(&mut leg);
+        assert_eq!(durable.finish, Some(finish), "{name}");
+    }
+}
+
+#[test]
+fn a_call_not_proven_gone_finishes_unknown_whatever_ended_it() {
+    for (name, end, _) in endings() {
+        let mut leg = ringing();
+        drop(leg.take_durable());
+        end(&mut leg).unwrap();
+        leg.torn_down(false).unwrap();
+        assert_eq!(
+            finish_of(&mut leg),
+            vec![Durable::Finish(Finish::Unknown)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn with_nothing_dialed_the_replace_finishes_at_once() {
+    for (name, end, finish) in endings() {
+        let mut durable = FakeDurable::default();
+        let mut leg = leg_until(Stage::Submission);
+        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        durable.drain(&mut leg);
+        assert_eq!(durable.dial, None, "{name}");
+        let expected = match finish {
+            Finish::Failed { problem, .. } => Finish::Failed {
+                stage: Stage::Allocation,
+                problem,
+            },
+            other => other,
+        };
+        assert_eq!(durable.finish, Some(expected), "{name}");
+        assert_eq!(
+            leg.begin(&live(), &gate(), Stage::Submission),
+            Err(Refusal::Forbidden)
+        );
+        // Before anything began, too.
+        let mut leg = Leg::default();
+        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        assert!(leg.finished());
+        // A begun, unsettled allocation becomes uncertain.
+        let mut leg = Leg::default();
+        leg.begin(&live(), &gate(), Stage::Allocation).unwrap();
+        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        assert_eq!(leg.status(Stage::Allocation), Some(Status::Uncertain));
+    }
+}
+
+#[test]
+fn a_deadline_after_answer_fails_expired_at_the_latest_step() {
+    let mut leg = leg_until(Stage::Phase(Step::Activate));
+    drop(leg.take_durable());
+    assert!(leg.deadline().unwrap().is_some());
+    assert_eq!(
+        leg.status(Stage::Phase(Step::Attach)),
+        Some(Status::Applied)
+    );
+    leg.torn_down(true).unwrap();
+    assert_eq!(
+        finish_of(&mut leg),
+        vec![Durable::Finish(Finish::Failed {
+            stage: Stage::Phase(Step::Attach),
+            problem: Problem::Expired
+        })]
+    );
+}
+
+#[test]
+fn nothing_ends_a_replace_once_its_cut_began_or_it_finished() {
+    for (name, end, _) in endings() {
+        let mut leg = committing();
+        let before = leg.clone();
+        assert_eq!(end(&mut leg), Err(Refusal::Forbidden), "{name}");
+        assert_eq!(leg, before);
+        let mut leg = committing();
+        leg.programme_staged().unwrap();
+        leg.cut(published(CutRole::Observer)).unwrap();
+        assert_eq!(end(&mut leg), Err(Refusal::Forbidden), "{name}");
+        let mut leg = Leg::default();
+        leg.begin(&live(), &gate(), Stage::Allocation).unwrap();
+        leg.uncertain(Stage::Allocation).unwrap();
+        assert_eq!(end(&mut leg), Err(Refusal::Forbidden), "{name}");
+    }
+}
+
+#[test]
+fn a_lost_leg_while_ending_keeps_the_ending() {
+    for (name, end, finish) in endings() {
+        let mut leg = ringing();
+        drop(leg.take_durable());
+        end(&mut leg).unwrap();
+        assert_eq!(
+            leg.event(&live(), &lost("op-1", "phone")),
+            Ok(Some(Progress::TelephoneUncertain {
+                stage: Stage::Submission
+            })),
+            "{name}"
+        );
+        assert_eq!(finish_of(&mut leg), vec![Durable::Finish(finish)], "{name}");
+    }
+}
+
+#[test]
+fn every_problem_has_its_code() {
+    assert_eq!(Problem::Expired.code(), "expired");
+    assert_eq!(Problem::CredentialRevoked.code(), "credential_revoked");
+    assert_eq!(Problem::Unproven.code(), "uncertain");
+    assert_eq!(Problem::TargetLost.code(), "target_lost");
+    assert_eq!(Problem::CutUnpublished.code(), "not_published");
+}
+
+#[test]
+fn recovery_after_a_cancel_began_never_redials() {
+    let mut durable = FakeDurable::default();
+    let mut leg = ringing();
+    durable.drain(&mut leg);
+    leg.cancel().unwrap();
+    durable.drain(&mut leg);
+    // Crash before the teardown is proven.
+    assert_eq!(
+        recover(&durable.found()),
+        Recovery {
+            finish: Some(Finish::Unknown),
+            teardown: Some("c1".into())
+        }
     );
 }
