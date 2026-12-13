@@ -1168,6 +1168,24 @@ fn an_unreported_change_after_a_reported_withdrawal_still_fails_closed() {
         .any(|x| x.source == c("r") || x.receiver == c("r")));
 }
 
+#[test]
+fn a_remote_already_held_by_another_consultation_is_refused() {
+    // The customer is the remote of one consultation; a second agent tries
+    // to consult with its own consultant while holding the same customer.
+    let mut s = fixture();
+    s.attach(c("a2"), p("agent2")).unwrap();
+    s.attach(c("b2"), p("consultant2")).unwrap();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    let mut second = consult_request("k2", false);
+    second.primary = c("a2");
+    second.candidate = c("b2");
+    assert_eq!(h.consult(&s, second), Err(HandoffError::Busy));
+    assert_eq!(h.consultation_of(&c("a2")), None);
+    assert_eq!(h.consultation_of(&c("b2")), None);
+    assert!(h.receipt(&o("k2")).is_none());
+}
+
 // ---- return -------------------------------------------------------------
 
 #[test]
