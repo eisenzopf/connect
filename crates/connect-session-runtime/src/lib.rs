@@ -20,6 +20,7 @@ mod directory;
 pub mod handoff;
 mod host;
 mod ids;
+pub mod membership;
 mod moves;
 mod receipts;
 pub mod recovery;
