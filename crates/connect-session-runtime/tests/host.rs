@@ -4,6 +4,37 @@
 use connect_session_runtime::*;
 use std::sync::Mutex;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit_for_test(
+                &participant,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn c(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
@@ -65,10 +96,10 @@ fn host_with_call() -> (Host<Recorder>, SlotRef) {
             session: SessionId::new("s").unwrap(),
         })
         .unwrap();
-    host.turn(slot, |s| {
-        s.attach(c("laptop"), p("alice")).unwrap();
-        s.attach(c("phone"), p("alice")).unwrap();
-        s.attach(c("bob"), p("bob")).unwrap();
+    host.turn(slot, 0, |s| {
+        s.admit_attachment(c("laptop"), p("alice")).unwrap();
+        s.admit_attachment(c("phone"), p("alice")).unwrap();
+        s.admit_attachment(c("bob"), p("bob")).unwrap();
         s.subscribe(e("laptop", "bob")).unwrap();
         s.subscribe(e("bob", "laptop")).unwrap();
         ((), Vec::new())
@@ -142,7 +173,7 @@ fn every_effect_has_one_lane() {
 fn held_store_leaves_established_media_untouched_and_the_receipt_pending() {
     let (host, slot) = host_with_call();
     let before = route_set(&host, slot);
-    host.turn(slot, |s| match s.admit(durable_replace()).unwrap() {
+    host.turn(slot, 0, |s| match s.admit(durable_replace()).unwrap() {
         AdmitOutcome::Accepted(effects) => ((), effects),
         other => panic!("{other:?}"),
     })
@@ -170,7 +201,7 @@ fn held_store_leaves_established_media_untouched_and_the_receipt_pending() {
 #[test]
 fn media_effects_are_routed_before_durable_ones_in_the_same_turn() {
     let (host, slot) = host_with_call();
-    host.turn(slot, |s| {
+    host.turn(slot, 0, |s| {
         let mut request = durable_replace();
         request.durable = false;
         let AdmitOutcome::Accepted(mut effects) = s.admit(request).unwrap() else {
@@ -198,7 +229,7 @@ fn media_effects_are_routed_before_durable_ones_in_the_same_turn() {
     // their decision order behind it.
     assert_eq!(lanes, vec![Lane::Media, Lane::Store, Lane::Owner]);
 
-    host.turn(slot, |s| {
+    host.turn(slot, 0, |s| {
         (
             (),
             s.complete_cut(&o("r1"), CutOutcome::Published, 100)
@@ -225,7 +256,7 @@ fn media_effects_are_routed_before_durable_ones_in_the_same_turn() {
 #[test]
 fn closing_a_session_fences_media_before_settling() {
     let (host, slot) = host_with_call();
-    host.turn(slot, |s| match s.admit(durable_replace()).unwrap() {
+    host.turn(slot, 0, |s| match s.admit(durable_replace()).unwrap() {
         AdmitOutcome::Accepted(effects) => ((), effects),
         other => panic!("{other:?}"),
     })

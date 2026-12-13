@@ -13,7 +13,7 @@ test-support = ["connect-store/test-support", "rvoip-core/test-support", "rvoip-
 
 [dependencies]
 connect-orchestration = { path = "../connect-orchestration" }
-connect-session-runtime = { path = "../connect-session-runtime" }
+connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection"] }
 arc-swap.workspace = true
 rvoip-infra-common = { path = "../../.deps/rvoip/crates/foundation/infra-common", optional = true }
 connect-protocol.workspace = true
@@ -40,6 +40,8 @@ hex.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Tests publish membership permits (revocations) with permit_for_test.
+connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection", "test-support"] }
 rvoip-core-traits = { path = "../../.deps/rvoip/crates/foundation/rvoip-core-traits" }
 tracing-subscriber = { workspace = true, features = ["json"] }
 tempfile.workspace = true

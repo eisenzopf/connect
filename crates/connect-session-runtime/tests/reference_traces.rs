@@ -11,6 +11,37 @@
 use connect_session_runtime::*;
 use std::path::PathBuf;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit_for_test(
+                &participant,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn trace_events(id: &str) -> Vec<String> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/developer/orchestration-readiness/model-traces.json");
@@ -70,9 +101,9 @@ fn rx(track: &str) -> TrackKey {
 
 fn session() -> Session {
     let mut s = Session::new(16);
-    s.attach(c("old"), p("alice")).unwrap();
-    s.attach(c("peer"), p("bob")).unwrap();
-    s.attach(c("target"), p("alice")).unwrap();
+    s.admit_attachment(c("old"), p("alice")).unwrap();
+    s.admit_attachment(c("peer"), p("bob")).unwrap();
+    s.admit_attachment(c("target"), p("alice")).unwrap();
     for k in ["mic", "camera"] {
         let t = TrackId::new(k).unwrap();
         s.subscribe(Edge {
@@ -326,9 +357,9 @@ fn m04_definite_preparation_refusal_keeps_the_original_route() {
     // The first session.handoff is refused by finite outbox capacity at the
     // admission front (scoped control registry), before any Session turn.
     let mut s = Session::new(16);
-    s.attach(c("alice"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("customer"), p("customer")).unwrap();
+    s.admit_attachment(c("alice"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("customer"), p("customer")).unwrap();
     let t = TrackId::new("audio").unwrap();
     s.subscribe(Edge {
         source: c("alice"),

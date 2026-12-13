@@ -2,6 +2,37 @@
 //! the guarded cut, exact authority withdrawal, receipts and the directory.
 use connect_session_runtime::*;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit_for_test(
+                &participant,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn c(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
@@ -52,9 +83,9 @@ fn trip(a: &str, b: &str, k: &str) -> (String, String, String) {
 /// attached but not yet subscribed.
 fn two_party() -> Session {
     let mut s = Session::new(64);
-    s.attach(c("laptop"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("phone"), p("alice")).unwrap();
+    s.admit_attachment(c("laptop"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("phone"), p("alice")).unwrap();
     for k in ["audio", "video"] {
         s.subscribe(e("laptop", "bob", k)).unwrap();
         s.subscribe(e("bob", "laptop", k)).unwrap();
@@ -210,7 +241,7 @@ fn drain_deadline_retires_with_its_own_reason_through_the_directory() {
         session: SessionId::new("s").unwrap(),
     };
     let slot = rt.open(key.clone()).unwrap();
-    rt.turn(slot, |s| {
+    rt.turn(slot, 0, |s| {
         *s = two_party();
         prepared(s, replace("r1", Some(500)));
         s.begin_cut(&o("r1"), 10).unwrap();
@@ -264,9 +295,9 @@ fn replace_without_drain_retires_old_device_at_the_cut() {
 /// Alice serves a customer and consults Bob privately. Bob takes the call.
 fn transfer_fixture() -> Session {
     let mut s = Session::new(64);
-    s.attach(c("alice"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("customer"), p("customer")).unwrap();
+    s.admit_attachment(c("alice"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("customer"), p("customer")).unwrap();
     s.subscribe(e("alice", "customer", "audio")).unwrap();
     s.subscribe(e("customer", "alice", "audio")).unwrap();
     s.subscribe(e("alice", "bob", "audio")).unwrap();
@@ -345,8 +376,8 @@ fn transfer_with_leave_removes_the_former_speaker() {
 #[test]
 fn revocation_before_the_cut_denies_activation_and_spares_unrelated_routes() {
     let mut s = two_party();
-    s.attach(c("carol"), p("carol")).unwrap();
-    s.attach(c("dave"), p("dave")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("dave"), p("dave")).unwrap();
     s.subscribe(e("carol", "dave", "audio")).unwrap();
     prepared(&mut s, replace("r1", None));
     let effects = s.withdraw(&p("alice"), Withdrawal::All, 1);
@@ -473,10 +504,10 @@ fn originals_replay_conflict_and_exclude_competing_moves() {
 #[test]
 fn another_participants_withdrawal_does_not_refuse_the_cut() {
     let mut s = two_party();
-    s.attach(c("tablet"), p("alice")).unwrap();
+    s.admit_attachment(c("tablet"), p("alice")).unwrap();
     prepared(&mut s, replace("r1", None));
     // Another participant's withdrawal does not touch this move.
-    s.attach(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
     s.withdraw(&p("carol"), Withdrawal::All, 3);
     assert!(s.begin_cut(&o("r1"), 10).is_ok());
 }
@@ -516,7 +547,7 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
     let first = rt.open(key(0)).unwrap();
     assert_eq!(rt.open(key(0)), Err(RuntimeError::AlreadyOpen));
     rt.close(first).unwrap();
-    assert_eq!(rt.turn(first, |_| ()), Err(RuntimeError::Stale));
+    assert_eq!(rt.turn(first, 0, |_| ()), Err(RuntimeError::Stale));
     for i in 0..20_000 {
         rt.open(key(i)).unwrap();
     }
@@ -525,7 +556,7 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
     let slot = rt.resolve(&key(12_345)).unwrap();
     assert_eq!(rt.stats().directory_lookups - before, 1);
     let work = rt
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             *s = two_party();
             prepared(s, replace("r1", None));
             s.begin_cut(&o("r1"), 1).unwrap();
@@ -542,9 +573,9 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
 #[test]
 fn receipt_index_evicts_only_terminal_receipts() {
     let mut s = Session::new(1);
-    s.attach(c("a"), p("alice")).unwrap();
-    s.attach(c("b"), p("alice")).unwrap();
-    s.attach(c("x"), p("bob")).unwrap();
+    s.admit_attachment(c("a"), p("alice")).unwrap();
+    s.admit_attachment(c("b"), p("alice")).unwrap();
+    s.admit_attachment(c("x"), p("bob")).unwrap();
     let req = |id: &str| MoveRequest {
         original: o(id),
         digest: id.into(),
@@ -703,10 +734,10 @@ fn an_incumbent_lost_during_the_cut_is_fenced_now_and_detached_after_publication
 #[test]
 fn the_successor_receives_only_the_sources_its_grant_names() {
     let mut s = Session::new(64);
-    s.attach(c("laptop"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("carol"), p("carol")).unwrap();
-    s.attach(c("phone"), p("alice")).unwrap();
+    s.admit_attachment(c("laptop"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("phone"), p("alice")).unwrap();
     for peer in ["bob", "carol"] {
         s.subscribe(e(peer, "laptop", "audio")).unwrap();
         s.subscribe(e("laptop", peer, "audio")).unwrap();
@@ -725,4 +756,92 @@ fn the_successor_receives_only_the_sources_its_grant_names() {
     s.complete_cut(&o("g1"), CutOutcome::Published, 20).unwrap();
     assert!(!edges(&s).contains(&trip("carol", "phone", "audio")));
     assert!(edges(&s).contains(&trip("phone", "carol", "audio")));
+}
+
+#[test]
+fn the_turn_tick_refuses_a_passed_lease_at_every_install_site() {
+    // The host passes `now` to the turn; no install call can run on an
+    // older clock than the turn's.
+    let rt = Runtime::new(4, 64);
+    let key = SessionKey {
+        tenant: TenantId::new("t").unwrap(),
+        session: SessionId::new("s").unwrap(),
+    };
+    let slot = rt.open(key).unwrap();
+    rt.turn(slot, 10, |s| {
+        s.admit_attachment(c("bob"), p("bob")).unwrap();
+        s.admit_attachment(c("phone"), p("alice")).unwrap();
+        s.lease(&c("phone"), 50);
+        s.subscribe(e("bob", "phone", "audio")).unwrap();
+    })
+    .unwrap();
+    rt.turn(slot, 50, |s| {
+        assert_eq!(
+            s.subscribe(e("phone", "bob", "audio")),
+            Err(MoveError::NotPermitted)
+        );
+        s.set_programme(&c("bob"), &[(c("phone"), t("audio"))])
+            .unwrap();
+        assert!(!s.edges().any(|x| x.source == c("phone")));
+    })
+    .unwrap();
+    let table = rt.read(slot, |s| s.route_view().current()).unwrap();
+    assert!(table.fences_receive("phone") && table.fences_send("phone"));
+    assert!(!table.admits(&c("bob"), &c("phone"), &t("audio")));
+}
+
+#[test]
+fn the_store_projection_never_readmits_a_participant_membership_published_for() {
+    // The validator's probe: membership granted, then revoked; the
+    // projection must refuse, not grant epoch 1 with send and receive.
+    let mut s = Session::new(8);
+    s.permit_for_test(
+        &p("mallory"),
+        Some(Permit {
+            epoch: 3,
+            may_send: true,
+            may_receive: true,
+        }),
+    );
+    s.attach(c("m1"), p("mallory")).unwrap();
+    s.permit_for_test(&p("mallory"), None);
+    assert_eq!(
+        s.project_permit(&p("mallory"), 4),
+        Err(MoveError::NotPermitted)
+    );
+    assert_eq!(s.permit_of(&p("mallory")), None);
+    assert_eq!(
+        s.attach(c("m2"), p("mallory")),
+        Err(MoveError::NotPermitted)
+    );
+    // A participant membership published a narrower permit for keeps it.
+    s.permit_for_test(
+        &p("olga"),
+        Some(Permit {
+            epoch: 2,
+            may_send: false,
+            may_receive: true,
+        }),
+    );
+    assert_eq!(
+        s.project_permit(&p("olga"), 3),
+        Err(MoveError::NotPermitted)
+    );
+    assert!(!s.permit_of(&p("olga")).unwrap().may_send);
+    // One membership never touched is projected once; again is a no-op.
+    assert!(
+        s.project_permit(&p("sam"), 0).is_err(),
+        "epoch 0 is never an authorization"
+    );
+    assert!(s.project_permit(&p("sam"), 5).is_ok());
+    assert_eq!(s.project_permit(&p("sam"), 5), Ok(Vec::new()));
+    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(5));
+    // The Store's epoch is used, never a fixed one; a stale one is refused
+    // and a rejoin's higher epoch replaces it.
+    assert_eq!(s.project_permit(&p("sam"), 4), Err(MoveError::NotPermitted));
+    assert!(s.project_permit(&p("sam"), 6).is_ok());
+    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(6));
+    // Membership publishing for a projected participant takes over for good.
+    s.permit_for_test(&p("sam"), None);
+    assert_eq!(s.project_permit(&p("sam"), 7), Err(MoveError::NotPermitted));
 }

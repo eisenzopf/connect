@@ -1008,6 +1008,7 @@ name = "connect-session-runtime"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "connect-session-runtime",
  "serde_json",
 ]
 

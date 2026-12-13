@@ -1,0 +1,192 @@
+# connect-durable schema v3
+
+Status: design accepted for implementation, with measurements, December 13, 2026. The v3 writer and its tests are on a working branch and have **not merged**. On `main`, `crates/connect-durable` still carries schema 1 (`migrations/001_durable.sql`). Schema 1 is replaced before any production path writes to it, so no data migration is needed.
+
+Companions: [session runtime design](connect-session-runtime-proposal.md) · [boundary exceptions](runtime-boundary-exceptions.md).
+
+**Owner rule.** Durable tables are normalized and designed for fast writes at carrier scale. connect-durable keeps results only: an operation's accepted record and its final outcome, journal entries, call records and external effect attempts. It holds no live state and depends on neither the session runtime nor connect-store. The service turns the runtime's durable intents into calls on `Durable`.
+
+## Why schema 1 is replaced
+
+Schema 1 is correct but not designed for carrier write rates.
+
+1. **Repeated strings on every row.** Tenant, owner, operation ID, command, state, kind, provider and resource kind are TEXT in every row and index, so each commit writes more bytes.
+2. **The journal duplicates the event per recipient.** Each recipient row carries the whole body.
+3. **Two extra writes per journal row.** `AUTOINCREMENT` updates `sqlite_sequence`, and a UUID `id TEXT UNIQUE` adds a second index entry.
+4. **Wide inline JSON** where only a digest is needed. Observations belong in logs.
+5. **Call records updated hours later**, rewriting a cold page.
+6. **Counting at open is a full scan.**
+
+## Design rules
+
+- Each table has one writer module. There are no triggers, views, CHECK constraints or foreign-key enforcement. Each rule is a Rust check in the writer with a counter-test. Opening a file whose durable tables carry a trigger or view is refused.
+- **Integer keys, owned by whoever creates the thing.** The writer holds no string-to-key maps and never reads before it writes (see below).
+- **Dense, writer-assigned sequences.** There is no AUTOINCREMENT. On a savepoint or transaction rollback the writer restores its in-memory counter. At start-up the counter is seeded from `max(key)`, so keys from an uncommitted crash-time transaction are reused and leave no gap.
+- **Append-only where the data is history** (journal, call ends). An in-place UPDATE happens only where the row is hot: an operation finishes seconds after acceptance, while its page is still cached.
+- **Narrow composite-key tables use `WITHOUT ROWID`.** There is no inline JSON in hot tables.
+- **Group commit.** One ordered worker drains its queue into one transaction, up to 256 jobs or 1 MiB, with no hold timer. Each caller waits on its own completion. The media path never touches this worker.
+- WAL with `synchronous=FULL`. Checkpoints run off the write path. During the transition there is one file per installation, shared with connect-store.
+- **No caches and no polling.** Callers await a completion. `Durable::wait_outcome` and `Durable::wait_journal` are woken by the commit that satisfies them.
+
+## Keys
+
+| Key | Assigned by | External ID |
+| --- | --- | --- |
+| `tenant_k` | provisioning (rare) | carried in the credential binding, so the runtime has it |
+| `principal_k` | provisioning, when an identity, credential or device is created | carried in the binding; never looked up per call |
+| `conversation_k`, `session_k`, `call_k` | runtime, from durable key blocks of 2^20 | a keyed-permutation encoding of the key; no lookup |
+| `op_k`, `effect_k`, `seq`, `invite_k` | durable writer, dense, inside the transaction | `op_k` and `effect_k` encode into receipt IDs |
+
+- The runtime records "block B reserved" with one INSERT per block, not per call. On restart it skips to a fresh block, so a key used before a crash is never reused.
+- External IDs use a format-preserving 64-bit keyed permutation under a per-installation secret. IDs can't be enumerated, and a forged ID decodes to a key that isn't live, so it is refused. The secret is created once at installation and survives restarts (see [boundary exception 11](runtime-boundary-exceptions.md#entries)).
+- Conversations and sessions get one INSERT of their key row, with no TEXT UNIQUE index. Client-supplied IDs never become keys; the only indexed client value is the operation ID.
+- A SIP Call-ID is stored as plain TEXT with no index. Retransmits are matched by the runtime's in-memory Call-ID index for live calls only.
+
+## Tables
+
+### Operations
+
+`durable_operations`: one row per logical operation.
+
+| Column | Meaning |
+| --- | --- |
+| `op_k` INTEGER PRIMARY KEY | writer-assigned, dense |
+| `tenant_k`, `owner_k` | issuing tenant and principal |
+| `operation_id` BLOB | client's logical mutation ID (up to 128 bytes) |
+| `command` | INTEGER code |
+| `digest` BLOB(32) | request digest; idempotency compares this, with no intent body |
+| `session_k` | nullable |
+| `state` | code: accepted, committing, succeeded, failed, cancelled, unknown |
+| `code` | failure code (`interrupted`, `expired`, ...) |
+| `revision` | raised on every update; recovery close-outs are conditional on it |
+| `owner_epoch` | owner incarnation |
+| `terminal_reserve` | admitted capacity for Native kinds; NULL otherwise |
+| `expires_at`, `accepted_at`, `finished_at` | ms |
+
+- `UNIQUE(operation_id, owner_k)`, scoped by tenant, is the idempotency backstop. Duplicates are checked first in the in-memory owner window, so the index is reached only when the owner has no entry. The column order lets time-ordered IDs append across owners.
+- Partial index `durable_operations_open` on open states (accepted, committing, unknown). Start-up recovery reads only open rows.
+- `durable_operation_outcomes (op_k, outcome)` holds a stored answer that a replay must return. It is written in the finish transaction only when the outcome has a payload.
+- **What the runtime's states become.** Recovery's Interrupted is stored as `failed` with code `interrupted`; Expired as `failed` with code `expired`. Recovery maps the code back, and a test fails if the code is dropped or mismatched.
+- **No `cancel_requested` column.** A cancel is acknowledged only as requested, and the outcome comes only from the committed finish. At restart, an Unknown operation is held again without a cancel discount, over-reserving by at most one slot until reconciliation, which fails safe.
+- **SDKs generate time-ordered operation IDs** (UUIDv7 layout). Random third-party IDs are accepted at the measured cost below.
+
+### Journal
+
+- `durable_journal_events`: keyed by `seq` (the client cursor), plus one index `(conversation_k, seq)`. Columns: conversation, kind, `op_k`, resource kind, key and revision, source kind, correlation, compact body, observed time. The external event ID is derived from `seq`.
+- `durable_journal_deliveries (seq, recipient_k, recipient_epoch)`, `WITHOUT ROWID`, primary key `(seq, recipient_k)`. All of an event's delivery rows are appended together.
+- **Reads.** A recipient catching up gets its conversations from the live owner, or the activation load if none is loaded. For each conversation it range-scans events by `(conversation_k, seq > cursor)` and point-checks `(seq, recipient_k)`. Live delivery is pushed from memory and doesn't read the table.
+- **Retention.** Per-period tables for events and deliveries, dropped whole. A period closes on the service's retention schedule or when the writer reaches `Config::period_rows` rows (see [boundary exception 9](runtime-boundary-exceptions.md#entries)).
+- Recipient checks (participant, epoch, resource revision) run in Rust before the write.
+- **Not used yet.** The journal moves from connect-store as its own step after v3 lands; until then switched commands append through connect-store's single journal writer ([boundary exception 6](runtime-boundary-exceptions.md#entries)).
+
+### External effects
+
+`durable_external_effects`: `effect_k`, `op_k`, provider code, state (submitting, then confirmed, failed or unknown), owner epoch, provider reference, created and settled times.
+
+- The provider idempotency key is derived from `effect_k` plus the installation ID, so there is no unique index on it, and inserts are appends.
+- The row is written as Submitting and committed before the send. It is never written as Prepared, and it is settled once. Only attempts that leave the process are recorded.
+
+### Call records
+
+- `durable_call_answers`: `call_k`, Call-ID as unindexed TEXT, tenant, conversation, session, `op_k`, `parent_call_k` for consult legs, direction, from and to URIs, answer time. The row also serves as the session's key row when it is the session's first call.
+- `durable_call_ends (call_k, ended_at, end_reason)`, `WITHOUT ROWID`.
+- Answer and end are each one sequential INSERT. Every answered leg gets a row, consult legs included.
+
+## Statements per intent
+
+| Intent | Statements |
+| --- | --- |
+| Accept | 1 INSERT |
+| Accept, duplicate (backstop) | 0 writes |
+| External attempt begin | 2 (operation to committing, effect INSERT) |
+| Settle | 1 |
+| Finish | 1–2 (outcome row only with a payload) |
+| Journal fact to N recipients | 2 (event, one multi-row deliveries INSERT) |
+| Call answered / ended | 1 / 1 |
+| New conversation or session | 1 key-row INSERT |
+| Membership or invitation write | 2 (conditional revision UPDATE, then the record) |
+
+A native `connection.replace` is 4 statements: accept, finish and the journal fact.
+
+## Capacity kind
+
+Capacity kind is derived from `command` by one Rust table, tested exhaustively against what each command writes, following `connect-store`'s `budget.rs`. `connection.offer` and `connection.replace` are Native (replace is Native only, by ruling, although budget.rs also counted it as a ledger-v1 operation). `stream.*` is Stream, `data.write` is DataWrite and `dtmf.send` is Dtmf. Handoff, consult and return take the kind their budget term gives. Every other ledger operation is Operation.
+
+## Counts at open
+
+- Purges are not ranges. Each purge adds the rows it deleted (`changes()`) to `purged_total` in a one-row purge ledger. Live operations = `max(op_k) - purged_total`, which is exact with out-of-order finishes and purges. Deliveries use the same scheme with the retention ledger.
+- Per-tenant counts are kept in memory. Each tenant's totals are written once, when a retention period closes. At open they are rebuilt from the closed periods plus a scan of the current period only. There is no snapshot timer.
+- A test runs random accept, finish, cancel, rollback and out-of-order purge sequences and compares with `COUNT(*)` after every step.
+
+## Measurements
+
+All numbers are from the v3 working branch on the Mac Studio (December 12, 2026), release builds unless noted. Statements, VM steps and pages are not load-sensitive. Wall times from the first run were taken while other builds loaded the disk and are upper bounds. The group-commit run was repeated after no compiler processes remained, but other CPU load was present.
+
+### Write budgets
+
+Exact data statements, with a VM-step ceiling of the measured value plus 25%.
+
+| Write | Statements | VM steps |
+| --- | --- | --- |
+| provision tenant / principal | 1 | 29 / 32 |
+| key block reserve (per 2^20 keys) | 1 | 27 |
+| new conversation / session | 1 | 24 / 22 |
+| operation accept | 1 | 73 |
+| operation accept, duplicate | 2 reads, 0 writes | 87 |
+| operation finish / with payload | 1 / 2 | 127 / 141 |
+| replace total | 4 | 260 |
+| effect begin / settle | 2 / 1 | 115 / 78 |
+| close-out / reconcile | 1 / 1 | 134 / 130 |
+| journal append, 1 / 16 / 256 recipients | 2 | 68 / 329 / 4,409 |
+| call answered / ended | 1 / 1 | 37 / 24 |
+| membership admit / role / depart / readmit (no cache) | 2 | 59 / 66 / 66 / 81 |
+| invitation issue / close | 2 | 61 / 68 |
+| period close, 3 tenants, any period size | 8 | 510 |
+
+### Delivery layout
+
+Pages written per fact, WAL with `synchronous=FULL`, deliveries spread over 1,000 active conversations.
+
+| Recipients | v2 (recipient-clustered) | v3 (seq-clustered) |
+| --- | --- | --- |
+| 1 | 2.17 | 3.26 |
+| 2 | 3.32 | 3.33 |
+| 16 | 18.95 | 3.99 |
+| 256 | 272.13 | 7.70 |
+
+With a stated mix of 5% one-recipient, 85% two-recipient, 9% 16-recipient and 1% 256-recipient facts, v3 writes 3.43 pages per fact against 7.36 for v2. v3 pays on catch-up: one range scan per member conversation, about 12 µs per recipient at 16 recipients against 6 µs for v2. An inline fast path for one or two recipients would save about 1.1 pages per fact at a second storage shape; it is measured and not implemented.
+
+### Operation-ID index at 10 million rows
+
+1,000 lone accepts against 10 million existing operations, with the page cache evicted by reading about 48 GB of other files. The file was not larger than RAM.
+
+| IDs | Accept p50 / p99 / max | Pages / accept | VM steps |
+| --- | --- | --- | --- |
+| time-ordered | 169 / 312 / 7,831 µs | 3.23 | 73 |
+| random | 265 / 14,656 / 65,854 µs | 3.31 | 73 |
+
+Random IDs also made the bulk build slower (67 s against 26 s).
+
+### Group commit
+
+10,000 accept and finish pairs.
+
+| Mode | Total | Ack p50 | Ack p99 |
+| --- | --- | --- | --- |
+| sequential, awaited one by one | 3,785 ms | 172 µs | 268 µs |
+| group commit, 512 callers, cap 256 jobs | 121 ms | 2.8 ms | 11.1 ms |
+
+No acknowledgement exceeded 20 ms. The p99 is the opening burst of 512 simultaneous callers. Under disk contention from other builds, the p99 was 185 ms.
+
+### Correctness evidence
+
+- connect-durable tests: 76 passed (boundaries 4, budgets 5, counters 10, recovery 8, rules 49). connect-store's shared-file test: 2 passed. Clippy with `-D warnings`: clean.
+- Counters match `COUNT(*)` over 900 random steps, per tenant included. Period totals match a full recount across reopen and rollback.
+- A mutation pass killed the targeted mutants except one equivalent case: a lone failure without the defensive ROLLBACK is indistinguishable unless the ROLLBACK itself fails.
+- Found and fixed: under sustained writes the WAL never restarted (948 frames), because the writer always began its next transaction before the checkpoint could restart it. It now stays at 3–18 frames.
+
+### Not done
+
+- No run on a fully idle disk, and the OS cache could not be dropped (that needs root).
+- No index measurement with a file larger than RAM.
+- Both validators must clear the code before it merges.

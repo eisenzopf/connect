@@ -20,6 +20,7 @@ mod directory;
 pub mod handoff;
 mod host;
 mod ids;
+pub mod membership;
 mod moves;
 mod receipts;
 pub mod recovery;
@@ -37,6 +38,6 @@ pub use moves::{
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
 pub use session::{
-    AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, MoveError, Session,
-    SessionWork, TrackKey, Withdrawal,
+    AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, Floor, MoveError, Permit,
+    Session, SessionWork, TrackKey, Withdrawal,
 };

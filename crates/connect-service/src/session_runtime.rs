@@ -116,6 +116,20 @@ const DURABLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_milli
 /// Deadline resolution of the owner's timer queue.
 const TICK: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// Why a registry projection did not reach the runtime.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProjectError {
+    Runtime(RuntimeError),
+    /// The Session gate refused the attachment.
+    Refused(MoveError),
+}
+
+impl From<RuntimeError> for ProjectError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
 pub(crate) struct SessionRuntime {
     runtime: Runtime,
     lanes: Lanes,
@@ -225,27 +239,37 @@ impl SessionRuntime {
     }
 
     /// Projection from the connection registry: admit a device attachment,
-    /// opening the Session's owner on first use. Re-projecting the same
-    /// attachment is not an error.
+    /// opening the Session's owner on first use. The Store path authorized
+    /// the participant, so its permit is projected first (boundary exception
+    /// until the service joins through the membership owner). Re-projecting
+    /// the same attachment is not an error; any other refusal is returned.
     pub(crate) fn project_attach(
         &self,
         key: SessionKey,
         connection: ConnectionId,
         participant: ParticipantId,
-    ) -> Result<SlotRef, RuntimeError> {
+        membership_epoch: u64,
+    ) -> Result<SlotRef, ProjectError> {
         let slot = match self.runtime.resolve(&key) {
             Ok(slot) => slot,
             Err(RuntimeError::UnknownSession) => match self.runtime.open(key.clone()) {
                 Ok(slot) => slot,
                 Err(RuntimeError::AlreadyOpen) => self.runtime.resolve(&key)?,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             },
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         self.turn(slot, |s| {
-            let _ = s.attach(connection, participant);
-            ((), Vec::new())
-        })?;
+            let effects = match s.project_permit(&participant, membership_epoch) {
+                Ok(effects) => effects,
+                Err(refused) => return (Err(refused), Vec::new()),
+            };
+            match s.attach(connection, participant) {
+                Ok(_) | Err(MoveError::Conflict) => (Ok(()), effects),
+                Err(refused) => (Err(refused), effects),
+            }
+        })?
+        .map_err(ProjectError::Refused)?;
         Ok(slot)
     }
 
@@ -288,7 +312,7 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let (value, effects) = self.runtime.turn(slot, f)?;
+        let (value, effects) = self.runtime.turn(slot, self.now(), f)?;
         route(&self.lanes, slot, effects);
         Ok(value)
     }

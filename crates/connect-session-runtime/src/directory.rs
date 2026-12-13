@@ -123,6 +123,7 @@ impl Runtime {
     pub fn turn<T>(
         &self,
         slot: SlotRef,
+        now: u64,
         f: impl FnOnce(&mut Session) -> T,
     ) -> Result<T, RuntimeError> {
         let mut guard = self.lock(slot.shard)?;
@@ -132,6 +133,9 @@ impl Runtime {
             .get_mut(slot.index, slot.generation)
             .ok_or(RuntimeError::Stale)?;
         self.turns.fetch_add(1, Ordering::Relaxed);
+        // The turn's tick, before anything runs: lease deadlines at every
+        // install site are checked against it.
+        session.at(now);
         let out = f(session);
         session.publish_routes();
         let due = session.take_scheduled();

@@ -1,226 +1,200 @@
-# A Rust session runtime for 100,000 concurrent Sessions
+# Connect session runtime: current design
 
-**Selected implementation strategy · December 2, 2026.** Use Rust for live Session ownership, SQLite for durable custody and selective post-commit notifications for participant-local views. [Decision, measured tradeoffs and assigned verification](#selected-handoff-strategy) A warm handoff should switch locally in tens of milliseconds. Qualify 100,000 concurrent Sessions under declared media and control loads before making a capacity claim.
+**Status: current design, December 13, 2026.** This page replaces the December 2 proposal of the same name. It describes the in-memory session runtime as merged in `crates/connect-session-runtime`, its boundary with durable storage, and the work still in progress. The strategy decision and the measurements behind it are kept in [Selected handoff strategy](#selected-handoff-strategy).
 
-[One signed native handoff pilot](connect-native-session-handoff-pilot.md) · [Offline pilot report](connect-native-session-handoff-pilot.html) · [What is shared and what stays local](#how-a-change-reaches-participants) · [Walk through four Connect operations](#statechart-review-and-worked-operations) · [Current COS-03 verification](cos-03-progress.md) · [Governing orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
+[Durable schema](connect-durable-schema.md) · [Boundary exceptions](runtime-boundary-exceptions.md) · [Native handoff pilot](connect-native-session-handoff-pilot.md) · [COS-03 verification](cos-03-progress.md) · [Orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
-The matched Rust-owner comparison passed both signed handoffs. Reservation fell from 1,109 top-level statements to 12, and SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer decoded gap and lower source-marker coverage in the Rust run. Production adoption remains open. [Paired comparison](connect-native-session-handoff-pilot.md#rust-owned-session-comparison) · [Local comparison](connect-native-session-handoff-pilot.html#rust-owned-session-comparison)
+## The boundary (D6)
 
-The earlier route-projection pilot passed its functional checks. Core matched current duplex readiness 128.912 ms before publication. The physical switch consumed 1.136 ms and executed zero SQL. Other work during the full ready-to-publication interval accounted for 3,880 Store statement events across traced threads. The 25 ms warm target remains open. [Signed pilot results](connect-native-session-handoff-pilot.md#results) · [Local results](connect-native-session-handoff-pilot.html#results)
+**Rule (owner, December 12, 2026): the runtime keeps live state in memory only; durable storage is a separate subsystem; the service wires them.**
 
-## What the measurements say
-
-Eight successful local Store fixtures exercised original lookup, planning, the physical-outcome interface, and completion. Across the four combinations of Session or Conversation scope and Observe or Leave, the average was **5,255.5 top-level SQL reads, 36.5 data-changing statements and 18 commits per handoff**. The read range was 5,163–5,348. Prepare averaged 1,025.5 reads and Begin averaged 1,097. These are executed statements. The fixtures used three native connections and a controlled physical outcome. Client polling, SQLite trigger work, and media traffic are excluded from these counts. They establish the cost of this Store path, not a carrier-wide average. [Statement census and method](cos-03-progress.md#measured-store-statement-counts)
-
-In a separate instrumented direct HTTP-controller run with real native audio and a temporary file-backed database, one completed Session/Observe handoff executed 6,696 top-level SELECTs, 43 WITH statements and 33 writes inside the traced Store calls. Session/Leave reached 8,414 SELECTs and 46 WITH statements before its recording hook timed out. The two Conversation cases never began. This mixed-revision profiling run used the earlier Store code and the later Service clock correction. [Live counts by stage and source hashes](orchestration-readiness/session-runtime-live-sql-census.json)
-
-A separate live failure logged 531 refusals to acquire a database connection during one handoff. In 506 of those refusals the status call was using the command connection. Repeating the first half of a successful read amplified the collision. After isolating the planner, a live handoff could still record attempt 1 and expire before acquiring the final publication writer. Two runs of that same revision produced different outcomes. A five-second timeout had concealed both excess work and scheduler sensitivity. [Live results and traces](cos-03-progress.md)
-
-On Connect's bundled SQLite 3.46.0 we also measured **bad access paths**, independently of the retry bug. Looking up an original by its indexed logical key took 17 SQLite VM instructions; the handoff primary-key lookup took 14. Repeating even these indexed queries costs work. Two other queries grew with data that had nothing to do with the requested Session.
-
-| Query on an isolated copy of the handoff fixture | Small fixture | Add 10,000 unrelated records | Returned data |
+| Part | Crate | Owns | Never does |
 | --- | --- | --- | --- |
-| Fetch the count and page of causal events for one original | 1,595 VM instructions | 221,595 after adding events for the same recipient | The same two events |
-| Look up installed routes for one Session | 83 VM instructions | 120,084 and 10,002 full-scan steps after adding Connection/lifetime pairs in 5,000 other Sessions | The same three routes |
-| Repeat that route lookup with the proposed covering index | — | **86 instructions, zero full-scan steps** | The same three routes |
+| Runtime | `connect-session-runtime` | Live Sessions, Connections, moves, consultations, membership while loaded, credential bindings, capacity, receipts, deadlines | SQL, I/O, clocks, packets. Its only dependency is `arc-swap`. |
+| Durable store | `connect-durable` | Results that must survive a restart: accepted operations and outcomes, journal, external effect attempts, call records | Live state. It depends on neither the runtime nor connect-store. |
+| Service | `connect-service` | Hosting the runtime, routing its effects, calling the durable store, feeding completions back as later owner turns | Deciding live state itself |
 
-The index tested was `connections(session_id, observed_runtime_id, state, id, generation)`. It is a candidate for the SQL paths that survive migration. The Rust equivalent is an owner-local list of this Session's connections, plus direct indices for ID/generation lookup. For causal history, directly index operation→fact IDs, then apply current recipient visibility on the small candidate set. The synthetic data modeled the joined rows and matching values. These counts measure work, not milliseconds. [Measurement record](orchestration-readiness/session-runtime-baseline.json)
+Each owner turn is one bounded synchronous step. Callers pass monotonic ticks. A turn returns typed effects in decision order. The host routes them on separate lanes with one rule: **media work goes first and never waits for a durable write.** A slow or held store delays only the durable record and the receipt, never a fence, a drain or established media. The packet path asks an immutable route table and never enters the runtime.
+
+The runtime reads durable state in exactly two places, both listed as [boundary exceptions](runtime-boundary-exceptions.md): start-up recovery (entry 1) and the one-time conversation activation load (entry 3). No live decision reads the database. Exceptions are never taken silently.
+
+## What is merged and what is in progress
+
+| Item | State on `main` |
+| --- | --- |
+| Runtime crate with every module below | Merged, with unit, property and integration tests |
+| Service host (`connect-service/src/session_runtime.rs`) | Merged. It hosts Sessions in shadow beside the Store path: the owner follows Store-reserved native replacements, takes the guarded cut decision first, and grants permits through the `store-projection` feature ([exception 7](runtime-boundary-exceptions.md#entries)). |
+| `connect-durable` | Merged with schema 1, sharing the Store's file. The service does not call it yet. |
+| `connect-durable` schema v3 | Designed and measured on a working branch; not merged. See [the schema](connect-durable-schema.md). |
+| `connection.offer` switch | In progress. Behaviour tests through public clients and the restart outcome assertion are merged; the runtime-owned path is not the default. |
+| `connection.replace` switch | In progress on its branch. |
+| SIP (initial telephone) switch | In progress on its branch ([exceptions 10 and 11](runtime-boundary-exceptions.md#entries)). |
+| Assistants switch | In progress on its branch ([exception 8](runtime-boundary-exceptions.md#entries)). |
+| Sessions and membership switch | Not started. The membership owner is merged; joins still go through the Store. |
+| Journal move into connect-durable | Not started. It moves as its own step after v3 lands ([exception 6](runtime-boundary-exceptions.md#entries)). |
+
+Connection, handoff, membership, binding, capacity and recovery are merged in the runtime crate but are wired into the service only on the switch branches.
+
+## Runtime modules
+
+### Directory, slab and Session
+
+**State.** A sharded directory maps (tenant, Session ID) to a generational slab slot. A stale handle can never reach a slot's new occupant. Each shard has a deadline queue in place of per-Session timers or tasks. A `Session` holds its attachments, directed subscription edges, participant permits and membership epochs, in-flight moves, and a receipt index.
+
+**Rules.**
+- One turn holds one shard lock for one bounded step and never waits on I/O.
+- Work is proportional to the named attachments and their edges, never to deployment size.
+- The owner publishes a new immutable `RouteTable` at the end of any turn that changed routes or sending, so a fence takes effect in the turn that decides it. A cut in flight also publishes the table that holds after the cut, and the adapter switches to it in the same step as its physical publication.
+- The receipt index answers ordinary status from memory. Eviction removes only terminal receipts. Duplicate protection beyond hot retention belongs to the durable ledger.
+
+### The Session gate
+
+Every participant's media permission is a **permit** on the Session: membership epoch, may-send and may-receive. Only the membership owner publishes permits (`Session::permit`); tests use a feature-gated helper, and the Store projection is a listed exception.
+
+- Each direction is governed separately. Losing send fences the participant's sending and outgoing routes now and keeps what it hears; losing receive keeps what it says. Losing the permit withdraws every route and send gate, as a revocation does.
+- Regaining send (an Observer promoted) re-enables sending on active attachments in the same turn.
+- A runtime SIP leg uses the same gate, decided by direction, with no Store read per packet.
+- Once membership has published for a participant, the Store projection can never re-grant it, and never at or below the highest epoch it has granted.
+
+### Moves: `connection.replace` and `session.handoff`
+
+Both verbs reserve one original and run one executor. `ReplaceAttachment` moves one participant to a new device; `TransferResponsibility` gives another participant the speaking role and keeps only an explicitly requested receive-only observer leg for the old sender.
+
+Phases: Reserving → Preparing → CutInFlight → (Uncertain) → Draining → Alone, with terminal Cancelled, Expired, Revoked and Refused.
+
+- Negotiation starts only after the store commits the accepted original. Nothing is prepared while Reserving.
+- Readiness is per track, direction and generation. The last required observation makes the move runnable; duplicates add no work; stale evidence is refused at the cut.
+- One guarded cut rechecks the original, readiness and affected generations. Published moves to Draining (or straight to Alone when no drain was negotiated). Uncertain reconciles under the same original. Explicitly unpublished returns to Preparing, so another attempt is safe after a dependency changes.
+- A cut that publishes after its successor's permission was withdrawn installs nothing for the successor and settles **Revoked**. The cut cannot be undone.
+- Cancel and the preparation deadline act only before the cut. A cancel or deadline while Reserving settles at once and waits for the ordered writer's own report on the reservation; it never reads durable state.
+- A replaced receiver retires on takeover, drain deadline, revocation or end. Each reason is recorded separately, so a deadline retirement is never counted as a successful presentation.
+
+### Connection book: `connection.offer`
+
+**State.** Prepare spec, Core ID index, bound adapter attempt, answer, readiness, lifetime and retire cause. This replaces `connection_offers`, `native_offer_operations`, `native_connection_lifetimes` and the live columns of `connections`.
+
+**Rules.**
+- At most three durable results per Connection lifetime: Accepted and Finished for the offer original, and Retired once a ready Connection ends. Prepare, answer and stale reports write nothing.
+- A cancel, deadline or retirement that arrives before the store answers Accepted is held. A refused acceptance leaves no record at all.
+- Outcomes: Completed → completed; Refused, Failed, Expired → failed; Cancelled, Ended → cancelled; Unknown → unknown.
+
+### Handoff family: `session.consult`, `session.handoff`, `session.consult.return`
+
+- **Consult** prepares the consultant's device muted. Applying the private audience is one owner step: outside receivers lose the primary, the primary and candidate hear only each other, and the retained remote gets hold treatment. Removed routes are kept in memory as the held programme. Nothing transient is written.
+- **Handoff** is the move executor's `TransferResponsibility`. When the cut publishes, the held programme is restored through the transfer and the hold ends.
+- **Return** restores the held programme exactly, limited to the pairs authorized at admission. The candidate, private for life, is closed, and the return completes when its retirement is observed.
+- A route installed after a wait needs both ends still under the epochs recorded at admission, so a withdrawal before, during or after the cut drops the route.
+- Revocation: before the audience applies, the consultation settles Revoked. After it applied, losing the agent or consultant ends the private context like an automatic return; losing the remote keeps the floor. A linked handoff whose successor was revoked during its cut settles Revoked.
+
+### Binding and revocation
+
+One shared `Binding` per live entry: identity, tenant, credential, key, device, source lease expiry, resources (at most 256) and preparation ID. A `BindingIndex` maps credential, key, device and identity to the entries bound under them.
+
+- A revocation is an event. The index fences exactly the affected entries, in work proportional to them. Nothing is re-checked per packet and nothing is polled.
+- Lease expiry is a scheduled deadline that fences.
+- Connection, handoff and consultation entries bind through one index. An identity revocation also becomes a removal at every conversation the identity belongs to.
+
+### Membership and Session lifecycle
+
+- `Conversation` owns members, membership epochs, roles (`manager`, `observer`, ...) and pending invitations, and the Sessions that depend on each open epoch. Leaving or removal closes an epoch; readmission opens a new one.
+- `SessionMembership` owns one Session's lifecycle (invited, accepted, ended) and presence (invited, present, left, removed), each pinned to its epoch.
+- Owners exchange typed messages: a **Grant** registers the Session as a dependent in the same conversation turn; a **Revocation** removes the participant from every dependent Session and fences its routes; a Session that sees a revocation first refuses the stale grant, so a concurrent join cannot escape a removal.
+- Each accepted command returns at most one durable intent, carrying the expected base revision. A refused intent fences the owner, which reloads and reconciles.
+- **Priority lane.** Each owner has a bounded ordinary queue and a separate urgent queue with reserved capacity. Urgent items (revocations, admin removals) always run first, and their fences dispatch media-first without waiting for the writer.
+- **Activation load.** One read when the first live Session for a conversation is admitted, under a register-then-read lock, with a deadline and stated size limits. The owner unloads only when no Session holds it and the writer has confirmed every intent.
+
+### Capacity
+
+The `capacity` ledger replaces the `terminal_reserve` column and every SQL sum and count in connect-store's `budget.rs`. Each entry holds a typed reservation (Native, Stream, Task, Operation, DataWrite, DtmfDelivery) in journal and receipt units counted exactly as `budget.rs` does. The ledger keeps running totals for the whole ledger and per tenant, so a check and a transition are O(1).
+
+- Only new work is checked, at the scope that is over the limit. Held work never asks for room: a finish, cancel decision, reconciliation or release spends the reservation it already has, so held work can always finish even when totals are over.
+- One table maps every command to one kind, tested exhaustively.
+
+### Restart recovery and rehold
+
+Live Session state is never restored from storage. At start-up the service passes the runtime's pure `recover` function the operations and external effect attempts an earlier owner epoch left unfinished, plus the wall time.
+
+| Left by the dead process | Closes as | Stored as |
+| --- | --- | --- |
+| Accepted, no effect left the process | Interrupted; the client may retry the same original | `failed` / `interrupted` |
+| Accepted, deadline passed | Expired (terminal) | `failed` / `expired` |
+| Committing, or an attempt that was submitting | Unknown; reconcile later under the same attempt ID | `unknown` |
+
+- Nothing is ever dispatched or resubmitted. Close-outs are conditional writes on the stored revision.
+- Committing is written only just before an external attempt is sent, so an in-memory commit lost in a crash closes as Interrupted.
+- **Rehold.** Before admitting new work, the service holds again the capacity of every operation that ends Unknown or Interrupted, using `CapacityLedger::rehold`, which never refuses for budget. Otherwise a full quota could block its owed finish for ever. Cancel has no durable record, so entries are held as not cancelled, over-reserving by at most one slot.
+
+## What is written durably, and when
+
+Only results are written. Transient phases (preparing, answered, cut in flight, draining) never reach disk.
+
+| Moment | Durable write |
+| --- | --- |
+| Admission | Accept the original (1 statement); negotiation waits for this commit |
+| Just before an external attempt leaves the process | Operation to committing and the effect attempt as submitting (2) |
+| External attempt outcome | Settle the attempt (1) |
+| Outcome | Finish the original (1–2), with its journal fact |
+| Ready Connection ends | Retired |
+| SIP call answered / ended | One call-record INSERT each |
+| Membership change | Conditional revision update, then the record (2) |
+| Key block exhausted | One block reservation per 2^20 keys |
+| Start-up | Recovery close-outs |
+
+A native replace is 4 statements in total. Statement and VM-step budgets per write are in [the schema](connect-durable-schema.md#measurements). During the transition the journal fact goes through connect-store's single journal writer.
+
+## Runtime transitions and connect.yaml
+
+**The runtime's transitions are currently hand-written, have drifted from `orchestration/connect.yaml`, and are being moved to generation from it** in a separate workstream. `connect-orchestration` compiles connect.yaml (model version 2) into the reducer that connect-service and connect-store use; `connect-session-runtime` does not use it.
+
+Drift found while writing this page, for that workstream to resolve:
+
+- **Restart recovery.** The chart has no rows for the Interrupted, Expired and Unknown close-outs.
+- **Cancel.** The chart's `ORCH-OPERATION/cancel` assigns `cancelled` directly. The runtime path acknowledges "cancel requested" and reports cancelled only after the committed finish. The chart has no move-level cancel on `Connection.selection` and no consultation cancel.
+- **Unpublished cut.** The runtime returns to Preparing for a later attempt. The chart's only no-cut row (`ORCH-REPLACE/definite-no-cut`) discards the candidate and releases the reservation.
+- **Revoked successor.** The runtime settles Revoked when a cut publishes after the successor's withdrawal. The chart goes `withdraw-during-cut` → uncertain → `after-cut` → draining and sends a publication notice.
+- **Reservation inspection.** The chart's `cancel-reserving-*` rows emit `executor.inspectOriginalReservation`. The runtime removed that read and waits for the writer's report.
+- **Consultation.** The runtime applies the private audience as one owner step after a reservation. The chart models a Core publication (`publishing`, `uncertain`) and has no deadline or revocation rows for an unapplied consultation, nor for ending an applied context after a private party's revocation.
+- **No-drain cut.** The runtime goes straight to Alone. The chart always passes through draining.
+
+## Method: build beside, switch, delete
+
+Each command moves in three steps:
+
+1. **Build beside.** Implement the runtime path and its durable sink next to the Store path, with no behaviour change. The service host can follow the Store path in shadow and log disagreements.
+2. **Switch.** Make the runtime path authoritative for that command only when its strict acceptance tests pass with no ignored tests ([criteria](runtime-boundary-exceptions.md#switch-acceptance-criteria)). Switched commands write no connect-store rows. Their live state in snapshots comes from runtime memory, and operation get, update and cancel come from connect-durable through one operation-read dispatch, with one `Durable::open` in the service.
+3. **Delete.** Remove the old path's code, its triggers and its boundary-exception entry in the same change.
 
 ## Selected handoff strategy
 
-**Selected for the Connect implementation plan.** The Connect server runs the compiled statechart and gives each live Session a Rust owner. The Conversation owner supplies membership, role defaults and policy generations. SQLite keeps the original command, quota reservation, effect attempt, journal and recoverable receipt. Core publishes the media route. After the committed role projection, a control worker sends each authorized subscriber the update its view needs. The first implementation covers a direct, signed native audio handoff with Session scope and the outgoing speaker becoming an Observer.
+**Selected December 2, 2026, and still governing.** Connect runs live Session decisions in a Rust owner and keeps durable results in SQLite. Core publishes the media route. After a committed change, a control worker sends each authorized subscriber only the update its view needs.
 
-| Decision | Measured reason | Consequence for delivery |
-| --- | --- | --- |
-| Keep live Session decisions in Rust | Reservation used 12 top-level SQL statements with Rust and 1,109 with the SQLite owner. SDK submission to physical switch took 62.721 ms and 279.122 ms respectively. Initializing the Rust owner cost 238 SQL statements and 5.162 ms before submission. | Build the owner once for an active Session, invalidate exact dependencies on change, and report both setup and warm costs. Preserve SQLite’s durable guarantees and existing recovery schema in this rollout. |
-| Send selective updates to participant-local views | With seven subscribers, three 447-byte signed hints reached the affected people. Broad delivery sent seven. Signed bytes fell from 3,129 to 1,341 and total control UDP payload from 7,919 to 5,984 bytes. | Index interest by Session, view, principal, epoch and subscription. Explicit whole-Session subscribers still receive authorized topology changes. Measure per-recipient journal writes separately. |
-| Gate rollout on decoded continuity | In the ownership pair, the incoming-speaker gap at the continuing Observer was 22.926 ms with SQLite and 60.470 ms with Rust. In the notification pair, it was 17.020 ms broad and 37.026 ms selective. Hint dispatch follows the physical switch. | Keep measuring from the last decoded pre-cut marker to the first post-cut marker. The current pairs establish a traffic benefit and leave the source of the gap open. |
-
-Each pair used one handoff per arm on the Mac Studio. The ownership pair and the notification pair used different fixtures. The proposed two-table ledger, generic conflict-free replication and any carrier-scale performance claim are separate decisions. [Ownership measurements](connect-native-session-handoff-pilot.md#rust-owned-session-comparison) · [Delivery measurements](connect-native-session-handoff-pilot.md#selective-delivery-results)
-
-### One signed Session handoff
-
-1. **Admit one original.** UCTP authenticates the command. The Session owner checks current policy, membership, scope and expected revisions, then reserves one original and attempt. The durable profile commits the intent and required quota changes in a short transaction. The owner releases its decision turn during storage or network waits.
-2. **Prepare while the incumbent plays.** The transport adapter prepares the candidate and reports evidence for each required track and generation. Only authorized routes can overlap. Prepare audio and video independently. A late callback, duplicate or expired grant cannot select a new endpoint.
-3. **Publish once.** Under a short, Session-scoped guard, recheck the original attempt, required readiness and affected authority generations. Core fences the previous sender and publishes the prepared route once. An intentional withdrawal takes effect on the affected route. Already-admitted media uses its installed handles throughout a stalled signaling read, SQLite write or observer delivery.
-4. **Settle and notify.** Record the physical witness and settle the same original. A committed change to a local role or route selects the retained caller, incoming speaker and outgoing Observer in the measured case. Other Session members can have independent whole-topology subscriptions. Each recipient gets a bounded, permission-checked hint. A missed hint recovers from an authorized snapshot and journal cursor. An Observer’s control acknowledgement supplies no decoder-readiness or retirement evidence.
-5. **Drain and recover.** A former speaker that becomes an Observer keeps its authorized receive route. A replaced device drains only under its bounded overlap contract until qualifying successor evidence, explicit cutoff or withdrawal. A lost result reconciles the same attempt. New admissions may return to an earlier implementation during rollback after overlapping ownership is fenced. An in-flight original stays with its selected owner through settlement or reconciliation.
-
-### Where the work lands
-
-| Existing plan task | Implementation and proof required for exit |
+| Decision | Measured reason |
 | --- | --- |
-| COS-04 and COS-07A | Scope live state by tenant, Session and owner incarnation. Enroll all supported writers in revocation before activation. Provide a prepared, synchronously fenced Core cut and bounded authorized receive overlap. Hold signaling, SQLite and a different Session’s handoff independently. Check decoded media and actual withdrawal of the targeted route. |
-| COS-05 | Wire native Session/Observe through the ordinary signed SDK, server, Service, Store and adapter in the normal build. Exercise two successive handoffs in one Session, two Sessions in one Conversation, duplicate commands, stale generations, cancellation, crash during publication and fresh-client recovery. Count actual SQL and physical cuts. |
-| COS-06, COS-07B and COS-08 | Generalize by capability to the remaining dispositions, devices and transports. Carry a typed subscription interest through server, Rust, Node, Python and browser SDKs. Preserve finite HTTP recovery and its OpenAPI reference; retain native signaling and readiness for WebRTC, SIP, QUIC and WebTransport. A first release can advertise only the combinations it proves. |
-| COS-09 and COS-10 | On one candidate build, compare SQLite/broad, Rust/broad and Rust/selective with the same seven participants, same slow control reader and matched media. Balance run order. Record source cadence, relay ingress/egress, route generation, receiver decode and actual playout for any audible-quality claim. Run the isolation and pressure counter-tests, then review enabling the first profile. The full G6-058 matrix still requires separate permission. |
+| Keep live Session decisions in Rust | In a matched signed handoff, reservation used 12 top-level SQL statements with the Rust owner against 1,109 with the SQLite owner. SDK submission to physical switch took 62.721 ms against 279.122 ms. |
+| Send selective updates | With seven subscribers, three signed hints reached the affected people instead of seven; signed bytes fell from 3,129 to 1,341. |
+| Gate rollout on decoded continuity | The continuing Observer's decoded gap was longer in the Rust run (60.470 ms against 22.926 ms) and with selective delivery (37.026 ms against 17.020 ms). The source of the gap is open. |
 
-Use the [assigned orchestration workplan](connect-orchestration-state-machine-plan.html#workplan), [implementation specification](connect-orchestration-implementation-details.html#execution-protocol) and [six verification packets](connect-orchestration-verification.html#handoff-strategy-verification) to track each exit. The [Gate 6 implementation plan](../connect-gate-6-implementation.html#G6-058) owns matrix acceptance.
+The Store path measured on the same fixtures averaged 5,255.5 top-level SQL reads, 36.5 writes and 18 commits per handoff, and one live failure logged 531 refusals to acquire a database connection. [Pilot results](connect-native-session-handoff-pilot.md#rust-owned-session-comparison) · [Selective delivery](connect-native-session-handoff-pilot.md#selective-delivery-results) · [Statement census](cos-03-progress.md#measured-store-statement-counts)
 
-**Rollout decision.** Keep the strategy opt-in for new eligible Sessions through verification. Require the existing media and recovery contracts, zero unauthorized or duplicate publication, and agreement on a decoded-gap non-regression margin before examining repeat results. A comparison without sufficient precision keeps rollout open. A suggested first characterization is twelve matched blocks on the local Mac, with each of the six orders of the three configurations used twice. This is a starting sample for variability. Qualifying tail latency and 100,000 resident Sessions needs a separately sized workload. If the continuity comparison fails, trace the first missing or delayed quantum and retain the current qualified path for that profile.
-
-## Ownership and execution
-
-<!-- runtime-diagram -->
-
-The signed SDK sends UCTP commands to Connect Server. Connect authenticates the command, resolves its tenant and logical operation ID, and routes it to the owner of the affected resource. The existing typed statechart is the reviewable source of transition rules. A reducer consumes the event and a typed current view and emits changes, required evidence and correlated effects. Each rvoip adapter continues to own its transport, codec, sequencing and native readiness evidence.
-
-| Component | Owns | Work on its normal path |
-| --- | --- | --- |
-| Conversation and policy owner | Membership, shared roles, authorization generations, and affected-resource subscriptions | Publish a new policy generation on a relevant change. A Session-scoped move reads a compatible version. A Conversation-scoped handoff changes the default role and the named Session together. Other active Sessions keep their admitted assignments. |
-| Session shard | Session lifecycle, active Connections and tracks, selected sender/receiver, readiness receipts, in-flight original operations, and expected revisions | Route by tenant and Session ID. Execute one bounded synchronous transition at a time for that Session. Release ownership before dispatching work that waits. |
-| Media route | Published immutable route for each delivery direction, its generation, and the scoped fence that can disable it | rvoip resolves the route at setup. A packet uses an installed handle. On an authorized change, publish a new generation or synchronously invalidate the affected handle. |
-| Bounded effect workers | Transport/codec preparation, external calls, persistence, and cleanup | Independent work runs concurrently. Each completion returns to the owner carrying the original ID, effect ID, attempt and owner generation. |
-| Journal and recovery | Original identity and intent, externally significant attempts, outcomes, tombstones, and subscriber history | Commit the minimal records needed for the command's promised guarantees. Project or archive history independently. |
-
-Reuse Connect's installed-media generation/fence and rvoip's prepared cut. Core already distinguishes a published cut from an explicitly unpublished token that can be retried. That distinction decides whether another physical attempt is safe. The existing sharded control registry is a starting point. Its process limit of 256 control owners is a work limit and supplies no evidence of 100,000 resident Sessions. [Installed-media handle](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/crates/connect-store/src/peer_authority/connection_media/established.rs) · [Generation and revocation](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/crates/connect-store/src/media_authorization.rs) · [rvoip cut and exact outcome in the pinned Connect patch](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/patches/rvoip/connect-managed-participant-cold-final-cut-and-owned-post-custody.patch) · [Control owner limits](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/crates/connect-service/src/orchestration_owner/capacity.rs)
-
-## Data layout and access cost
-
-Design for the questions the runtime actually asks. No SQL is required for the active Session, current route selection, ordinary live status, or packet delivery.
-
-| Runtime question | Proposed structure | Cost and bound to verify |
-| --- | --- | --- |
-| Which Session owns this event? | Shard-local hash index from tenant and public Session ID to a generational slot in a slab | One keyed lookup followed by direct indexing. Keep bounded public IDs at ingress and use compact typed handles internally. Reject a stale slot generation after reuse. |
-| Where should this packet go? | An installed direction-specific route handle, immutable selected endpoints and generation, and a scoped revocation fence | Direct access and a cheap validity check. No per-packet SQL, allocation, string hashing, actor mailbox or signaling mutex. Forwarding a source to k subscribed recipients costs O(k). |
-| What must change on a handoff? | Compact adjacency lists of actual subscriptions; reverse indices from Connection/track/policy to affected routes | Update the affected edges. Avoid scanning every Session, building every possible participant pair or cloning the entire conference. Reuse unchanged route data across generations. |
-| Has the required media arrived? | Per-candidate readiness slots keyed by track, direction and generation, with compact evidence flags or counters | One targeted update per readiness event. A stale keyframe, previous track generation or audio-only success cannot authorize a required video move. |
-| What is the status of this operation? | Per-owner index from the authenticated original ID to a small current receipt, with bounded hot retention | One scoped lookup and a current visibility check. Full causal-event history is paginated separately. A cache eviction preserves duplicate protection through the ledger. |
-| Which work or expiry is ready? | Bounded work queues for active Sessions and a sharded deadline heap or timing wheel | No per-idle-Session thread, polling loop, timer or preallocated mailbox. Reserve capacity for completions and revocations. One tenant or large conference cannot consume it all. |
-
-**Preserve operation identity across Sessions.** At authenticated ingress, route the original key (installation/tenant, stable principal, operation ID) to its own partitioned index. The first reservation binds its canonical intent digest to the target and its owner. Concurrent reuse for another Session conflicts. A matching retry reads the same receipt under current authority. Use the Session-local reference once that binding exists. This adds one expected constant-time admission lookup per new command. The layout probe below starts after admission. Test two simultaneous requests carrying one ID and different targets on different shards. [Original operation contract](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-operations.md#L58)
-
-Keep mutable control data on one owning shard and use immutable shared snapshots for readers. Publish only the changed route set. A cross-shard move reserves the named old/new generations with a single operation coordinator. Messages between owners carry revisions and have a deadline. No owner blocks holding a lock while waiting for another owner. Scope revocation precisely so a genuine permission change can stop delivery immediately while unrelated routes continue.
-
-## How a change reaches participants
-
-In a signed native handoff on the Mac Studio, the Rust Session owner looked up the three affected participants among seven subscribers. All three received a 447-byte revision hint. The other four kept their connections and received zero handoff hints. Broad delivery sent seven of the same hints. Broad delivery reached the physical switch in 47.895 ms with a 17.020 ms decoded Observer gap. Selective delivery reached it in 47.511 ms with a 37.026 ms gap. A single pair establishes the delivery difference. [Signed selective delivery results](connect-native-session-handoff-pilot.md#selective-delivery-results) · [Offline report](connect-native-session-handoff-pilot.html#selective-delivery-results)
-
-Connect needs one owner for each shared decision and a local view at each place that acts on it. A call participant need not store or approve the entire Session. Design the state of a handoff around three kinds of facts.
-
-| Kind of state | Examples | How it moves |
-| --- | --- | --- |
-| Shared authority | Selected logical publisher and attachment generation, speaking responsibility, audience, membership epoch | The scoped owner orders conflicting changes. It publishes one decision under the original operation ID. Conversation-scoped handoff also checks and changes the named Conversation defaults atomically with the selected Session. |
-| Local observations and transport state | ICE and SIP dialog state, decoder, jitter buffer, playout clock, congestion estimate and receiver presentation | Each adapter owns its implementation. Only the specific readiness or loss evidence needed by the transition travels back to the owner, with the track, direction and generation. Ordinary packets and playout ticks stay local. |
-| Authorized views of shared facts | A participant's roster, a client's operation receipt, a subscriber's permitted event history | A bounded worker sends the permitted change to interested subscribers. Each can catch up independently. Receiving a notification cannot grant a publishing right or prove media was decoded. |
-
-**Coordinate only conflicting decisions.** Two simultaneous transfers of the same speaking role to different people can each appear valid against the old state. Combining their effects can grant two exclusive bindings. Serialize that decision at its owner. Two ready observations for distinct required tracks can accumulate in either order while their candidate generation remains current. Repeated observations clear the same requirement once. An invalidation closes that generation and rejects late evidence. This applies the invariant-based approach of Bailis and colleagues directly to the Connect rules. [Coordination Avoidance in Database Systems](https://www.vldb.org/pvldb/vol8/p185-bailis.pdf)
-
-**Keep cross-scope writes rare and explicit.** A Session-only move needs its Session owner and a current policy generation. For a Conversation-scoped transfer, reserve the named Session revision and Conversation default revision under the same original. Prefer a common control owner for those two small records when their placement permits it. Otherwise stage both projections privately and use one authoritative commit decision for both revisions. Readers during recovery must resolve that decision before granting new rights. Two independent writes followed by an asynchronous repair can expose a role the media path has never granted. The cross-owner pilot must inject a crash between staging and publication and reconcile the actual physical effect. Ordinary Session moves and media packets bypass this coordination.
-
-**Keep stable subscriptions when the publisher changes device.** In a 100-person call, suppose Alice moves from laptop to phone with the same agreed media formats. Stage the phone behind Alice's existing logical publication. Each affected forwarding worker installs the new generation before activation. The owner selects it once at the controlled ingress. Where the adapter can preserve the existing binding, the other 99 participants keep their subscriptions and decoder paths. A media worker preserves RTP sequence/timestamp continuity or supplies the negotiated recovery boundary. If a format, key, or stream identity must change, include the affected receivers in preparation. Receiving a roster update is independent in both cases. Reitblatt and colleagues' consistent network updates give a concrete precedent for staging forwarding rules before switching ingress. This is a proposed internal strategy for Connect. [Abstractions for Network Update](https://www.cs.columbia.edu/~lierranli/coms6998-8SDNFall2013/papers/Update-SIGCOMM2012.pdf) · [RTP forwarding topologies](https://www.rfc-editor.org/rfc/rfc7667.html#section-3.7)
-
-**Use the smallest safe set of acknowledgements.** For a device change, obtain readiness from the candidate and installation evidence from each affected enforcement point, or from the single gate that controls them all. At a common enforcement gate, select the new generation and fence the obsolete source together. With independent sending gates, prove the old sender and private egress are fenced before enabling the conflicting new source. Measure any gap in that deployment. Retire the old *authorized* receiver on presentation or the contracted drain outcome. Feedback about actually displaying a frame comes from the receiver. A subscriber's notification acknowledgement plays no part in the media decision. In Rust, index logical publication → affected worker bindings and policy/membership epoch → dependent routes. Stage one batch per affected worker. A stable publication can save rewriting every subscriber's route. Sending packets or distinct notices to K interested recipients still requires proportional delivery work.
-
-**Treat revocation as an enforcement change.** Removing Alice from a Conversation invalidates her old membership epoch across its dependent Sessions, whereas transferring Alice's role in one call may leave every other admitted Session untouched. Serialize registration of new dependent routes with a closing epoch so a concurrent join cannot escape the removal. Close the implicated media and notification gates, reject stale queued work at the last controlled send, and allow unrelated participants to continue. On one host reuse the process-local generation fence already exercised in Connect. Across hosts, require positive evidence that every affected old emitter has stopped or that an independently enforced gate already cuts off all its paths. If a worker is partitioned and can still emit, expose pending or uncertain removal and deny new grants until fencing or enforceable lease expiry is proven. Already delivered bytes cannot be recalled. [Existing local media fence](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/crates/connect-store/src/media_authorization.rs#L133) · [Membership and audience rules](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-audiences.md)
-
-**Reuse Connect's existing recovery contract.** The journal is authoritative for recorded facts. A bounded hint can wake a subscriber, which resumes from its last processed cursor under current authorization. Duplicate events are idempotent. Retention loss requests a fresh authorized snapshot. Journal cursor numbers may skip because other Sessions' events and private events are filtered. Never infer a lost or hidden event from a numeric jump. An internal worker applying an incremental routing change can require an exact base generation and fetch its current authorized route snapshot on mismatch. SIP conference notifications offer an established analogue for versioned partial views and full refresh. SIP numbers versions within a subscription. UCTP keeps its own cursor semantics. [Connect snapshots and events](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-events.md) · [RFC 4575 §4.6](https://www.rfc-editor.org/rfc/rfc4575.html#section-4.6)
-
-**Put the rule in the chart and test it.** Each mutation declares its authoritative scope, affected binding generations, mandatory evidence, notification audience and durability. The reducer can derive the work set before the executor dispatches anything. Qualify a 100-person handoff with 98 passive subscribers and one disconnected watcher among the 99 other participants. Verify zero media readmissions for unchanged participants and zero waits for roster acknowledgements. Authorized delivery still checks current visibility. Then pause an actual forwarding worker which retains old authority, race a rejoin against removal, and replay an old readiness event. The restrictive change must remain pending until its fence holds. Check the last controlled send, queued data and uninterrupted unrelated media. Compare worker messages, changed bindings and receiver delivery counts as fanout grows. Record different evidence for a worker installing a route, a receiver decoding video, and an SDK receiving a notice.
+**Rollout.** Opt-in for new eligible Sessions through verification, with zero unauthorized or duplicate publication and an agreed decoded-gap non-regression margin. The plan tasks COS-04 to COS-10 own the exits, and the [Gate 6 implementation plan](../connect-gate-6-implementation.html#G6-058) owns matrix acceptance. The full G6-058 matrix still needs separate permission.
 
 ## Statechart review and worked operations
 
-The [selected handoff strategy](#selected-handoff-strategy) governs these examples. Session-local decisions execute at the Rust Session owner. Conversation-wide membership and role defaults are coordinated by the Conversation owner.
+The chart remains the reviewable source of transition rules. The runtime adopts the proposal's simplifications: one move plan with typed variants for the two verbs, a direct wake from the last readiness observation into one guarded cut, an affected-route list derived once per move, and four device-change phases with reservation, cancellation, uncertainty and notice as typed substates. The drift listed [above](#runtime-transitions-and-connectyaml) is what generation from the chart must close.
 
-**Simplify the work between real events.** Keep the composed statechart and bounded effect executor. The runtime should wait only when something outside the owner can change the answer, such as a receiver decoding media, an adapter publishing a route, or a promised durable commit. The present chart declares 145 transitions across all operations, including failures, expiry and recovery. A handoff takes only the rows that match its events. The production native worker also performs many Store lookups inside a single row's equivalent action. Removing one box from a diagram would leave those costs intact. In a focused 100 ms control test, the writer was acquired around 31 ms. Recomputing the same scene in one validated snapshot pushed the operation past 109 ms. Deriving the scope once and reusing one fresh, validated scene restored the original test deadline. [Versioned chart](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/orchestration/connect.yaml) · [Store consolidation](https://github.com/eisenzopf/connect/commit/3121332f13099e20d60530764a5ace5fcc761593)
-
-| Current chart or executor work | Proposed simplification | Boundary retained |
-| --- | --- | --- |
-| Separate `ORCH-REPLACE/begin` and `ORCH-HANDOFF/begin` rows, followed by common reservation and preparation | Keep the public verbs and stable row IDs. Use one internal move plan with typed variants for same-participant replacement and transfer between participants. Reserve the original once. A successful in-memory reservation can dispatch private preparation in the same owner turn. | A durable reservation still needs its actual commit when the profile promises it. The role-transfer variant still checks transfer scope, retained peers and outgoing disposition. |
-| A candidate becomes usable, then `move.publish-request` performs another guarded decision | When the last required track becomes usable, wake the original move directly. Carry its immutable evidence and expected generations into one guarded cut. Keep the publish-request row as a named audit event. | Recheck current authorization, source/target generations, required tracks and cancellation at the cut. Late events for another attempt cannot switch media. |
-| Reconstruct the scene repeatedly to determine scopes, validate the plan, seal routes and render status | Derive an affected-route list once. A short owner turn validates only the named revisions and passes the same immutable view to the adapter. A status read accesses its own current-operation view. | A changed dependency explicitly invalidates the plan. A state-changing status recovery must reacquire its own authority. |
-| Publication, journal settlement, delivery of a notice, its acknowledgement, and old-route retirement | Feed the physical publication result directly to the owning operation. Schedule settlement outside the media turn. Dispatch participant-view revision hints after the committed projection. Deliver physical-publication notices according to their own receipt profile. Receiver presentation or the approved drain/fence event controls retirement. | An SDK notice acknowledgement proves notice receipt. Receiver evidence proves presentation. An uncertain physical result stays attached to its original attempt. |
-| `reserving`, `cancellingReservation`, `preparing`, `publishPending`, `uncertain`, `draining` and terminal selection states appear together | Expose four phases for a device change. The old device serves during preparation, the cut is requested, the new device serves while the old receiver drains, then the new device serves alone. Represent outstanding reservation, cancellation, uncertainty and notice delivery as typed substates on the original. | Race handling remains executable and visible in the trace, including cancellation during reservation, lost outcomes, late completion and revocation. No change to public operation states is assumed. |
-
-**A gap to correct in the model itself.** The two move commands share a useful original-effect protocol. They need different typed physical outcomes. The current generic handoff row uses a transfer-scope guard and records selection/notice changes. It leaves the exact role transfer, retained peer set, outgoing observer or departure, Conversation default revision, and private-media closure implicit in native code. Represent device replacement as `ReplaceAttachment` and participant transfer as `TransferResponsibility` in the move plan and its outcome. For the first, retire the old attachment. For the second, revoke the old sender and preserve only an explicitly authorized observer leg if requested. Add four successful role-transfer traces to the reference model for Session/Conversation × Observe/Leave. Keep the negative transfer trace and validate all five against the server fixture. [Handoff contract](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connection-handoff.md) · [Trace corpus](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/docs/developer/orchestration-readiness/model-traces.json)
-
-**Example 1 · Move a call from my laptop to my phone.** The wire operation is `connection.replace`. Both endpoints belong to the same participant. The proposed WebRTC-to-QUIC qualification case requires both adapters to advertise and demonstrate the required capabilities.
-
-1. **Admit and prepare.** The Session shard looks up the original operation and its two connection handles, then reserves the move. It snapshots just the affected subscriptions and dispatches receiver preparation. The laptop keeps receiving. In the ephemeral profile there are zero Session SQL accesses.
-2. **Decide readiness.** The phone's audio and video events update their generation-specific slots. If both are required, the final qualifying event makes one move runnable. A duplicate event makes no new work. At the cut the shard compares the recorded generations with the current values and rejects stale evidence.
-3. **Publish.** rvoip attempts one original compare-and-publish with the prepared token. A known publication updates the selected generation and queues settlement. The physical receipt identifies that cut. Participant-local hints follow the committed role projection. An explicitly unpublished result waits for its actual dependency to change. An uncertain result goes to reconciliation with the original ID.
-4. **Retire.** When the phone presents the required media, release the old receiver. The approved drain-deadline and explicit revocation events have their own terminal reasons. Count a deadline retirement separately from a successful presentation. The old sender loses obsolete send authority at the cut even where temporary overlap of authorized receivers is permitted.
-
-**Runtime cost.** A fixed number of keyed owner lookups, one readiness update per relevant track, and work proportional to changed route edges. Normal packet handling executes zero SQL and sends no event to the owner. Contractual durable intent and outcome commits, if required, are counted separately. [Replacement and handoff contracts](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-transitions.md)
-
-**What that touches in Rust.** Take a two-person call with one audio and one video track in each direction, one receiver per track, and no screen share or simulcast. The move plan names four directed subscriptions. Ingress resolves the tenant and Session to a reusable slot carrying a generation. A small list in that slot identifies the subscriptions. The candidate records its required evidence in per-track slots and a count of outstanding requirements. The first matching observation clears its requirement once. The last one schedules the cut. The adapter stages the affected subscriptions before the guarded publication. The unchanged peer keeps its handles. A later status poll reads the original receipt directly. Preloading another 99,999 two-person Sessions should leave each of those counts unchanged. A conference with 20 affected subscribers must account for those 20 edges. Measure the actual work and time spent inside the publication guard separately from staging and retiring the edges.
-
-**A local test of that layout.** A standalone Rust probe on the Mac Studio performed 100,000 simulated selections at each population below. The final population visited all 100,000 distinct Session slots. Each move supplied four current readiness facts, one duplicate and one stale fact. The table gives per-move counts checked by the program. It exercises an owner index, slot generation, four-edge candidate and atomic publication in one thread. Real admission, decoder work, concurrent reader reclamation, failover, journal and end-to-end latency require the pilot. [Reproducible Rust probe](orchestration-readiness/session-layout-probe.rs)
-
-| Resident Sessions | Directory lookups | Subscription entries staged | Evidence events / newly satisfied requirements | Publication attempts / successful publications |
-| --- | --- | --- | --- | --- |
-| 1 | 1 | 4 | 6 / 4 | 1 / 1 |
-| 1,000 | 1 | 4 | 6 / 4 | 1 / 1 |
-| 100,000 | 1 | 4 | 6 / 4 | 1 / 1 |
-
-**Example 2 · Transfer an active customer call from Alice to Bob.** This is `session.handoff`. The customer remains connected, while Bob takes the incoming speaking role and Alice observes or leaves according to the request.
-
-1. Resolve the original, Alice, Bob, the retained customer, and the requested role scope by typed IDs. Check transfer permission and freeze their membership generations. If the request changes a Conversation-wide role, obtain the matching Conversation revision.
-2. Prepare Bob privately while the current audio path continues. Capture required media evidence and the affected directed routes. A Session-scoped move leaves other Sessions' roles untouched. Conversation scope changes the Conversation defaults and this Session together. Other active Sessions retain their admitted role assignments.
-3. At one guarded publication, apply the prepared media cut and exact role change together. Fence Alice’s old send authority, preserve the customer, keep consultation audio private, and apply the approved Session or Conversation role disposition. Persist or reconcile the physical outcome under the same attempt and expose its receipt.
-4. Verify customer-to-Bob and Bob-to-customer media. Leave retires Alice’s Session presence on successful publication. Observe keeps only her permitted receive path and fences her sending. A transfer can cross adapters. The native private-audio fixture supplies local evidence for this example.
-
-**Runtime cost.** Work is proportional to named participants, required tracks and changed routes. The transfer reuses the move executor from Example 1 and adds role/scope checks. It does not enumerate the deployment's Sessions, reconstruct all participant pairs or call the database on a media tick.
-
-**Example 3 · Send a Message with an existing file.** The Message and Artifact have independent audiences. A ready Artifact already has an ID and a verified content generation.
-
-1. Check the sender, the frozen recipient set and each recipient's eligibility for both objects. For an audience of R recipients, authorizing delivery and recording recipient facts costs O(R). Preserve recipient membership epochs.
-2. Commit the Message, original receipt and reserved recipient work atomically. The proposed budget is one acceptance transaction. The existing Message chart already has this shape. It emits a completion event because the commit can fail.
-3. Fan out independent recipient work after acceptance. Delivered/read evidence and a provider's uncertain result update only the respective delivery record. A retry of the send returns the original receipt.
-4. If the file is new, upload it first. Begin the upload and accept resumable chunks. On Finish, freeze the content generation, verify length and hash on a bulk worker, then publish Ready for those bytes. Only then can the Message reference it. For N individually acknowledged resumable chunks, the approved durable profile calls for **N + 3 transactions**. These cover one reservation, N progress commits, one Finish transaction freezing the original verification effect and byte generation, and one conditional Ready publication. The separate Message costs its own acceptance transaction. Incremental hashing uses bounded memory and runs off the control owner. An ephemeral-only reservation would need a separate crash-recovery decision.
-
-**Runtime cost.** One original lookup plus recipient-specific work, with file bytes outside Session state. With A attachments (up to 16) and R named recipients, validate the R membership epochs and up to A × R attachment visibility relationships. Content hashing costs O(bytes) on the bulk worker. Sending a Message to 50 people has 50 recipients to handle even when it needs only one acceptance transaction. Future retrieval checks current access. [Message and file audience rules](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-audiences.md)
-
-**Example 4 · End a Session.** The existing `ORCH-END/session.end` and `ORCH-END/session-ended` rows already separate the request from verified cleanup. Keep these two phases. Today the canonical service can commit the SQL terminal state before awaiting Core teardown with an authority guard retained. An adapter error can therefore arrive after SQL already says ended. The pilot must close this difference between model and server. [Canonical end path](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/crates/connect-service/src/canonical_sessions.rs#L130)
-
-1. The Session owner checks the expected revision and advances its fence. That immediately invalidates this Session's installed route handles. Duplicate requests resolve to the same ending operation.
-2. Ask its adapters to release their resources concurrently. Their completion events carry the original owner/operation generations. A slow SIP peer or stuck worker cannot hold another Session's owner. Release the control turn before awaiting any join. Keep “access stopped” and “teardown confirmed” distinct. When the required joins and promised terminal recording are confirmed, expose the final result and schedule the Record according to its contract.
-
-**Runtime cost.** One scoped fence operation, plus O(C + J) cleanup for C affected Connections and J owned workers. There is no scan of unrelated Sessions. Where external teardown needs durable intent and a terminal record, budget a short commit at each boundary. Ending a Session leaves Conversation membership and Message/file retention governed by their own contracts.
-
-**How simplification earns acceptance.** Replay the same generated event orderings through the current and proposed reducers. Compare allowed media recipients, authority changes, operation identity, notice/receipt outcomes and cleanup under cancellation, delayed callbacks, lost acknowledgement and restart. Then run the signed server/SDK examples with counters for owner turns, phase executions, actual SQL and changed route edges. Adding 10,000 unrelated Sessions or events must leave an ordinary local move's work count unchanged. Record the observed p99 and worst case separately. An operation that completes after hundreds of redundant reads fails the work-count check.
-
-## Where persistence belongs
-
-The first implementation keeps the existing SQLite tables. A later storage experiment may benchmark **two logical tables for the orchestration ledger** after the cost of current journal writes is measured. Existing identity, Message, Artifact, grants, audit and tenant data keep their own contracts. The ledger does not store the live Session graph or receive packet updates.
-
-| Table | Contents and access |
-| --- | --- |
-| Original operation | Keyed by installation epoch, tenant, stable principal and logical operation ID. Holds immutable intent digest, stable record ID, current operation revision, status and retention fields. Index the stable record ID and the bounded recovery/expiry work lists. |
-| Journal entries and effect attempts | Append typed entries against the original. Give attempts stable effect and attempt IDs, phase, provider correlation and outcome. Enforce uniqueness for any irreversible dispatch. Index pending effects directly and order subscriber reads by an explicit cursor. Bound payloads and reference larger media/file objects separately. |
-
-Within one durable boundary, write the operation revision and corresponding journal or outbox entries in the same transaction. Group already-queued independent records under one flush when it fits the latency budget. A batching window must be bounded and urgent revocations bypass it. Consumers can project history asynchronously. Benchmark contention on the pending and cursor indices at realistic retention volumes before freezing the physical schema.
-
-**Recovery determines when a write must finish.** After admission, a purely local route cut in an explicitly ephemeral profile can publish from Rust and enqueue diagnostic observations if the profile permits their loss on restart. For the current public durable mutation contract, record the accepted mutation and intended effects atomically before dispatch. The scoped owner can release its turn while that commitment is pending. For an irreversible provider action, reserve the exact original attempt durably before dispatch. A physical outcome arrives later and gets a separate transaction. When durable acknowledgement is promised, acknowledge only after its commit. If storage is slow, preserve the old media path and expose the pending state. Local diagnostics may expire after an hour. The existing operation contract advertises a minimum 30-day post-close receipt window and longer duplicate-protection rules. Keep those records in the applicable profile or review a contract change explicitly. [Operation identity and retention](https://github.com/eisenzopf/connect/blob/4203f30e897dce0af4b32fe0323f0427d69c6d38/contracts/connect-operations.md)
-
-For a carrier deployment, give each Session one active owner and an installation/owner epoch. Routing and external effect execution must reject an old owner's epoch after reassignment. Pilot a single owner per Session; implement failover only with an authoritative lease or ownership service, fencing enforced at the adapter/provider boundary where supported, and verified recovery of unsettled originals. During a partition, refuse new unsafe effects and continue only media permitted by its current fence and lease. Recover or re-establish sessions according to the declared profile. A process-local map alone cannot prevent split brain.
+- **Laptop to phone** (`connection.replace`). Reserve, prepare the phone while the laptop plays, publish once when its required tracks are ready, then retire the laptop on takeover, deadline or revocation. Work is a fixed number of keyed lookups, one update per relevant track and the changed edges. A standalone probe showed the same per-move counts at 1, 1,000 and 100,000 resident Sessions. [Probe](orchestration-readiness/session-layout-probe.rs)
+- **Alice to Bob** (`session.handoff`). The same executor, adding role and scope checks. Alice's sending is fenced at the cut; she keeps only a permitted receive leg if she observes.
+- **End a Session.** Advance the fence, which invalidates the Session's routes at once, then release adapters concurrently. "Access stopped" and "teardown confirmed" stay distinct.
 
 ## Latency and capacity proposal
 
-These are **proposed acceptance targets**, with no performance claim until measured. Capture all durations using monotonic clocks on each measuring host. Correlate events by operation and media generation. Report admission, remote preparation, publication, decoded presentation, cleanup and persistence separately.
+These are acceptance targets, not claims.
 
-| Measure | Proposed target inside the qualified load envelope |
+| Measure | Target |
 | --- | --- |
-| Warm local control command, from authenticated ingress to decision/response | p99 ≤10 ms and p99.9 ≤25 ms, including queue time. Track client round trip separately. |
-| Ready handoff, from required receiver evidence at Connect to authoritative local route publication | p99 ≤25 ms and p99.9 ≤50 ms. Measure first decoded audio/video at the receiver separately, including gaps, freezes, duplicates and old-route continuity. |
-| Local ready media handoff ceiling | Qualify only runs in which every admitted, ready, local cut completes in **under 500 ms**. Treat any miss as a failure. The normal target is tens of milliseconds. Track offered, rejected, expired, uncertain and completed counts, including overload. |
-| Slow peer, remote ICE/SIP, cold decoder, process pause or network partition | Publish a bounded response or pending state with an original ID while the runtime is available. A peer that never produces a keyframe can never satisfy a successful video-handoff deadline. Keep the old route until readiness or explicit restriction. |
+| Warm local control command, ingress to decision | p99 ≤ 10 ms, p99.9 ≤ 25 ms |
+| Ready handoff, receiver evidence to local route publication | p99 ≤ 25 ms, p99.9 ≤ 50 ms |
+| Local ready media cut | every admitted cut under 500 ms; any miss fails |
+| Durable acknowledgement under group commit | one batch: at most 256 jobs or 1 MiB (measured p99 11.1 ms) |
 
-**100,000 concurrent Sessions is a deployment qualification target.** Demonstrate resident control state at 100,000 on the Mac Studio first. Then qualify sustained active media on sufficient local or separately approved carrier-class hosts. Report both per-node and aggregate measurements. A useful starting workload for owner review is 100,000 resident Sessions, 1,000 ready handoffs/s and 10,000 status reads/s for 30 minutes; then double the offered control rate for a 10-second burst. Vary tenant skew, one hot conference, reconnect storms, revocation fanout and one-node loss. Also test idle, audio-only, simultaneous audio/video and mixed transport populations. Preserve offered load in the report so shedding cannot manufacture a percentile.
-
-**Size control and media independently.** A provisional budget of 8 KiB of live control state per two-endpoint Session is about 0.76 GiB for 100,000 Sessions. Measure process RSS, allocator overhead, indices, queues, generations retained by readers, and reclaim latency in addition to that payload. For 100,000 simultaneous duplex two-endpoint audio Sessions at 20 ms packetization, the service would receive about **10 million packets/s** and send roughly **10 million packets/s** for simple forwarding. At 64 kbit/s per source that is 12.8 Gbit/s of audio payload in each direction before headers. Video, mixing, transcoding and encryption change the budget. Size media workers and network interfaces from measured traffic profiles, with headroom and a node-failure reserve.
-
-A mixed A/V example shows why the Session map and packet-forwarding capacity need separate proofs. At 1.5 Mbit/s of video plus 64 kbit/s of audio per endpoint, 200,000 transmitting endpoints generate approximately **313 Gbit/s of payload in each direction**. At a 1,200-byte effective video payload and a 20 ms audio packet, simple forwarding handles about **41 million packets/s each way**. These are arithmetic assumptions. Qualify transport encryption, loss/repair, relay, mixing, transcoding and node failure separately. Keep a large conference's fanout workers distributed by published source; a single Session owner can serialize control decisions without forwarding its packets.
-
-## Implementation and evidence before rollout
-
-| Step | Deliverable | Proof required |
-| --- | --- | --- |
-| 1. Baseline | Count actual SQL by phase, queries scanned and rows touched, generation rebuilds, queue/lock wait, holding time, allocations, and time to first decoded media. | Attach exact workloads and source revisions. Distinguish statement execution, lock refusal and effect invocation. |
-| 2. Shadow owner | Build the typed Session data and indices from control events. Keep the existing path authoritative during this comparison. | Compare the Rust and existing decisions for every covered transition, including retries, cancellation, revocation and late delivery. Report every divergence. |
-| 3. One authoritative pilot | Move one native handoff family behind the signed server and SDK entry. Publish the Rust generation to the existing rvoip adapter. Remove SQL reads from that live path. | Held/failed Store, concurrent status storm, stale-ready receiver, lost outcome, restart, and disjoint stalled handoff. Assert **zero runtime SQL reads or writes** for ordinary live status, media delivery and a prepared ephemeral route cut. Count necessary durable operations separately. |
-| 4. Protocol and recovery parity | Migrate adapters and durable effect handling under explicit capabilities. Keep WebRTC negotiation, SIP dialog behavior, RTP clocks and QUIC/WebTransport transport behavior inside their adapters. | Test native, WebRTC, SIP, QUIC and WebTransport normal public entries, including lost receipts, replay, rollback before publication and provider uncertainty. Keep Message/file permissions and operations intact. |
-| 5. Scale qualification | Preload 100,000 Sessions, drive the declared control and media profiles, and exercise faults while measuring latency and actual media. | Gate on p99, p99.9, worst case, offered throughput, admission refusals, memory after churn, and decoded continuity. Double a fixture's unrelated Sessions to prove one handoff's work does not grow with deployment size. Pair every new fast path with a counter-test that fails when the old dependency returns. |
-| 6. Cutover | Enable one authoritative write path per Session, progressively route traffic, compare independent observations, and remove superseded SQL state ownership. | A bounded rollback drains or fences outstanding owners and attempts first. Prevent old and new implementations from concurrently publishing the same route. |
-
-The first release decision is when to enable the selected native Session profile after its integrated proofs. SQLite keeps the current durable schema for this slice. A two-table recovery-ledger migration and carrier workload qualification have their own evidence and review. [Rollout conditions](#selected-handoff-strategy)
+**100,000 concurrent Sessions is a qualification target.** Show resident control state at that size on the Mac Studio first, then qualify sustained media on suitable hosts. A provisional budget of 8 KiB of live control state per two-endpoint Session is about 0.76 GiB. Simple forwarding of 100,000 duplex audio Sessions at 20 ms is about 10 million packets per second each way, so control and media capacity are sized and proved separately.
