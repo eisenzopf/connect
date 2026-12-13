@@ -1,4 +1,4 @@
-%% Model SHA-256 d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55
+%% Model SHA-256 9af343ca6e66ac7ed0ad91a58bf651d9972501d9bc7b316b0e07886aa6d3c566
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -34,302 +34,451 @@ flowchart TD
     r0s5 -->|"ORCH-FILE-RETIRE/artifact-expiry"| r0s7
     r0s6 -->|"ORCH-FILE-RETIRE/artifact-expiry"| r0s7
   end
-  subgraph r1["Connection.selection"]
+  subgraph r1["Binding.lease"]
     start1((Start))
-    r1s0["incumbent"]
+    r1s0["absent"]
     start1 --> r1s0
-    r1s1["reserving"]
-    r1s2["preparing"]
-    r1s3["publishPending"]
-    r1s4["uncertain"]
-    r1s5["draining"]
-    r1s6["successor"]
-    r1s7["cancellingReservation"]
-    r1s0 -->|"ORCH-REPLACE/begin"| r1s1
-    r1s0 -->|"ORCH-HANDOFF/begin"| r1s1
-    r1s1 -->|"ORCH-REPLACE/abort-reserve"| r1s0
-    r1s7 -->|"ORCH-REPLACE/abort-reserve"| r1s0
-    r1s1 -->|"ORCH-REPLACE/prepare"| r1s2
-    r1s2 -->|"ORCH-REPLACE/release-reservation"| r1s0
-    r1s2 -->|"ORCH-REPLACE/request-publish"| r1s3
-    r1s3 -->|"ORCH-REPLACE/uncertain"| r1s4
-    r1s3 -->|"ORCH-REPLACE/definite-no-cut"| r1s0
-    r1s4 -->|"ORCH-REPLACE/definite-no-cut"| r1s0
-    r1s3 -->|"ORCH-NOTIFY/after-cut"| r1s5
-    r1s4 -->|"ORCH-NOTIFY/after-cut"| r1s5
-    r1s5 -->|"ORCH-REPLACE/move.drain-expiry"| r1s6
-    r1s5 -->|"ORCH-REPLACE/move.presented"| r1s6
-    r1s5 -->|"ORCH-REPLACE/move.old-revoked"| r1s6
-    r1s2 -->|"ORCH-REPLACE/withdraw-pre-cut"| r1s0
-    r1s3 -->|"ORCH-REPLACE/withdraw-during-cut"| r1s4
-    r1s4 -->|"ORCH-REPLACE/withdraw-during-cut"| r1s4
-    r1s1 -->|"ORCH-REPLACE/cancel-reserving-move.target-withdrawn"| r1s7
-    r1s1 -->|"ORCH-REPLACE/cancel-reserving-move.prepare-deadline"| r1s7
-    r1s7 -->|"ORCH-REPLACE/late-reservation"| r1s0
-    r1s2 -->|"ORCH-REPLACE/cancel-expired-preparation"| r1s0
+    r1s1["bound"]
+    r1s0 -->|"ORCH-MEMBER/binding-bind"| r1s1
+    r1s1 -->|"ORCH-MEMBER/binding-release"| r1s0
+    r1s1 -->|"ORCH-MEMBER/binding-revoke"| r1s0
+    r1s1 -->|"ORCH-MEMBER/binding-expire"| r1s0
   end
-  subgraph r2["Connection.transport"]
+  subgraph r2["Capacity.hold"]
     start2((Start))
     r2s0["absent"]
     start2 --> r2s0
-    r2s1["preparing"]
-    r2s2["negotiated"]
-    r2s3["usable"]
-    r2s4["repairing"]
-    r2s5["renegotiating"]
-    r2s6["ending"]
-    r2s7["ended"]
-    r2s0 -->|"ORCH-CONNECTION-PREPARE/connection.offer"| r2s1
-    r2s0 -->|"ORCH-CONNECTION-PREPARE/target-owned-preparation"| r2s1
-    r2s1 -->|"ORCH-CONNECTION-CONFIRM/connection.answer"| r2s2
-    r2s1 -->|"ORCH-CONNECTION-CONFIRM/prepared-resources"| r2s2
-    r2s2 -->|"ORCH-CONNECTION-CONFIRM/private-ready"| r2s3
-    r2s3 -->|"ORCH-RENEGOTIATE/request"| r2s5
-    r2s5 -->|"ORCH-RENEGOTIATE/installed"| r2s3
-    r2s5 -->|"ORCH-RENEGOTIATE/preserve"| r2s3
-    r2s2 -->|"ORCH-REPAIR/connection.update:ice-restart"| r2s4
-    r2s3 -->|"ORCH-REPAIR/connection.update:ice-restart"| r2s4
-    r2s2 -->|"ORCH-REPAIR/native-path-migration"| r2s4
-    r2s3 -->|"ORCH-REPAIR/native-path-migration"| r2s4
-    r2s4 -->|"ORCH-REPAIR/repaired"| r2s2
-    r2s1 -->|"ORCH-END/connection.end"| r2s6
-    r2s2 -->|"ORCH-END/connection.end"| r2s6
-    r2s3 -->|"ORCH-END/connection.end"| r2s6
-    r2s5 -->|"ORCH-END/connection.end"| r2s6
-    r2s4 -->|"ORCH-END/connection.end"| r2s6
-    r2s1 -->|"ORCH-END/remote-end"| r2s6
-    r2s2 -->|"ORCH-END/remote-end"| r2s6
-    r2s3 -->|"ORCH-END/remote-end"| r2s6
-    r2s5 -->|"ORCH-END/remote-end"| r2s6
-    r2s4 -->|"ORCH-END/remote-end"| r2s6
-    r2s6 -->|"ORCH-END/connection-ended"| r2s7
+    r2s1["held"]
+    r2s2["inFlight"]
+    r2s3["unknown"]
+    r2s4["live"]
+    r2s0 -->|"ORCH-OPERATION/restart-unknown"| r2s3
+    r2s0 -->|"ORCH-OPERATION/restart-unknown-kept"| r2s3
+    r2s0 -->|"ORCH-OPERATION/capacity-admit"| r2s1
+    r2s0 -->|"ORCH-OPERATION/capacity-admit-native"| r2s2
+    r2s2 -->|"ORCH-OPERATION/capacity-uncertain"| r2s3
+    r2s2 -->|"ORCH-OPERATION/capacity-live"| r2s4
+    r2s3 -->|"ORCH-OPERATION/capacity-live"| r2s4
+    r2s1 -->|"ORCH-OPERATION/capacity-release"| r2s0
+    r2s2 -->|"ORCH-OPERATION/capacity-release"| r2s0
+    r2s3 -->|"ORCH-OPERATION/capacity-release"| r2s0
+    r2s4 -->|"ORCH-OPERATION/capacity-release"| r2s0
   end
-  subgraph r3["Conversation.lifecycle"]
+  subgraph r3["Connection.selection"]
     start3((Start))
-    r3s0["absent"]
+    r3s0["incumbent"]
     start3 --> r3s0
-    r3s1["creating"]
-    r3s2["open"]
-    r3s3["closing"]
-    r3s4["closed"]
-    r3s0 -->|"ORCH-CREATE/request"| r3s1
-    r3s1 -->|"ORCH-CREATE/commit"| r3s2
-    r3s2 -->|"ORCH-CLOSE/conversation.close"| r3s3
-    r3s2 -->|"ORCH-CLOSE/idle-expiry"| r3s3
-    r3s3 -->|"ORCH-CLOSE/settle"| r3s4
+    r3s1["reserving"]
+    r3s2["preparing"]
+    r3s3["publishPending"]
+    r3s4["uncertain"]
+    r3s5["draining"]
+    r3s6["successor"]
+    r3s7["cancellingReservation"]
+    r3s0 -->|"ORCH-REPLACE/begin"| r3s1
+    r3s0 -->|"ORCH-HANDOFF/begin"| r3s1
+    r3s1 -->|"ORCH-REPLACE/abort-reserve"| r3s0
+    r3s7 -->|"ORCH-REPLACE/abort-reserve"| r3s0
+    r3s1 -->|"ORCH-REPLACE/prepare"| r3s2
+    r3s2 -->|"ORCH-REPLACE/release-reservation"| r3s0
+    r3s2 -->|"ORCH-REPLACE/request-publish"| r3s3
+    r3s3 -->|"ORCH-REPLACE/uncertain"| r3s4
+    r3s3 -->|"ORCH-REPLACE/definite-no-cut"| r3s0
+    r3s4 -->|"ORCH-REPLACE/definite-no-cut"| r3s0
+    r3s3 -->|"ORCH-NOTIFY/after-cut"| r3s5
+    r3s4 -->|"ORCH-NOTIFY/after-cut"| r3s5
+    r3s5 -->|"ORCH-REPLACE/move.drain-expiry"| r3s6
+    r3s5 -->|"ORCH-REPLACE/move.presented"| r3s6
+    r3s5 -->|"ORCH-REPLACE/move.old-revoked"| r3s6
+    r3s2 -->|"ORCH-REPLACE/withdraw-pre-cut"| r3s0
+    r3s3 -->|"ORCH-REPLACE/withdraw-during-cut"| r3s4
+    r3s4 -->|"ORCH-REPLACE/withdraw-during-cut"| r3s4
+    r3s1 -->|"ORCH-REPLACE/cancel-reserving-move.target-withdrawn"| r3s7
+    r3s1 -->|"ORCH-REPLACE/cancel-reserving-move.prepare-deadline"| r3s7
+    r3s7 -->|"ORCH-REPLACE/late-reservation"| r3s0
+    r3s2 -->|"ORCH-REPLACE/cancel-expired-preparation"| r3s0
+    r3s1 -->|"ORCH-REPLACE/move.cancel-reserving"| r3s7
+    r3s2 -->|"ORCH-REPLACE/move.cancel-preparing"| r3s0
+    r3s1 -->|"ORCH-REPLACE/reservation-withdrawn"| r3s7
+    r3s1 -->|"ORCH-REPLACE/reservation-expired"| r3s7
+    r3s3 -->|"ORCH-REPLACE/cut-unpublished"| r3s2
+    r3s4 -->|"ORCH-REPLACE/cut-unpublished"| r3s2
+    r3s3 -->|"ORCH-REPLACE/cut-unpublished-withdrawn"| r3s0
+    r3s4 -->|"ORCH-REPLACE/cut-unpublished-withdrawn"| r3s0
+    r3s3 -->|"ORCH-NOTIFY/after-cut-no-drain"| r3s6
+    r3s4 -->|"ORCH-NOTIFY/after-cut-no-drain"| r3s6
+    r3s3 -->|"ORCH-NOTIFY/after-cut-revoked"| r3s6
+    r3s4 -->|"ORCH-NOTIFY/after-cut-revoked"| r3s6
+    r3s1 -->|"ORCH-END/session-ended-move-reserving"| r3s7
+    r3s2 -->|"ORCH-END/session-ended-move-preparing"| r3s0
+    r3s5 -->|"ORCH-END/session-ended-move-draining"| r3s6
+    r3s0 -->|"ORCH-REPLACE/begin-ephemeral"| r3s2
+    r3s0 -->|"ORCH-HANDOFF/begin-ephemeral"| r3s2
+    r3s0 -->|"ORCH-HANDOFF/begin-linked"| r3s1
+    r3s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral"| r3s2
+    r3s3 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r3s6
+    r3s4 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r3s6
+    r3s3 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r3s6
+    r3s4 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r3s6
   end
-  subgraph r4["Message.acceptance"]
+  subgraph r4["Connection.transport"]
     start4((Start))
     r4s0["absent"]
     start4 --> r4s0
-    r4s1["submitting"]
-    r4s2["accepted"]
-    r4s0 -->|"ORCH-MESSAGE/submit"| r4s1
-    r4s1 -->|"ORCH-MESSAGE/accepted"| r4s2
+    r4s1["preparing"]
+    r4s2["negotiated"]
+    r4s3["usable"]
+    r4s4["repairing"]
+    r4s5["renegotiating"]
+    r4s6["ending"]
+    r4s7["ended"]
+    r4s8["declared"]
+    r4s9["reserving"]
+    r4s0 -->|"ORCH-CONNECTION-PREPARE/connection.offer"| r4s1
+    r4s0 -->|"ORCH-CONNECTION-PREPARE/target-owned-preparation"| r4s1
+    r4s1 -->|"ORCH-CONNECTION-CONFIRM/connection.answer"| r4s2
+    r4s1 -->|"ORCH-CONNECTION-CONFIRM/prepared-resources"| r4s2
+    r4s2 -->|"ORCH-CONNECTION-CONFIRM/private-ready"| r4s3
+    r4s3 -->|"ORCH-RENEGOTIATE/request"| r4s5
+    r4s5 -->|"ORCH-RENEGOTIATE/installed"| r4s3
+    r4s5 -->|"ORCH-RENEGOTIATE/preserve"| r4s3
+    r4s2 -->|"ORCH-REPAIR/connection.update:ice-restart"| r4s4
+    r4s3 -->|"ORCH-REPAIR/connection.update:ice-restart"| r4s4
+    r4s2 -->|"ORCH-REPAIR/native-path-migration"| r4s4
+    r4s3 -->|"ORCH-REPAIR/native-path-migration"| r4s4
+    r4s4 -->|"ORCH-REPAIR/repaired"| r4s2
+    r4s1 -->|"ORCH-END/connection.end"| r4s6
+    r4s2 -->|"ORCH-END/connection.end"| r4s6
+    r4s3 -->|"ORCH-END/connection.end"| r4s6
+    r4s5 -->|"ORCH-END/connection.end"| r4s6
+    r4s4 -->|"ORCH-END/connection.end"| r4s6
+    r4s1 -->|"ORCH-END/remote-end"| r4s6
+    r4s2 -->|"ORCH-END/remote-end"| r4s6
+    r4s3 -->|"ORCH-END/remote-end"| r4s6
+    r4s5 -->|"ORCH-END/remote-end"| r4s6
+    r4s4 -->|"ORCH-END/remote-end"| r4s6
+    r4s6 -->|"ORCH-END/connection-ended"| r4s7
+    r4s0 -->|"ORCH-CONNECTION-PREPARE/connection.prepare"| r4s8
+    r4s8 -->|"ORCH-CONNECTION-PREPARE/offer-reserve"| r4s9
+    r4s9 -->|"ORCH-CONNECTION-PREPARE/offer-reserved"| r4s1
+    r4s9 -->|"ORCH-OPERATION/offer-reserved-cancelling"| r4s7
+    r4s9 -->|"ORCH-OPERATION/offer-reserved-expiring"| r4s7
+    r4s6 -->|"ORCH-END/offer-reserved-ending"| r4s7
+    r4s9 -->|"ORCH-CONNECTION-PREPARE/offer-reserve-refused"| r4s8
+    r4s9 -->|"ORCH-OPERATION/offer-reserve-refused-cancelling"| r4s7
+    r4s9 -->|"ORCH-OPERATION/offer-reserve-refused-expiring"| r4s7
+    r4s6 -->|"ORCH-END/offer-reserve-refused-ending"| r4s7
+    r4s8 -->|"ORCH-END/connection.end-declared"| r4s7
+    r4s9 -->|"ORCH-END/connection.end-reserving"| r4s6
   end
-  subgraph r5["Message.delivery"]
+  subgraph r5["Conversation.lifecycle"]
     start5((Start))
-    r5s0["queued"]
+    r5s0["absent"]
     start5 --> r5s0
-    r5s1["submitted"]
-    r5s2["unknown"]
-    r5s3["failed"]
-    r5s4["delivered"]
-    r5s5["read"]
-    r5s0 -->|"ORCH-RECEIPT/committed-delivered"| r5s4
-    r5s1 -->|"ORCH-RECEIPT/committed-delivered"| r5s4
-    r5s2 -->|"ORCH-RECEIPT/committed-delivered"| r5s4
-    r5s0 -->|"ORCH-RECEIPT/committed-read"| r5s5
-    r5s4 -->|"ORCH-RECEIPT/committed-read"| r5s5
-    r5s1 -->|"ORCH-RECEIPT/committed-read"| r5s5
-    r5s2 -->|"ORCH-RECEIPT/committed-read"| r5s5
-    r5s0 -->|"ORCH-RECEIPT/provider.submitted"| r5s1
-    r5s0 -->|"ORCH-RECEIPT/provider.uncertain"| r5s2
-    r5s1 -->|"ORCH-RECEIPT/provider.uncertain"| r5s2
-    r5s0 -->|"ORCH-RECEIPT/provider.no-delivery"| r5s3
-    r5s1 -->|"ORCH-RECEIPT/provider.no-delivery"| r5s3
-    r5s2 -->|"ORCH-RECEIPT/provider.no-delivery"| r5s3
+    r5s1["creating"]
+    r5s2["open"]
+    r5s3["closing"]
+    r5s4["closed"]
+    r5s0 -->|"ORCH-CREATE/request"| r5s1
+    r5s1 -->|"ORCH-CREATE/commit"| r5s2
+    r5s2 -->|"ORCH-CLOSE/conversation.close"| r5s3
+    r5s2 -->|"ORCH-CLOSE/idle-expiry"| r5s3
+    r5s3 -->|"ORCH-CLOSE/settle"| r5s4
   end
-  subgraph r6["Operation.effect"]
+  subgraph r6["Message.acceptance"]
     start6((Start))
-    r6s0["pending"]
+    r6s0["absent"]
     start6 --> r6s0
-    r6s1["uncertain"]
-    r6s2["applied"]
-    r6s3["cancelled"]
-    r6s4["failed"]
-    r6s0 -->|"ORCH-OPERATION/cancel"| r6s3
-    r6s0 -->|"ORCH-OPERATION/operation.reconcile"| r6s1
-    r6s1 -->|"ORCH-OPERATION/operation.reconcile"| r6s1
-    r6s0 -->|"ORCH-OPERATION/effect-deadline"| r6s1
-    r6s1 -->|"ORCH-OPERATION/effect-deadline"| r6s1
-    r6s0 -->|"ORCH-OPERATION/applied"| r6s2
-    r6s1 -->|"ORCH-OPERATION/applied"| r6s2
-    r6s0 -->|"ORCH-OPERATION/not-applied"| r6s4
-    r6s1 -->|"ORCH-OPERATION/not-applied"| r6s4
-    r6s0 -->|"ORCH-OPERATION/unknown"| r6s1
-    r6s1 -->|"ORCH-OPERATION/unknown"| r6s1
-    r6s0 -->|"ORCH-OPERATION/cancel-after-submit"| r6s1
+    r6s1["submitting"]
+    r6s2["accepted"]
+    r6s0 -->|"ORCH-MESSAGE/submit"| r6s1
+    r6s1 -->|"ORCH-MESSAGE/accepted"| r6s2
   end
-  subgraph r7["Operation.notice"]
+  subgraph r7["Message.delivery"]
     start7((Start))
-    r7s0["absent"]
+    r7s0["queued"]
     start7 --> r7s0
-    r7s1["reserved"]
-    r7s2["pending"]
-    r7s3["acknowledged"]
-    r7s4["expired"]
-    r7s0 -->|"ORCH-REPLACE/prepare"| r7s1
-    r7s1 -->|"ORCH-REPLACE/release-reservation"| r7s0
-    r7s1 -->|"ORCH-REPLACE/definite-no-cut"| r7s0
-    r7s1 -->|"ORCH-NOTIFY/after-cut"| r7s2
-    r7s2 -->|"ORCH-NOTIFY/ack"| r7s3
-    r7s2 -->|"ORCH-NOTIFY/expire"| r7s4
-    r7s1 -->|"ORCH-REPLACE/withdraw-pre-cut"| r7s0
-    r7s1 -->|"ORCH-REPLACE/cancel-expired-preparation"| r7s0
+    r7s1["submitted"]
+    r7s2["unknown"]
+    r7s3["failed"]
+    r7s4["delivered"]
+    r7s5["read"]
+    r7s0 -->|"ORCH-RECEIPT/committed-delivered"| r7s4
+    r7s1 -->|"ORCH-RECEIPT/committed-delivered"| r7s4
+    r7s2 -->|"ORCH-RECEIPT/committed-delivered"| r7s4
+    r7s0 -->|"ORCH-RECEIPT/committed-read"| r7s5
+    r7s4 -->|"ORCH-RECEIPT/committed-read"| r7s5
+    r7s1 -->|"ORCH-RECEIPT/committed-read"| r7s5
+    r7s2 -->|"ORCH-RECEIPT/committed-read"| r7s5
+    r7s0 -->|"ORCH-RECEIPT/provider.submitted"| r7s1
+    r7s0 -->|"ORCH-RECEIPT/provider.uncertain"| r7s2
+    r7s1 -->|"ORCH-RECEIPT/provider.uncertain"| r7s2
+    r7s0 -->|"ORCH-RECEIPT/provider.no-delivery"| r7s3
+    r7s1 -->|"ORCH-RECEIPT/provider.no-delivery"| r7s3
+    r7s2 -->|"ORCH-RECEIPT/provider.no-delivery"| r7s3
   end
-  subgraph r8["Participant.appearance"]
+  subgraph r8["Operation.effect"]
     start8((Start))
-    r8s0["absent"]
+    r8s0["pending"]
     start8 --> r8s0
-    r8s1["invited"]
-    r8s2["accepted"]
-    r8s3["connected"]
-    r8s4["left"]
-    r8s5["rejected"]
-    r8s6["cancelled"]
-    r8s0 -->|"ORCH-INVITE/deliver"| r8s1
-    r8s4 -->|"ORCH-INVITE/deliver"| r8s1
-    r8s5 -->|"ORCH-INVITE/deliver"| r8s1
-    r8s6 -->|"ORCH-INVITE/deliver"| r8s1
-    r8s1 -->|"ORCH-INVITE-DECISION/commit-accept"| r8s2
-    r8s1 -->|"ORCH-INVITE-DECISION/commit-reject"| r8s5
-    r8s1 -->|"ORCH-INVITE-DECISION/commit-cancel"| r8s6
-    r8s2 -->|"ORCH-PRESENCE/joined"| r8s3
-    r8s4 -->|"ORCH-PRESENCE/joined"| r8s3
-    r8s3 -->|"ORCH-PRESENCE/last-connection"| r8s4
-    r8s2 -->|"ORCH-PRESENCE/leave"| r8s4
-    r8s3 -->|"ORCH-PRESENCE/leave"| r8s4
+    r8s1["uncertain"]
+    r8s2["applied"]
+    r8s3["cancelled"]
+    r8s4["failed"]
+    r8s5["cancelling"]
+    r8s6["expiring"]
+    r8s0 -->|"ORCH-OPERATION/cancel"| r8s3
+    r8s0 -->|"ORCH-OPERATION/operation.reconcile"| r8s1
+    r8s1 -->|"ORCH-OPERATION/operation.reconcile"| r8s1
+    r8s0 -->|"ORCH-OPERATION/effect-deadline"| r8s1
+    r8s1 -->|"ORCH-OPERATION/effect-deadline"| r8s1
+    r8s0 -->|"ORCH-OPERATION/applied"| r8s2
+    r8s1 -->|"ORCH-OPERATION/applied"| r8s2
+    r8s0 -->|"ORCH-OPERATION/not-applied"| r8s4
+    r8s1 -->|"ORCH-OPERATION/not-applied"| r8s4
+    r8s0 -->|"ORCH-OPERATION/unknown"| r8s1
+    r8s1 -->|"ORCH-OPERATION/unknown"| r8s1
+    r8s0 -->|"ORCH-OPERATION/cancel-after-submit"| r8s1
+    r8s0 -->|"ORCH-OPERATION/cancel-requested"| r8s5
+    r8s0 -->|"ORCH-OPERATION/cancel-requested-submitted"| r8s5
+    r8s0 -->|"ORCH-OPERATION/deadline-expire"| r8s6
+    r8s0 -->|"ORCH-OPERATION/deadline-abort"| r8s6
+    r8s5 -->|"ORCH-OPERATION/cancel-confirmed"| r8s3
+    r8s6 -->|"ORCH-OPERATION/expiry-confirmed"| r8s4
+    r8s5 -->|"ORCH-OPERATION/abort-unknown"| r8s1
+    r8s6 -->|"ORCH-OPERATION/abort-unknown"| r8s1
+    r8s0 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
+    r8s5 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
+    r8s6 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
+    r8s0 -->|"ORCH-OPERATION/restart-expired"| r8s4
+    r8s5 -->|"ORCH-OPERATION/restart-expired"| r8s4
+    r8s6 -->|"ORCH-OPERATION/restart-expired"| r8s4
+    r8s0 -->|"ORCH-OPERATION/restart-unknown"| r8s1
+    r8s5 -->|"ORCH-OPERATION/restart-unknown"| r8s1
+    r8s6 -->|"ORCH-OPERATION/restart-unknown"| r8s1
+    r8s0 -->|"ORCH-OPERATION/restart-effect-unknown"| r8s1
+    r8s0 -->|"ORCH-OPERATION/restart-effect-lost"| r8s4
+    r8s5 -->|"ORCH-OPERATION/offer-reserved-cancelling"| r8s3
+    r8s6 -->|"ORCH-OPERATION/offer-reserved-expiring"| r8s4
+    r8s0 -->|"ORCH-CONNECTION-PREPARE/offer-reserve-refused"| r8s4
+    r8s5 -->|"ORCH-OPERATION/offer-reserve-refused-cancelling"| r8s3
+    r8s6 -->|"ORCH-OPERATION/offer-reserve-refused-expiring"| r8s4
   end
-  subgraph r9["Participant.historyShare"]
+  subgraph r9["Operation.notice"]
     start9((Start))
     r9s0["absent"]
     start9 --> r9s0
-    r9s1["active"]
-    r9s2["revoked"]
-    r9s0 -->|"ORCH-MEMBER/share_history-applied"| r9s1
-    r9s1 -->|"ORCH-MEMBER/revoke_history_share-applied"| r9s2
+    r9s1["reserved"]
+    r9s2["pending"]
+    r9s3["acknowledged"]
+    r9s4["expired"]
+    r9s0 -->|"ORCH-REPLACE/prepare"| r9s1
+    r9s1 -->|"ORCH-REPLACE/release-reservation"| r9s0
+    r9s1 -->|"ORCH-REPLACE/definite-no-cut"| r9s0
+    r9s1 -->|"ORCH-NOTIFY/after-cut"| r9s2
+    r9s2 -->|"ORCH-NOTIFY/ack"| r9s3
+    r9s2 -->|"ORCH-NOTIFY/expire"| r9s4
+    r9s1 -->|"ORCH-REPLACE/withdraw-pre-cut"| r9s0
+    r9s1 -->|"ORCH-REPLACE/cancel-expired-preparation"| r9s0
+    r9s1 -->|"ORCH-REPLACE/move.cancel-preparing"| r9s0
+    r9s1 -->|"ORCH-REPLACE/cut-unpublished-withdrawn"| r9s0
+    r9s1 -->|"ORCH-NOTIFY/after-cut-no-drain"| r9s2
+    r9s1 -->|"ORCH-NOTIFY/after-cut-revoked"| r9s0
+    r9s1 -->|"ORCH-END/session-ended-move-preparing"| r9s0
+    r9s0 -->|"ORCH-REPLACE/begin-ephemeral"| r9s1
+    r9s0 -->|"ORCH-HANDOFF/begin-ephemeral"| r9s1
+    r9s0 -->|"ORCH-HANDOFF/begin-linked-ephemeral"| r9s1
+    r9s1 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r9s0
+    r9s1 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r9s0
   end
-  subgraph r10["Participant.invitation"]
+  subgraph r10["Participant.appearance"]
     start10((Start))
     r10s0["absent"]
     start10 --> r10s0
-    r10s1["pending"]
-    r10s2["joined"]
-    r10s3["declined"]
-    r10s4["cancelled"]
-    r10s5["expired"]
-    r10s0 -->|"ORCH-MEMBER/invited"| r10s1
-    r10s1 -->|"ORCH-MEMBER/join-applied"| r10s2
-    r10s1 -->|"ORCH-MEMBER/decline-applied"| r10s3
-    r10s1 -->|"ORCH-MEMBER/cancel_invitation-applied"| r10s4
-    r10s1 -->|"ORCH-MEMBER/expire-invite"| r10s5
+    r10s1["invited"]
+    r10s2["accepted"]
+    r10s3["connected"]
+    r10s4["left"]
+    r10s5["rejected"]
+    r10s6["cancelled"]
+    r10s7["removed"]
+    r10s0 -->|"ORCH-INVITE/deliver"| r10s1
+    r10s4 -->|"ORCH-INVITE/deliver"| r10s1
+    r10s5 -->|"ORCH-INVITE/deliver"| r10s1
+    r10s6 -->|"ORCH-INVITE/deliver"| r10s1
+    r10s1 -->|"ORCH-INVITE-DECISION/commit-accept"| r10s2
+    r10s1 -->|"ORCH-INVITE-DECISION/commit-reject"| r10s5
+    r10s1 -->|"ORCH-INVITE-DECISION/commit-cancel"| r10s6
+    r10s2 -->|"ORCH-PRESENCE/joined"| r10s3
+    r10s4 -->|"ORCH-PRESENCE/joined"| r10s3
+    r10s3 -->|"ORCH-PRESENCE/last-connection"| r10s4
+    r10s2 -->|"ORCH-PRESENCE/leave"| r10s4
+    r10s3 -->|"ORCH-PRESENCE/leave"| r10s4
+    r10s1 -->|"ORCH-PRESENCE/revoked"| r10s7
+    r10s2 -->|"ORCH-PRESENCE/revoked"| r10s7
+    r10s3 -->|"ORCH-PRESENCE/revoked"| r10s7
   end
-  subgraph r11["Participant.membership"]
+  subgraph r11["Participant.historyShare"]
     start11((Start))
     r11s0["absent"]
     start11 --> r11s0
-    r11s1["changing"]
-    r11s2["active"]
-    r11s3["removed"]
-    r11s0 -->|"ORCH-MEMBER/add"| r11s1
-    r11s3 -->|"ORCH-MEMBER/add"| r11s1
-    r11s1 -->|"ORCH-MEMBER/commit-add"| r11s2
-    r11s2 -->|"ORCH-MEMBER/update"| r11s1
-    r11s1 -->|"ORCH-MEMBER/commit-update"| r11s2
-    r11s2 -->|"ORCH-MEMBER/remove"| r11s1
-    r11s1 -->|"ORCH-MEMBER/commit-remove"| r11s3
-    r11s1 -->|"ORCH-MEMBER/rollback-absent"| r11s0
-    r11s1 -->|"ORCH-MEMBER/rollback-active"| r11s2
-    r11s1 -->|"ORCH-MEMBER/rollback-removed"| r11s3
-    r11s0 -->|"ORCH-MEMBER/join-applied"| r11s2
-    r11s3 -->|"ORCH-MEMBER/join-applied"| r11s2
-    r11s2 -->|"ORCH-MEMBER/leave"| r11s1
+    r11s1["active"]
+    r11s2["revoked"]
+    r11s0 -->|"ORCH-MEMBER/share_history-applied"| r11s1
+    r11s1 -->|"ORCH-MEMBER/revoke_history_share-applied"| r11s2
   end
-  subgraph r12["Participant.receiptPreferences"]
+  subgraph r12["Participant.invitation"]
     start12((Start))
-    r12s0["current"]
+    r12s0["absent"]
     start12 --> r12s0
+    r12s1["pending"]
+    r12s2["joined"]
+    r12s3["declined"]
+    r12s4["cancelled"]
+    r12s5["expired"]
+    r12s0 -->|"ORCH-MEMBER/invited"| r12s1
+    r12s1 -->|"ORCH-MEMBER/join-applied"| r12s2
+    r12s1 -->|"ORCH-MEMBER/decline-applied"| r12s3
+    r12s1 -->|"ORCH-MEMBER/cancel_invitation-applied"| r12s4
+    r12s1 -->|"ORCH-MEMBER/expire-invite"| r12s5
   end
-  subgraph r13["Session.consultation"]
+  subgraph r13["Participant.membership"]
     start13((Start))
-    r13s0["public"]
+    r13s0["absent"]
     start13 --> r13s0
-    r13s1["preparing"]
-    r13s2["publishing"]
-    r13s3["private"]
-    r13s4["restoring"]
-    r13s5["uncertain"]
-    r13s0 -->|"ORCH-CONSULT/session.consult"| r13s1
-    r13s1 -->|"ORCH-CONSULT/consult.prepared"| r13s2
-    r13s2 -->|"ORCH-CONSULT/consult.applied"| r13s3
-    r13s5 -->|"ORCH-CONSULT/consult.applied"| r13s3
-    r13s2 -->|"ORCH-CONSULT/consult.unknown"| r13s5
-    r13s1 -->|"ORCH-CONSULT/consult.refused"| r13s0
-    r13s2 -->|"ORCH-CONSULT/consult.refused"| r13s0
-    r13s5 -->|"ORCH-CONSULT/consult.refused"| r13s0
-    r13s3 -->|"ORCH-RETURN/begin"| r13s4
-    r13s4 -->|"ORCH-RETURN/restored"| r13s0
+    r13s1["changing"]
+    r13s2["active"]
+    r13s3["removed"]
+    r13s0 -->|"ORCH-MEMBER/add"| r13s1
+    r13s3 -->|"ORCH-MEMBER/add"| r13s1
+    r13s1 -->|"ORCH-MEMBER/commit-add"| r13s2
+    r13s2 -->|"ORCH-MEMBER/update"| r13s1
+    r13s1 -->|"ORCH-MEMBER/commit-update"| r13s2
+    r13s2 -->|"ORCH-MEMBER/remove"| r13s1
+    r13s1 -->|"ORCH-MEMBER/commit-remove"| r13s3
+    r13s1 -->|"ORCH-MEMBER/rollback-absent"| r13s0
+    r13s1 -->|"ORCH-MEMBER/rollback-active"| r13s2
+    r13s1 -->|"ORCH-MEMBER/rollback-removed"| r13s3
+    r13s0 -->|"ORCH-MEMBER/join-applied"| r13s2
+    r13s3 -->|"ORCH-MEMBER/join-applied"| r13s2
+    r13s2 -->|"ORCH-MEMBER/leave"| r13s1
+    r13s2 -->|"ORCH-MEMBER/identity-revoked"| r13s3
   end
-  subgraph r14["Session.engagement"]
+  subgraph r14["Participant.receiptPreferences"]
     start14((Start))
-    r14s0["absent"]
+    r14s0["current"]
     start14 --> r14s0
-    r14s1["inviting"]
-    r14s2["negotiating"]
-    r14s3["active"]
-    r14s4["grace"]
-    r14s5["ending"]
-    r14s6["ended"]
-    r14s0 -->|"ORCH-INVITE/first"| r14s1
-    r14s1 -->|"ORCH-SESSION-START/negotiate"| r14s2
-    r14s2 -->|"ORCH-SESSION-START/commit-start"| r14s3
-    r14s1 -->|"ORCH-END/session.end"| r14s5
-    r14s2 -->|"ORCH-END/session.end"| r14s5
-    r14s3 -->|"ORCH-END/session.end"| r14s5
-    r14s4 -->|"ORCH-END/session.end"| r14s5
-    r14s1 -->|"ORCH-END/shutdown"| r14s5
-    r14s2 -->|"ORCH-END/shutdown"| r14s5
-    r14s3 -->|"ORCH-END/shutdown"| r14s5
-    r14s4 -->|"ORCH-END/shutdown"| r14s5
-    r14s4 -->|"ORCH-END/grace-expiry"| r14s5
-    r14s5 -->|"ORCH-END/session-ended"| r14s6
-    r14s3 -->|"ORCH-END/grace"| r14s4
-    r14s4 -->|"ORCH-END/resume-grace"| r14s3
   end
-  subgraph r15["Session.update"]
+  subgraph r15["Session.consultation"]
     start15((Start))
-    r15s0["idle"]
+    r15s0["public"]
     start15 --> r15s0
     r15s1["preparing"]
-    r15s0 -->|"ORCH-SESSION-UPDATE/leave"| r15s1
-    r15s0 -->|"ORCH-SESSION-UPDATE/role"| r15s1
-    r15s0 -->|"ORCH-SESSION-UPDATE/upgrade"| r15s1
-    r15s0 -->|"ORCH-SESSION-UPDATE/renegotiate"| r15s1
-    r15s1 -->|"ORCH-SESSION-UPDATE/applied"| r15s0
-    r15s1 -->|"ORCH-SESSION-UPDATE/failed"| r15s0
+    r15s2["publishing"]
+    r15s3["private"]
+    r15s4["restoring"]
+    r15s5["uncertain"]
+    r15s6["reserving"]
+    r15s7["committing"]
+    r15s8["abandoned"]
+    r15s0 -->|"ORCH-CONSULT/session.consult"| r15s1
+    r15s1 -->|"ORCH-CONSULT/consult.prepared"| r15s2
+    r15s2 -->|"ORCH-CONSULT/consult.applied"| r15s3
+    r15s5 -->|"ORCH-CONSULT/consult.applied"| r15s3
+    r15s2 -->|"ORCH-CONSULT/consult.unknown"| r15s5
+    r15s1 -->|"ORCH-CONSULT/consult.refused"| r15s0
+    r15s2 -->|"ORCH-CONSULT/consult.refused"| r15s0
+    r15s5 -->|"ORCH-CONSULT/consult.refused"| r15s0
+    r15s3 -->|"ORCH-RETURN/begin"| r15s4
+    r15s4 -->|"ORCH-RETURN/restored"| r15s0
+    r15s0 -->|"ORCH-CONSULT/session.consult-durable"| r15s6
+    r15s6 -->|"ORCH-CONSULT/consult.reserved"| r15s1
+    r15s8 -->|"ORCH-CONSULT/late-reservation"| r15s0
+    r15s8 -->|"ORCH-CONSULT/reservation-absent"| r15s0
+    r15s6 -->|"ORCH-CONSULT/prepare-deadline-reserving"| r15s8
+    r15s1 -->|"ORCH-CONSULT/prepare-deadline-preparing"| r15s0
+    r15s6 -->|"ORCH-CONSULT/cancel-reserving"| r15s8
+    r15s1 -->|"ORCH-CONSULT/cancel-preparing"| r15s0
+    r15s6 -->|"ORCH-CONSULT/connection-ended-reserving"| r15s8
+    r15s1 -->|"ORCH-CONSULT/connection-ended-preparing"| r15s0
+    r15s6 -->|"ORCH-CONSULT/party-fenced-reserving"| r15s8
+    r15s1 -->|"ORCH-CONSULT/party-fenced-preparing"| r15s0
+    r15s6 -->|"ORCH-CONSULT/withdrawn-reserving"| r15s8
+    r15s1 -->|"ORCH-CONSULT/withdrawn-preparing"| r15s0
+    r15s3 -->|"ORCH-CONSULT/consultant-fenced"| r15s0
+    r15s3 -->|"ORCH-CONSULT/agent-fenced"| r15s0
+    r15s3 -->|"ORCH-HANDOFF/begin-linked"| r15s7
+    r15s3 -->|"ORCH-HANDOFF/begin-linked-ephemeral"| r15s7
+    r15s7 -->|"ORCH-CONSULT/handoff-published"| r15s0
+    r15s7 -->|"ORCH-CONSULT/handoff-unpublished"| r15s3
+    r15s7 -->|"ORCH-CONSULT/handoff-unpublished-consultant-fenced"| r15s0
+    r15s7 -->|"ORCH-CONSULT/handoff-unpublished-agent-fenced"| r15s0
+    r15s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut"| r15s0
+    r15s7 -->|"ORCH-CONSULT/handoff-revoked-at-cut-remote-live"| r15s0
   end
-  subgraph r16["Stream.program"]
+  subgraph r16["Session.engagement"]
     start16((Start))
-    r16s0["stable"]
+    r16s0["absent"]
     start16 --> r16s0
-    r16s1["changing"]
-    r16s0 -->|"ORCH-STREAM-INTENT/stream.subscribe"| r16s1
-    r16s0 -->|"ORCH-STREAM-INTENT/stream.unsubscribe"| r16s1
-    r16s0 -->|"ORCH-STREAM-INTENT/connection.update:hold"| r16s1
-    r16s0 -->|"ORCH-STREAM-INTENT/connection.update:mute"| r16s1
-    r16s0 -->|"ORCH-STREAM-INTENT/connection.update:resume"| r16s1
-    r16s0 -->|"ORCH-STREAM-INTENT/connection.update:unmute"| r16s1
-    r16s1 -->|"ORCH-STREAM-INTENT/applied"| r16s0
-    r16s1 -->|"ORCH-STREAM-INTENT/refused"| r16s0
+    r16s1["inviting"]
+    r16s2["negotiating"]
+    r16s3["active"]
+    r16s4["grace"]
+    r16s5["ending"]
+    r16s6["ended"]
+    r16s0 -->|"ORCH-INVITE/first"| r16s1
+    r16s1 -->|"ORCH-SESSION-START/negotiate"| r16s2
+    r16s2 -->|"ORCH-SESSION-START/commit-start"| r16s3
+    r16s1 -->|"ORCH-END/session.end"| r16s5
+    r16s2 -->|"ORCH-END/session.end"| r16s5
+    r16s3 -->|"ORCH-END/session.end"| r16s5
+    r16s4 -->|"ORCH-END/session.end"| r16s5
+    r16s1 -->|"ORCH-END/shutdown"| r16s5
+    r16s2 -->|"ORCH-END/shutdown"| r16s5
+    r16s3 -->|"ORCH-END/shutdown"| r16s5
+    r16s4 -->|"ORCH-END/shutdown"| r16s5
+    r16s4 -->|"ORCH-END/grace-expiry"| r16s5
+    r16s5 -->|"ORCH-END/session-ended"| r16s6
+    r16s3 -->|"ORCH-END/grace"| r16s4
+    r16s4 -->|"ORCH-END/resume-grace"| r16s3
+    r16s0 -->|"ORCH-SESSION-START/open-solo"| r16s3
+    r16s1 -->|"ORCH-INVITE-DECISION/last-reject-ends"| r16s5
+    r16s1 -->|"ORCH-INVITE-DECISION/cancel-ends"| r16s5
+  end
+  subgraph r17["Session.permit"]
+    start17((Start))
+    r17s0["absent"]
+    start17 --> r17s0
+    r17s1["permitted"]
+    r17s2["withdrawn"]
+    r17s0 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
+    r17s1 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
+    r17s2 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
+    r17s1 -->|"ORCH-SESSION-UPDATE/permit-withdrawn"| r17s2
+  end
+  subgraph r18["Session.update"]
+    start18((Start))
+    r18s0["idle"]
+    start18 --> r18s0
+    r18s1["preparing"]
+    r18s0 -->|"ORCH-SESSION-UPDATE/leave"| r18s1
+    r18s0 -->|"ORCH-SESSION-UPDATE/role"| r18s1
+    r18s0 -->|"ORCH-SESSION-UPDATE/upgrade"| r18s1
+    r18s0 -->|"ORCH-SESSION-UPDATE/renegotiate"| r18s1
+    r18s1 -->|"ORCH-SESSION-UPDATE/applied"| r18s0
+    r18s1 -->|"ORCH-SESSION-UPDATE/failed"| r18s0
+  end
+  subgraph r19["Stream.program"]
+    start19((Start))
+    r19s0["stable"]
+    start19 --> r19s0
+    r19s1["changing"]
+    r19s0 -->|"ORCH-STREAM-INTENT/stream.subscribe"| r19s1
+    r19s0 -->|"ORCH-STREAM-INTENT/stream.unsubscribe"| r19s1
+    r19s0 -->|"ORCH-STREAM-INTENT/connection.update:hold"| r19s1
+    r19s0 -->|"ORCH-STREAM-INTENT/connection.update:mute"| r19s1
+    r19s0 -->|"ORCH-STREAM-INTENT/connection.update:resume"| r19s1
+    r19s0 -->|"ORCH-STREAM-INTENT/connection.update:unmute"| r19s1
+    r19s1 -->|"ORCH-STREAM-INTENT/applied"| r19s0
+    r19s1 -->|"ORCH-STREAM-INTENT/refused"| r19s0
   end
