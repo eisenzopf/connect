@@ -255,6 +255,10 @@ impl<H: Holder> BindingIndex<H> {
             if at > now {
                 break;
             }
+            // Pop the deadline before anything else, so each pass shrinks the
+            // set and the loop ends even if an entry and its deadline ever
+            // disagree.
+            self.deadlines.pop_first();
             self.work.holders_visited += 1;
             if let Some(binding) = self.remove(&holder) {
                 fences.push(Fence {

@@ -721,3 +721,29 @@ fn the_work_meters_count_exactly_the_visits_and_index_updates() {
         }
     );
 }
+
+#[test]
+fn expire_always_ends_even_when_a_deadline_has_no_entry() {
+    // Force the one inconsistency `expire` must survive: a deadline whose
+    // holder is not bound. Before the deadline was popped first, this looped
+    // for ever. Run it on a thread so a regression fails instead of hanging.
+    let mut ix: BindingIndex<Entry> = BindingIndex::new();
+    ix.bind(conn("s", "a"), binding("a", "c1", "k1", "d1", 20), 0)
+        .unwrap();
+    ix.deadlines.insert((5, conn("s", "ghost")));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = ix.expire(30);
+        let _ = tx.send((result, ix.len(), ix.deadlines.len()));
+    });
+    let ((fences, next), len, deadlines) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("expire returned");
+    assert_eq!(
+        fenced(&fences),
+        vec![conn("s", "a")],
+        "the ghost fences nothing"
+    );
+    assert_eq!(next, None);
+    assert_eq!((len, deadlines), (0, 0), "the stale deadline is dropped");
+}
