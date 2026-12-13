@@ -23,10 +23,34 @@
 //!   variant that sends anything; an undispatched effect is only ever closed as
 //!   not dispatched.
 //!
-//! The in-process/external distinction is the effect's [`Reach`], recorded by
-//! the dispatcher when the attempt is reserved. Any effect that sends a message
-//! or packet off the host, or asks another process to act, is `External`, even
-//! if the code that sends it runs in this process.
+//! The in-process/external distinction is the effect's [`Reach`]. Any effect
+//! that sends a message or packet off the host, or asks another process to
+//! act, is `External`, even if the code that sends it runs in this process.
+//!
+//! # Expected inputs
+//!
+//! Under the results-only rule, transient state never reaches disk. So the
+//! durable store is expected to pass only:
+//!
+//! * operations in `Accepted` or `Committing` (and `Interrupted` or `Unknown`
+//!   left by an earlier pass);
+//! * `External` effect attempts, reserved durably just before they are sent.
+//!
+//! `Committing` is written only just before an external attempt is sent. An
+//! in-memory commit (for example a local route cut) is never recorded, so a
+//! restart sees that operation as `Accepted` and closes it `Interrupted`. That
+//! is why a `Committing` operation always closes `Unknown` here, with no lookup
+//! of its effects' reach: by construction something was about to leave the
+//! process.
+//!
+//! `Preparing` and `Ready` operations and `InProcess` effects are tolerated and
+//! decided by the same rules, but the dispatcher is not expected to record
+//! them.
+//!
+//! # Durable states
+//!
+//! There is no new durable state. [`OperationClose::Expired`] is recorded as
+//! `failed` with error code `expired`, as existing deadline handling does.
 
 use crate::ids::OriginalId;
 use std::collections::{HashMap, HashSet};
@@ -129,6 +153,8 @@ pub enum OperationClose {
     /// Something may have changed outside the process; reconcile.
     Unknown,
     /// Its deadline passed and nothing outside the process changed. Terminal.
+    /// Durable state: `failed` with error code `expired` (there is no expired
+    /// operation state).
     Expired,
 }
 
@@ -214,6 +240,12 @@ impl RecoveryPlan {
 pub enum RecoveryError {
     DuplicateOperation(Box<str>),
     DuplicateEffect(Box<str>),
+    /// An effect carries this process's epoch but its operation carries a dead
+    /// one. A live process acts only on operations it owns.
+    EpochMismatch {
+        effect: Box<str>,
+        record: Box<str>,
+    },
 }
 
 impl std::fmt::Display for RecoveryError {
@@ -221,6 +253,10 @@ impl std::fmt::Display for RecoveryError {
         match self {
             Self::DuplicateOperation(r) => write!(f, "operation record {r} appears twice"),
             Self::DuplicateEffect(e) => write!(f, "effect {e} appears twice"),
+            Self::EpochMismatch { effect, record } => write!(
+                f,
+                "effect {effect} belongs to the current process but its operation {record} does not"
+            ),
         }
     }
 }
@@ -263,40 +299,44 @@ impl Outside {
 /// same records in the same order always give the same plan, and the set of
 /// decisions does not depend on order at all.
 pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError> {
+    let live = |epoch: &str| epoch == input.current_epoch;
+    // Operations passed in, by record, with whether a dead epoch owns them.
+    let mut dead_ops: HashMap<&str, bool> = HashMap::with_capacity(input.operations.len());
+    for op in input.operations {
+        if dead_ops.insert(&op.record, !live(&op.epoch)).is_some() {
+            return Err(RecoveryError::DuplicateOperation(op.record.clone()));
+        }
+    }
+
     let mut seen = HashSet::with_capacity(input.effects.len());
     let mut outside: HashMap<&str, Outside> = HashMap::with_capacity(input.operations.len());
     for e in input.effects {
         if !seen.insert(&*e.effect) {
             return Err(RecoveryError::DuplicateEffect(e.effect.clone()));
         }
+        if live(&e.epoch) {
+            if dead_ops.get(&*e.record) == Some(&true) {
+                return Err(RecoveryError::EpochMismatch {
+                    effect: e.effect.clone(),
+                    record: e.record.clone(),
+                });
+            }
+            continue;
+        }
         outside.entry(&e.record).or_default().note(e);
     }
 
     let mut plan = RecoveryPlan::default();
-    let mut closing: HashMap<&str, OperationClose> = HashMap::with_capacity(input.operations.len());
-    let mut ops = HashSet::with_capacity(input.operations.len());
     for op in input.operations {
-        if !ops.insert(&*op.record) {
-            return Err(RecoveryError::DuplicateOperation(op.record.clone()));
-        }
-        if *op.epoch == *input.current_epoch {
+        if live(&op.epoch) {
             plan.left.push(Left::OperationOfCurrentProcess {
                 record: op.record.clone(),
             });
             continue;
         }
         let Some((to, reason)) = close_operation(op, outside.get(&*op.record), input.now) else {
-            // Already closed by an earlier pass: its effects follow that close.
-            match op.phase {
-                OperationPhase::Unknown => closing.insert(&op.record, OperationClose::Unknown),
-                OperationPhase::Interrupted => {
-                    closing.insert(&op.record, OperationClose::Interrupted)
-                }
-                _ => None,
-            };
             continue;
         };
-        closing.insert(&op.record, to);
         plan.operations.push(OperationDecision {
             record: op.record.clone(),
             original: op.original.clone(),
@@ -308,7 +348,7 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
     }
 
     for e in input.effects {
-        if *e.epoch == *input.current_epoch {
+        if live(&e.epoch) {
             plan.left.push(Left::EffectOfCurrentProcess {
                 effect: e.effect.clone(),
             });
@@ -317,15 +357,16 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
         let to = match (e.phase, e.reach) {
             (EffectPhase::Submitting, Reach::External) => EffectClose::Unknown,
             (EffectPhase::Submitting, Reach::InProcess) => EffectClose::LostWithProcess,
-            // Cancel an undispatched effect only when its operation is known
-            // not to have reached outside the process. Under an Unknown
-            // operation, reconciliation decides; an effect of a finished
-            // operation (not passed in) is not ours to judge.
-            (EffectPhase::Prepared, _) => match closing.get(&*e.record) {
-                Some(OperationClose::Interrupted | OperationClose::Expired) => {
-                    EffectClose::NotDispatched
-                }
-                Some(OperationClose::Unknown) | None => continue,
+            // An attempt that was never sent has nothing to reconcile, whatever
+            // its operation closes into: reconciliation asks about attempts
+            // that were sent, and recovery never sends. So cancel it whenever
+            // a dead epoch owned its operation. An effect of an operation that
+            // is finished (not passed in) may be a pending compensation that
+            // its own path still owns, and one of a live operation is that
+            // operation's, so both are left.
+            (EffectPhase::Prepared, _) => match dead_ops.get(&*e.record) {
+                Some(true) => EffectClose::NotDispatched,
+                Some(false) | None => continue,
             },
             _ => continue,
         };

@@ -113,8 +113,8 @@ fn external_submitting_effect_closes_unknown_with_its_operation() {
     assert_eq!(&*d.attempt, "att-e1", "reconcile under the same attempt");
     assert_eq!(
         fx_close(&plan, "e2"),
-        None,
-        "reconciliation, not recovery, decides an Unknown operation's prepared effects"
+        Some(EffectClose::NotDispatched),
+        "an attempt never sent has nothing to reconcile"
     );
 }
 
@@ -224,9 +224,58 @@ fn already_closed_operations_get_no_write() {
             op("a", OperationPhase::Interrupted),
             op("b", OperationPhase::Unknown),
         ],
-        &[fx("b1", "b", Reach::External, EffectPhase::Prepared)],
+        &[],
     );
     assert!(plan.is_empty(), "{plan:?}");
+}
+
+#[test]
+fn prepared_effects_close_under_any_dead_operation() {
+    let mut live = op("c", OperationPhase::Accepted);
+    live.epoch = LIVE.into();
+    let plan = run(
+        &[
+            op("a", OperationPhase::Interrupted),
+            op("b", OperationPhase::Unknown),
+            live,
+        ],
+        &[
+            fx("a1", "a", Reach::External, EffectPhase::Prepared),
+            fx("b1", "b", Reach::External, EffectPhase::Prepared),
+            // A dead attempt of a live operation: the live owner's business.
+            fx("c1", "c", Reach::External, EffectPhase::Prepared),
+            fx("c2", "c", Reach::External, EffectPhase::Submitting),
+        ],
+    );
+    assert!(plan.operations.is_empty(), "{plan:?}");
+    assert_eq!(fx_close(&plan, "a1"), Some(EffectClose::NotDispatched));
+    assert_eq!(fx_close(&plan, "b1"), Some(EffectClose::NotDispatched));
+    assert_eq!(fx_close(&plan, "c1"), None);
+    assert_eq!(
+        fx_close(&plan, "c2"),
+        Some(EffectClose::Unknown),
+        "a dead attempt that may have been sent is unknown whoever owns the operation now"
+    );
+}
+
+#[test]
+fn a_live_effect_under_a_dead_operation_is_refused() {
+    let mut e = fx("e1", "a", Reach::External, EffectPhase::Submitting);
+    e.epoch = LIVE.into();
+    let err = recover(&RecoveryInput {
+        current_epoch: LIVE,
+        now: 0,
+        operations: &[op("a", OperationPhase::Accepted)],
+        effects: &[e],
+    })
+    .unwrap_err();
+    assert_eq!(
+        err,
+        RecoveryError::EpochMismatch {
+            effect: "e1".into(),
+            record: "a".into()
+        }
+    );
 }
 
 #[test]
@@ -358,14 +407,25 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
         .collect();
     let n_fx = rng.below(16) as usize;
     let effects = (0..n_fx)
-        .map(|i| EffectRecord {
-            effect: format!("e{i}").into(),
-            attempt: format!("a{i}").into(),
+        .map(|i| {
             // Some effects belong to operations that are not passed in.
-            record: format!("r{}", rng.below(n_ops as u64 + 2)).into(),
-            reach: rng.pick(&[Reach::InProcess, Reach::External]),
-            phase: rng.pick(&FX_PHASES),
-            epoch: if rng.below(8) == 0 { LIVE } else { DEAD }.into(),
+            let owner = rng.below(n_ops as u64 + 2) as usize;
+            // A live effect only under a live or absent operation (the
+            // mismatch is an error, tested on its own).
+            let may_be_live = ops.get(owner).is_none_or(|o| &*o.epoch == LIVE);
+            EffectRecord {
+                effect: format!("e{i}").into(),
+                attempt: format!("a{i}").into(),
+                record: format!("r{owner}").into(),
+                reach: rng.pick(&[Reach::InProcess, Reach::External]),
+                phase: rng.pick(&FX_PHASES),
+                epoch: if may_be_live && rng.below(4) == 0 {
+                    LIVE
+                } else {
+                    DEAD
+                }
+                .into(),
+            }
         })
         .collect();
     (ops, effects)
@@ -410,13 +470,69 @@ fn apply(
     (ops, effects)
 }
 
+/// Independent oracle, written as the full truth table from the design rather
+/// than from `Outside::note`: does this attempt mean something may have
+/// changed outside the dead process and is not known to be settled?
+const MAY_HAVE_LEFT: [(Reach, EffectPhase, bool); 14] = [
+    // Never sent: nothing left.
+    (Reach::External, EffectPhase::Prepared, false),
+    (Reach::InProcess, EffectPhase::Prepared, false),
+    // Sent, no answer: an external one may have arrived; an in-process one
+    // died with the process.
+    (Reach::External, EffectPhase::Submitting, true),
+    (Reach::InProcess, EffectPhase::Submitting, false),
+    // Happened and still in force outside; in-process state is gone.
+    (
+        Reach::External,
+        EffectPhase::Confirmed { undone: false },
+        true,
+    ),
+    (
+        Reach::InProcess,
+        EffectPhase::Confirmed { undone: false },
+        false,
+    ),
+    // Happened and reversed.
+    (
+        Reach::External,
+        EffectPhase::Confirmed { undone: true },
+        false,
+    ),
+    (
+        Reach::InProcess,
+        EffectPhase::Confirmed { undone: true },
+        false,
+    ),
+    // Settled as not having happened.
+    (Reach::External, EffectPhase::Failed, false),
+    (Reach::InProcess, EffectPhase::Failed, false),
+    (Reach::External, EffectPhase::Cancelled, false),
+    (Reach::InProcess, EffectPhase::Cancelled, false),
+    // A recorded unknown is a fact recovery does not erase, whatever the reach.
+    (Reach::External, EffectPhase::Unknown, true),
+    (Reach::InProcess, EffectPhase::Unknown, true),
+];
+
 fn leaves_process(e: &EffectRecord) -> bool {
-    matches!(e.phase, EffectPhase::Unknown)
-        || (e.reach == Reach::External
-            && matches!(
-                e.phase,
-                EffectPhase::Submitting | EffectPhase::Confirmed { undone: false }
-            ))
+    let rows: Vec<_> = MAY_HAVE_LEFT
+        .iter()
+        .filter(|(reach, phase, _)| *reach == e.reach && *phase == e.phase)
+        .collect();
+    assert_eq!(rows.len(), 1, "oracle row for {e:?}");
+    rows[0].2
+}
+
+#[test]
+fn oracle_covers_every_reach_and_phase_once() {
+    for reach in [Reach::InProcess, Reach::External] {
+        for phase in FX_PHASES {
+            let n = MAY_HAVE_LEFT
+                .iter()
+                .filter(|(r, p, _)| *r == reach && *p == phase)
+                .count();
+            assert_eq!(n, 1, "{reach:?} {phase:?}");
+        }
+    }
 }
 
 const CASES: u64 = 5_000;
@@ -465,7 +581,7 @@ fn property_interrupted_only_when_nothing_left_the_process() {
         for o in &ops {
             let reached = effects
                 .iter()
-                .any(|e| e.record == o.record && leaves_process(e));
+                .any(|e| e.record == o.record && &*e.epoch == DEAD && leaves_process(e));
             let decision = plan.operations.iter().find(|d| d.record == o.record);
             if &*o.epoch == LIVE {
                 assert!(decision.is_none(), "seed {seed}");
@@ -498,25 +614,25 @@ fn property_interrupted_only_when_nothing_left_the_process() {
                 assert_eq!(end == Some(OperationClose::Expired), expired, "seed {seed}");
             }
         }
-        for d in &plan.effects {
-            if d.to == EffectClose::NotDispatched {
-                let close = plan
-                    .operations
-                    .iter()
-                    .find(|o| o.record == d.record)
-                    .map(|o| o.to);
-                let stays_interrupted = close.is_none()
-                    && ops
-                        .iter()
-                        .any(|o| o.record == d.record && o.phase == OperationPhase::Interrupted);
-                assert!(
-                    matches!(
-                        close,
-                        Some(OperationClose::Interrupted | OperationClose::Expired)
-                    ) || stays_interrupted,
-                    "seed {seed}: prepared effect cancelled under {close:?}"
-                );
+        // A prepared attempt closes exactly when a dead epoch owned its
+        // operation.
+        for e in &effects {
+            if &*e.epoch != DEAD || e.phase != EffectPhase::Prepared {
+                continue;
             }
+            let dead_op = ops
+                .iter()
+                .any(|o| o.record == e.record && &*o.epoch == DEAD);
+            let close = plan
+                .effects
+                .iter()
+                .find(|d| d.effect == e.effect)
+                .map(|d| d.to);
+            assert_eq!(
+                close,
+                dead_op.then_some(EffectClose::NotDispatched),
+                "seed {seed}: {e:?}"
+            );
         }
     }
 }
