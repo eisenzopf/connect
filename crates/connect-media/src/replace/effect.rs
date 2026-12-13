@@ -283,12 +283,16 @@ pub enum OwnerEvent {
     /// busy retry). A step refused with `ControlError::MetadataBusy` waits
     /// for this, never for a timer.
     CoreFree { original: String },
-    /// The endpoint under preparation reported media progress (was C1's
-    /// per-audio-tick duplex re-ask).
+    /// The endpoint under preparation reported a media signal changing (was
+    /// C1's per-audio-tick duplex re-ask). `on` is the signal's current
+    /// state: duplex I/O, the decoder observation and remote audio delivery
+    /// can go false again; `ConfirmationChanged` is an edge and counts only
+    /// when `on`.
     EndpointMedia {
         original: String,
         connection: String,
         signal: EndpointSignal,
+        on: bool,
     },
 }
 
