@@ -27,4 +27,4 @@ store-projection = []
 [dev-dependencies]
 serde_json.workspace = true
 # The crate's own integration tests build with the test-only helpers.
-connect-session-runtime = { path = ".", features = ["test-support"] }
+connect-session-runtime = { path = ".", features = ["test-support", "store-projection"] }

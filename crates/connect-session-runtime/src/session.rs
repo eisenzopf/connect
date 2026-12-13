@@ -227,6 +227,9 @@ pub struct Session {
     withdrawn: HashMap<ParticipantId, (bool, bool)>,
     /// Private-floor state per connection, set by the handoff family.
     floors: HashMap<ConnectionId, Floor>,
+    /// Participants the membership owner has ever published for (granted,
+    /// changed or revoked). The Store-path projection never grants to them.
+    published: HashSet<ParticipantId>,
     /// Connections whose credential binding was fenced (revoked or lease
     /// passed). Permanent: neither direction is ever permitted again, and the
     /// connection id cannot attach again.
@@ -257,6 +260,7 @@ impl Session {
             permits: HashMap::new(),
             withdrawn: HashMap::new(),
             floors: HashMap::new(),
+            published: HashSet::new(),
             fenced: HashSet::new(),
             leases: HashMap::new(),
             now: 0,
@@ -398,6 +402,11 @@ impl Session {
         participant: &ParticipantId,
         permit: Option<Permit>,
     ) -> Vec<Effect> {
+        self.published.insert(participant.clone());
+        self.apply_permit(participant, permit)
+    }
+
+    fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
         let before = self.permits.get(participant).copied();
         // A new epoch clears policy withdrawals; a send gate one of them
         // closed reopens below if the new permit allows sending.
@@ -439,19 +448,30 @@ impl Session {
     /// into the runtime. Grants the full permit only if membership has not
     /// published one; it never widens or replaces an existing permit. Goes
     /// away when the service joins through `membership::SessionMembership`.
+    ///
+    /// Refused (`NotPermitted`) for any participant membership has published
+    /// for, including one it revoked or that departed: membership's word,
+    /// a revocation included, is final and the projection cannot override
+    /// it. A participant this projection already granted gets nothing new.
     #[cfg(feature = "store-projection")]
-    pub fn project_permit(&mut self, participant: &ParticipantId) -> Vec<Effect> {
-        if self.permits.contains_key(participant) {
-            return Vec::new();
+    pub fn project_permit(
+        &mut self,
+        participant: &ParticipantId,
+    ) -> Result<Vec<Effect>, MoveError> {
+        if self.published.contains(participant) {
+            return Err(MoveError::NotPermitted);
         }
-        self.permit(
+        if self.permits.contains_key(participant) {
+            return Ok(Vec::new());
+        }
+        Ok(self.apply_permit(
             participant,
             Some(Permit {
                 epoch: 1,
                 may_send: true,
                 may_receive: true,
             }),
-        )
+        ))
     }
 
     /// Integration-test fixtures only (feature `test-support`, never on in

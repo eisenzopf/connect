@@ -789,3 +789,47 @@ fn the_turn_tick_refuses_a_passed_lease_at_every_install_site() {
     assert!(table.fences_receive("phone") && table.fences_send("phone"));
     assert!(!table.admits(&c("bob"), &c("phone"), &t("audio")));
 }
+
+#[test]
+fn the_store_projection_never_readmits_a_participant_membership_published_for() {
+    // The validator's probe: membership granted, then revoked; the
+    // projection must refuse, not grant epoch 1 with send and receive.
+    let mut s = Session::new(8);
+    s.permit_for_test(
+        &p("mallory"),
+        Some(Permit {
+            epoch: 3,
+            may_send: true,
+            may_receive: true,
+        }),
+    );
+    s.attach(c("m1"), p("mallory")).unwrap();
+    s.permit_for_test(&p("mallory"), None);
+    assert_eq!(
+        s.project_permit(&p("mallory")),
+        Err(MoveError::NotPermitted)
+    );
+    assert_eq!(s.permit_of(&p("mallory")), None);
+    assert_eq!(
+        s.attach(c("m2"), p("mallory")),
+        Err(MoveError::NotPermitted)
+    );
+    // A participant membership published a narrower permit for keeps it.
+    s.permit_for_test(
+        &p("olga"),
+        Some(Permit {
+            epoch: 2,
+            may_send: false,
+            may_receive: true,
+        }),
+    );
+    assert_eq!(s.project_permit(&p("olga")), Err(MoveError::NotPermitted));
+    assert!(!s.permit_of(&p("olga")).unwrap().may_send);
+    // One membership never touched is projected once; again is a no-op.
+    assert!(s.project_permit(&p("sam")).is_ok());
+    assert_eq!(s.project_permit(&p("sam")), Ok(Vec::new()));
+    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(1));
+    // Membership publishing for a projected participant takes over for good.
+    s.permit_for_test(&p("sam"), None);
+    assert_eq!(s.project_permit(&p("sam")), Err(MoveError::NotPermitted));
+}

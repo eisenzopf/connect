@@ -113,8 +113,8 @@ fn two_party(owner: &SessionRuntime) -> SlotRef {
         .turn(slot, |s| {
             // As the registry projection does: the Store path authorized
             // both participants, so their permits are projected first.
-            s.project_permit(&p("alice"));
-            s.project_permit(&p("bob"));
+            s.project_permit(&p("alice")).unwrap();
+            s.project_permit(&p("bob")).unwrap();
             s.attach(c("laptop"), p("alice")).unwrap();
             s.attach(c("bob"), p("bob")).unwrap();
             s.attach(c("phone"), p("alice")).unwrap();

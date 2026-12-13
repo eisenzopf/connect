@@ -182,7 +182,9 @@ impl ShadowReplace {
             .turn(slot, |s| {
                 // The candidate's participant was projected with the
                 // incumbent, so it holds a permit; a refusal is reported.
-                let effects = s.project_permit(&incoming);
+                let Ok(effects) = s.project_permit(&incoming) else {
+                    return (Err("candidate-refused"), Vec::new());
+                };
                 match s.attach(new.clone(), incoming.clone()) {
                     Ok(_) | Err(MoveError::Conflict) => {}
                     Err(_) => return (Err("candidate-refused"), effects),

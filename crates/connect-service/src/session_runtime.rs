@@ -259,7 +259,10 @@ impl SessionRuntime {
             Err(error) => return Err(error.into()),
         };
         self.turn(slot, |s| {
-            let effects = s.project_permit(&participant);
+            let effects = match s.project_permit(&participant) {
+                Ok(effects) => effects,
+                Err(refused) => return (Err(refused), Vec::new()),
+            };
             match s.attach(connection, participant) {
                 Ok(_) | Err(MoveError::Conflict) => (Ok(()), effects),
                 Err(refused) => (Err(refused), effects),
