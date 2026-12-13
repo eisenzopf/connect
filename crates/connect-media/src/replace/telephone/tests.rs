@@ -19,17 +19,17 @@ fn route() -> LiveRoute {
         route_ref: "route-a".into(),
         credential_scopes: vec!["sip_dial".into()],
         target_secret_ref: Some("route-a".into()),
-    }
-}
-
-fn account() -> RouteAccount {
-    RouteAccount {
         credential_id: "cred-sip".into(),
         identity_id: "route-owner".into(),
         recipients: BTreeSet::from(["alice".to_owned(), "bob".to_owned()]),
         expires_at: NOW + 60,
         sip_authority: "pbx.example".into(),
     }
+}
+
+/// The route as the owner's credential binding fills it.
+fn account() -> LiveRoute {
+    route()
 }
 
 fn context() -> ReplaceContext {
@@ -204,14 +204,17 @@ fn member() -> Member {
 
 fn resolve_with(
     live: &ReplaceLive,
-    account: &RouteAccount,
+    route: &LiveRoute,
     original: &Member,
     destination: &str,
 ) -> Result<Target, Refusal> {
+    let live = ReplaceLive {
+        route: Some(route.clone()),
+        ..live.clone()
+    };
     target(
-        live,
+        &live,
         &lease(LeaseKind::Preparation),
-        account,
         original,
         destination,
         NOW,
@@ -233,10 +236,10 @@ fn the_route_resolves_the_target() {
 #[test]
 fn every_route_check_refuses_on_its_own() {
     type Change =
-        fn(&mut ReplaceLive, &mut RouteAccount, &mut ReplaceContext, &mut Member, &mut String);
+        fn(&mut ReplaceLive, &mut LiveRoute, &mut ReplaceContext, &mut Member, &mut String);
     let cases: Vec<(&str, Change)> = vec![
-        ("no sip_dial", |l, _, _, _, _| {
-            l.route.as_mut().unwrap().credential_scopes = vec!["sip_answer".into()]
+        ("no sip_dial", |_, a, _, _, _| {
+            a.credential_scopes = vec!["sip_answer".into()]
         }),
         ("expired credential", |_, a, _, _, _| a.expires_at = NOW),
         ("secret names another route", |_, _, x, _, _| {
@@ -245,10 +248,9 @@ fn every_route_check_refuses_on_its_own() {
         ("no secret", |_, _, x, _, _| x.target_secret_ref = None),
         (
             "route and context disagree on the secret",
-            |l, _, _, _, _| {
-                let r = l.route.as_mut().unwrap();
-                r.route_ref = "route-b".into();
-                r.target_secret_ref = Some("route-b".into());
+            |_, a, _, _, _| {
+                a.route_ref = "route-b".into();
+                a.target_secret_ref = Some("route-b".into());
             },
         ),
         ("stale preparation", |l, _, _, _, _| {
@@ -323,32 +325,26 @@ fn a_missing_snapshot_fact_refuses_and_never_defaults() {
         ..live()
     };
     assert_eq!(
-        resolve_with(&l, &account(), &member(), DEST),
+        target(&l, &lease(LeaseKind::Preparation), &member(), DEST, NOW),
         Err(Refusal::Missing("route"))
     );
 }
 
 #[test]
 fn the_transfer_rule_is_sip_dial_and_this_route() {
-    assert!(authorizes(&route(), &account(), &context(), NOW));
+    assert!(authorizes(&route(), &context(), NOW));
     let mut r = route();
     r.credential_scopes = vec!["sip_answer".into()];
-    assert!(!authorizes(&r, &account(), &context(), NOW));
+    assert!(!authorizes(&r, &context(), NOW));
     let mut x = context();
     x.target_secret_ref = Some("route-b".into());
-    assert!(!authorizes(&route(), &account(), &x, NOW));
-    assert!(!authorizes(&route(), &account(), &context(), NOW + 60));
-    assert!(authorizes(&route(), &account(), &context(), NOW + 59));
+    assert!(!authorizes(&route(), &x, NOW));
+    assert!(!authorizes(&route(), &context(), NOW + 60));
+    assert!(authorizes(&route(), &context(), NOW + 59));
 }
 
 fn allocated(live: &ReplaceLive) -> Result<Target, Refusal> {
-    allocated_target(
-        live,
-        &lease(LeaseKind::Preparation),
-        &account(),
-        &member(),
-        NOW,
-    )
+    allocated_target(live, &lease(LeaseKind::Preparation), &member(), NOW)
 }
 
 #[test]
@@ -450,7 +446,7 @@ fn control(
     x: &ReplaceContext,
     t: &Target,
 ) -> Result<ControlGrant, Refusal> {
-    control_authority(&route(), &account(), s, f, x, t)
+    control_authority(&route(), s, f, x, t)
 }
 
 #[test]
@@ -1676,14 +1672,38 @@ fn progress_maps_to_memory_effects_only() {
 
 // ---- cancel (D1), deadline (D2), route revocation ----
 
-type End = fn(&mut Leg) -> Result<Option<Progress>, Refusal>;
+type End = fn(&mut Leg) -> Result<Progress, Refusal>;
+
+/// An ending delivered as an owner event: a refused ending is no reaction.
+fn by_event(leg: &mut Leg, event: OwnerEvent) -> Result<Progress, Refusal> {
+    leg.event(&live(), &event)?.ok_or(Refusal::Forbidden)
+}
+
+fn deadline(leg: &mut Leg) -> Result<Progress, Refusal> {
+    by_event(
+        leg,
+        OwnerEvent::Deadline {
+            original: "op-1".into(),
+        },
+    )
+}
+
+fn revoked(leg: &mut Leg) -> Result<Progress, Refusal> {
+    by_event(
+        leg,
+        OwnerEvent::RouteRevoked {
+            original: "op-1".into(),
+            credential: "cred-sip".into(),
+        },
+    )
+}
 
 fn endings() -> [(&'static str, End, Finish); 3] {
     [
         ("cancel", Leg::cancel, Finish::Cancelled),
         (
             "deadline",
-            Leg::deadline,
+            deadline,
             Finish::Failed {
                 stage: Stage::Submission,
                 problem: Problem::Expired,
@@ -1691,7 +1711,7 @@ fn endings() -> [(&'static str, End, Finish); 3] {
         ),
         (
             "revoked",
-            Leg::route_revoked,
+            revoked,
             Finish::Failed {
                 stage: Stage::Submission,
                 problem: Problem::CredentialRevoked,
@@ -1716,9 +1736,9 @@ fn while_ringing_the_call_is_torn_down_then_the_replace_finishes() {
         assert_eq!(durable.dial.as_deref(), Some("c1"), "{name}");
         assert_eq!(
             end(&mut leg),
-            Ok(Some(Progress::TelephoneAbandoned {
+            Ok(Progress::TelephoneAbandoned {
                 call_id: "c1".into()
-            })),
+            }),
             "{name}"
         );
         assert_eq!(leg.status(Stage::Submission), Some(Status::Uncertain));
@@ -1755,7 +1775,7 @@ fn with_nothing_dialed_the_replace_finishes_at_once() {
     for (name, end, finish) in endings() {
         let mut durable = FakeDurable::default();
         let mut leg = leg_until(Stage::Submission);
-        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        assert_eq!(end(&mut leg), Ok(Progress::Ended), "{name}");
         durable.drain(&mut leg);
         assert_eq!(durable.dial, None, "{name}");
         let expected = match finish {
@@ -1772,12 +1792,12 @@ fn with_nothing_dialed_the_replace_finishes_at_once() {
         );
         // Before anything began, too.
         let mut leg = Leg::default();
-        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        assert_eq!(end(&mut leg), Ok(Progress::Ended), "{name}");
         assert!(leg.finished());
         // A begun, unsettled allocation becomes uncertain.
         let mut leg = Leg::default();
         leg.begin(&live(), &gate(), Stage::Allocation).unwrap();
-        assert_eq!(end(&mut leg), Ok(None), "{name}");
+        assert_eq!(end(&mut leg), Ok(Progress::Ended), "{name}");
         assert_eq!(leg.status(Stage::Allocation), Some(Status::Uncertain));
     }
 }
@@ -1786,7 +1806,10 @@ fn with_nothing_dialed_the_replace_finishes_at_once() {
 fn a_deadline_after_answer_fails_expired_at_the_latest_step() {
     let mut leg = leg_until(Stage::Phase(Step::Activate));
     drop(leg.take_durable());
-    assert!(leg.deadline().unwrap().is_some());
+    assert!(matches!(
+        deadline(&mut leg),
+        Ok(Progress::TelephoneAbandoned { .. })
+    ));
     assert_eq!(
         leg.status(Stage::Phase(Step::Attach)),
         Some(Status::Applied)
@@ -1872,7 +1895,10 @@ fn no_step_begins_while_ending() {
         ] {
             let mut leg = leg_until(upto);
             drop(leg.take_durable());
-            assert!(end(&mut leg).unwrap().is_some(), "{name} {upto:?}");
+            assert!(
+                matches!(end(&mut leg), Ok(Progress::TelephoneAbandoned { .. })),
+                "{name} {upto:?}"
+            );
             let before = leg.clone();
             for stage in [upto, Stage::Phase(Step::Readiness), Stage::Commit] {
                 assert_eq!(
@@ -1916,4 +1942,116 @@ fn no_step_begins_after_an_unpublished_cut_or_an_unproven_step() {
         leg.begin(&live(), &gate(), Stage::Phase(Step::Attach)),
         Err(Refusal::Forbidden)
     );
+}
+
+#[test]
+fn a_revocation_of_another_credential_or_replace_changes_nothing() {
+    let mut leg = ringing();
+    drop(leg.take_durable());
+    let before = leg.clone();
+    for event in [
+        OwnerEvent::RouteRevoked {
+            original: "op-1".into(),
+            credential: "cred-other".into(),
+        },
+        OwnerEvent::RouteRevoked {
+            original: "op-2".into(),
+            credential: "cred-sip".into(),
+        },
+        OwnerEvent::Deadline {
+            original: "op-2".into(),
+        },
+    ] {
+        assert_eq!(leg.event(&live(), &event), Ok(None), "{event:?}");
+    }
+    assert_eq!(leg, before);
+    let l = ReplaceLive {
+        route: None,
+        ..live()
+    };
+    assert_eq!(
+        leg.event(
+            &l,
+            &OwnerEvent::RouteRevoked {
+                original: "op-1".into(),
+                credential: "cred-sip".into(),
+            }
+        ),
+        Err(Refusal::Missing("route"))
+    );
+}
+
+#[test]
+fn durable_records_become_the_builders_durable_effects() {
+    let effect = |d: Durable| d.effect("op-1");
+    let dial = effect(Durable::BeginDial {
+        revision: 4,
+        call_id: "c1".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        dial,
+        MediaEffect::DialBegun {
+            original: "op-1".into(),
+            revision: 4,
+            call_id: "c1".into()
+        }
+    );
+    assert!(dial.is_durable());
+    assert_eq!(
+        effect(Durable::BeginCut { revision: 5 }),
+        Some(MediaEffect::CutBegun {
+            original: "op-1".into(),
+            revision: 5
+        })
+    );
+    for (finish, outcome) in [
+        (Finish::Interrupted, Some(FinishOutcome::Interrupted)),
+        (Finish::Unknown, Some(FinishOutcome::Unknown)),
+        (
+            Finish::Failed {
+                stage: Stage::Phase(Step::Attach),
+                problem: Problem::Unproven,
+            },
+            Some(FinishOutcome::Failed {
+                stage: "attach".into(),
+            }),
+        ),
+        // FinishOutcome cannot hold these yet (gap G5).
+        (Finish::Cancelled, None),
+        (
+            Finish::Failed {
+                stage: Stage::Submission,
+                problem: Problem::Expired,
+            },
+            None,
+        ),
+    ] {
+        assert_eq!(finish.outcome(), outcome.clone(), "{finish:?}");
+        assert_eq!(
+            effect(Durable::Finish(finish)),
+            outcome.map(|outcome| MediaEffect::Finished {
+                original: "op-1".into(),
+                outcome
+            })
+        );
+    }
+    let committed = Finish::Committed {
+        movement: Box::new(movement()),
+        stream_revision: 5,
+    };
+    let Some(FinishOutcome::Committed { result_json }) = committed.outcome() else {
+        panic!("committed maps to Committed");
+    };
+    let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
+    assert_eq!(v["stream_revision"], 5);
+    assert_eq!(v["operation_id"], "op");
+    assert_eq!(v["candidate"], "sip-1");
+    assert_eq!(v["membership_epoch"], 7);
+    assert_eq!(v["confirmation"]["kind"], "media_only");
+    let mut m = movement();
+    m.confirmation = Confirmation::AnsweredDtmf { digits: "1".into() };
+    let v: serde_json::Value = serde_json::from_str(&m.result_json(5)).unwrap();
+    assert_eq!(v["confirmation"]["kind"], "answered_dtmf");
+    assert_eq!(v["confirmation"]["digits"], "1");
 }

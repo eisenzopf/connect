@@ -13,12 +13,14 @@
 //! begin carrying the Call-ID, written before the INVITE goes out (the far end
 //! may answer and the carrier can keep the leg up after a crash), the begin of
 //! the physical cut if there is one, and the finish. Every other step's
-//! progress is [`Progress`], which [`Progress::effects`] turns into
+//! progress is [`Progress`](crate::replace::telephone::Progress), which [`Progress::effects`](crate::replace::telephone::Progress::effects) turns into
 //! [`MediaEffect`]s for the owner's memory; none of them is a durable write.
-//! The durable records are queued as [`Durable`] and taken with
-//! [`Leg::take_durable`]. `MediaEffect` has no variant for them yet, so they
-//! stay a separate, crate-local list (see the C4 report). After a crash,
-//! [`recover`] decides from those records alone: a begun dial with no finish
+//! The durable records are queued as [`Durable`](crate::replace::telephone::Durable), taken with
+//! [`Leg::take_durable`](crate::replace::telephone::Leg::take_durable), and handed over as the builder's durable effects
+//! ([`Durable::effect`](crate::replace::telephone::Durable::effect): `DialBegun`, `CutBegun`, `Finished`). The typed list
+//! stays because `FinishOutcome` cannot yet hold a cancel or a failure's
+//! problem code (see the C4 report). After a crash,
+//! [`recover`](crate::replace::telephone::recover()) decides from those records alone: a begun dial with no finish
 //! ends Unknown and is torn down by its recorded Call-ID, never redialed.
 //!
 //! The steps run once each, in order: allocation (a dormant SIP resource with a
@@ -27,21 +29,22 @@
 //! readiness, then the commit. A step that has begun is never begun again:
 //! an outcome the adapter cannot prove is recorded as uncertain and needs
 //! reconciliation, never retried. Cut results and target loss arrive as
-//! [`OwnerEvent`]s ([`Leg::event`]); nothing here polls.
+//! [`OwnerEvent`]s ([`Leg::event`](crate::replace::telephone::Leg::event)); nothing here polls.
 //!
-//! Until the cut begins the owner can end the replace: [`Leg::cancel`] (D1,
-//! finishes Cancelled), [`Leg::deadline`] (D2, Failed with problem
-//! `expired`) and [`Leg::route_revoked`] (Failed with `credential_revoked`).
+//! Until the cut begins the owner can end the replace: [`Leg::cancel`](crate::replace::telephone::Leg::cancel) (D1,
+//! finishes Cancelled), the deadline (D2, Failed with problem `expired`) and
+//! the route credential's revocation (Failed with `credential_revoked`).
 //! A dialed call is torn down first and the finish waits until it is proven
-//! gone; a call not proven gone finishes Unknown. [`OwnerEvent`] has no
-//! deadline or revocation variant, so these are owner calls.
+//! gone; a call not proven gone finishes Unknown. The deadline and the
+//! revocation arrive as [`OwnerEvent::Deadline`] and
+//! [`OwnerEvent::RouteRevoked`]; nothing begins while a replace is ending.
 //!
 //! Ruling 1 / (c), 2026-12-13: telephone transfer switches with the replace
 //! path (`Replacer::submit`). The route checks are unchanged from the Store
 //! path: the route's credential must hold `sip_dial`
-//! ([`LiveRoute::authorizes_transfer`]), and the target's secret reference must
+//! ([`LiveRoute::authorizes_transfer`](crate::replace::live::LiveRoute::authorizes_transfer)), and the target's secret reference must
 //! name this route.
-use crate::replace::effect::{MediaEffect, OwnerEvent};
+use crate::replace::effect::{FinishOutcome, MediaEffect, OwnerEvent};
 use crate::replace::lease::Lease;
 use crate::replace::live::{LiveRefusal, LiveRoute, Preparation, ReplaceContext, ReplaceLive};
 use connect_protocol::provisioning::EndpointTransport;
@@ -78,44 +81,11 @@ impl From<LiveRefusal> for Refusal {
 
 // ---- route authorization ------------------------------------------------
 
-/// The route credential's binding as the owner holds it (was
-/// `Store::revalidate(&route.credential_id)` plus the route policy's
-/// `sip_authority`). [`LiveRoute`] carries the route reference, the
-/// credential's scopes and the target secret reference; these are the facts
-/// it does not carry yet (gap G2 in the C4 report).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RouteAccount {
-    pub credential_id: String,
-    /// The credential's subject: must be the target's route owner.
-    pub identity_id: String,
-    /// Identities this credential may reach as recipients
-    /// (was `permits_recipient`).
-    pub recipients: BTreeSet<String>,
-    /// Unix seconds.
-    pub expires_at: i64,
-    /// The route policy's SIP authority (`sip:{address}@{authority}`).
-    pub sip_authority: String,
-}
-
-impl RouteAccount {
-    /// The SIP URI this route dials for the target.
-    pub fn destination(&self, context: &ReplaceContext) -> String {
-        format!("sip:{}@{}", context.target_address, self.sip_authority)
-    }
-}
-
 /// Ruling 1: the route authorizes a transfer only while its credential holds
 /// `sip_dial`, has not expired, and the target's secret reference names this
 /// route (the snapshot's route and context must agree on that reference).
-pub fn authorizes(
-    route: &LiveRoute,
-    account: &RouteAccount,
-    context: &ReplaceContext,
-    now: i64,
-) -> bool {
-    route.authorizes_transfer()
-        && account.expires_at > now
-        && context.target_secret_ref == route.target_secret_ref
+pub fn authorizes(route: &LiveRoute, context: &ReplaceContext, now: i64) -> bool {
+    route.authorizes_transfer_at(now) && context.target_secret_ref == route.target_secret_ref
 }
 
 /// The source's verified membership (was rvoip `Membership`).
@@ -141,28 +111,27 @@ fn resolve(
     preparation: &Preparation,
     current: bool,
     route: &LiveRoute,
-    account: &RouteAccount,
     original: &Member,
     destination: &str,
     now: i64,
 ) -> Result<Target, Refusal> {
     let context = &preparation.context;
     let retained = &preparation.retained.target.session.actor.identity_id;
-    if !authorizes(route, account, context, now)
+    if !authorizes(route, context, now)
         || !current
         || context.target_transport != EndpointTransport::Telephone
-        || account.identity_id != context.target_route_owner_id
-        || !account.recipients.contains(&context.identity_id)
-        || !account.recipients.contains(retained)
+        || route.identity_id != context.target_route_owner_id
+        || !route.permits_recipient(&context.identity_id)
+        || !route.permits_recipient(retained)
         || original.identity_id != context.identity_id
         || original.participant_id != context.participant_id
         || original.epoch != context.membership_epoch
-        || destination != account.destination(context)
+        || destination != route.destination(&context.target_address)
     {
         return Err(Refusal::Forbidden);
     }
     Ok(Target {
-        route_owner_id: account.identity_id.clone(),
+        route_owner_id: route.identity_id.clone(),
         member: original.clone(),
         endpoint_id: context.target_endpoint_id.clone(),
         device_id: context.target_device_id.clone(),
@@ -177,7 +146,6 @@ fn resolve(
 pub fn target(
     live: &ReplaceLive,
     preparation: &Lease,
-    account: &RouteAccount,
     original: &Member,
     destination: &str,
     now: i64,
@@ -188,7 +156,6 @@ pub fn target(
         prepared,
         live.current(preparation),
         route,
-        account,
         original,
         destination,
         now,
@@ -201,7 +168,6 @@ pub fn target(
 pub fn allocated_target(
     live: &ReplaceLive,
     preparation: &Lease,
-    account: &RouteAccount,
     original: &Member,
     now: i64,
 ) -> Result<Target, Refusal> {
@@ -215,7 +181,6 @@ pub fn allocated_target(
         &replacement.source,
         live.current(preparation),
         route,
-        account,
         original,
         destination,
         now,
@@ -270,7 +235,6 @@ pub struct ControlGrant {
 /// compare values the owner handed in.
 pub fn control_authority(
     route: &LiveRoute,
-    account: &RouteAccount,
     scope: &ControlScope,
     facts: &ControlFacts,
     context: &ReplaceContext,
@@ -296,7 +260,7 @@ pub fn control_authority(
         || target.member.epoch != facts.source.epoch
         || target.endpoint_id != context.target_endpoint_id
         || target.device_id != context.target_device_id
-        || target.destination != account.destination(context)
+        || target.destination != route.destination(&context.target_address)
         || context.target_secret_ref.as_deref() != Some(route.route_ref.as_str())
     {
         return Err(Refusal::Forbidden);
@@ -403,6 +367,87 @@ pub enum Durable {
         revision: u64,
     },
     Finish(Finish),
+}
+
+impl Durable {
+    /// This record as the builder's durable [`MediaEffect`]
+    /// ([`MediaEffect::is_durable`] holds for it). `None` only for a finish
+    /// [`FinishOutcome`] cannot hold yet: [`Finish::Cancelled`], and
+    /// [`Finish::Failed`] with a problem other than [`Problem::Unproven`]
+    /// (`FinishOutcome::Failed` has no problem code). The owner must not drop
+    /// those: it records them from the typed [`Finish`] (gap G5 in the C4
+    /// report).
+    pub fn effect(&self, original: &str) -> Option<MediaEffect> {
+        let original = original.to_owned();
+        Some(match self {
+            Durable::BeginDial { revision, call_id } => MediaEffect::DialBegun {
+                original,
+                revision: *revision,
+                call_id: call_id.clone(),
+            },
+            Durable::BeginCut { revision } => MediaEffect::CutBegun {
+                original,
+                revision: *revision,
+            },
+            Durable::Finish(finish) => MediaEffect::Finished {
+                original,
+                outcome: finish.outcome()?,
+            },
+        })
+    }
+}
+
+impl Finish {
+    /// The builder's [`FinishOutcome`] for this finish, where it can hold it.
+    pub fn outcome(&self) -> Option<FinishOutcome> {
+        Some(match self {
+            Finish::Committed {
+                movement,
+                stream_revision,
+            } => FinishOutcome::Committed {
+                result_json: movement.result_json(*stream_revision),
+            },
+            Finish::Failed {
+                stage,
+                problem: Problem::Unproven,
+            } => FinishOutcome::Failed {
+                stage: stage.name().to_owned(),
+            },
+            Finish::Failed { .. } | Finish::Cancelled => return None,
+            Finish::Interrupted => FinishOutcome::Interrupted,
+            Finish::Unknown => FinishOutcome::Unknown,
+        })
+    }
+}
+
+impl Movement {
+    /// The committed operation result: the movement and the admitted
+    /// stream revision.
+    fn result_json(&self, stream_revision: u64) -> String {
+        let confirmation = match &self.confirmation {
+            Confirmation::MediaOnly => serde_json::json!({ "kind": "media_only" }),
+            Confirmation::AnsweredDtmf { digits } => {
+                serde_json::json!({ "kind": "answered_dtmf", "digits": digits })
+            }
+        };
+        serde_json::json!({
+            "operation_id": self.operation_id,
+            "session_id": self.session_id,
+            "participant_id": self.participant_id,
+            "membership_epoch": self.membership_epoch,
+            "source": self.source,
+            "candidate": self.candidate,
+            "retained": self.retained,
+            "endpoint_id": self.endpoint_id,
+            "device_id": self.device_id,
+            "generation": self.generation,
+            "participant_revision": self.participant_revision,
+            "role": self.role,
+            "confirmation": confirmation,
+            "stream_revision": stream_revision,
+        })
+        .to_string()
+    }
 }
 
 /// How the replace finished. Exactly one per replace.
@@ -512,6 +557,9 @@ pub enum Progress {
     TelephoneUncertain {
         stage: Stage,
     },
+    /// Cancel, deadline or revocation finished the replace at once: nothing
+    /// was dialed, so nothing is torn down.
+    Ended,
     /// Core reported the cut explicitly unpublished: the dialed call must be
     /// torn down before the replace finishes failed.
     CutUnpublished,
@@ -873,29 +921,31 @@ impl Leg {
 
     /// D1: the submitter cancels. Refused once the cut has begun (its result
     /// decides) or the replace is finished or already ending. With nothing
-    /// dialed the replace finishes Cancelled now and this returns `None`;
+    /// dialed the replace finishes Cancelled now ([`Progress::Ended`]);
     /// otherwise it returns the teardown of the recorded Call-ID (CANCEL
     /// while ringing, BYE once established) and finishes Cancelled once
     /// [`Leg::torn_down`] proves the call gone, Unknown if not.
-    pub fn cancel(&mut self) -> Result<Option<Progress>, Refusal> {
+    pub fn cancel(&mut self) -> Result<Progress, Refusal> {
         self.end(EndAs::Cancelled)
     }
 
-    /// D2: the route's deadline passed before the cut. Finishes Failed with
+    /// D2, from [`OwnerEvent::Deadline`]: the route's deadline passed before
+    /// the cut. Finishes Failed with
     /// problem `expired`, never Unknown, unless a dialed call cannot be
     /// proven gone. Same order and refusals as [`Leg::cancel`].
-    pub fn deadline(&mut self) -> Result<Option<Progress>, Refusal> {
+    fn deadline(&mut self) -> Result<Progress, Refusal> {
         self.end(EndAs::Failed(Problem::Expired))
     }
 
-    /// The route credential was revoked before the cut. Finishes Failed with
+    /// From [`OwnerEvent::RouteRevoked`]: the route credential was revoked
+    /// before the cut. Finishes Failed with
     /// problem `credential_revoked`. Same order and refusals as
     /// [`Leg::cancel`].
-    pub fn route_revoked(&mut self) -> Result<Option<Progress>, Refusal> {
+    fn route_revoked(&mut self) -> Result<Progress, Refusal> {
         self.end(EndAs::Failed(Problem::CredentialRevoked))
     }
 
-    fn end(&mut self, finish: EndAs) -> Result<Option<Progress>, Refusal> {
+    fn end(&mut self, finish: EndAs) -> Result<Progress, Refusal> {
         if self.finished || self.ending.is_some() || self.steps.contains_key(&Stage::Commit) {
             return Err(Refusal::Forbidden);
         }
@@ -911,10 +961,10 @@ impl Leg {
         let ending = Ending { stage, finish };
         if !self.steps.contains_key(&Stage::Submission) {
             self.finish(ending.finish());
-            return Ok(None);
+            return Ok(Progress::Ended);
         }
         self.ending = Some(ending);
-        self.abandon().map(Some)
+        self.abandon()
     }
 
     pub fn abandoned(&self) -> bool {
@@ -1099,6 +1149,21 @@ impl Leg {
                 self.finish(ending.finish());
                 Ok(Some(Progress::TelephoneUncertain { stage }))
             }
+            // The cut's result decides once it began, and a finished or
+            // already ending replace has nothing left to stop.
+            OwnerEvent::Deadline { original } if *original == live.original => {
+                Ok(self.deadline().ok())
+            }
+            OwnerEvent::RouteRevoked {
+                original,
+                credential,
+            } if *original == live.original => {
+                let route = ReplaceLive::need(&live.route, "route")?;
+                if *credential != route.credential_id {
+                    return Ok(None);
+                }
+                Ok(self.route_revoked().ok())
+            }
             _ => Ok(None),
         }
     }
@@ -1153,6 +1218,10 @@ impl Progress {
             } => MediaEffect::TelephoneCommitUncertain { original },
             Progress::TelephoneUncertain { .. } => MediaEffect::TelephoneUncertain { original },
             Progress::CutUnpublished => MediaEffect::CommitNotSubmitted { original },
+            Progress::Ended => MediaEffect::Progress {
+                original,
+                stage: "telephone.ended".into(),
+            },
             Progress::TelephoneAbandoned { .. } => MediaEffect::TelephoneAbandoned { original },
             Progress::TelephoneProgrammeStaged => {
                 MediaEffect::TelephoneProgrammeStaged { original }
