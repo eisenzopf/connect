@@ -66,6 +66,15 @@ th{font-weight:600}
 <ul class="now" id="now"></ul>
 </div></section>
 
+<section class="band"><div class="wrap">
+<h2>Merged December 12 to 13</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Piece</th><th>Commits</th><th>Date</th></tr></thead>
+<tbody id="merged"></tbody>
+</table></div>
+<p class="meta">Each item was cleared by both validators. None is switched on yet: every command still runs on the old Store path.</p>
+</div></section>
+
 <section class="band top"><div class="wrap">
 <h2>Workstreams</h2>
 <div class="scroll"><table class="stack">
@@ -85,36 +94,42 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 12, 2026, 23:50 UTC",
-commit:"f3caf222",
+updated:"December 13, 2026",
+commit:"4882b027",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"Direction changed on December 12 (D6): build each command\u2019s new in-memory path beside the old one, switch, then delete the old code, tables, triggers and table-reading tests together. A live connection.replace runs 740\u2013758 statements (r083, 2 of 2 pass), not yet under the plan\u2019s 100; a warm offer takes 5.5 ms in release after the statement cache fix. An independent validator found overstated claims, listed under Open issues.",
+summary:"Commands switched to the new path: 0. Live tables deleted: 0. Since December 12 (D6) the runtime keeps live state in memory only, connect-durable holds durable results in normalized tables, and connect-service wires them, with no caches in front of SQLite. Ten runtime pieces merged on December 12 and 13, each cleared by both validators; the runtime has 207 library tests. connect-durable v3 is approved and merges after a 100-run stability check. On December 13 the runtime was found to have drifted from the YAML model; it will be generated from YAML v3, area by area.",
 
-figs:[["0 / 14","workstreams done"],["740\u2013758","SQL per replace live (r083)"],["5.5 ms","warm offer, release"],["2 / 2","r083 live runs pass"]],
-now:["Fix 44 server regressions in the phase 2 work; write behaviour tests per command through the public interfaces (cloud threads); SIP/telephone and assistants helpers moving to build beside, switch, delete; fix the validator\u2019s findings."],
+figs:[["0", "commands switched to the new path"], ["0", "live tables deleted"], ["199", "statements per replace, old path (326 with triggers)"], ["5", "durable statements per replace, new path (not switched)"], ["207", "runtime library tests"]],
+now:["connection.replace switch (Dec 13): step 3 service wiring on connect-durable v3. The durable binding is ported to v3; the switch gate has not run and nothing is deleted.", "SIP initial-telephone switch (Dec 13): next gate is the hangup test. The runtime SIP path writes no connect-store rows.", "Assistant switch (Dec 13): the owner path passes 6 of 6 behaviour cases including restart; removing the old tables is being tested and not committed.", "Journal move (Dec 13): its own step after connect-durable v3 lands, writer and all readers at once. Not started.", "connect-durable v3 (Dec 13): approved by both validators; final 100-run stability check before merge.", "YAML model v3 (Dec 13): a strict superset of v2, with v2 kept in history; then generate the runtime area by area. Owner rulings are on the plan page."],
+merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
-["RT-0", "Baseline counters", "prog", "From about 60,000 statements (r056) to about 1,130 per replace on r072 (6c8abaea), 2 of 2 live runs pass; the Store part is 296 with a budget test at 320 (session-runtime-replace-reduction.json).", "Below 100 needs fewer saves per replace; then owner turns, lock waits and first decoded media."],
-["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
+["RT-0", "Baseline counters", "prog", "Dec 12, old path on the test fixture: 199 statements per replace (326 counting trigger bodies), about 30,850 VM steps, 27.7 ms in release. New path: 5 durable statements in unit tests, not switched. Earlier live figure: 740–758 statements on r083 (Dec 12).", "Measure the new path on the same fixture when replace switches."],
+["RT-1", "Session runtime crate", "prog", "Dec 12–13: recovery, connections (R1), Session gate and membership (R2), handoff (R3), credential binding and capacity (R5, R5b) and re-hold (R4) merged; 207 library tests. Dec 13: found hand-written since 8d6980c9 (Dec 5) without the owner’s authorization, drifting from the YAML in 16 rules.", "YAML model v3, then generate the runtime area by area."],
 ["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
 ["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
-["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
-["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
-["RT-6", "connection.replace on the owner", "prog", "Steps 1\u20135 wired for native replacement. 4b: the owner\u2019s cut decision gates the Store commit. 5 (26ca897b): a lock-free route view; native QUIC packets the Store admits are refused when the owner fences the sender or receiver. r055: 19 of 20 pass, 20 agreements, 0 fenced packets; the failure was a test race, fixed in 3a72a912 (4 of 4 reruns pass).", "Project Core audiences into the owner; then remove the Store scene, admit and revalidate calls."],
-["RT-7", "Handoff beyond the pilot", "prog", "05551679 and 43a9f73a: the owner follows each Store-reserved native handoff (Observe or Leave, Session or Conversation scope) and its cut decision gates the durable Begin. 18 of 18 owner tests pass. Server handoff tests: 5 pass; 2 prepared-handoff tests fail identically on main (pre-existing). session-owner-handoff-follow.json.", "Consult and return; project the Conversation default revision; confirm the owner runs in the passing handoff tests."],
+["RT-4", "Durable Store worker", "prog", "Superseded Dec 12 by connect-durable (D6). Schema 1 merged (cf1c2423, 8417dc0f, Dec 12). Schema v3: replace 4 statements and 260 VM steps; group commit p50 2.8 ms, p99 11 ms; approved by both validators (Dec 13).", "Merge v3 after the 100-run stability check; then the journal move."],
+["RT-5", "Exact authority fences", "prog", "Dec 13: the Session permission gate is real, with binding fences and leases (R2, ef95f1a6); credential binding index fences revocation (R5, 5f7fd3a4). Not switched.", "Close the store-projection exception when sessions and membership switch."],
+["RT-6", "connection.replace on the owner", "prog", "Dec 13: refused move reservation handled (5fd8f71b). Replace switch step 3 wiring on connect-durable v3 in progress; switch gate not run; nothing deleted.", "Wire the service, pass the switch gate, then delete the old replace code and tables in one change."],
+["RT-7", "Handoff beyond the pilot", "prog", "Dec 12–13: handoff family merged in the runtime (R3, 96bd76d8 and follow-ups) with its mutation sweep (d218047c). Not switched.", "Switch after replace; B4 strict tests are its gate."],
 ["RT-8", "Status and selective views", "prog", "730883ba: every status read for a followed replacement is also answered from the owner\u2019s receipt index without SQL and counted (agree, behind, ahead, contradict). The Store\u2019s answer is still returned. 14 of 14 owner tests pass.", "Live comparison on r057; then serve followed replacements from the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
-["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
-["RT-12","Remove duplicate authorities","idle","Not started.","After every family moves."],
+["RT-11", "Adapter parity", "prog", "Dec 13: SIP initial-telephone switch in progress on its branch; the runtime SIP leg writes no connect-store rows.", "Pass the hangup gate, then the telephone suites."],
+["RT-12", "Remove duplicate authorities", "idle", "0 live tables deleted (Dec 13).", "Each command’s old tables go when it switches."],
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
+"Recorded pre-existing failures on main (Dec 13). No owner is assigned in the records for any of them: (1) two prepared-handoff server tests, production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer and production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit (seen at 8acf9593); (2) cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin; (3) 116 of 2,071 Store tests fail under 6 threads and pass alone; (4) one Core conference::timing test fails once in the full suite; (5) 73 canonical_native_connections failures and two flaky public_assistant tests at the phase 2 base.",
+"Fixed Dec 12: the two connect-service unit-test failures listed below (session_init shutdown-incomplete and canonical_records cross-process custody) were test fixtures out of date with earlier service changes; fixed by 8dd2becf and 1d49fce4.",
+"Open (Dec 13): D7 now re-holds Unknown operations only. Merged 628faae9 still re-holds Interrupted too; the fix is assigned to the R4 thread.",
+"Open (Dec 12): a process death between the durable finish commit and the journal append loses that journal entry until the journal moves into connect-durable.",
+"Open (Dec 13): the store-projection exception is safe only while the Store packet check in owner_fences remains; close it before that check is deleted.",
 "Validator (Dec 12), accepted: journal append is one statement at the top level, but its insert check still runs 2\u20134 lookups in its WHEN clause that the counter does not see (7a8348d overstated it); the trigger-inclusive replace budget is u64::MAX and cannot fail; a replace still writes allocate/start/commit step and effect rows (D4 not finished); the authority fact cache keeps live state in SQLite behind TEMP-trigger invalidation; phase 2 put the owner inside the Store against D1 and shadowed offers against D2, so it is reference material, not merged; 2 ms and 5 ms poll loops remain in service DTMF, capability and reconciliation delivery and native lifecycle.",
-"Phase 2 (local, not on PR 6): 44 connect-server gate6_canonical_runtime tests regressed in two read-site commits; being fixed. 73 canonical_native_connections failures and two flaky public_assistant tests also fail at base.",
+"Superseded Dec 12 (D6): phase 2 is parked as reference only. Phase 2 (local, not on PR 6): 44 connect-server gate6_canonical_runtime tests regressed in two read-site commits; being fixed. 73 canonical_native_connections failures and two flaky public_assistant tests also fail at base.",
 "Unresolved: connect-server cli::agent_access identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin fails: identity setup through an administration handle is refused by the established-change owner rule (Dec 1 and 2). Not changed by the SQL cuts; no earlier baseline run exists.",
 "Store suite with 6 threads: 116 of 2,071 fail under load and all pass when run alone (authority-busy and timing). Not counted as passes in parallel.",
 "Pre-existing on main 8acf9593: production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer (authority-busy) and production_prepared_handoff_ai_human_directions_promote_observer_only_at_commit (prepared-after-cancel stays Accepted) fail with and without the migration. Unresolved.",
-"Unresolved: 2 of 315 connect-service unit tests fail (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop: its child process exits non-zero; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another: shutdown-incomplete). This target did not compile before 3ef5adee, so no baseline exists; neither test touches the changed code. Not counted as passes.",
+"Fixed Dec 12 by 8dd2becf and 1d49fce4 (see above). Was: 2 of 315 connect-service unit tests fail (canonical_records durable_read_retains_cross_process_custody_until_delivery_drop: its child process exits non-zero; session_init independent_hosts_receive_exact_committed_metadata_and_one_failure_does_not_skip_another: shutdown-incomplete). This target did not compile before 3ef5adee, so no baseline exists; neither test touches the changed code. Not counted as passes.",
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Continuing Observer gap: the two traced gaps above 60 ms (79 and 72 ms) were the runs where Begin was refused 5 and 9 times, each refusal withdrawing media snapshots. On the fixed binary, 4 alternating pairs: Rust 19\u201344 ms (median 37.4), current 34\u201376 ms (median 43.8). The ordinary 17\u201359 ms gap is still unexplained.",
 "Ready interval with the Rust owner is now 19.2\u201330.7 ms (2 of 6 runs at or under 25 ms; before the Begin fix 26\u201375 ms). Remaining wait: a signed status read admitted behind the reservation holds the identity scope about 9 ms, and Begin waits for it; the reservation itself waits about 3 ms for media snapshot readers (begin-authority-drain.json). Fix is RT-8 (status from the owner) and RT-7 (one pre-cut commit).",
@@ -123,9 +138,21 @@ issues:[
 "co_r046_lost_receiver_ack_recovers_one_original_physical_switch passes 3 of 3 on r050 (it failed on r043 with an SDK deadline).",
 "The media path still checks Store-issued authority snapshots; the owner\u2019s fences are an additional check, not yet a replacement. Owner programmes are not projected from Core audiences, so owner edges are empty in live runs.",
 "CO-R043 revocation ending is not exercised in Firefox: in this fixture revoking the old device\u2019s credential also ends its unrelated pooled connection. Core covers the Revoked ending.",
-"Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
+"Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 13", "Owner rulings on the 16 YAML rule differences: D1–D14 approved, D7 narrowed to Unknown only; D15 rejected (restore the rejoin grace period) and D16 rejected (tie presence to connections), so the runtime follows the YAML for both. D17 was removed as dead code before it reached the owner."],
+["Dec 13", "Drift found: the runtime was hand-written from 8d6980c9 (Dec 5) instead of generated from the YAML. Inventory: 123 runtime transitions, 73 mapped, 50 missing from the YAML, 41 of 112 YAML transitions not wired, 16 rule differences. Plan: YAML model v3 (v2 kept), then generate area by area."],
+["Dec 13", "Refused move reservation (ORCH-REPLACE/abort-reserve) merged: 5fd8f71b; doc fix 4882b027."],
+["Dec 13", "Session gate and membership (R2): 3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41."],
+["Dec 13", "Credential binding and capacity (R5, R5b): 5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f; expiry fence tests 310174f3, 0d381610, 1815cd70. Re-hold at restart (R4): cc8cb27b, 628faae9, 987c9af1, 92a0eaf8."],
+["Dec 13", "Handoff (R3): 96bd76d8, 32293d0d, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f; sweep d218047c. Connections (R1): 5b99f7d8, e9e592d6; sweep tests bd1c7ba0. Offer behaviour tests (B2): be2729a7, 51affbf2. Recovery input cleanup 740edc99."],
+["Dec 12", "Restart recovery as a pure function: a5e91a58, be9ee1cd. R3 InspectReservation removed (8079b9f1): no run-time reads of durable state."],
+["Dec 12", "connect-service test fixes 8dd2becf and 1d49fce4; handoff fixture 4b538493. Design documents: 462d3b24 (durable schema v3, boundary exceptions), 8b1dfc93 (current runtime design)."],
+["Dec 12", "connect-durable v3 measured: replace 4 statements and 260 VM steps; a 256-recipient fact writes 7.7 pages instead of 272; 10M-row operation-ID index with an evicted cache, accept p99 312 µs for time-ordered IDs and 14.7 ms for random IDs, 73 VM steps either way; group commit p50 2.8 ms, p99 11 ms on an idle disk. Approved by both validators on Dec 13."],
+["Dec 12", "Old-path replace baseline on the test fixture: 199 statements (326 with trigger bodies), about 30,850 VM steps, 27.7 ms in release."],
+["Dec 12", "connect-durable schema 1 merged beside the Store (cf1c2423, 8417dc0f)."],
+["Dec 12", "D6 decided by the owner: in-memory runtime, separate durable store wired by connect-service, no caches in front of SQLite, build beside, switch and delete one command at a time; exceptions only through the boundary exceptions list."],
 ["Dec 12", "D6: build beside, switch, delete per command. Independent structure review: about 820 triggers, SQL in 286 of 371 Store files, about 400 test files read tables directly (structure-assessment.md)."],
 ["Dec 12", "Statement cache 32\u2192256 and waits that wake on release (f3caf222): warm offer 13.7\u21925.5 ms release; r083 740 and 758 statements, 2 of 2 pass; full store lib 2057/20, all 20 pass alone."],
 ["Dec 12", "Journal append funnelled through one INSERT (f77e4017, 7a8348d0; see validator note) and external_effects (provider voice, initial SIP); r081 753/711, r082 800/714, all pass."],
@@ -172,6 +199,7 @@ document.getElementById("strip").innerHTML=S.ws.map(w=>`<a class="cell ${w[2]}" 
 document.getElementById("figs").innerHTML=S.figs.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("");
 document.getElementById("now").innerHTML=S.now.map(n=>`<li>${esc(n)}</li>`).join("");
 document.getElementById("board").innerHTML=S.ws.map(w=>`<tr id="row-${w[0]}"><td><b>${esc(w[0])}</b></td><td>${esc(w[1])}</td><td><span class="st ${w[2]}">${label[w[2]]}</span></td><td>${esc(w[3])}</td><td>${esc(w[4])}</td></tr>`).join("");
+document.getElementById("merged").innerHTML=S.merged.map(m=>`<tr><td>${esc(m[0])}</td><td><code>${esc(m[1])}</code></td><td>${esc(m[2])}</td></tr>`).join("");
 document.getElementById("issues").innerHTML=S.issues.map(i=>`<li>${esc(i)}</li>`).join("");
 document.getElementById("log").innerHTML=S.log.map(l=>`<li><time>${esc(l[0])}</time>${esc(l[1])}</li>`).join("");
 }
