@@ -234,3 +234,45 @@ async fn the_memory_fake_keeps_the_same_contract() {
         TelephoneAccept::Replay
     );
 }
+
+/// The runtime adapter finishes a connected leg's operation as soon as the
+/// host reports it connected, while the leg's settlement and answer are
+/// still queued on the ordered writer (found by the runtime hangup gate,
+/// p3 round 7). They must still be recorded, and the end drops the handles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connected_finish_before_the_answer_keeps_the_call_writable() {
+    let (_dir, binding, durable) = open();
+    let original = OriginalId::new("op_2").unwrap();
+    let call = CallId::new("call-2@connect").unwrap();
+    binding.accept(intent(&original)).await.unwrap();
+    assert_eq!(
+        write(&binding, begun(&original, &call)).await,
+        DurableOutcome::Committed
+    );
+    assert_eq!(
+        binding.finish(&original, LegOutcome::Connected).await,
+        DurableOutcome::Committed
+    );
+    let settled = Record::EffectSettled {
+        effect: EffectId::new(call.as_str()).unwrap(),
+        settlement: Settlement::Confirmed,
+        provider_ref: call.clone(),
+    };
+    assert_eq!(write(&binding, settled).await, DurableOutcome::Committed);
+    assert_eq!(
+        write(&binding, answered(&original, &call)).await,
+        DurableOutcome::Committed
+    );
+    let ended = Record::CallEnded {
+        call_id: call.clone(),
+        ended_at: 2_000,
+        reason: EndCause::Remote,
+    };
+    assert_eq!(write(&binding, ended).await, DurableOutcome::Committed);
+    assert_eq!(
+        operation(&durable, &original).await.state,
+        OperationState::Succeeded
+    );
+    assert!(binding.live().legs.is_empty());
+    assert!(binding.live().calls.is_empty());
+}

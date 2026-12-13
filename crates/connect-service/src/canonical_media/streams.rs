@@ -526,6 +526,35 @@ impl Policy {
         if let Some(phone) = self.initial_target(&source.connection)? {
             return phone.native_participant_receive(scope, source, &target);
         }
+        if let Some(leg) = self.runtime_leg(&source.connection) {
+            // Runtime SIP leg source (boundary entry 10 (a)): the source side
+            // is the Session gate's answer; the receiver's side stays its own
+            // Store read until its command switches.
+            leg.admits_source(source).map_err(|error| {
+                tracing::debug!(target: "connect_service::sip_legs", "Runtime leg source refused for a receiver");
+                error
+            })?;
+            let read = self
+                .store
+                .try_native_media_read(&target.origin, None)
+                .map_err(denied)?;
+            if !read.permits_subscriptions()
+                || read.target().handoff_preparation
+                || read.target().publication_suspended
+            {
+                tracing::debug!(target: "connect_service::sip_legs", "Runtime leg receiver read refused");
+                return Err(StreamControlError::Authority);
+            }
+            let owner = target.owner(read.target(), scope.principal, true)?;
+            let owner = target
+                .activation()?
+                .ok_or(StreamControlError::NotReady)?
+                .current(owner)?;
+            if !owner.send_media.contains(&Medium::Audio) {
+                return Err(StreamControlError::Authority);
+            }
+            return Ok(Box::new(RuntimeLegReceive { owner, _read: read }));
+        }
         if let Some(phone) = self.telephone_target(&source.connection)? {
             let origin = phone
                 .established_origin()
@@ -562,6 +591,15 @@ impl Policy {
     }
 }
 
+struct RuntimeLegReceive {
+    owner: MediaOwner,
+    _read: connect_store::NativeMediaRead,
+}
+impl MediaAuthorityLease for RuntimeLegReceive {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+}
 struct PhoneParticipantRead {
     owner: MediaOwner,
     _source: StreamSource,

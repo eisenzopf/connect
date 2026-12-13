@@ -497,13 +497,16 @@ impl TelephoneOperations for DurableTelephone {
             })
             .await;
         let result = result.map(|done| self.count(done.cost));
-        // The handles go once nothing more is written for the leg: never
-        // answered, or its call end already recorded.
+        // The handles go once nothing more is written for the leg: it ended
+        // never answered, or its call end is already recorded. A connected
+        // leg keeps them: its answer and end may still be queued behind this
+        // finish (the call end then drops them).
         let mut live = self.live();
-        if live
-            .legs
-            .get(original)
-            .is_some_and(|leg| leg.call.is_none() || leg.ended)
+        if !matches!(outcome, LegOutcome::Connected)
+            && live
+                .legs
+                .get(original)
+                .is_some_and(|leg| leg.call.is_none() || leg.ended)
         {
             live.drop_leg(original);
         }

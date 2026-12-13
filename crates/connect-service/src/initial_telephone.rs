@@ -127,6 +127,10 @@ impl Service {
                 .map(|profile| profile.route.policy.clone())
                 .collect(),
         )?;
+        let runtime_profiles: Vec<(String, InitialTelephoneRoute)> = profiles
+            .iter()
+            .map(|p| (p.identity.clone(), p.route.clone()))
+            .collect();
         let host = Arc::new(Host {
             runtime: Arc::downgrade(runtime).into(),
             adapter,
@@ -142,7 +146,19 @@ impl Service {
             }),
             capacity: self.store.limits().connections,
         });
-        self.install_session_initializer("initial-telephone", Arc::new(Initializer(host.clone())))?;
+        let legacy = Arc::new(Initializer(host.clone()));
+        // The one switch (SIP runtime plan): CONNECT_TELEPHONY_PATH=runtime
+        // places session.invite legs in runtime memory with durable results
+        // in connect-durable; the old Store path stays the default.
+        let path = crate::sip_legs::TelephonyPath::parse(
+            std::env::var("CONNECT_TELEPHONY_PATH").ok().as_deref(),
+        );
+        if path == crate::sip_legs::TelephonyPath::Runtime {
+            let initializer = self.runtime_telephone(runtime, host.adapter.clone(), runtime_profiles, legacy)?;
+            self.install_session_initializer("initial-telephone", initializer)?;
+        } else {
+            self.install_session_initializer("initial-telephone", legacy)?;
+        }
         runtime
             .initial_telephone_host
             .set(Arc::downgrade(&host))

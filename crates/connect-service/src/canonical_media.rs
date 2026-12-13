@@ -111,6 +111,9 @@ pub(crate) struct Policy {
     telephone_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
+    /// Runtime SIP legs (switched path): the Session's policy hands each leg's
+    /// own connection to its runtime policy, which reads no storage.
+    runtime_legs: Published<BTreeMap<ConnectionId, Weak<crate::sip_legs::media::RuntimeLegPolicy>>>,
     capacity: usize,
     /// Wakes what would otherwise read current state on a timer.
     commits: crate::store_commits::StoreCommits,
@@ -774,6 +777,28 @@ impl Policy {
         targets.insert(leg.connection(), Arc::downgrade(leg));
         Ok(())
     }
+    /// Hand a runtime SIP leg's own connection to its runtime policy.
+    pub(crate) fn register_runtime_leg(
+        &self,
+        id: &ConnectionId,
+        leg: &Arc<crate::sip_legs::media::RuntimeLegPolicy>,
+    ) -> ControlResult<()> {
+        let mut legs = self.runtime_legs.lock().map_err(denied)?;
+        legs.retain(|_, leg| leg.strong_count() > 0);
+        if legs.len() >= self.capacity {
+            return Err(StreamControlError::Authority);
+        }
+        legs.insert(id.clone(), Arc::downgrade(leg));
+        Ok(())
+    }
+    pub(crate) fn remove_runtime_leg(&self, id: &ConnectionId) {
+        if let Ok(mut legs) = self.runtime_legs.lock() {
+            legs.remove(id);
+        }
+    }
+    pub(super) fn runtime_leg(&self, id: &ConnectionId) -> Option<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
+        self.runtime_legs.snapshot().ok()?.get(id).and_then(Weak::upgrade)
+    }
     pub(crate) fn remove_initial_telephone(&self, id: &ConnectionId) {
         if let Ok(mut targets) = self.initial_targets.lock() {
             targets.remove(id);
@@ -933,6 +958,7 @@ impl Policy {
             replacement_targets: Published::new(BTreeMap::new()),
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
+            runtime_legs: Published::new(BTreeMap::new()),
             capacity,
             commits: Default::default(),
             session_owner: std::sync::OnceLock::new(),
@@ -1386,6 +1412,9 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_established_rtp_packet(scope, transport, binding);
+        }
         self.current_private_rtp_packet(scope, transport, binding)
             .or_else(|| {
                 if transport == Transport::Sip {
@@ -1530,15 +1559,24 @@ impl MediaPolicy for Policy {
         data: &rvoip_core::staged_streams::reliable_data::StagedData,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_data(scope, data, held);
+        }
         self.data_authority(scope, data, held)
     }
     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current(scope);
+        }
         self.packet_current(scope, None, false)
     }
     fn current_original_ingress(
         &self,
         scope: &MediaScope<'_>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_original_ingress(scope);
+        }
         if !matches!(scope.purpose, MediaPurpose::Publish) {
             return Err(StreamControlError::Authority);
         }
@@ -1554,6 +1592,9 @@ impl MediaPolicy for Policy {
         ) {
             return Err(StreamControlError::Authority);
         }
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_queued(scope);
+        }
         self.packet_current(scope, None, true)
     }
     fn current_packet(
@@ -1561,6 +1602,9 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         context: &(dyn Any + Send + Sync),
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_packet(scope, context);
+        }
         if !matches!(
             scope.purpose,
             MediaPurpose::Publish | MediaPurpose::Receive { .. }
@@ -1579,6 +1623,16 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         source: &rvoip_core::staged_streams::MediaParticipantSource,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_participant_receive(scope, source);
+        }
+        if self.runtime_leg(&source.connection).is_some() {
+            let result = self.fresh_participant_receive(scope, source);
+            if let Err(error) = &result {
+                tracing::debug!(target: "connect_service::sip_legs", ?error, "Receiver of a runtime leg refused");
+            }
+            return result;
+        }
         if let Some(target) = self.initial_target(scope.connection)? {
             return target.current_participant_receive(scope, source);
         }
@@ -1613,6 +1667,9 @@ impl MediaPolicy for Policy {
                 return Err(StreamControlError::Authority);
             }
             return i.media_control(scope, intent);
+        }
+        if let Some(leg) = self.runtime_leg(scope.connection) {
+            return leg.current_control(scope, intent, held);
         }
         if let Some(target) = self.initial_target(scope.connection)? {
             return target.current_control(scope, intent, held);

@@ -143,6 +143,12 @@ impl RuntimeLegPolicy {
             || scope.session != &f.session
             || !reliable_data::same_credential(scope.principal, &f.principal)
         {
+            tracing::debug!(target: "connect_service::sip_legs",
+                connection = scope.connection == &f.connection,
+                conversation = scope.conversation == &f.conversation,
+                session = scope.session == &f.session,
+                credential = reliable_data::same_credential(scope.principal, &f.principal),
+                "Runtime leg media: scope refused");
             return Err(StreamControlError::Authority);
         }
         Ok(())
@@ -152,6 +158,7 @@ impl RuntimeLegPolicy {
     /// leg is dead or the gate allows nothing.
     fn owner(&self, gate: Gate) -> ControlResult<MediaOwner> {
         if !gate.uplink && !gate.downlink {
+            tracing::debug!(target: "connect_service::sip_legs", live = self.live.is_live(), "Runtime leg media: owner gate closed");
             return Err(StreamControlError::Authority);
         }
         let audio = |on: bool| {
@@ -165,7 +172,10 @@ impl RuntimeLegPolicy {
         owner.receive_media = audio(gate.uplink);
         owner.send_media = audio(gate.downlink);
         if let Some(proof) = self.proof.load_full().filter(|p| p.is_committed()) {
-            owner = proof.current(owner)?;
+            owner = proof.current(owner).map_err(|error| {
+                tracing::debug!(target: "connect_service::sip_legs", ?error, "Runtime leg media: committed proof refused");
+                error
+            })?;
         }
         Ok(owner)
     }
@@ -183,6 +193,8 @@ impl RuntimeLegPolicy {
             MediaPurpose::Control => gate.uplink || gate.downlink,
         };
         if !allowed {
+            tracing::debug!(target: "connect_service::sip_legs", ?gate, purpose = match scope.purpose { MediaPurpose::Publish => "publish", MediaPurpose::Receive { .. } => "receive", MediaPurpose::Control => "control" },
+                live = self.live.is_live(), "Runtime leg media: direction refused");
             return Err(StreamControlError::Authority);
         }
         Ok(gate)
@@ -208,6 +220,25 @@ impl RuntimeLegPolicy {
             owner: self.owner(gate)?,
             epoch,
         })
+    }
+
+    /// Another participant's receive of this leg's audio: the source must be
+    /// exactly this leg's member and connection, and the Session gate must
+    /// let the leg send now. The receiver's own side is decided by its policy.
+    pub(crate) fn admits_source(&self, source: &MediaParticipantSource) -> ControlResult<()> {
+        let f = &self.facts;
+        let gate = self.gate();
+        if source.connection != f.connection
+            || source.session != f.session
+            || source.conversation != f.conversation
+            || source.participant != *f.owner.member.participant()
+            || source.membership_epoch != f.owner.member.epoch()
+            || source.medium != Medium::Audio
+            || !gate.uplink
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(())
     }
 
     /// The one audio stream a telephone leg carries.
@@ -309,7 +340,12 @@ impl MediaAuthorityLease for Lease {
         &self,
         prepared: &Arc<PreparedMediaObservation>,
     ) -> ControlResult<Box<MediaOwner>> {
-        let owner = prepared.activate_for_commit(self.policy.rederive()?)?;
+        let owner = prepared
+            .activate_for_commit(self.policy.rederive()?)
+            .map_err(|error| {
+                tracing::debug!(target: "connect_service::sip_legs", ?error, "Runtime leg media: commit activation refused");
+                error
+            })?;
         // Later owners carry the committed observation (as the old leg did).
         self.policy.slot.store(Some(prepared.clone()));
         Ok(Box::new(owner))
@@ -350,6 +386,7 @@ impl MediaPolicy for RuntimeLegPolicy {
         _binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         if transport != Transport::Sip {
+            tracing::debug!(target: "connect_service::sip_legs", "Runtime leg media: non-SIP packet lane refused");
             return Some(Err(StreamControlError::Authority));
         }
         self.current_established_packet(scope)
@@ -395,6 +432,9 @@ impl MediaPolicy for RuntimeLegPolicy {
             || source.session != self.facts.session
             || source.conversation != self.facts.conversation
         {
+            tracing::debug!(target: "connect_service::sip_legs", ?gate, source_sends,
+                session = source.session == self.facts.session,
+                "Runtime leg media: participant receive refused");
             return Err(StreamControlError::Authority);
         }
         let mut owner = self.owner(gate)?;
@@ -428,7 +468,11 @@ impl MediaPolicy for RuntimeLegPolicy {
         let invocation = held
             .downcast_ref::<LegInvocation>()
             .filter(|i| std::ptr::eq(self, Arc::as_ptr(&i.policy)))
-            .ok_or(StreamControlError::Authority)?;
+            .ok_or_else(|| {
+                tracing::debug!(target: "connect_service::sip_legs",
+                    leg_invocation = held.is::<LegInvocation>(), "Runtime leg media: held refused");
+                StreamControlError::Authority
+            })?;
         let allowed = match intent {
             MediaControlIntent::Initialize => true,
             MediaControlIntent::Change {
@@ -439,6 +483,7 @@ impl MediaPolicy for RuntimeLegPolicy {
             _ => false,
         };
         if !allowed {
+            tracing::debug!(target: "connect_service::sip_legs", initialize = matches!(intent, MediaControlIntent::Initialize), "Runtime leg media: control intent refused");
             return Err(StreamControlError::Authority);
         }
         MediaControl::new(
@@ -494,10 +539,19 @@ impl ParticipantControlLease for LegControl {
             || scope.connection_generation.is_some_and(|g| g != 1)
             || !reliable_data::same_credential(scope.principal, &f.principal)
         {
+            tracing::debug!(target: "connect_service::sip_legs",
+                session = scope.session == &f.session,
+                conversation = scope.conversation == &f.conversation,
+                operation = scope.mutation.operation_id == f.operation,
+                participant = scope.mutation.participant == *f.owner.member.participant(),
+                admits_leg, generation = ?scope.connection_generation,
+                credential = reliable_data::same_credential(scope.principal, &f.principal),
+                "Runtime leg control: scope refused");
             return Err(ParticipantControlError::Authority);
         }
         let gate = p.admission_gate();
         if !gate.uplink && !gate.downlink {
+            tracing::debug!(target: "connect_service::sip_legs", "Runtime leg control: gate closed");
             return Err(ParticipantControlError::Authority);
         }
         Ok(ParticipantAuthority {
@@ -521,6 +575,19 @@ pub(crate) struct LegAdmission {
     pub(crate) control: LegControl,
     pub(crate) cancel: CancellationToken,
     pub(crate) deadline: tokio::time::Instant,
+}
+
+impl LegInvocation {
+    /// Participant control for Core's final admission step, which holds the
+    /// invocation the media setup returned (the old leg's `MediaInvocation`).
+    pub(crate) fn control(
+        &self,
+        scope: &ParticipantScope<'_>,
+    ) -> Result<ParticipantControl, ParticipantControlError> {
+        let control = self.policy.control();
+        control.current(scope)?;
+        ParticipantControl::new(Box::new(control), self.cancel.clone(), self.deadline)
+    }
 }
 
 impl LegAdmission {

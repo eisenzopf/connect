@@ -1252,3 +1252,46 @@ async fn phone_hanging_up_as_it_answers_leaves_the_line_clean() {
     again.hangup().await.unwrap();
     line.shutdown().await;
 }
+
+/// Measurement (SIP runtime plan step 4), not a gate: one outbound call's
+/// Store statements from the invite to the phone's connection, and the wall
+/// time from the phone's BYE until the server no longer shows the call.
+/// Run once per path, alone: `CONNECT_TELEPHONY_PATH=runtime` (or unset for
+/// the old path) `--ignored --exact sip_phone::one_call_statements_and_release`.
+#[tokio::test]
+#[ignore = "measurement"]
+async fn one_call_statements_and_release() {
+    use connect_store::native_handoff_pilot_for_test::{snapshot as sql, PilotRun};
+    let mut phone = Phone::start().await;
+    let mut line = Line::start(&phone).await;
+    let pilot = PilotRun::start();
+    let before = sql();
+    line.client
+        .session_command(line.invite(INVITE))
+        .await
+        .unwrap();
+    let call = phone.next_answered().await;
+    line.phone_connected(SESSION).await;
+    let setup = sql().since(before);
+    let start = std::time::Instant::now();
+    call.hangup().await.unwrap();
+    let callee = line.callee.clone();
+    loop {
+        let items = line.snapshot().await;
+        if live_connections(&items, SESSION, &callee).is_empty() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "the call stays visible");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let release = start.elapsed();
+    println!(
+        "MEASURE path={} store_statements_setup={} store_dml_setup={} release_ms={:.1}",
+        std::env::var("CONNECT_TELEPHONY_PATH").unwrap_or_else(|_| "old".into()),
+        setup.statements,
+        setup.dml,
+        release.as_secs_f64() * 1000.0
+    );
+    drop(pilot);
+    line.shutdown().await;
+}

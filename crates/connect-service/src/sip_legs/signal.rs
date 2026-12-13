@@ -394,7 +394,7 @@ impl RuntimeInitializer {
             .min(now + i64::from(route.policy.timeout_seconds));
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs((expires_at - now).max(0) as u64);
-        let original = OriginalId::new(format!("tel_{key}")).map_err(|_| Error::forbidden())?;
+        let original = OriginalId::new(operation_id(&key)).map_err(|_| Error::forbidden())?;
         let intent = TelephoneIntent {
             original: original.clone(),
             tenant_id: session.tenant.to_string(),
@@ -589,9 +589,13 @@ impl RuntimeInitializer {
             let _ = self.host.hang_up(call_id.as_str(), EndCause::Refused);
         }
         let cleanup = self.adapter.end(core.clone(), EndReason::Normal).await;
-        let _ = runtime.core.end_connection(core, EndReason::Normal).await;
+        let _ = runtime
+            .core
+            .end_connection(core.clone(), EndReason::Normal)
+            .await;
         let confirmed = cleanup.is_ok() || observer.confirmed_local_absence();
         let _ = self.host.released(call_id.as_str(), confirmed);
+        runtime.media.remove_runtime_leg(&core);
         self.signal.forget(&call_id);
         drop(detach);
         if !confirmed {
@@ -806,6 +810,14 @@ fn leg_authority(
     })
 }
 
+/// The leg's operation ID: Core participant transitions accept only
+/// `[A-Za-z0-9._~-]{1,128}`, so the job key (credential, invite operation,
+/// participant) is hashed.
+fn operation_id(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("tel-{}", hex::encode(&Sha256::digest(key.as_bytes())[..16]))
+}
+
 /// The leg operation's request digest: what it dials, for whom.
 fn digest(session: &str, participant: &str, destination: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
@@ -935,6 +947,8 @@ impl Leg {
         );
         let (cancel, deadline, kept) = (self.cancel.clone(), self.deadline, keeper.clone());
         let callback_codec = codec.clone();
+        let media = self.runtime.media.clone();
+        let facts_connection = self.facts.connection.clone();
         self.bounded(active.commit_staged_participant_with_held(
             self.mutation(revision),
             self.deadline,
@@ -949,12 +963,25 @@ impl Leg {
                     p.appearance().session().clone(),
                     Some(crate::canonical_runtime::participant_role(&target.role)),
                 )
-                .map_err(|_| ParticipantControlError::Authority)?;
+                .map_err(|error| {
+                    tracing::debug!(target: "connect_service::sip_legs", ?error, "Runtime leg appearance refused");
+                    ParticipantControlError::Authority
+                })?;
                 let owner = target.owner(presence, p.binding().clone(), Some(&callback_codec));
                 let policy = RuntimeLegPolicy::new(LegFacts { owner, ..facts }, view, live);
+                media
+                    .register_runtime_leg(&facts_connection, &policy)
+                    .map_err(ParticipantControlError::Media)?;
                 let invocation = policy.invocation(cancel.clone(), deadline);
                 let controller = context
-                    .prepare_media_controller(policy.clone(), 4, &invocation)
+                    .prepare_media_controller(
+                        // The Session's own policy: Core's media scene admits only
+                        // controllers of it; it hands this leg's connection to the
+                        // runtime policy registered above.
+                        media.clone() as Arc<dyn rvoip_core::staged_streams::MediaPolicy>,
+                        4,
+                        &invocation,
+                    )
                     .map_err(|error| {
                         tracing::debug!(target: "connect_service::sip_legs", ?error, "Runtime leg controller refused");
                         error
@@ -974,6 +1001,8 @@ impl Leg {
                         error
                     })?;
                 if controller.active_bindings().len() != 1 {
+                    tracing::debug!(target: "connect_service::sip_legs",
+                        bindings = controller.active_bindings().len(), "Runtime leg bindings");
                     return Err(ParticipantControlError::Authority);
                 }
                 *kept.lock().map_err(|_| ParticipantControlError::Authority)? =
