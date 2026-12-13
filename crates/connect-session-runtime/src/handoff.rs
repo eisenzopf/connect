@@ -1147,10 +1147,9 @@ impl Handoffs {
                     add(s, y, successor, &edge.track);
                 }
             } else {
+                // Held routes never touch the candidate (it had none when the
+                // audience applied), and `ok` refuses a source that has ended.
                 let x = &edge.source;
-                if x == successor || !live(s, x) {
-                    continue;
-                }
                 if successor_live && ok(x, successor) && link.successor_may_receive.contains(x) {
                     add(s, successor, x, &edge.track);
                 }
@@ -1247,14 +1246,10 @@ impl Handoffs {
         }
         let cid = r.request.consultation.clone();
         let k = &self.consultations[&cid];
-        let (primary, candidate, remote) =
-            (&k.request.primary, &k.request.candidate, &k.request.remote);
+        let (candidate, remote) = (&k.request.candidate, &k.request.remote);
+        // The candidate's routes are removed by its detach below, in this
+        // same turn, so the primary's programme only gains held routes.
         let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
-        if live(s, primary) {
-            let mut own = programme(s, primary);
-            own.retain(|(source, _)| source != candidate);
-            changes.insert(primary.clone(), own);
-        }
         for edge in &k.held {
             if r.grants.route(s, &edge.source, &edge.receiver)
                 && r.request
@@ -1462,16 +1457,14 @@ impl Handoffs {
             k.request.candidate.clone(),
             k.request.remote.clone(),
         );
-        let agent_revoked = revoked == primary;
         // The consultant was revoked: end like an automatic return. The
         // agent's held routes come back where they still pass the current
         // direction-aware checks; none is restored on the old grant alone.
         let mut restored = Vec::new();
-        if !agent_revoked && live(s, &primary) {
+        // A revoked agent was detached before this point, so `live` covers
+        // it; the candidate's routes go with its detach below.
+        if live(s, &primary) {
             let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
-            let mut own = programme(s, &primary);
-            own.retain(|(source, _)| source != &candidate);
-            changes.insert(primary.clone(), own);
             for edge in &k.held {
                 if k.grants.route(s, &edge.source, &edge.receiver) {
                     changes
@@ -1508,7 +1501,9 @@ impl Handoffs {
                 original: cid.clone(),
                 remote: remote.clone(),
             });
-            if agent_revoked {
+            // Nobody is left for the remote: the agent was revoked, or it had
+            // already departed when the consultant was revoked.
+            if !live(s, &primary) {
                 effects.push(HandoffEffect::RemoteAlone {
                     original: cid.clone(),
                     remote,
