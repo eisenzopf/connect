@@ -310,9 +310,13 @@ fn record_delete_process_helper() {
 }
 #[tokio::test]
 async fn durable_read_retains_cross_process_custody_until_delivery_drop() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    let handle = f.records().put(&f.scope, value("delivery")).await.unwrap();
+    // Another process may write only while no runtime owns the installation;
+    // otherwise it is correctly refused as `installation-busy`. Release this
+    // runtime so the child's writer can wait only on the delivery read fence.
+    f.store = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
     let records = f.records();
-    let handle = records.put(&f.scope, value("delivery")).await.unwrap();
     let read = records.get(&f.scope, &handle).await.unwrap().unwrap();
     let ready = f.dir.path().join("child-ready");
     let child = Command::new(std::env::current_exe().unwrap())
