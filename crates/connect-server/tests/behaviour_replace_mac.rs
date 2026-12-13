@@ -19,6 +19,8 @@ use canonical_listener_fixture::*;
 #[path = "support/canonical_native_connections/identities.rs"]
 mod canonical_native_connections;
 #[path = "behaviour/replace_native.rs"]
+#[allow(dead_code)]
 mod replace_native;
 #[path = "behaviour/replace_support.rs"]
+#[allow(dead_code)]
 mod replace_support;
