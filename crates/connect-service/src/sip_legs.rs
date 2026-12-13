@@ -130,6 +130,8 @@ pub(crate) struct SipLegHost {
     index: Mutex<CallIndex<SessionKey>>,
     bindings: Mutex<BindingIndex<(CallId, Authority)>>,
     capacity: Mutex<CapacityLedger<CallId>>,
+    /// Each held leg's media liveness, read lock-free by its media policy.
+    live: Mutex<HashMap<CallId, Arc<media::LegLive>>>,
     limits: Limits,
     store: UnboundedSender<(SessionKey, Record)>,
     signal: Arc<dyn SipSignal>,
@@ -152,6 +154,7 @@ impl SipLegHost {
             index: Mutex::new(CallIndex::new(capacity)),
             bindings: Mutex::new(BindingIndex::new()),
             capacity: Mutex::new(CapacityLedger::new()),
+            live: Mutex::new(HashMap::new()),
             limits,
             store,
             signal,
@@ -196,7 +199,16 @@ impl SipLegHost {
         let (value, effects, ended) = {
             let mut legs = legs.lock().unwrap_or_else(|e| e.into_inner());
             let (value, effects) = step(&mut legs);
-            let ended = matches!(legs.get(call_id).map(|v| v.phase), Some(LegPhase::Ended(_)));
+            let phase = legs.get(call_id).map(|v| v.phase);
+            // Media liveness flips in the turn that decides it.
+            if let Some(live) = self.liveness(call_id) {
+                match phase {
+                    Some(LegPhase::Answered | LegPhase::Connected) => live.answered(),
+                    Some(LegPhase::Ending(_) | LegPhase::Ended(_)) => live.end(),
+                    _ => {}
+                }
+            }
+            let ended = matches!(phase, Some(LegPhase::Ended(_)));
             (value, effects, ended)
         };
         if ended {
@@ -264,6 +276,13 @@ impl SipLegHost {
         )
     }
 
+    /// The leg's media liveness while it is held; its media policy keeps
+    /// the handle, which reads dead once the leg ends.
+    pub(crate) fn liveness(&self, call_id: &str) -> Option<Arc<media::LegLive>> {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(call_id).cloned()
+    }
+
     fn capacity(&self) -> std::sync::MutexGuard<'_, CapacityLedger<CallId>> {
         self.capacity.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -286,6 +305,10 @@ impl SipLegHost {
         }
         self.index(session, spec)?;
         let call_id = spec.call_id.clone();
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(call_id.clone(), Arc::default());
         // Each guard is dropped before any refusal path takes it again.
         let reserved = self.capacity().admit_within(
             call_id.clone(),
@@ -332,6 +355,14 @@ impl SipLegHost {
     /// its reservation. Repeating it changes nothing.
     fn unhold(&self, call_id: &str) {
         let Ok(id) = CallId::new(call_id) else { return };
+        if let Some(live) = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(call_id)
+        {
+            live.end();
+        }
         {
             let mut bindings = self.binding_index();
             bindings.release(&(id.clone(), Authority::Endpoint));
@@ -559,6 +590,9 @@ async fn store_worker(
         }
     }
 }
+
+#[path = "sip_legs/media.rs"]
+pub(crate) mod media;
 
 #[cfg(test)]
 #[path = "sip_legs/tests.rs"]

@@ -1,0 +1,431 @@
+//! Media permission for a runtime SIP leg (ruling 2026-12-13 (a)).
+//!
+//! The member facts (membership, appearance, endpoint and connection
+//! bindings, codec capabilities) are taken once, when the leg is placed, from
+//! the read admission already did; they become an immutable [`LegFacts`].
+//! After that no check reads storage. Each packet and control check asks only:
+//!
+//! * is the leg live ([`LegLive`], flipped by [`super::SipLegHost`] in the
+//!   owner turn that answers or ends it), and
+//! * does the runtime Session gate's published [`RouteTable`] let this
+//!   attachment send (uplink into the Session) or receive (delivery to the
+//!   phone)? The table reflects the R2 permit by direction and every fence
+//!   (revoked permit, withdrawn direction, credential fence, lease) from the
+//!   turn that decided it, so a revocation stops media within that turn.
+//!
+//! Both questions are lock-free loads. The positive questions
+//! ([`RouteTable::sends`], [`RouteTable::receives`]) are asked rather than the
+//! fence questions, because the table does not fence an attachment it does
+//! not know (never attached, or removed).
+//!
+//! Core's [`MediaOwner`] is session-relative: `receive_media` is what the
+//! Session takes from the endpoint (the phone sends), `send_media` is what
+//! the Session delivers to it (the phone receives).
+use connect_session_runtime::{RouteTable, RouteView};
+use rvoip_core::ids::{ConnectionId, ConversationId, SessionId};
+use rvoip_core::orchestrator::participant_control::{
+    ParticipantAuthority, ParticipantControlError, ParticipantControlLease, ParticipantScope,
+};
+use rvoip_core::participant_transitions::ParticipantChange;
+use rvoip_core::staged_streams::{
+    reliable_data, ControlResult, MediaAuthorityLease, MediaOwner, MediaParticipantSource,
+    MediaPolicy, MediaPurpose, MediaScope, PacketEpoch, PreparedMediaObservation,
+    StreamControlError,
+};
+use rvoip_core::stream_lifecycle::{Medium, ReadyMediaBinding};
+use rvoip_core::{AuthenticatedPrincipal, Transport};
+use std::any::Any;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+
+const PENDING: u8 = 0;
+const LIVE: u8 = 1;
+const DEAD: u8 = 2;
+
+/// Whether a leg may carry media: only between its answer and its end. Once
+/// dead it never comes back.
+#[derive(Debug, Default)]
+pub(crate) struct LegLive(AtomicU8);
+
+impl LegLive {
+    pub(crate) fn answered(&self) {
+        let _ = self
+            .0
+            .compare_exchange(PENDING, LIVE, Ordering::AcqRel, Ordering::Acquire);
+    }
+    pub(crate) fn end(&self) {
+        self.0.store(DEAD, Ordering::Release);
+    }
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.load(Ordering::Acquire) == LIVE
+    }
+}
+
+/// What admission established about the phone member, once, at placement.
+#[derive(Clone)]
+pub(crate) struct LegFacts {
+    pub(crate) conversation: ConversationId,
+    pub(crate) session: SessionId,
+    /// The Core connection the adapter and Core know the leg by.
+    pub(crate) connection: ConnectionId,
+    /// The leg's attachment in the runtime Session.
+    pub(crate) attachment: connect_session_runtime::ConnectionId,
+    pub(crate) principal: AuthenticatedPrincipal,
+    pub(crate) operation: String,
+    /// Media owner with both directions; narrowed per check by the gate.
+    pub(crate) owner: MediaOwner,
+}
+
+/// One leg's media and participant policy. Holds no store handle.
+pub(crate) struct RuntimeLegPolicy {
+    facts: Arc<LegFacts>,
+    view: Arc<RouteView>,
+    live: Arc<LegLive>,
+    proof: arc_swap::ArcSwapOption<PreparedMediaObservation>,
+}
+
+/// The gate's answer for one leg at one instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Gate {
+    /// The phone may send into the Session.
+    uplink: bool,
+    /// The Session may deliver to the phone.
+    downlink: bool,
+}
+
+impl RuntimeLegPolicy {
+    pub(crate) fn new(facts: LegFacts, view: Arc<RouteView>, live: Arc<LegLive>) -> Arc<Self> {
+        Arc::new(Self {
+            facts: Arc::new(facts),
+            view,
+            live,
+            proof: Default::default(),
+        })
+    }
+
+    fn gate_of(&self, table: &RouteTable) -> Gate {
+        let a = &self.facts.attachment;
+        let live = self.live.is_live();
+        Gate {
+            uplink: live && table.sends(a),
+            downlink: live && table.receives(a.as_str()),
+        }
+    }
+
+    fn gate(&self) -> Gate {
+        self.gate_of(&self.view.current())
+    }
+
+    fn scope(&self, scope: &MediaScope<'_>) -> ControlResult<()> {
+        let f = &self.facts;
+        if scope.connection != &f.connection
+            || scope.conversation != &f.conversation
+            || scope.session != &f.session
+            || !reliable_data::same_credential(scope.principal, &f.principal)
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(())
+    }
+
+    /// The template narrowed to what the gate allows now; refused when the
+    /// leg is dead or the gate allows nothing.
+    fn owner(&self, gate: Gate) -> ControlResult<MediaOwner> {
+        if !gate.uplink && !gate.downlink {
+            return Err(StreamControlError::Authority);
+        }
+        let audio = |on: bool| {
+            if on {
+                BTreeSet::from([Medium::Audio])
+            } else {
+                BTreeSet::new()
+            }
+        };
+        let mut owner = self.facts.owner.clone();
+        owner.receive_media = audio(gate.uplink);
+        owner.send_media = audio(gate.downlink);
+        if let Some(proof) = self.proof.load_full().filter(|p| p.is_committed()) {
+            owner = proof.current(owner)?;
+        }
+        Ok(owner)
+    }
+
+    /// The direction a purpose needs.
+    fn direction(&self, scope: &MediaScope<'_>) -> ControlResult<Gate> {
+        let gate = self.gate();
+        let allowed = match scope.purpose {
+            MediaPurpose::Publish => gate.uplink,
+            MediaPurpose::Receive { source } => {
+                gate.downlink
+                    && source.session == self.facts.session
+                    && source.conversation == self.facts.conversation
+            }
+            MediaPurpose::Control => gate.uplink || gate.downlink,
+        };
+        if !allowed {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(gate)
+    }
+
+    fn lease(&self, scope: &MediaScope<'_>) -> ControlResult<Lease> {
+        self.scope(scope)?;
+        let gate = self.direction(scope)?;
+        let epoch = Arc::new(LegEpoch {
+            live: self.live.clone(),
+            view: self.view.clone(),
+            attachment: self.facts.attachment.clone(),
+            uplink: matches!(scope.purpose, MediaPurpose::Publish),
+        });
+        Ok(Lease {
+            policy: PolicyRef {
+                facts: self.facts.clone(),
+                view: self.view.clone(),
+                live: self.live.clone(),
+                proof: self.proof.load_full(),
+            },
+            owner: self.owner(gate)?,
+            epoch,
+        })
+    }
+
+    /// Participant control for the leg's own admission.
+    pub(crate) fn control(self: &Arc<Self>) -> LegControl {
+        LegControl {
+            policy: self.clone(),
+        }
+    }
+}
+
+/// The packet epoch of one lease: the leg is live and the direction the lease
+/// was granted for is still open in the Session gate. Atomic loads only.
+struct LegEpoch {
+    live: Arc<LegLive>,
+    view: Arc<RouteView>,
+    attachment: connect_session_runtime::ConnectionId,
+    uplink: bool,
+}
+
+impl PacketEpoch for LegEpoch {
+    fn current(&self) -> bool {
+        if !self.live.is_live() {
+            return false;
+        }
+        let table = self.view.current();
+        if self.uplink {
+            table.sends(&self.attachment)
+        } else {
+            table.receives(self.attachment.as_str())
+        }
+    }
+}
+
+/// What a lease needs to re-derive its owner without the policy's `Arc`.
+struct PolicyRef {
+    facts: Arc<LegFacts>,
+    view: Arc<RouteView>,
+    live: Arc<LegLive>,
+    proof: Option<Arc<PreparedMediaObservation>>,
+}
+
+impl PolicyRef {
+    fn rederive(&self) -> ControlResult<MediaOwner> {
+        let policy = RuntimeLegPolicy {
+            facts: self.facts.clone(),
+            view: self.view.clone(),
+            live: self.live.clone(),
+            proof: arc_swap::ArcSwapOption::new(self.proof.clone()),
+        };
+        policy.owner(policy.gate())
+    }
+}
+
+struct Lease {
+    policy: PolicyRef,
+    owner: MediaOwner,
+    epoch: Arc<LegEpoch>,
+}
+
+impl MediaAuthorityLease for Lease {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.policy.facts.principal.expires_at
+    }
+    fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
+        Some(self.epoch.clone())
+    }
+    fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
+        Ok(Box::new(self.policy.rederive()?))
+    }
+    fn control_prepared(
+        &self,
+        prepared: &Arc<PreparedMediaObservation>,
+    ) -> ControlResult<Box<MediaOwner>> {
+        Ok(Box::new(
+            prepared.activate_for_commit(self.policy.rederive()?)?,
+        ))
+    }
+}
+
+impl RuntimeLegPolicy {
+    /// Core committed the leg's prepared media: later owners carry the
+    /// active connection binding.
+    pub(crate) fn committed(&self, prepared: Arc<PreparedMediaObservation>) {
+        self.proof.store(Some(prepared));
+    }
+}
+
+impl MediaPolicy for RuntimeLegPolicy {
+    fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        Ok(Box::new(self.lease(scope)?))
+    }
+
+    /// The leg opts in to installed packet routes for both media directions.
+    fn current_established_packet(
+        &self,
+        scope: &MediaScope<'_>,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        if matches!(scope.purpose, MediaPurpose::Control) {
+            return None;
+        }
+        Some(
+            self.lease(scope)
+                .map(|l| Arc::new(l) as Arc<dyn MediaAuthorityLease + Sync>),
+        )
+    }
+
+    fn current_established_rtp_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        _binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        if transport != Transport::Sip {
+            return Some(Err(StreamControlError::Authority));
+        }
+        self.current_established_packet(scope)
+    }
+
+    fn current_queued(
+        &self,
+        scope: &MediaScope<'_>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.current(scope)
+    }
+
+    fn current_original_ingress(
+        &self,
+        scope: &MediaScope<'_>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.current(scope)
+    }
+
+    fn current_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        _context: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.current(scope)
+    }
+
+    /// Delivery intent to the phone from a participant without a stream yet:
+    /// the phone must be able to receive and the source must be a sender in
+    /// the same Session gate.
+    fn current_participant_receive(
+        &self,
+        scope: &MediaScope<'_>,
+        source: &MediaParticipantSource,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        self.scope(scope)?;
+        let table = self.view.current();
+        let gate = self.gate_of(&table);
+        let source_sends = connect_session_runtime::ConnectionId::new(source.connection.as_str())
+            .is_ok_and(|c| table.sends(&c));
+        if !gate.downlink
+            || !source_sends
+            || source.session != self.facts.session
+            || source.conversation != self.facts.conversation
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let mut owner = self.owner(gate)?;
+        owner.receive_media.clear();
+        Ok(Box::new(Lease {
+            policy: PolicyRef {
+                facts: self.facts.clone(),
+                view: self.view.clone(),
+                live: self.live.clone(),
+                proof: self.proof.load_full(),
+            },
+            owner,
+            epoch: Arc::new(LegEpoch {
+                live: self.live.clone(),
+                view: self.view.clone(),
+                attachment: self.facts.attachment.clone(),
+                uplink: false,
+            }),
+        }))
+    }
+
+    /// A SIP leg has no reliable data channel.
+    fn current_data(
+        &self,
+        _scope: &MediaScope<'_>,
+        _data: &rvoip_core::staged_streams::reliable_data::StagedData,
+        _held: Option<&(dyn Any + Send + Sync)>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        Err(StreamControlError::Unsupported)
+    }
+}
+
+/// Participant control for the leg's admission into the Core conference.
+#[derive(Clone)]
+pub(crate) struct LegControl {
+    policy: Arc<RuntimeLegPolicy>,
+}
+
+impl ParticipantControlLease for LegControl {
+    fn current(
+        &self,
+        scope: &ParticipantScope<'_>,
+    ) -> Result<ParticipantAuthority, ParticipantControlError> {
+        let p = &self.policy;
+        let f = &p.facts;
+        let admits_leg = matches!(
+            &scope.mutation.change,
+            ParticipantChange::Admit { connection, role_override }
+                if connection == &f.connection
+                    && role_override.as_ref().is_none_or(|r| r == f.owner.member.default_role())
+        );
+        if scope.session != &f.session
+            || scope.conversation != &f.conversation
+            || scope.mutation.operation_id != f.operation
+            || scope.mutation.participant != *f.owner.member.participant()
+            || !admits_leg
+            || scope.connection_generation.is_some_and(|g| g != 1)
+            || !reliable_data::same_credential(scope.principal, &f.principal)
+        {
+            return Err(ParticipantControlError::Authority);
+        }
+        let gate = p.gate();
+        if !gate.uplink && !gate.downlink {
+            return Err(ParticipantControlError::Authority);
+        }
+        Ok(ParticipantAuthority {
+            actor: f.owner.member.clone(),
+            target: f.owner.member.clone(),
+            endpoint: Some(f.owner.endpoint.clone()),
+            may_send_audio: gate.uplink,
+            may_receive_audio: gate.downlink,
+            confirmation_required: false,
+            confirmed_generation: None,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "media_tests.rs"]
+mod tests;

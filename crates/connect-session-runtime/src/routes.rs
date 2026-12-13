@@ -77,6 +77,13 @@ impl RouteTable {
         self.senders.contains(connection)
     }
 
+    /// The attachment is known and may receive now. Unlike
+    /// [`Self::fences_receive`], an attachment the owner does not know (never
+    /// attached, or detached by a fence) does not receive.
+    pub fn receives(&self, connection: &str) -> bool {
+        self.receivers.contains(connection)
+    }
+
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
         self.edges.iter()
     }

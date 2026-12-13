@@ -8,7 +8,7 @@ use connect_session_runtime::telephony::{Direction, LegParent, Settlement};
 use connect_session_runtime::{ConnectionId, OriginalId, ParticipantId, SessionId, TenantId};
 use tokio::sync::mpsc::UnboundedSender as Tx;
 
-fn key(session: &str) -> SessionKey {
+pub(super) fn key(session: &str) -> SessionKey {
     SessionKey {
         tenant: TenantId::new("tnt_default").unwrap(),
         session: SessionId::new(session).unwrap(),
@@ -44,7 +44,7 @@ fn binding(credential: &str, expires: u64) -> Binding {
 }
 
 /// The phone endpoint credential and the route credential that dials.
-fn authority() -> LegAuthority {
+pub(super) fn authority() -> LegAuthority {
     LegAuthority {
         tenant: TenantId::new("tnt_default").unwrap(),
         endpoint: binding("cred-phone", u64::MAX),
@@ -71,7 +71,7 @@ fn limits(limit: u64) -> Limits {
     }
 }
 
-fn invitation(name: &str) -> LegSpec {
+pub(super) fn invitation(name: &str) -> LegSpec {
     spec(
         name,
         LegParent::Invitation {
@@ -107,15 +107,15 @@ impl SipSignal for Signals {
     }
 }
 
-struct Harness {
-    host: Arc<SipLegHost>,
-    records: UnboundedReceiver<Record>,
-    signals: UnboundedReceiver<TelephonyEffect>,
-    endings: UnboundedReceiver<TelephonyEffect>,
-    stop: CancellationToken,
+pub(super) struct Harness {
+    pub(super) host: Arc<SipLegHost>,
+    pub(super) records: UnboundedReceiver<Record>,
+    pub(super) signals: UnboundedReceiver<TelephonyEffect>,
+    pub(super) endings: UnboundedReceiver<TelephonyEffect>,
+    pub(super) stop: CancellationToken,
 }
 
-fn harness(begin: DurableOutcome) -> Harness {
+pub(super) fn harness(begin: DurableOutcome) -> Harness {
     harness_within(begin, limits(1_000))
 }
 
@@ -140,7 +140,7 @@ fn harness_within(begin: DurableOutcome, limits: Limits) -> Harness {
     }
 }
 
-async fn next<T>(rx: &mut UnboundedReceiver<T>) -> T {
+pub(super) async fn next<T>(rx: &mut UnboundedReceiver<T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("in time")
