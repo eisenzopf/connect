@@ -32,8 +32,16 @@
 //!   for [`OwnerEvent::CoreFree`] (was the 20 ms retry). The duplex wait
 //!   waits for [`OwnerEvent::EndpointMedia`] signals (was the per-audio-tick
 //!   re-ask): it observes once duplex I/O and the decoder report are both in,
-//!   and observes again only when the confirmation changes. The owner's
-//!   [`OwnerEvent::Deadline`] bounds every wait.
+//!   and observes again only when the confirmation changes. Each signal
+//!   carries its current state, so it can go false again (Core's
+//!   `has_duplex_io` and the readiness gate's `observed` are current state,
+//!   not latches): duplex media that goes away before Core confirms sends
+//!   the machine back to the duplex wait. Core's `NotRequired` observation
+//!   stays the authority for readiness.
+//! - **Deadline.** The owner's [`OwnerEvent::Deadline`] ends every wait at
+//!   once. If it lands while a Core call is outstanding, that result is
+//!   still taken and recorded, and then nothing new starts: no Core call,
+//!   read, begin or Proceed (D2: a deadline before the cut fails).
 //! - **Probe.** While the endpoint has not shown duplex media and no real
 //!   remote audio arrives, the adapter keeps neutral preparation audio
 //!   flowing ([`Action::Probe`](crate::replace::preparation::Action::Probe)
@@ -160,6 +168,19 @@ pub enum Lane {
 }
 
 impl Action {
+    /// Records what already happened (a phase record, the registered
+    /// preparation lease), as opposed to starting something new. Only these
+    /// survive a passed deadline.
+    pub fn settles(&self) -> bool {
+        matches!(
+            self,
+            Action::Live(
+                MediaEffect::MediaPhaseRecorded { .. }
+                    | MediaEffect::PreparationSnapshotRegistered { .. }
+            )
+        )
+    }
+
     pub fn lane(&self) -> Lane {
         match self {
             Action::Read { .. } | Action::Live(_) => Lane::Owner,
@@ -267,7 +288,7 @@ enum Input {
     Read(ReadFor, ReadResult),
     Report(Report),
     CoreFree,
-    Endpoint(EndpointSignal),
+    Endpoint(EndpointSignal, bool),
     Deadline,
 }
 
@@ -369,7 +390,9 @@ impl Preparation {
         }
         match event {
             OwnerEvent::CoreFree { .. } => self.step(Input::CoreFree),
-            OwnerEvent::EndpointMedia { signal, .. } => self.step(Input::Endpoint(*signal)),
+            OwnerEvent::EndpointMedia { signal, on, .. } => {
+                self.step(Input::Endpoint(*signal, *on))
+            }
             OwnerEvent::Deadline { .. } => self.step(Input::Deadline),
             _ => Vec::new(),
         }
@@ -392,13 +415,19 @@ impl Preparation {
         let (next, mut actions) = match input {
             Input::Read(..) | Input::Report(_) => self.result(stage, input),
             Input::CoreFree => self.core_free(stage),
-            Input::Endpoint(signal) => self.endpoint(stage, signal),
+            Input::Endpoint(signal, on) => self.endpoint(stage, signal, on),
             Input::Deadline => self.deadline(stage),
         };
-        // A deadline that passed while a result was outstanding stops the
-        // first wait it would otherwise start.
-        let next = if self.deadline_passed && next.waits() {
-            let (stage, owed) = self.deadline(next);
+        // Once the deadline has passed, nothing new starts: no Core call, no
+        // read, no begin, no wait and no Proceed (D2: a deadline before the
+        // cut fails `expired`). The result that was outstanding is still
+        // taken, so what Core applied is recorded before the failure.
+        let next = if self.deadline_passed
+            && !matches!(next, Stage::Failed(_))
+            && (next.waits() || !actions.is_empty())
+        {
+            actions.retain(Action::settles);
+            let (stage, owed) = self.expire(next);
             actions.extend(owed);
             stage
         } else {
@@ -428,7 +457,7 @@ impl Preparation {
             Stage::ActivateBusy { expected } => {
                 (Stage::RetryPlan { expected }, vec![Action::PlanActivation])
             }
-            Stage::ObserveBusy => (Stage::ObserveRead, vec![read(ReadFor::Signal, None)]),
+            Stage::ObserveBusy => self.duplex(),
             // Freed while a call is outstanding: keep it, so a busy answer
             // that crossed this event does not wait for a second one.
             other => {
@@ -438,15 +467,19 @@ impl Preparation {
         }
     }
 
-    fn endpoint(&mut self, stage: Stage, signal: EndpointSignal) -> (Stage, Vec<Action>) {
+    fn endpoint(&mut self, stage: Stage, signal: EndpointSignal, on: bool) -> (Stage, Vec<Action>) {
         match signal {
-            EndpointSignal::DuplexIo => self.signals.duplex_io = true,
-            EndpointSignal::DecoderObserved => self.signals.decoder_observed = true,
-            EndpointSignal::RemoteAudioDelivered => self.signals.remote_audio = true,
-            EndpointSignal::ConfirmationChanged => self.signals.confirmation_changed = true,
+            EndpointSignal::DuplexIo => self.signals.duplex_io = on,
+            EndpointSignal::DecoderObserved => self.signals.decoder_observed = on,
+            EndpointSignal::RemoteAudioDelivered => self.signals.remote_audio = on,
+            // A change is an edge: only its arrival counts.
+            EndpointSignal::ConfirmationChanged => self.signals.confirmation_changed |= on,
         }
         match stage {
             Stage::Duplex => self.duplex(),
+            // Duplex media went away while waiting for the confirmation:
+            // back to the duplex wait (and the probe).
+            Stage::ConfirmWait if !self.signals.duplex_ready() => (Stage::Duplex, vec![]),
             Stage::ConfirmWait if self.signals.confirmation_changed => {
                 (Stage::ObserveRead, vec![read(ReadFor::Signal, None)])
             }
@@ -457,16 +490,30 @@ impl Preparation {
     fn deadline(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
         self.deadline_passed = true;
         match stage {
-            // Core stayed busy until the deadline: the muted attempt stays
-            // reserved, so record it uncertain.
+            // Re-planning or re-reading with no Core call outstanding: stop
+            // now. (A waiting stage is stopped by the rule in `step`.)
+            s @ (Stage::RetryPlan { .. } | Stage::RetryRead { .. }) => self.expire(s),
+            // A result is outstanding: it is taken first (see `step`).
+            other => (other, vec![]),
+        }
+    }
+
+    /// Fails a preparation whose deadline passed in `stage`, with the capture
+    /// it still owes: a phase that was begun and not recorded is recorded
+    /// uncertain. A muted activation that was waiting out a busy Core fails
+    /// `Busy`; everything else fails `Stale`, the crate's refusal for an
+    /// expired replace (the adapter reports it as `expired`).
+    fn expire(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
+        match stage {
             Stage::ActivateBusy { .. } | Stage::RetryPlan { .. } | Stage::RetryRead { .. } => {
                 self.activation_uncertain(LiveRefusal::Busy)
             }
-            Stage::Duplex | Stage::ConfirmWait | Stage::ObserveBusy => {
-                fail(LiveRefusal::Stale, vec![])
-            }
-            // A result is outstanding: it is taken, and the next wait stops.
-            other => (other, vec![]),
+            Stage::ActivateCore { .. } => self.activation_uncertain(LiveRefusal::Stale),
+            Stage::AttachAdmit { .. } | Stage::AttachCore { .. } => fail(
+                LiveRefusal::Stale,
+                vec![record(&self.original, Phase::Attach, false)],
+            ),
+            _ => fail(LiveRefusal::Stale, vec![]),
         }
     }
 
@@ -617,6 +664,11 @@ impl Preparation {
             (S::Preroll, R(P::Prerolled(Err(e)))) => fail(e, vec![]),
             (S::Prepare, R(P::Prepared(Ok(())))) => self.duplex(),
             (S::Prepare, R(P::Prepared(Err(e)))) => fail(e, vec![]),
+            // Duplex media went away while the read was out: wait again
+            // rather than observe on stale readiness.
+            (S::ObserveRead, Rd(ReadFor::Signal, Ok(()))) if !self.signals.duplex_ready() => {
+                self.duplex()
+            }
             (S::ObserveRead, Rd(ReadFor::Signal, Ok(()))) => {
                 self.signals.confirmation_changed = false;
                 self.signals.core_free = false;
@@ -627,7 +679,7 @@ impl Preparation {
             // busy, wait for Core to be free. Nothing was recorded.
             (S::Observing, R(P::Observed(Err(ControlError::MetadataBusy)))) => {
                 if std::mem::take(&mut self.signals.core_free) {
-                    (S::ObserveRead, vec![read(ReadFor::Signal, None)])
+                    self.duplex()
                 } else {
                     (S::ObserveBusy, vec![])
                 }
@@ -636,7 +688,9 @@ impl Preparation {
                 fail(LiveRefusal::Forbidden, vec![])
             }
             (S::Observing, R(P::Observed(Ok(Confirmation::Pending)))) => {
-                if self.signals.confirmation_changed {
+                if !self.signals.duplex_ready() {
+                    self.duplex()
+                } else if self.signals.confirmation_changed {
                     (S::ObserveRead, vec![read(ReadFor::Signal, None)])
                 } else {
                     (S::ConfirmWait, vec![])
