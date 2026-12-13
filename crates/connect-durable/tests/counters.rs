@@ -697,3 +697,87 @@ async fn rebuilding_the_counters_at_open_does_not_grow_with_the_rows() {
     // A scan would grow 40-fold; b-tree edge reads grow by at most a level.
     assert!(costs[1].vm_steps <= costs[0].vm_steps + 20, "{costs:?}");
 }
+
+/// Periods close on size, not on a clock: with `period_rows = 20` the
+/// worker closes the period right after the commit that brings it to 20
+/// journal rows (events plus deliveries), and the counts stay exact.
+#[tokio::test]
+async fn periods_close_on_a_row_threshold() {
+    let path = db("count-threshold");
+    let durable = Durable::open(
+        &path,
+        Config {
+            period_rows: 20,
+            ..metered()
+        },
+    )
+    .expect("open");
+    let fx = fixture(&durable).await;
+    let append = move |tx: &mut Tx<'_>| {
+        tx.append(&event(
+            fx,
+            EventKind::ConnectionReplaced,
+            None,
+            &[member(fx)],
+        ))
+    };
+    // Each fact is 2 rows (1 event, 1 delivery): 9 facts stay below 20.
+    for _ in 0..9 {
+        durable.write(append).await.expect("append");
+    }
+    assert_eq!(durable.periods().await.expect("periods").len(), 1);
+    durable.write(append).await.expect("append");
+    let periods = durable.periods().await.expect("periods");
+    assert_eq!(periods.len(), 2, "closed at 20 rows");
+    assert_eq!((periods[0].first_seq, periods[0].last_seq), (1, Some(10)));
+    assert_eq!(periods[1].first_seq, 11);
+    assert_counts(&durable, &path, "after the threshold close").await;
+    // A fact of 16 recipients (17 rows) plus two more facts cross it again.
+    let audience = principals(&durable, fx, "viewer", 16).await;
+    durable
+        .write(move |tx| {
+            let r: Vec<Recipient> = audience
+                .iter()
+                .map(|p| Recipient {
+                    recipient: *p,
+                    epoch: None,
+                    membership: None,
+                })
+                .collect();
+            tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
+        })
+        .await
+        .expect("wide fact");
+    assert_eq!(durable.periods().await.expect("periods").len(), 2);
+    durable.write(append).await.expect("append");
+    durable.write(append).await.expect("append");
+    let periods = durable.periods().await.expect("periods");
+    assert_eq!(periods.len(), 3, "17 + 2 + 2 rows crosses 20");
+    assert_eq!(periods[1].last_seq, Some(13));
+    // Reopen: the threshold counts from the current period's start.
+    durable.close();
+    let durable = Durable::open(
+        &path,
+        Config {
+            period_rows: 20,
+            ..metered()
+        },
+    )
+    .expect("reopen");
+    assert_counts(&durable, &path, "reopened").await;
+    let fx = fixture_again(&durable).await;
+    for _ in 0..9 {
+        durable
+            .write(move |tx| {
+                tx.append(&event(
+                    fx,
+                    EventKind::ConnectionReplaced,
+                    None,
+                    &[member(fx)],
+                ))
+            })
+            .await
+            .expect("append");
+    }
+    assert_eq!(durable.periods().await.expect("periods").len(), 3);
+}

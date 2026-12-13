@@ -74,6 +74,11 @@ pub struct Config {
     /// off the write path. 0 runs none (the file's other connections, or
     /// close, still checkpoint).
     pub checkpoint_every: u32,
+    /// Journal rows (events plus deliveries) after which the current period
+    /// closes: the worker closes it right after the commit that crosses the
+    /// threshold, as its own transaction. No clock is involved. 0 leaves
+    /// closing to [`Durable::close_period`].
+    pub period_rows: u64,
     /// This installation's ID: the prefix of every derived provider
     /// idempotency key. All zero is refused.
     pub installation_id: [u8; 16],
@@ -94,6 +99,7 @@ impl Default for Config {
             group_jobs: 256,
             group_bytes: 1024 * 1024,
             checkpoint_every: 1000,
+            period_rows: 0,
             installation_id: [0; 16],
             id_secret: [0; 32],
         }
@@ -346,6 +352,7 @@ pub(crate) struct State {
     group_jobs: usize,
     group_bytes: usize,
     checkpoint_every: u32,
+    period_rows: u64,
     commits: u32,
     checkpointer: Option<std::sync::mpsc::SyncSender<()>>,
 }
@@ -500,6 +507,7 @@ impl Durable {
                     group_jobs: config.group_jobs,
                     group_bytes: config.group_bytes,
                     checkpoint_every: config.checkpoint_every,
+                    period_rows: config.period_rows,
                     commits: 0,
                     checkpointer: checkpoint,
                 };
@@ -1030,6 +1038,35 @@ impl State {
                 appended_all.extend(job.appended);
             }
             self.wake(finished_all, appended_all);
+            self.close_full_period();
+        }
+    }
+
+    /// Journal rows (events plus deliveries) in the current period.
+    pub(crate) fn current_period_rows(&self) -> i64 {
+        let Some(current) = self.periods.last() else {
+            return 0;
+        };
+        let start_total = self
+            .periods
+            .iter()
+            .rev()
+            .find_map(|p| p.last_delivery_total)
+            .unwrap_or(0);
+        let events = self.keys.seq - current.first_seq + 1;
+        events.max(0) + (self.tally.last_delivery_total - start_total)
+    }
+
+    /// Close the current period once it holds `period_rows` journal rows. A
+    /// failure leaves the period open (its transaction rolls back and the
+    /// counters are restored); the next commit tries again.
+    fn close_full_period(&mut self) {
+        if self.period_rows == 0 {
+            return;
+        }
+        let threshold = i64::try_from(self.period_rows).unwrap_or(i64::MAX);
+        if self.current_period_rows() >= threshold {
+            let _ = self.close_period();
         }
     }
 
