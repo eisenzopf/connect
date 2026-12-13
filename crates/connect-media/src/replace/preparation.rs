@@ -744,14 +744,15 @@ fn audience(plan: Plan, revisions: Revisions) -> Audience {
     }
 }
 
-/// A continuation is usable while it has not expired (else `Expired`) and
-/// the preparation lease, once there is one, is still current (else
-/// `Stale`: a cancel or revocation moved it).
+/// A continuation is usable while the preparation lease, once there is
+/// one, is still current (else `Stale`: a cancel or revocation moved it) and
+/// it has not expired (else `Expired`). The lease is checked first, as in C3,
+/// so a replace that was cancelled and is also late reports the cancel.
 fn admit(expires_at: i64, lease_current: bool, now: i64) -> ReadResult {
-    if expires_at <= now {
-        Err(LiveRefusal::Expired)
-    } else if !lease_current {
+    if !lease_current {
         Err(LiveRefusal::Stale)
+    } else if expires_at <= now {
+        Err(LiveRefusal::Expired)
     } else {
         Ok(())
     }

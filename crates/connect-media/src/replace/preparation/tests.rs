@@ -1145,8 +1145,8 @@ fn an_expired_continuation_is_expired_and_a_revoked_lease_is_stale() {
     assert_eq!(admit(100, true, 99), Ok(()));
     assert_eq!(admit(100, true, 100), Err(LiveRefusal::Expired));
     assert_eq!(admit(100, false, 99), Err(LiveRefusal::Stale));
-    // Expiry is reported as such even when the lease also moved.
-    assert_eq!(admit(100, false, 100), Err(LiveRefusal::Expired));
+    // A cancelled (lease moved) and late replace reports the cancel.
+    assert_eq!(admit(100, false, 100), Err(LiveRefusal::Stale));
 }
 
 #[test]
@@ -1344,6 +1344,18 @@ mod snapshot {
         owner.revoke(LeaseKind::Preparation, OP);
         assert_eq!(
             p.read(ReadFor::Signal, &live(&owner, 1_000), 10),
+            vec![Action::Fail(LiveRefusal::Stale)]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_and_late_replace_refuses_stale_not_expired() {
+        let mut owner = LiveGenerations::default();
+        let mut p = prepared_with(owner.issue(LeaseKind::Preparation, OP));
+        owner.revoke(LeaseKind::Preparation, OP);
+        // The continuation has also expired at `now`.
+        assert_eq!(
+            p.read(ReadFor::Signal, &live(&owner, 10), 10),
             vec![Action::Fail(LiveRefusal::Stale)]
         );
     }
