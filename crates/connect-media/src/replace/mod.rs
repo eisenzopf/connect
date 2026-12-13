@@ -70,7 +70,9 @@ pub use control::{
     Confirmation, ControlCall, ControlError, FakeParticipantControl, ParticipantControl, Plan,
     Revisions,
 };
-pub use effect::{FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
+pub use effect::{
+    EndpointSignal, FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents,
+};
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{LiveRefusal, ReplaceLive};
 pub use media::ReplaceMedia;
