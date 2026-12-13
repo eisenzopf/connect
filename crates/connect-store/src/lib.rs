@@ -197,6 +197,8 @@ pub use session_invitations::{
     SessionInvitationSource,
 };
 mod journal_append;
+mod runtime_journal;
+pub use runtime_journal::RuntimeJournalEntry;
 mod session_decisions;
 mod session_routes;
 mod sessions;

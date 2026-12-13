@@ -303,29 +303,54 @@ fn project(
         if !actor.permits("operation.get") {
             return Ok(None);
         }
-        let Some(id) = &row.operation else {
-            return Ok(None);
-        };
-        let record = match crate::transitions::snapshot_record(c, actor, id) {
-            Ok(r) => r,
-            Err(e) if matches!(e.code.as_str(), "forbidden" | "gone") => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        // A historical event carries its own revision and correlation, while the
-        // queried operation is current. Do not relabel an old event as a new state.
-        let state = data
-            .get("state")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::storage)?;
-        operation_id = Some(record.operation_id.clone());
-        session_id = record.session_id;
-        JournalData::Operation {
-            operation_id: record.operation_id,
-            record_id: record.record_id,
-            state,
+        match &row.operation {
+            // A runtime-owned command's entry (boundary entry 6) names its
+            // connect-durable record in its data; only the runtime journal
+            // writer sets the marker, and the recipient filter already limits
+            // it to the identity the finish was written for.
+            None => {
+                if data[crate::runtime_journal::MARKER] != serde_json::Value::Bool(true) {
+                    return Ok(None);
+                }
+                let text = |key: &str| data[key].as_str().map(str::to_owned);
+                let (Some(operation), Some(record_id)) = (text("operation_id"), text("record_id"))
+                else {
+                    return Err(Error::storage());
+                };
+                let state =
+                    serde_json::from_value(data["state"].clone()).map_err(|_| Error::storage())?;
+                operation_id = Some(operation.clone());
+                session_id = text("session_id");
+                JournalData::Operation {
+                    operation_id: operation,
+                    record_id,
+                    state,
+                }
+            }
+            Some(id) => {
+                let record = match crate::transitions::snapshot_record(c, actor, id) {
+                    Ok(r) => r,
+                    Err(e) if matches!(e.code.as_str(), "forbidden" | "gone") => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                // A historical event carries its own revision and correlation,
+                // while the queried operation is current. Do not relabel an old
+                // event as a new state.
+                let state = data
+                    .get("state")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|_| Error::storage())?
+                    .ok_or_else(Error::storage)?;
+                operation_id = Some(record.operation_id.clone());
+                session_id = record.session_id;
+                JournalData::Operation {
+                    operation_id: record.operation_id,
+                    record_id: record.record_id,
+                    state,
+                }
+            }
         }
     } else if matches!(
         row.kind.as_str(),
