@@ -9,10 +9,11 @@
 //! migration never breaks this test; a stale SQLite allowance or "exception"
 //! entry fails, so the list stays exact where it matters.
 //!
-//! On top of the list, `CLOSURE_RULES` are hard-coded design rules over the
-//! whole linked dependency closure, which the list cannot override: the
-//! runtime never links the Store, durable storage or SQLite, and durable
-//! storage never links the runtime or the Store.
+//! On top of the list, `CLOSURE_RULES` are hard-coded design rules over each
+//! crate's whole normal and build dependency closure, which the list cannot
+//! override: everything the runtime builds or links must be on a short
+//! allow-list (so no storage crate of any kind gets in), and durable storage
+//! never links the runtime or the Store.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -208,25 +209,44 @@ fn check(meta: &Metadata, rules: &Rules) -> (Vec<String>, Vec<String>) {
     (errors, warnings)
 }
 
-/// Design rules that the allowed list cannot override: for each crate, packages
-/// that must not appear anywhere in its normal (linked) dependency closure,
-/// however they are reached.
-const CLOSURE_RULES: &[(&str, &[&str])] = &[
+/// What a closure rule permits in a crate's dependency closure.
+enum Closure {
+    /// Every package in the closure, external or workspace, must be named here.
+    Only(&'static [&'static str]),
+    /// None of these packages may appear in the closure.
+    Never(&'static [&'static str]),
+}
+
+/// Design rules that the allowed list cannot override, over each crate's
+/// normal and build dependency closure (build scripts and proc macros
+/// included), however a package is reached.
+///
+/// The runtime is an allow-list: a deny-list of storage crates cannot keep up
+/// with pure-Rust databases (limbo_core, turso_core, redb, sled, ...). Today it
+/// links arc-swap (with rustversion, arc-swap's build-time helper) and may
+/// gain connect-orchestration with its serde closure. Wiring
+/// connect-orchestration in as a build-dependency will also pull in its build
+/// script's crates (serde_json, sha2 and theirs); add them here deliberately
+/// in that change, where review sees them.
+const CLOSURE_RULES: &[(&str, Closure)] = &[
     (
         "connect-session-runtime",
-        &[
-            "connect-store",
-            "connect-durable",
-            "rusqlite",
-            "libsqlite3-sys",
-            "sqlite",
-            "sqlite3-sys",
-            "libsql",
-        ],
+        Closure::Only(&[
+            "arc-swap",
+            "rustversion",
+            "connect-orchestration",
+            "serde",
+            "serde_core",
+            "serde_derive",
+            "proc-macro2",
+            "quote",
+            "syn",
+            "unicode-ident",
+        ]),
     ),
     (
         "connect-durable",
-        &["connect-session-runtime", "connect-store"],
+        Closure::Never(&["connect-session-runtime", "connect-store"]),
     ),
 ];
 
@@ -237,7 +257,8 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
         .iter()
         .map(|p| (p.id.as_str(), p.name.as_str()))
         .collect();
-    let normal: BTreeMap<&str, Vec<&str>> = meta
+    // Normal and build edges: everything compiled for or linked into the crate.
+    let linked: BTreeMap<&str, Vec<&str>> = meta
         .resolve
         .nodes
         .iter()
@@ -245,7 +266,11 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
             let deps = node
                 .deps
                 .iter()
-                .filter(|d| d.dep_kinds.iter().any(|k| k.kind.is_none()))
+                .filter(|d| {
+                    d.dep_kinds
+                        .iter()
+                        .any(|k| matches!(k.kind.as_deref(), None | Some("build")))
+                })
                 .map(|d| d.pkg.as_str())
                 .collect();
             (node.id.as_str(), deps)
@@ -253,7 +278,7 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
         .collect();
     let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
     let mut errors = Vec::new();
-    for (root_name, forbidden) in CLOSURE_RULES {
+    for (root_name, rule) in CLOSURE_RULES {
         let root = meta
             .packages
             .iter()
@@ -264,7 +289,7 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
         let mut queue = std::collections::VecDeque::from([root.id.as_str()]);
         let mut seen = BTreeSet::from([root.id.as_str()]);
         while let Some(id) = queue.pop_front() {
-            for dep in normal.get(id).into_iter().flatten() {
+            for dep in linked.get(id).into_iter().flatten() {
                 if seen.insert(dep) {
                     parent.insert(dep, id);
                     queue.push_back(dep);
@@ -272,8 +297,15 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
             }
         }
         for id in &seen {
+            if *id == root.id.as_str() {
+                continue;
+            }
             let name = names.get(id).copied().unwrap_or(id);
-            if !forbidden.contains(&name) {
+            let refused = match rule {
+                Closure::Only(allowed) => !allowed.contains(&name),
+                Closure::Never(forbidden) => forbidden.contains(&name),
+            };
+            if !refused {
                 continue;
             }
             let mut path = vec![name];
@@ -283,8 +315,12 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
                 at = up;
             }
             path.reverse();
+            let why = match rule {
+                Closure::Only(_) => "is not on its hard-coded allow-list",
+                Closure::Never(_) => "is forbidden",
+            };
             errors.push(format!(
-                "{root_name} must not link {name}, reached through {}",
+                "{root_name} must not build or link {name} ({why}), reached through {}",
                 path.join(" -> ")
             ));
         }

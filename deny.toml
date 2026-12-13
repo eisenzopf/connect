@@ -34,4 +34,6 @@ deny = [
     { crate = "sqlite", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
     { crate = "sqlite3-sys", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
     { crate = "libsql", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
+    { crate = "libsql-sys", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
+    { crate = "libsql-ffi", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
 ]

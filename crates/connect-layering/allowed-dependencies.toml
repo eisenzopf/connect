@@ -9,10 +9,10 @@
 # restricted allowance or one whose reason starts with "exception", which
 # fails so it cannot quietly allow the edge back.
 #
-# Not overridable here: the test's CLOSURE_RULES forbid connect-store,
-# connect-durable and every SQLite crate anywhere in connect-session-runtime's
-# linked closure, and connect-session-runtime and connect-store in
-# connect-durable's.
+# Not overridable here: the test's CLOSURE_RULES allow only a short,
+# hard-coded list of crates (arc-swap, connect-orchestration and serde's
+# closure) anywhere in connect-session-runtime's normal and build closure, and
+# forbid connect-session-runtime and connect-store in connect-durable's.
 #
 # This file records the graph as it was on f55af5ec, with no edge removed.
 # Edges marked "exception" in `why` are not where the design wants to end up;
@@ -27,10 +27,11 @@
 # - connect-service wires the runtime and durable storage together.
 
 # SQLite crates: rusqlite (and its backend libsqlite3-sys) is what Connect
-# uses; sqlite, sqlite3-sys and libsql are alternative bindings. Each needs an
+# uses; sqlite, sqlite3-sys and libsql (with libsql-sys and libsql-ffi) are
+# alternative bindings. Each needs an
 # explicit, reasoned allowance. deny.toml enforces the
 # same rule across the full graph with cargo-deny.
-restricted = ["rusqlite", "libsqlite3-sys", "sqlite", "sqlite3-sys", "libsql"]
+restricted = ["rusqlite", "libsqlite3-sys", "sqlite", "sqlite3-sys", "libsql", "libsql-sys", "libsql-ffi"]
 
 # ---- L0 vocabulary ---------------------------------------------------------
 
