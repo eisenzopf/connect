@@ -43,8 +43,24 @@ pub(super) async fn exercise(
             Some(source.as_str())
         }
     };
-    let prior_move = if let Some(record) = moved_record {
-        let (controller_revoked,expires): (bool,i64) = db.query_row("SELECT k.revoked,n.expires_at FROM native_replacements n JOIN credentials k ON k.id=n.credential_id WHERE n.operation_record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let prior_move = if let (Some(record), RetainedCall::Established(moved)) = (moved_record, call)
+    {
+        let moved_operation = moved.operation_id.clone();
+        // E-e: the move's submitting credential and expiry are owner memory
+        // (was native_replacements joined to credentials).
+        let held = f
+            .server
+            .service
+            .replace_owner_for_test(&moved_operation)
+            .expect("the owner holds the completed move");
+        let controller_revoked: bool = db
+            .query_row(
+                "SELECT revoked FROM credentials WHERE id=?1",
+                [&held.credential],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expires: i64 = held.expires_at.expect("move expiry") / 1000;
         let source_credential_refused = matches!(f.server.store.authenticate(&f.client.credential),Err(error) if error.code == "unauthorized");
         let preparation_expired = chrono::Utc::now().timestamp() > expires;
         let lifetime_current: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN connections c ON c.id=l.connection_id AND c.generation=l.generation AND c.observed_runtime_id=l.runtime_epoch WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.generation=2 AND l.retired=0 AND c.state IN ('ready','active'))",params![record,phone],|r|r.get(0)).unwrap();

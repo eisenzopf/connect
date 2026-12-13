@@ -7,19 +7,41 @@ struct Captures {
     known: Vec<(String, String)>,
 }
 fn captures(c: &rusqlite::Connection, record: &str) -> Captures {
-    let mut attempts = c.prepare("SELECT phase,attempt_id,effect_id FROM native_replacement_steps WHERE operation_record_id=?1 UNION ALL SELECT phase,attempt_id,effect_id FROM telephone_replacement_phases WHERE operation_record_id=?1 ORDER BY 1,2").unwrap();
+    // E-e: the native step half of these captures moved to connect-durable
+    // (the dial and cut begins), compared by `durable_begins` below.
+    let mut attempts = c.prepare("SELECT phase,attempt_id,effect_id FROM telephone_replacement_phases WHERE operation_record_id=?1 ORDER BY 1,2").unwrap();
     let attempts = attempts
         .query_map([record], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    let mut known = c.prepare("SELECT 'step:'||phase,observation_json FROM native_replacement_steps WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'phone:'||phase,observation_json FROM telephone_replacement_phases WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'resources',observation_json FROM telephone_replacement_resources WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'commit',observation_json||audience_json FROM telephone_replacement_commits WHERE operation_record_id=?1 AND observation_json IS NOT NULL ORDER BY 1").unwrap();
+    let mut known = c.prepare("SELECT 'phone:'||phase,observation_json FROM telephone_replacement_phases WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'resources',observation_json FROM telephone_replacement_resources WHERE operation_record_id=?1 AND observation_json IS NOT NULL UNION ALL SELECT 'commit',observation_json||audience_json FROM telephone_replacement_commits WHERE operation_record_id=?1 AND observation_json IS NOT NULL ORDER BY 1").unwrap();
     let known = known
         .query_map([record], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     Captures { attempts, known }
+}
+/// The replace's connect-durable attempts as (provider, owner epoch) and
+/// its record state: what a restart must not add to or rewrite.
+async fn durable_begins(
+    service: &connect_service::Service,
+    credential: &str,
+    operation: &str,
+) -> (Option<String>, Vec<(String, u64)>) {
+    let view = service
+        .replace_inspection_for_test(credential, operation)
+        .await
+        .unwrap()
+        .expect("the replace has a durable record");
+    (
+        view.durable_state,
+        view.durable_effects
+            .into_iter()
+            .map(|e| (e.provider, e.owner_epoch))
+            .collect(),
+    )
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_telephone_restart_private_duplex_keeps_known_captures_unknown_root_and_refuses_late_old_events(
@@ -61,13 +83,16 @@ pub(super) async fn without_redial(
     )
     .unwrap();
     let frozen = captures(&database, &before.record_id);
-    let candidate: String = database
-        .query_row(
-            "SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",
-            [&before.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let credential = f.server.store.authenticate(token).unwrap().credential_id;
+    let frozen_begins = durable_begins(&f.server.service, &credential, &command.operation_id).await;
+    // E-e: the candidate is owner memory.
+    let candidate: String = f
+        .server
+        .service
+        .replace_owner_for_test(&command.operation_id)
+        .and_then(|o| o.candidate)
+        .map(|c| c.connection_id)
+        .expect("owner names the candidate");
     let completed = before.state == OperationState::Completed;
     assert_eq!(peer.unique(), 1);
     if abrupt {
@@ -194,6 +219,19 @@ pub(super) async fn without_redial(
         frozen.attempts == after.attempts,
         "restart changed once-only attempts"
     );
+    // E-e: the restart began no attempt beyond the frozen ones. A completed
+    // record keeps its state; an unfinished one is closed by recovery.
+    let after_begins = durable_begins(&restarted.service, &credential, &command.operation_id).await;
+    assert_eq!(
+        after_begins.1, frozen_begins.1,
+        "restart changed once-only attempts"
+    );
+    if completed {
+        assert_eq!(
+            after_begins.0, frozen_begins.0,
+            "restart changed actual known captures"
+        );
+    }
     assert!(
         frozen.known == after.known,
         "restart changed actual known captures"

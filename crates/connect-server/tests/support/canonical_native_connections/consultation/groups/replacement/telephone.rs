@@ -1126,8 +1126,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 OperationState::Preparing,
                 "answered resources stopped: {state:?}"
             );
-            if state.effects.iter().any(|e| {
-                e.provider == "telephone-replacement-resources" && e.state == EffectState::Confirmed
+            // E-e: the confirmed resources effect is the owner's
+            // TelephoneResources { ok: true } phase.
+            let view = inspect(&f, &controller_key.id, &command.operation_id).await;
+            if view.owner.as_ref().is_some_and(|o| {
+                o.phases
+                    .iter()
+                    .any(|p| phase_name(p) == "TelephoneResources" && p.contains("ok: true"))
             }) {
                 break;
             }
@@ -1165,9 +1170,12 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 OperationState::Preparing,
                 "private phase stopped: {state:?}"
             );
-            if state.effects.iter().any(|e| {
-                e.provider == "telephone-replacement-activate" && e.state == EffectState::Confirmed
-            }) {
+            // E-e: the confirmed activate effect is the owner's
+            // TelephonePhase "activate" step.
+            if telephone_step(
+                &inspect(&f, &controller_key.id, &command.operation_id).await,
+                "activate",
+            ) {
                 break;
             }
             assert!(
@@ -1230,10 +1238,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             assert_eq!(pending.state, OperationState::Preparing);
             assert!(pending.result.is_none());
             assert_eq!(readiness(), 0);
-            assert!(!pending
-                .effects
-                .iter()
-                .any(|e| e.provider == "native-replacement-commit"));
+            // E-e: was "no native-replacement-commit effect": no committed
+            // programme in owner memory and no cut begin beyond the dial.
+            let pending_view = inspect(&f, &controller_key.id, &command.operation_id).await;
+            assert_eq!(phase_count(&pending_view, "TelephoneProgrammeCommitted"), 0, "{pending_view:?}");
+            assert!(pending_view.durable_effects.len() <= 1, "{pending_view:?}");
             if matches!(stop, Stop::PrivateRestart | Stop::PrivateDrop) {
                 drop(peers);
                 restart::without_redial(
@@ -1392,15 +1401,15 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         .unwrap()
                         .collect::<rusqlite::Result<Vec<_>>>()
                         .unwrap();
-                    let effects = failed
-                        .effects
-                        .iter()
-                        .map(|e| {
-                            json!({
-                                "provider":e.provider,"state":e.state,"attempt":e.attempt
-                            })
-                        })
-                        .collect::<Vec<_>>();
+                    // E-e: diagnostics from owner memory and connect-durable.
+                    let effects = serde_json::to_value(format!(
+                        "{:?}",
+                        f.server
+                            .service
+                            .replace_inspection_for_test(&controller_key.id, &command.operation_id)
+                            .await
+                    ))
+                    .unwrap();
                     panic!(
                         "private SIP confirmation readiness timed out: {}",
                         json!({
@@ -1424,11 +1433,12 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             let pending = status(&f, &controller_key.id, &command.operation_id).await;
             assert_eq!(pending.state, OperationState::Committing);
             assert!(pending.result.is_none());
-            assert_eq!(pending.effects.len(), 8);
-            assert!(pending
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            // E-e: was 8 confirmed Store effects at attempt 1.
+            assert_telephone_once(
+                &inspect(&f, &controller_key.id, &command.operation_id).await,
+                TELEPHONE_COMMITTED,
+                2,
+            );
             assert_eq!(peer.unique(), 1);
             held_ack
                 .execute_batch("DROP TRIGGER hold_hosted_sip_ack")
@@ -1525,18 +1535,16 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         );
         assert!(captured["conversation_revision"].is_null());
 
-        assert_eq!(done.effects.len(), 8);
-        assert!(done
-            .effects
-            .iter()
-            .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-        let candidate: String = db
-            .query_row(
-                "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-                [&done.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
+        // E-e: was 8 confirmed Store effects at attempt 1; the candidate
+        // runtime is owner memory.
+        let done_view = inspect(&f, &controller_key.id, &command.operation_id).await;
+        assert_telephone_once(&done_view, TELEPHONE_COMMITTED, 2);
+        let candidate: String = done_view
+            .owner
+            .as_ref()
+            .and_then(|o| o.candidate.as_ref())
+            .map(|c| c.runtime_connection_id.clone())
+            .unwrap_or_else(|| panic!("owner names no candidate: {done_view:?}"));
         let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
         peers[1].live = false;
         #[cfg(feature = "test-support")]
@@ -1645,13 +1653,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             status(&f, &reader.id, &command.operation_id).await.state,
             OperationState::Completed
         );
-        let expired: i64 = db
-            .query_row(
-                "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-                [&done.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
+        // E-e: the replacement's expiry is the owner's admission expiry.
+        let expired: i64 = done_view
+            .owner
+            .as_ref()
+            .and_then(|o| o.expires_at)
+            .map(|ms| ms / 1000)
+            .unwrap_or_else(|| panic!("owner holds no expiry: {done_view:?}"));
         while chrono::Utc::now().timestamp() <= expired {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -1884,39 +1892,26 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     let during = status(&f, &controller_key.id, &command.operation_id).await;
     assert_eq!(during.state, OperationState::Preparing);
     assert!(during.result.is_none());
-    assert_eq!(during.effects.len(), if answered.is_some() { 7 } else { 3 });
-    let allocation = during
-        .effects
-        .iter()
-        .find(|e| e.provider == "native-replacement-allocate")
-        .unwrap();
-    let submission = during
-        .effects
-        .iter()
-        .find(|e| e.provider == "native-replacement-start")
-        .unwrap();
-    assert_eq!(allocation.state, EffectState::Confirmed);
+    // E-e: was 3 (7 answered) Store effects: allocation confirmed, the
+    // start submitting (confirmed answered) and correlated to the dialed
+    // Call-ID. Now: the owner allocated once and connect-durable holds the
+    // one dial begin, unsettled until answered. The Call-ID correlation is
+    // open (assertion-map.md): connect-durable keeps no provider reference.
+    let during_view = inspect(&f, &controller_key.id, &command.operation_id).await;
+    assert_eq!(phase_count(&during_view, "TelephoneAllocated"), 1, "{during_view:?}");
+    assert_eq!(during_view.durable_effects.len(), 1, "{during_view:?}");
     assert_eq!(
-        submission.state,
-        if answered.is_some() {
-            EffectState::Confirmed
-        } else {
-            EffectState::Submitting
-        }
+        during_view.durable_effects[0].state,
+        if answered.is_some() { "confirmed" } else { "submitting" }
     );
-    assert_eq!(submission.correlation_key, peer.calls.lock().unwrap()[0]);
+    assert!(!peer.calls.lock().unwrap().is_empty());
     assert_ne!(route_owner, f.client.identity_id);
-    let candidate: String = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-        [&during.record_id],
-        |r| r.get(0),
-    )
-    .unwrap();
+    let candidate: String = during_view
+        .owner
+        .as_ref()
+        .and_then(|o| o.candidate.as_ref())
+        .map(|c| c.runtime_connection_id.clone())
+        .unwrap_or_else(|| panic!("owner names no candidate: {during_view:?}"));
     let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
     match stop {
         Stop::RouteCredential | Stop::AnsweredPcmu | Stop::AnsweredPcma => {

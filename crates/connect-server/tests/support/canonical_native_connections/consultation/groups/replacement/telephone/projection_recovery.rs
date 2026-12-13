@@ -72,17 +72,35 @@ pub(super) async fn wait_for_original_expiry(
     controller: &str,
     peer: &PeerSip,
 ) {
-    until(|| db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM operations o JOIN telephone_replacement_commits t
-         ON t.operation_record_id=o.record_id WHERE o.operation_id=?1 AND t.observation_json IS NOT NULL
-         AND t.audience_json IS NOT NULL AND (SELECT count(*) FROM operation_effects e
-         WHERE e.operation_record_id=o.record_id AND e.state='confirmed' AND e.attempt=1)=8)",
-        [operation], |r| r.get::<_, bool>(0),
-    ).unwrap()).await;
-    let expiry: i64 = db.query_row(
-        "SELECT n.expires_at FROM native_replacements n JOIN operations o ON n.operation_record_id=o.record_id
-         WHERE o.operation_id=?1", [operation], |r| r.get(0),
-    ).unwrap();
+    // E-e: was "the commit observation and audience are recorded and 8
+    // Store effects are confirmed at attempt 1". The effects are the owner's
+    // committed programme plus the confirmed dial and cut begins in
+    // connect-durable; the commit observation/audience row is open
+    // (assertion-map.md).
+    let _ = db;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let view = inspect(f, controller, operation).await;
+            if phase_count(&view, "TelephoneProgrammeCommitted") == 1
+                && view.durable_effects.len() == 2
+                && view.durable_effects.iter().all(|e| e.state == "confirmed")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let captured = inspect(f, controller, operation).await;
+    assert_telephone_once(&captured, TELEPHONE_COMMITTED, 2);
+    // E-e: the replacement's expiry is the owner's admission expiry.
+    let expiry: i64 = captured
+        .owner
+        .as_ref()
+        .and_then(|o| o.expires_at)
+        .map(|ms| ms / 1000)
+        .unwrap_or_else(|| panic!("owner holds no expiry: {captured:?}"));
     let first = status(f, controller, operation).await;
     let original = first.record_id;
     assert_eq!(peer.unique(), 1);
@@ -94,11 +112,9 @@ pub(super) async fn wait_for_original_expiry(
             let pending = status(f, controller, operation).await;
             assert_eq!(pending.record_id, original);
             assert!(pending.result.is_none());
-            assert_eq!(pending.effects.len(), 8);
-            assert!(pending
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            // E-e: was 8 confirmed Store effects at attempt 1, unchanged.
+            let view = inspect(f, controller, operation).await;
+            assert_eq!(effects_of(&view), effects_of(&captured));
             premature_unknown |= pending.state == OperationState::Unknown;
             if tokio::time::Instant::now() >= from_capture
                 && chrono::Utc::now().timestamp() > expiry
@@ -125,10 +141,14 @@ pub(super) async fn verify_refused(
     peer: &PeerSip,
     adapter: &SipAdapter,
 ) {
-    let runtime: String = db.query_row(
-        "SELECT n.candidate_runtime_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1",
-        [operation], |r| r.get(0),
-    ).unwrap();
+    // E-e: the candidate runtime is owner memory.
+    let held = inspect(f, controller, operation).await;
+    let runtime: String = held
+        .owner
+        .as_ref()
+        .and_then(|o| o.candidate.as_ref())
+        .map(|c| c.runtime_connection_id.clone())
+        .unwrap_or_else(|| panic!("owner names no candidate: {held:?}"));
     let candidate = rvoip_core::ids::ConnectionId::from_string(runtime);
     until(|| {
         peer.methods.lock().unwrap().contains(&Method::Bye)
@@ -137,18 +157,36 @@ pub(super) async fn verify_refused(
     .await;
     // The physical BYE and the journal transaction are separate observations.
     // Wait for settlement on this record before inspecting the signed result.
-    until(|| db.query_row(
-        "SELECT state='unknown' FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",
-        [operation], |r| r.get::<_, bool>(0),
-    ).unwrap()).await;
+    // E-e: a runtime replace has no Store operations row (D6); its settled
+    // state is the one operation dispatch's (connect-durable).
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while status(f, controller, operation).await.state != OperationState::Unknown {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     let result = status(f, controller, operation).await;
     assert_eq!(result.state, OperationState::Unknown);
     assert!(result.result.is_none());
-    assert_eq!(result.effects.len(), 8);
-    assert!(result
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+    // E-e: was 8 confirmed Store effects at attempt 1.
+    let settled = inspect(f, controller, operation).await;
+    assert_eq!(
+        settled.durable_state.as_deref(),
+        Some("unknown"),
+        "{settled:?}"
+    );
+    assert_eq!(settled.durable_effects.len(), 2, "{settled:?}");
+    assert!(
+        settled
+            .durable_effects
+            .iter()
+            .all(|e| e.state == "confirmed"),
+        "{settled:?}"
+    );
+    if settled.owner.is_some() {
+        assert_telephone_once(&settled, TELEPHONE_COMMITTED, 2);
+    }
     let live: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN operations o

@@ -13,33 +13,31 @@ struct Phase {
     readiness: bool,
 }
 
-fn read_control_timeline(database: &std::path::Path, operation: &str) -> Vec<(Instant, Phase)> {
-    let db =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    let mut query = db.prepare(
-        "WITH phase(name,confirmed) AS (
-            SELECT p.phase, p.observation_json IS NOT NULL AND e.state='confirmed'
-            FROM operations o JOIN telephone_replacement_phases p ON p.operation_record_id=o.record_id
-            JOIN operation_effects e ON e.id=p.effect_id AND e.operation_record_id=o.record_id
-            WHERE o.command_type='connection.replace' AND o.operation_id=?1)
-         SELECT EXISTS(SELECT 1 FROM phase WHERE name='attach' AND confirmed),
-                EXISTS(SELECT 1 FROM phase WHERE name='activate' AND confirmed),
-                EXISTS(SELECT 1 FROM phase WHERE name='readiness')",
-    ).unwrap();
+fn read_control_timeline(
+    service: &connect_service::Service,
+    operation: &str,
+) -> Vec<(Instant, Phase)> {
+    // E-e: was the Store phase rows joined to their confirmed effects. The
+    // phases are the owner's TelephonePhase steps: attach and activate
+    // taken, readiness taken at all.
+    let step = |phases: &[String], name: &str| {
+        phases
+            .iter()
+            .any(|p| p.starts_with("TelephonePhase") && p.contains(&format!("phase: {name:?}")))
+    };
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut states = Vec::new();
     let mut activated = None;
     loop {
-        let phase = query
-            .query_row([operation], |row| {
-                Ok(Phase {
-                    attached: row.get(0)?,
-                    activated: row.get(1)?,
-                    readiness: row.get(2)?,
-                })
-            })
-            .unwrap();
+        let phases = service
+            .replace_owner_for_test(operation)
+            .map(|o| o.phases)
+            .unwrap_or_default();
+        let phase = Phase {
+            attached: step(&phases, "attach"),
+            activated: step(&phases, "activate"),
+            readiness: step(&phases, "readiness"),
+        };
         let now = Instant::now();
         if states.last().is_none_or(|(_, last)| *last != phase) {
             states.push((now, phase));
@@ -73,11 +71,11 @@ pub(in super::super) async fn through_private_activation(
             .await
             .unwrap()
             .unwrap();
-        let database = f.config.database.clone();
+        let service = f.server.service.clone();
         let operation = command.operation_id.clone();
         let before_submit = Instant::now();
         let observed =
-            tokio::task::spawn_blocking(move || read_control_timeline(&database, &operation));
+            tokio::task::spawn_blocking(move || read_control_timeline(&service, &operation));
         controller.transition(command.clone()).await.unwrap();
         let timeline = observed.await.unwrap();
         done_tx

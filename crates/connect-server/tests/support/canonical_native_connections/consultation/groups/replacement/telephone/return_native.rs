@@ -57,17 +57,23 @@ pub(super) async fn run(
     let root = controller.transition(command.clone()).await.unwrap();
     let prepared = wait_prepared(f, key, &command.operation_id).await;
     let original_cutoff = decoded_readiness::original_cutoff(&prepared);
-    let plan: String = db
+    // E-e: the plan is owner memory (the candidate at generation 3); the
+    // source generation it planned against is the source connection's.
+    let planned = inspect(f, key, &command.operation_id)
+        .await
+        .owner
+        .and_then(|o| o.candidate)
+        .expect("owner names the return candidate");
+    assert_eq!(planned.generation, 3);
+    let source_generation: u64 = db
         .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
+            "SELECT generation FROM connections WHERE id=?1",
+            [command.connection_id.as_ref().unwrap()],
             |r| r.get(0),
         )
         .unwrap();
-    let plan: Value = serde_json::from_str(&plan).unwrap();
-    assert_eq!(plan["generation"], 3);
-    assert_eq!(plan["source_generation"], 2);
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
+    assert_eq!(source_generation, 2);
+    let candidate = planned.connection_id.clone();
     let offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"telephone-return-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
     let mut client = CanonicalClient::open(target.clone()).await.unwrap();
     let allocation = client
@@ -109,12 +115,10 @@ pub(super) async fn run(
     let staged_until = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let staged = status(f, key, &command.operation_id).await;
-        if staged.effects.len() == 5
-            && staged
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed)
-        {
+        // E-e: was 5 confirmed Store effects.
+        let view = inspect(f, key, &command.operation_id).await;
+        if phase_count(&view, "Started") > 0 {
+            assert_phases_once(&view, &native_phases(false, "Started"));
             break;
         }
         assert_eq!(
@@ -183,11 +187,12 @@ pub(super) async fn run(
     assert_eq!(done.result.as_ref().unwrap()["generation"], 3);
     assert_eq!(done.result.as_ref().unwrap()["participant_id"], participant);
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
-    assert_eq!(done.effects.len(), 7);
-    assert!(done
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+    // E-e: was 7 confirmed Store effects at attempt 1.
+    assert_cut_once(
+        &inspect(f, key, &command.operation_id).await,
+        &native_phases(false, "Committed"),
+        "completed",
+    );
     until(|| phone.methods.lock().unwrap().contains(&Method::Bye)).await;
     until(|| {
         db.query_row(

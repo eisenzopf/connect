@@ -132,13 +132,13 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     let prepared = wait_prepared(f, &key.id, &command.operation_id).await;
     assert_eq!(prepared.record_id.as_str(), root_record);
     let cutoff = decoded_readiness::original_cutoff(&prepared);
-    let candidate: String = db
-        .query_row(
-            "SELECT candidate_connection_id FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |row| row.get(0),
-        )
-        .unwrap();
+    // E-e: the planned candidate is owner memory.
+    let candidate: String = inspect(f, &key.id, &command.operation_id)
+        .await
+        .owner
+        .and_then(|o| o.candidate)
+        .map(|c| c.connection_id)
+        .expect("owner names the SIP-cut candidate");
     let offer = json!({
         "substrate":"quic", "capabilities":capabilities(),
         "streams_offered":[{"id":"sip-cut-candidate-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],
