@@ -73,6 +73,7 @@ pub(crate) enum Operator {
 
 include!(concat!(env!("OUT_DIR"), "/model.rs"));
 include!(concat!(env!("OUT_DIR"), "/native_handoff_recovery.rs"));
+include!(concat!(env!("OUT_DIR"), "/runtime_groups.rs"));
 
 /// Whether this binary can read the original native handoff's historical
 /// witness under its recorded model. This grants no permission to issue an

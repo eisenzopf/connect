@@ -8,7 +8,7 @@ The chart format has no note field on transitions (unknown fields are rejected),
 
 ## Approved rules that replace a V2 rule for the same input
 
-The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. When the old path is retired, the V2 row can be removed in a later release.
+The existing connect-service path (`orchestration_owner`, `canonical_handoff`) and the reviewed scenarios drive the V2 rows below through the generated model. Changing those rows would change that path, so the V2 row stays and the approved V3 rule uses its own input name. `orchestration/superseded-v2-rows.json` lists these V2 rows by ID. Runtime transition groups (`Model::runtime_group`, `Model::decide_runtime`) exclude them, which `crates/connect-orchestration/tests/v3_runtime_rules.rs` checks. When the old path is retired, a later release may remove a listed row (with any event, guard or effect only removed rows used); removing or changing any other V2 row is still rejected by the superset checks.
 
 | D-id | V2 row kept for the existing path | V3 row stating the approved rule |
 | --- | --- | --- |
@@ -207,7 +207,7 @@ D3, D4, D5, D6, D7, D8, D13 and D14 add rows on new inputs or from new states; n
 | 179 | transition | `ORCH-END/connection.end-declared` | (none) | on `connection.end` from {"Connection.transport": ["declared"]} [currentAuthority, currentRevision] -> {"Connection.transport": "ended"}; emit [] | inventory C9 | crates/connect-session-runtime/src/connection/mod.rs:446-460 |
 | 180 | transition | `ORCH-END/connection.end-reserving` | (none) | on `connection.end` from {"Connection.transport": ["reserving"]} [currentAuthority, currentRevision] -> {"Connection.transport": "ending"}; emit [] | inventory C10 (no attempt bound: finishes on the writer's report) | crates/connect-session-runtime/src/connection/mod.rs:474, :680-687 |
 
-Also changed: `model_version` 2 → 3; `orchestration/native-handoff-recovery.json` adds release 3 with readable predecessors 1 and 2 (justified by the superset property; a V3 reader must keep reading in-flight V2 handoffs on the existing path).
+Also changed: `orchestration/superseded-v2-rows.json` added (the V2 rows replaced by D1, D2, D9, D10, D11, D12 and C2); `model_version` 2 → 3; `orchestration/native-handoff-recovery.json` adds release 3 with readable predecessors 1 and 2 (justified by the superset property; a V3 reader must keep reading in-flight V2 handoffs on the existing path).
 
 ## Not changed: rejected and dropped items
 

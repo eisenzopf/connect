@@ -9,6 +9,7 @@ use connect_orchestration::compiler::{
 use recovery::Catalog;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 const CATALOG: &str = include_str!("../../../orchestration/native-handoff-recovery.json");
 const V1: &[u8] = include_bytes!("../../../orchestration/history/v1.yaml");
@@ -32,11 +33,60 @@ fn release(releases: &Value, version: u64) -> &str {
         .unwrap()
 }
 
+const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows.json");
+
+fn superseded() -> BTreeSet<String> {
+    let list: Value = serde_json::from_str(SUPERSEDED).unwrap();
+    list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// Every element of `old` is present unchanged in `new`. Regions keep their
 /// initial state and scope and their states as a prefix; transitions keep
 /// their order as a prefix. New rows, events, guards, effects, facts, states
 /// and regions are additions only, so no recorded predecessor rule changes.
-fn assert_superset(old: &Value, new: &Value) {
+/// The one permitted removal is a row listed in `superseded` (replaced by an
+/// approved rule), with any event, guard or effect only those removed rows used.
+fn assert_superset(old: &Value, new: &Value, superseded: &BTreeSet<String>) {
+    let present: BTreeSet<&str> = new["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    let (kept, removed): (Vec<&Value>, Vec<&Value>) = old["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .partition(|row| present.contains(row["id"].as_str().unwrap()));
+    for row in &removed {
+        let id = row["id"].as_str().unwrap();
+        assert!(superseded.contains(id), "transition {id} removed");
+    }
+    // Names that only removed superseded rows referenced may go with them.
+    let names = |rows: &[&Value]| -> BTreeSet<String> {
+        rows.iter()
+            .flat_map(|row| {
+                let mut names = vec![row["on"].as_str().unwrap().to_owned()];
+                for key in ["guards", "emit"] {
+                    names.extend(
+                        row[key]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|n| n.as_str().unwrap().to_owned()),
+                    );
+                }
+                names
+            })
+            .collect()
+    };
+    let still_used = names(&kept);
+    let orphaned: BTreeSet<String> = names(&removed).difference(&still_used).cloned().collect();
     for (key, value) in old.as_object().unwrap() {
         if key == "model_version" {
             continue;
@@ -58,11 +108,27 @@ fn assert_superset(old: &Value, new: &Value) {
             }
             Value::Object(entries) => {
                 for (name, entry) in entries {
-                    assert_eq!(&next[name], entry, "{key}.{name} changed");
+                    let removable = matches!(key.as_str(), "events" | "guards" | "effects")
+                        && orphaned.contains(name)
+                        && next.get(name).is_none();
+                    if !removable {
+                        assert_eq!(&next[name], entry, "{key}.{name} changed");
+                    }
+                }
+            }
+            Value::Array(_) if key == "transitions" => {
+                let rows = next.as_array().unwrap();
+                assert!(rows.len() >= kept.len(), "transitions");
+                for (grown, row) in rows.iter().zip(&kept) {
+                    assert_eq!(grown, *row, "transitions");
                 }
             }
             Value::Array(rows) => {
-                assert_eq!(&next.as_array().unwrap()[..rows.len()], rows.as_slice(), "{key}");
+                assert_eq!(
+                    &next.as_array().unwrap()[..rows.len()],
+                    rows.as_slice(),
+                    "{key}"
+                );
             }
             scalar => assert_eq!(next, scalar, "{key}"),
         }
@@ -89,7 +155,11 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let three = release(&releases, 3);
     assert_ne!(one, two);
     assert_ne!(two, three);
-    assert_eq!(sha(V2), two, "the frozen V2 source is the reviewed V2 release");
+    assert_eq!(
+        sha(V2),
+        two,
+        "the frozen V2 source is the reviewed V2 release"
+    );
     assert_eq!(sha(ACTIVE), MODEL_HASH);
 
     let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
@@ -110,7 +180,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
         version => panic!("review release {version} against its native recovery policy"),
     }
     // V3 only adds to V2, and V2 only adds the release number to V1.
-    assert_superset(&v2, &active);
+    assert_superset(&v2, &active, &superseded());
     assert_eq!(
         v2.as_object_mut().unwrap().remove("model_version"),
         Some(json!(2))
@@ -160,4 +230,71 @@ fn duplicate_or_unreviewed_recovery_edges_fail_the_build() {
     reused_digest["models"][0]["sha256"] = v2["sha256"].clone();
     reject(reused_digest);
     reject(json!({"models":[v1,v2,v2]}));
+}
+
+fn removing(chart: &Value, id: &str) -> Value {
+    let mut chart = chart.clone();
+    let rows = chart["transitions"].as_array_mut().unwrap();
+    let before = rows.len();
+    rows.retain(|row| row["id"] != id);
+    assert_eq!(rows.len() + 1, before, "{id}");
+    chart
+}
+
+fn superset_holds(old: &Value, new: &Value) -> bool {
+    let list = superseded();
+    std::panic::catch_unwind(|| assert_superset(old, new, &list)).is_ok()
+}
+
+#[test]
+fn only_superseded_v2_rows_may_be_removed_later() {
+    let v2: Value = serde_json::from_slice(V2).unwrap();
+    let active: Value = serde_json::from_slice(ACTIVE).unwrap();
+    assert!(superset_holds(&v2, &active));
+    let listed = superseded();
+    for id in &listed {
+        assert!(superset_holds(&v2, &removing(&active, id)), "{id}");
+    }
+    // Every listed row at once, with the event only they consumed.
+    let mut all = active.clone();
+    for id in &listed {
+        all = removing(&all, id);
+    }
+    all["events"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation.cancel:possible-submission")
+        .unwrap();
+    assert!(superset_holds(&v2, &all));
+    // Any unlisted V2 row, or an event a kept row still uses, cannot go.
+    let unlisted = v2["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .filter(|id| !listed.contains(*id))
+        .collect::<Vec<_>>();
+    assert_eq!(unlisted.len() + listed.len(), 145);
+    for id in unlisted {
+        assert!(!superset_holds(&v2, &removing(&active, id)), "{id}");
+    }
+    let mut kept_event = removing(&active, "ORCH-OPERATION/cancel");
+    kept_event["events"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation.cancel")
+        .unwrap();
+    assert!(
+        !superset_holds(&v2, &kept_event),
+        "operation.cancel is still used"
+    );
+    // Changing a listed row in place is still a change.
+    let mut edited = active.clone();
+    edited["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "ORCH-OPERATION/cancel")
+        .unwrap()["guards"] = json!(["correlated"]);
+    assert!(!superset_holds(&v2, &edited));
 }

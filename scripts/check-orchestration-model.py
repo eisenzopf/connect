@@ -216,8 +216,27 @@ def validate_traces(model, index, traces):
             check(all(state[k] == v for k, v in step.get("state", {}).items()), f"{label}: wrong result state")
 
 
-def contains(model, reference):
-    """Every reference element is present unchanged; later releases only add."""
+def superseded_rows():
+    """V2 rows replaced by an approved rule; a later release may remove them."""
+    return {row["id"] for row in read(ROOT / "orchestration" / "superseded-v2-rows.json")["rows"]}
+
+
+def contains(model, reference, superseded=frozenset()):
+    """Every reference element is present unchanged; later releases only add.
+
+    The one permitted removal is a transition listed in `superseded`, with any
+    event, guard or effect that only the removed rows referenced.
+    """
+    present = {row["id"] for row in model.get("transitions", [])}
+    kept = [row for row in reference["transitions"] if row["id"] in present]
+    removed = [row for row in reference["transitions"] if row["id"] not in present]
+    if any(row["id"] not in superseded for row in removed):
+        return False
+
+    def names(rows):
+        return {name for row in rows for name in [row["on"], *row["guards"], *row["emit"]]}
+
+    orphaned = names(removed) - names(kept)
     for key, value in reference.items():
         grown = model.get(key)
         if key == "regions":
@@ -226,9 +245,15 @@ def contains(model, reference):
                 if (other.get("initial"), other.get("scope")) != (region["initial"], region["scope"]) \
                         or other.get("states", [])[:len(region["states"])] != region["states"]:
                     return False
-        elif isinstance(value, dict):
-            if any(grown.get(name) != entry for name, entry in value.items()):
+        elif key == "transitions":
+            if grown[:len(kept)] != kept:
                 return False
+        elif isinstance(value, dict):
+            for name, entry in value.items():
+                removable = key in {"events", "guards", "effects"} and name in orphaned \
+                    and name not in grown
+                if not removable and grown.get(name) != entry:
+                    return False
         elif isinstance(value, list):
             if grown[:len(value)] != value:
                 return False
@@ -244,7 +269,8 @@ def load():
     model = read(ROOT / "orchestration" / "connect.yaml")
     reference = read(DIRECTORY / "model.yaml")
     check(
-        contains({k: v for k, v in model.items() if k != "model_version"}, reference),
+        contains({k: v for k, v in model.items() if k != "model_version"}, reference,
+                 superseded_rows()),
         "orchestration/connect.yaml changes or removes an element of orchestration-readiness/model.yaml",
     )
     model = reference

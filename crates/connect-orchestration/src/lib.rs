@@ -8,7 +8,9 @@
 pub mod compiler;
 pub mod typed;
 
-pub use compiler::{production_model, Effect, EffectOutcomeKind, EventId, Model};
+pub use compiler::{
+    production_model, Effect, EffectOutcomeKind, EventId, Model, SUPERSEDED_V2_ROWS,
+};
 
 use compiler::{Guard, Operand, Operator};
 use serde::{Deserialize, Serialize};
@@ -226,6 +228,43 @@ impl Model {
         arguments: &Values,
         facts: &Values,
     ) -> Result<Decision, ReduceError> {
+        self.select(state, event, arguments, facts, |_| true)
+    }
+
+    /// Transition IDs of `event` that the session runtime may select: every
+    /// row except the V2 rows listed in `orchestration/superseded-v2-rows.json`,
+    /// which an approved rule replaced and only the existing service path uses.
+    pub fn runtime_group(&self, event: EventId) -> impl Iterator<Item = &'static str> {
+        event
+            .definition()
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .filter(|id| !SUPERSEDED_V2_ROWS.contains(id))
+    }
+
+    /// `decide_typed` restricted to the event's runtime group. A state that
+    /// only a superseded row matches is out of state.
+    pub fn decide_runtime(
+        &self,
+        state: &State,
+        event: EventId,
+        arguments: &Values,
+        facts: &Values,
+    ) -> Result<Decision, ReduceError> {
+        self.select(state, event, arguments, facts, |id| {
+            !SUPERSEDED_V2_ROWS.contains(&id)
+        })
+    }
+
+    fn select(
+        &self,
+        state: &State,
+        event: EventId,
+        arguments: &Values,
+        facts: &Values,
+        selectable: impl Fn(&'static str) -> bool,
+    ) -> Result<Decision, ReduceError> {
         let definition = event.definition();
         let event = definition.name;
         if definition.fields.len() != arguments.len()
@@ -246,11 +285,12 @@ impl Model {
         }
         // The compiler rejects intersecting source predicates for each event.
         let row = definition.rows.iter().find(|row| {
-            row.from.iter().all(|source| {
-                state
-                    .get(source.region)
-                    .is_some_and(|value| source.states.contains(&value))
-            })
+            selectable(row.id)
+                && row.from.iter().all(|source| {
+                    state
+                        .get(source.region)
+                        .is_some_and(|value| source.states.contains(&value))
+                })
         });
         let Some(row) = row else {
             return Ok(Decision::refused(state, Outcome::OutOfState));

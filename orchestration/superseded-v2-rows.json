@@ -1,0 +1,81 @@
+{
+  "description": "V2 transition rows replaced by an approved rule (owner rulings of December 13, 2026). Each row stays in the chart for the existing service path until that path is retired. Runtime transition groups exclude these rows, and a later release may remove them; any other change to a V2 row is rejected. Source: orchestration/history/v3-changes.md, 'Approved rules that replace a V2 rule for the same input'.",
+  "rows": [
+    {
+      "id": "ORCH-OPERATION/cancel",
+      "rule": "D1",
+      "replaced_by": [
+        "ORCH-OPERATION/cancel-requested",
+        "ORCH-OPERATION/cancel-confirmed"
+      ]
+    },
+    {
+      "id": "ORCH-OPERATION/cancel-after-submit",
+      "rule": "D1",
+      "replaced_by": [
+        "ORCH-OPERATION/cancel-requested-submitted",
+        "ORCH-OPERATION/abort-unknown"
+      ]
+    },
+    {
+      "id": "ORCH-OPERATION/cancel-uncertain",
+      "rule": "D1",
+      "replaced_by": []
+    },
+    {
+      "id": "ORCH-OPERATION/effect-deadline",
+      "rule": "D2",
+      "replaced_by": [
+        "ORCH-OPERATION/deadline-expire",
+        "ORCH-OPERATION/deadline-abort",
+        "ORCH-OPERATION/expiry-confirmed",
+        "ORCH-OPERATION/restart-expired"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/definite-no-cut",
+      "rule": "D9",
+      "replaced_by": [
+        "ORCH-REPLACE/cut-unpublished"
+      ]
+    },
+    {
+      "id": "ORCH-NOTIFY/after-cut",
+      "rule": "D10",
+      "replaced_by": [
+        "ORCH-NOTIFY/after-cut-no-drain"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/cancel-reserving-move.target-withdrawn",
+      "rule": "D11",
+      "replaced_by": [
+        "ORCH-REPLACE/reservation-withdrawn"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/cancel-reserving-move.prepare-deadline",
+      "rule": "D11",
+      "replaced_by": [
+        "ORCH-REPLACE/reservation-expired"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/withdraw-during-cut",
+      "rule": "D12",
+      "replaced_by": [
+        "ORCH-REPLACE/withdraw-during-cut-deferred",
+        "ORCH-REPLACE/cut-unpublished-withdrawn",
+        "ORCH-NOTIFY/after-cut-revoked"
+      ]
+    },
+    {
+      "id": "ORCH-CONNECTION-PREPARE/connection.offer",
+      "rule": "C2",
+      "replaced_by": [
+        "ORCH-CONNECTION-PREPARE/offer-reserve",
+        "ORCH-CONNECTION-PREPARE/offer-reserved"
+      ]
+    }
+  ]
+}
