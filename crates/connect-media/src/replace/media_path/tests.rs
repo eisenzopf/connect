@@ -567,16 +567,60 @@ fn publisher_and_medium_come_only_from_the_scope_session_entry() {
         entry("retained", "s", vec![]),
         entry("pub", "s", vec![req("v", Medium::Video, Direction::Send)]),
     ];
-    let (found, medium) = publisher(&entries, "s", &source());
+    let (found, medium) = publisher(&pending(), &entries, "s", &source());
     assert_eq!(found.map(|e| e.connection.as_str()), Some("pub"));
     assert_eq!(medium, Some(Medium::Video));
-    assert_eq!(publisher(&entries, "other", &source()), (None, None));
+    assert_eq!(
+        publisher(&pending(), &entries, "other", &source()),
+        (None, None)
+    );
     let unselected = Source {
         logical_id: "a".into(),
         ..source()
     };
-    let (found, medium) = publisher(&entries, "s", &unselected);
+    let (found, medium) = publisher(&pending(), &entries, "s", &unselected);
     assert!(found.is_some() && medium.is_none());
+}
+
+#[test]
+fn an_unrelated_peer_never_publishes_or_joins_the_route() {
+    // "peer" is in the session but is neither the intent source, the
+    // retained connection nor the requested publisher.
+    let entries = vec![
+        entry("peer", "s", vec![req("v", Medium::Video, Direction::Send)]),
+        entry("pub", "s", vec![req("v", Medium::Video, Direction::Send)]),
+        entry("retained", "s", vec![]),
+        entry("source", "s", vec![]),
+    ];
+    let from_peer = Source {
+        connection: "peer".into(),
+        ..source()
+    };
+    // A peer only joins when it is the requested publisher itself.
+    let (found, _) = publisher(&pending(), &entries, "s", &source());
+    assert_eq!(found.map(|e| e.connection.as_str()), Some("pub"));
+    let route = |e: Enrollment| match e {
+        Enrollment::Register { route } => route,
+        other => panic!("{other:?}"),
+    };
+    let enrolled =
+        route(enroll(&Routes::default(), &pending(), &entries, &source()).expect("enroll"));
+    assert_eq!(enrolled, ["pub", "retained", "source"], "peer left out");
+    let enrolled =
+        route(enroll(&Routes::default(), &pending(), &entries, &from_peer).expect("enroll"));
+    assert_eq!(enrolled, ["peer", "retained", "source"], "pub left out");
+
+    // A publisher absent from the registry is refused even though another
+    // unrelated connection is present.
+    let only_peer = vec![entry("peer", "s", vec![])];
+    assert_eq!(
+        enroll(&Routes::default(), &pending(), &only_peer, &source()),
+        Err(EnrollRefusal::Live(LiveRefusal::Forbidden))
+    );
+    assert_eq!(
+        publisher(&pending(), &only_peer, "s", &source()),
+        (None, None)
+    );
 }
 
 #[test]
@@ -726,7 +770,7 @@ fn enrollment_registers_once_needs_the_publisher_and_caps_routes() {
     let route: Vec<String> = vec!["pub".into(), "retained".into()];
     let mut routes = Routes::default();
     let mut owner = LiveGenerations::default();
-    let first = enroll(&routes, &entries, &source()).expect("enroll");
+    let first = enroll(&routes, &pending(), &entries, &source()).expect("enroll");
     assert_eq!(
         first,
         Enrollment::Register {
@@ -743,7 +787,7 @@ fn enrollment_registers_once_needs_the_publisher_and_caps_routes() {
     );
     assert!(owner.current(&lease));
     assert_eq!(
-        enroll(&routes, &entries, &source()),
+        enroll(&routes, &pending(), &entries, &source()),
         Ok(Enrollment::AlreadyEnrolled)
     );
     assert_eq!(
@@ -757,7 +801,7 @@ fn enrollment_registers_once_needs_the_publisher_and_caps_routes() {
         ..source()
     };
     assert_eq!(
-        enroll(&routes, &entries, &absent),
+        enroll(&routes, &pending(), &entries, &absent),
         Err(EnrollRefusal::Live(LiveRefusal::Forbidden)),
         "publisher outside the source session"
     );
@@ -773,7 +817,7 @@ fn enrollment_registers_once_needs_the_publisher_and_caps_routes() {
         );
     }
     assert!(matches!(
-        enroll(&full, &entries, &source()),
+        enroll(&full, &pending(), &entries, &source()),
         Ok(Enrollment::Register { .. })
     ));
     full.apply(
@@ -785,7 +829,7 @@ fn enrollment_registers_once_needs_the_publisher_and_caps_routes() {
     );
     assert_eq!(full.len(), ROUTE_CAPACITY);
     assert_eq!(
-        enroll(&full, &entries, &source()),
+        enroll(&full, &pending(), &entries, &source()),
         Err(EnrollRefusal::Capacity)
     );
 }
@@ -854,7 +898,7 @@ fn a_whole_media_path_run_keeps_its_progress_in_owner_memory() {
         entry("retained", "s", vec![]),
     ];
     for _ in 0..2 {
-        let e = enroll(&routes, &entries, &source()).expect("enroll");
+        let e = enroll(&routes, &pending(), &entries, &source()).expect("enroll");
         if let Some(effect) = routes.apply(e, &mut gens, OP) {
             to_durable(&effect);
             memory.push(effect);
@@ -872,7 +916,7 @@ fn a_whole_media_path_run_keeps_its_progress_in_owner_memory() {
         permits: true,
     })
     .expect("gate");
-    let (found, _) = publisher(&entries, "s", &source());
+    let (found, _) = publisher(&pending(), &entries, "s", &source());
     receive_scene(&live, routes.lease(&route), &a_scope(), &source(), found).expect("receive");
     receiver_epoch(
         &live,

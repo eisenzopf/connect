@@ -381,16 +381,25 @@ pub fn route_ids(pending: &Pending, source: &Source) -> Vec<String> {
     ids
 }
 
-/// The publisher among the scope session's route entries, and the medium of
-/// the requested logical stream if the publisher selected it.
+/// Whether a registry entry may take part in this route: one of the at most
+/// three owners ([`route_ids`]) and in `session`. Any other peer never joins
+/// the route or publishes into it.
+fn on_route(ids: &[String], session: &str, entry: &RouteEntry) -> bool {
+    entry.session == session && ids.contains(&entry.connection)
+}
+
+/// The publisher among this route's entries in the scope session, and the
+/// medium of the requested logical stream if the publisher selected it.
 pub fn publisher<'a>(
+    pending: &Pending,
     entries: &'a [RouteEntry],
     session: &str,
     source: &Source,
 ) -> (Option<&'a RouteEntry>, Option<Medium>) {
+    let ids = route_ids(pending, source);
     let entry = entries
         .iter()
-        .find(|e| e.connection == source.connection && e.session == session);
+        .find(|e| e.connection == source.connection && on_route(&ids, session, e));
     let medium = entry.and_then(|e| {
         e.selected
             .iter()
@@ -483,16 +492,20 @@ pub enum EnrollRefusal {
     Capacity,
 }
 
-/// `enroll_private_source`: the publisher must be among the source
-/// session's route entries; a route already enrolled is not registered again.
+/// `enroll_private_source`: the route is this replacement's source, retained
+/// peer and the publisher ([`route_ids`]) in the source session, and the
+/// publisher must be among them; a route already enrolled is not registered
+/// again.
 pub fn enroll(
     routes: &Routes,
+    pending: &Pending,
     entries: &[RouteEntry],
     source: &Source,
 ) -> Result<Enrollment, EnrollRefusal> {
+    let ids = route_ids(pending, source);
     let route: Vec<String> = entries
         .iter()
-        .filter(|e| e.session == source.session)
+        .filter(|e| on_route(&ids, &source.session, e))
         .map(|e| e.connection.clone())
         .collect();
     if !route.contains(&source.connection) {
