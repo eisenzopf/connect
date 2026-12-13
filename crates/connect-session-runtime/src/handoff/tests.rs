@@ -1,0 +1,967 @@
+//! Unit and property tests for the handoff family. Pure memory: no I/O.
+use super::*;
+use crate::session::Direction;
+
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+fn p(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+fn o(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+fn t(s: &str) -> TrackId {
+    TrackId::new(s).unwrap()
+}
+fn e(source: &str, receiver: &str) -> Edge {
+    Edge {
+        source: c(source),
+        receiver: c(receiver),
+        track: t("audio"),
+    }
+}
+fn tx() -> TrackKey {
+    TrackKey {
+        track: t("audio"),
+        direction: Direction::Send,
+    }
+}
+fn has(s: &Session, source: &str, receiver: &str) -> bool {
+    s.edges().any(|x| x == &e(source, receiver))
+}
+fn edges(s: &Session) -> BTreeSet<(String, String)> {
+    s.edges()
+        .map(|x| (x.source.to_string(), x.receiver.to_string()))
+        .collect()
+}
+fn set(xs: &[&str]) -> BTreeSet<ConnectionId> {
+    xs.iter().map(|x| c(x)).collect()
+}
+
+/// Customer `r`, agent `a` (primary), supervisor `x` listening to both, and
+/// the consultant's fresh device `b`.
+fn fixture() -> Session {
+    let mut s = Session::new(64);
+    s.attach(c("r"), p("customer")).unwrap();
+    s.attach(c("a"), p("agent")).unwrap();
+    s.attach(c("x"), p("supervisor")).unwrap();
+    s.attach(c("b"), p("consultant")).unwrap();
+    for (src, rcv) in [("r", "a"), ("a", "r"), ("a", "x"), ("r", "x")] {
+        s.subscribe(e(src, rcv)).unwrap();
+    }
+    s
+}
+
+fn consult_request(original: &str, durable: bool) -> ConsultRequest {
+    ConsultRequest {
+        original: o(original),
+        digest: format!("d-{original}"),
+        remote: c("r"),
+        primary: c("a"),
+        candidate: c("b"),
+        primary_tracks: vec![t("audio")],
+        candidate_tracks: vec![t("audio")],
+        required: vec![tx()],
+        deadline: 100,
+        hold: HoldTreatment::Silence,
+        durable,
+    }
+}
+
+fn accepted(a: Result<Admitted, HandoffError>) -> Vec<HandoffEffect> {
+    match a.expect("admitted") {
+        Admitted::Accepted(e) => e,
+        other => panic!("expected acceptance, got {other:?}"),
+    }
+}
+
+fn candidate_generation(s: &Session) -> u64 {
+    s.attachment(&c("b")).unwrap().generation
+}
+
+/// Admit, prepare and apply a consultation.
+fn applied(s: &mut Session, h: &mut Handoffs) -> OriginalId {
+    accepted(h.consult(s, consult_request("k1", false)));
+    let g = candidate_generation(s);
+    let (outcome, fx) = h.observe_ready(&o("k1"), &tx(), g);
+    assert_eq!(outcome, ReadyOutcome::AllReady);
+    assert_eq!(fx, vec![HandoffEffect::Runnable { original: o("k1") }]);
+    h.apply(s, &o("k1"), 1).expect("applies");
+    o("k1")
+}
+
+fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
+    HandoffRequest {
+        original: o(original),
+        digest: format!("d-{original}"),
+        consultation: Some(o("k1")),
+        from: p("agent"),
+        from_connection: c("a"),
+        to: p("consultant"),
+        to_connection: c("b"),
+        disposition,
+        scope: RoleScope::Session,
+        required: vec![tx()],
+        deadline: 200,
+        durable: false,
+        successor_may_receive: set(&["r"]),
+        successor_audience: set(&["r", "x"]),
+        observer_may_receive: set(&["r"]),
+    }
+}
+
+fn return_request(original: &str) -> ReturnRequest {
+    ReturnRequest {
+        original: o(original),
+        digest: format!("d-{original}"),
+        consultation: o("k1"),
+        retained: c("r"),
+        authorized: [("r", "a"), ("a", "r"), ("a", "x")]
+            .into_iter()
+            .map(|(x, y)| (c(x), c(y)))
+            .collect(),
+    }
+}
+
+/// The privacy rule the module promises. Returns the first violation.
+fn violation(s: &Session, h: &Handoffs) -> Option<String> {
+    for (cid, k) in &h.consultations {
+        let (primary, candidate) = (&k.request.primary, &k.request.candidate);
+        for edge in s.edges() {
+            let touches = |x: &ConnectionId| x == primary || x == candidate;
+            if !k.phase.private_floor() {
+                if &edge.source == candidate || &edge.receiver == candidate {
+                    return Some(format!("{cid}: unapplied candidate has route {edge:?}"));
+                }
+            } else if (touches(&edge.source) || touches(&edge.receiver))
+                && !(touches(&edge.source) && touches(&edge.receiver))
+            {
+                return Some(format!("{cid}: private route leaks {edge:?}"));
+            }
+        }
+    }
+    None
+}
+
+// ---- prepare ------------------------------------------------------------
+
+#[test]
+fn consult_prepares_muted_and_changes_no_route_until_applied() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    let before = edges(&s);
+    let fx = accepted(h.consult(&s, consult_request("k1", false)));
+    let g = candidate_generation(&s);
+    assert_eq!(
+        fx,
+        vec![
+            HandoffEffect::RecordIntent {
+                original: o("k1"),
+                digest: "d-k1".into(),
+                verb: Verb::Consult,
+                linked: None
+            },
+            HandoffEffect::PrepareMuted {
+                original: o("k1"),
+                candidate: c("b"),
+                generation: g,
+                required: vec![tx()]
+            },
+            HandoffEffect::Schedule {
+                original: o("k1"),
+                at: 100,
+                timer: TimerKind::Preparation
+            },
+        ]
+    );
+    assert_eq!(edges(&s), before);
+    assert_eq!(h.apply(&mut s, &o("k1"), 1), Err(ApplyRefusal::NotReady));
+    // A muted candidate cannot be given a route by another path.
+    assert!(!h.admits(&e("r", "b")));
+    assert!(!h.admits(&e("b", "x")));
+    assert!(h.admits(&e("x", "r")));
+}
+
+#[test]
+fn apply_fences_outside_receivers_bridges_privately_and_holds_the_remote() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    h.observe_ready(&o("k1"), &tx(), candidate_generation(&s));
+    let fx = h.apply(&mut s, &o("k1"), 1).unwrap();
+    let want: BTreeSet<(String, String)> = [("r", "x"), ("a", "b"), ("b", "a")]
+        .into_iter()
+        .map(|(x, y)| (x.into(), y.into()))
+        .collect();
+    assert_eq!(edges(&s), want);
+    let rg = s.route_generation();
+    assert!(fx.contains(&HandoffEffect::StartHold {
+        original: o("k1"),
+        remote: c("r"),
+        treatment: HoldTreatment::Silence
+    }));
+    assert_eq!(
+        fx.last(),
+        Some(&HandoffEffect::Settle {
+            original: o("k1"),
+            outcome: Outcome::Applied {
+                route_generation: rg
+            }
+        })
+    );
+    // The withdrawn routes were fenced through the executor.
+    let fenced: BTreeSet<Edge> = fx
+        .iter()
+        .filter_map(|x| match x {
+            HandoffEffect::Session(Effect::FenceRoutes { removed, .. }) => Some(removed.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        fenced,
+        [e("a", "r"), e("a", "x"), e("r", "a")]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(
+        h.receipt(&o("k1")).unwrap().state,
+        ReceiptState::Published {
+            route_generation: rg
+        }
+    );
+    // Media readers see the same single publication.
+    s.publish_routes();
+    let view = s.route_view().current();
+    assert!(!view.admits(&c("a"), &c("r"), &t("audio")));
+    assert!(view.admits(&c("a"), &c("b"), &t("audio")));
+    // The private floor holds against every other path.
+    assert!(!h.admits(&e("a", "r")));
+    assert!(!h.admits(&e("r", "b")));
+    assert!(!h.admits(&e("b", "x")));
+    assert!(h.admits(&e("r", "x")));
+    assert_eq!(violation(&s, &h), None);
+}
+
+#[test]
+fn the_privacy_checker_can_fail() {
+    // Counter-test: an unguarded subscription is caught by the checker the
+    // property test relies on.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    s.subscribe(e("b", "r")).unwrap();
+    assert!(violation(&s, &h).is_some());
+}
+
+#[test]
+fn durable_consult_waits_for_the_reservation_and_releases_a_late_one() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    let fx = accepted(h.consult(&s, consult_request("k1", true)));
+    assert!(!fx
+        .iter()
+        .any(|x| matches!(x, HandoffEffect::PrepareMuted { .. })));
+    assert_eq!(h.phase(&o("k1")), Some(&ConsultPhase::Reserving));
+    let (outcome, _) = h.observe_ready(&o("k1"), &tx(), candidate_generation(&s));
+    assert_eq!(outcome, ReadyOutcome::Stale);
+    let fx = h.reserved(&o("k1"));
+    assert!(matches!(fx[..], [HandoffEffect::PrepareMuted { .. }]));
+    assert_eq!(h.phase(&o("k1")), Some(&ConsultPhase::Preparing));
+
+    // Cancelled while reserving: the late reservation is released.
+    let mut s2 = fixture();
+    let mut h2 = Handoffs::new(16);
+    accepted(h2.consult(&s2, consult_request("k2", true)));
+    let fx = h2.cancel(&o("k2")).unwrap();
+    assert_eq!(
+        fx,
+        vec![
+            HandoffEffect::InspectReservation { original: o("k2") },
+            HandoffEffect::Settle {
+                original: o("k2"),
+                outcome: Outcome::Cancelled
+            }
+        ]
+    );
+    assert_eq!(
+        h2.reserved(&o("k2")),
+        vec![HandoffEffect::ReleaseReservation { original: o("k2") }]
+    );
+    assert_eq!(h2.reserved(&o("k2")), vec![]);
+    assert_eq!(h2.cancel(&o("k2")), Ok(vec![]));
+    assert_eq!(h2.live_records(), 0);
+    let _ = &mut s2;
+    let _ = &mut s;
+}
+
+#[test]
+fn admission_rules() {
+    let s = fixture();
+    let mut h = Handoffs::new(16);
+    let mut bad = consult_request("k1", false);
+    bad.candidate = c("r");
+    assert_eq!(h.consult(&s, bad), Err(HandoffError::InvalidRequest));
+    let mut bad = consult_request("k1", false);
+    bad.candidate = c("nobody");
+    assert_eq!(h.consult(&s, bad), Err(HandoffError::UnknownAttachment));
+    // The remote's participant cannot be in the private set.
+    let mut s2 = fixture();
+    s2.attach(c("r2"), p("customer")).unwrap();
+    let mut bad = consult_request("k1", false);
+    bad.candidate = c("r2");
+    assert_eq!(h.consult(&s2, bad), Err(HandoffError::WrongParticipant));
+    // A candidate with a route is not private.
+    let mut bad = consult_request("k1", false);
+    bad.candidate = c("x");
+    assert_eq!(h.consult(&s, bad), Err(HandoffError::InvalidRequest));
+
+    accepted(h.consult(&s, consult_request("k1", false)));
+    // Exact replay reads the receipt; another digest conflicts.
+    assert!(matches!(
+        h.consult(&s, consult_request("k1", false)),
+        Ok(Admitted::Replay(_))
+    ));
+    let mut other = consult_request("k1", false);
+    other.digest = "other".into();
+    assert_eq!(h.consult(&s, other), Err(HandoffError::Conflict));
+    // A second consultation on the same connections is busy.
+    assert_eq!(
+        h.consult(&s, consult_request("k2", false)),
+        Err(HandoffError::Busy)
+    );
+}
+
+#[test]
+fn apply_refuses_changes_late_and_expired_work() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    let g = candidate_generation(&s);
+    assert_eq!(
+        h.observe_ready(&o("k1"), &tx(), g + 1).0,
+        ReadyOutcome::Stale
+    );
+    h.observe_ready(&o("k1"), &tx(), g);
+    assert_eq!(
+        h.observe_ready(&o("k1"), &tx(), g).0,
+        ReadyOutcome::Duplicate
+    );
+    assert_eq!(h.apply(&mut s, &o("k1"), 100), Err(ApplyRefusal::Expired));
+    // Someone gave the candidate a route behind the guard's back.
+    s.subscribe(e("x", "b")).unwrap();
+    assert_eq!(h.apply(&mut s, &o("k1"), 1), Err(ApplyRefusal::Changed));
+    assert_eq!(h.expire(&o("k1"), TimerKind::Drain, 500), vec![]);
+    assert_eq!(h.expire(&o("k1"), TimerKind::Preparation, 99), vec![]);
+    let fx = h.expire(&o("k1"), TimerKind::Preparation, 100);
+    assert!(fx.contains(&HandoffEffect::Discard {
+        original: o("k1"),
+        candidate: c("b")
+    }));
+    assert_eq!(h.receipt(&o("k1")).unwrap().state, ReceiptState::Expired);
+    assert_eq!(h.expire(&o("k1"), TimerKind::Preparation, 100), vec![]);
+    assert_eq!(h.consultation_of(&c("a")), None);
+}
+
+#[test]
+fn revocation_before_apply_ends_the_consultation() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    s.withdraw(&p("consultant"), Withdrawal::All, 1);
+    let fx = h.withdrawn(&s, &p("consultant"));
+    assert!(fx.contains(&HandoffEffect::Settle {
+        original: o("k1"),
+        outcome: Outcome::Revoked
+    }));
+    // The candidate departing before apply also revokes.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    s.detach(&c("b"));
+    assert!(!h.connection_ended(&c("b")).is_empty());
+    assert_eq!(h.receipt(&o("k1")).unwrap().state, ReceiptState::Revoked);
+    assert_eq!(h.live_records(), 0);
+}
+use crate::session::Withdrawal;
+
+// ---- commit -------------------------------------------------------------
+
+fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<HandoffEffect> {
+    applied(s, h);
+    let fx = accepted(h.handoff(s, handoff_request("h1", disposition)));
+    assert_eq!(
+        fx[0],
+        HandoffEffect::RecordIntent {
+            original: o("h1"),
+            digest: "d-h1".into(),
+            verb: Verb::Handoff,
+            linked: Some(o("k1"))
+        }
+    );
+    // Exactly one intent for one admission.
+    assert_eq!(
+        fx.iter()
+            .filter(|x| matches!(
+                x,
+                HandoffEffect::RecordIntent { .. }
+                    | HandoffEffect::Session(Effect::RecordIntent { .. })
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        h.phase(&o("k1")),
+        Some(&ConsultPhase::Committing { handoff: o("h1") })
+    );
+    let g = candidate_generation(s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    s.begin_cut(&o("h1"), 2).unwrap();
+    // Under the cut in flight the floor still holds.
+    assert_eq!(violation(s, h), None);
+    h.cut_completed(s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap()
+}
+
+#[test]
+fn handoff_observe_maps_the_held_programme_onto_the_successor() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    let fx = commit(&mut s, &mut h, Disposition::Observe);
+    let want: BTreeSet<(String, String)> = [
+        ("r", "x"),
+        ("b", "r"),
+        ("b", "x"),
+        ("r", "b"),
+        ("r", "a"),
+        ("b", "a"),
+    ]
+    .into_iter()
+    .map(|(x, y)| (x.into(), y.into()))
+    .collect();
+    assert_eq!(edges(&s), want);
+    assert!(!s.attachment(&c("a")).unwrap().sends);
+    assert!(s.attachment(&c("b")).unwrap().sends);
+    assert!(fx.contains(&HandoffEffect::StopHold {
+        original: o("h1"),
+        remote: c("r")
+    }));
+    assert_eq!(h.phase(&o("k1")), None);
+    assert_eq!(h.consultation_of(&c("r")), None);
+    assert_eq!(h.live_records(), 0);
+    assert!(s.receipt(&o("h1")).unwrap().state.is_terminal());
+}
+
+#[test]
+fn handoff_leave_retires_the_primary_and_honours_the_audience() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    let mut req = handoff_request("h1", Disposition::Leave);
+    req.successor_audience = set(&["r"]); // the supervisor may not hear the consultant
+    accepted(h.handoff(&mut s, req));
+    let g = candidate_generation(&s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    s.begin_cut(&o("h1"), 2).unwrap();
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("a") || x.receiver == c("a")));
+    assert!(has(&s, "b", "r") && has(&s, "r", "b"));
+    assert!(!has(&s, "b", "x"));
+    assert_eq!(
+        s.attachment(&c("a")).unwrap().state,
+        AttachmentState::Retired
+    );
+}
+
+#[test]
+fn handoff_that_does_not_publish_keeps_the_private_context() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    let g = candidate_generation(&s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    s.begin_cut(&o("h1"), 2).unwrap();
+    // Uncertain: still committing, still private.
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Uncertain, 3)
+        .unwrap();
+    assert_eq!(
+        h.phase(&o("k1")),
+        Some(&ConsultPhase::Committing { handoff: o("h1") })
+    );
+    assert_eq!(violation(&s, &h), None);
+    // Reconciled as not published: preparing again, then cancelled.
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Unpublished, 4)
+        .unwrap();
+    assert_eq!(
+        h.phase(&o("k1")),
+        Some(&ConsultPhase::Committing { handoff: o("h1") })
+    );
+    s.cancel(&o("h1")).unwrap();
+    assert!(h.observe_move(&mut s, &o("h1")).is_empty());
+    assert!(matches!(
+        h.phase(&o("k1")),
+        Some(ConsultPhase::Active { .. })
+    ));
+    assert_eq!(violation(&s, &h), None);
+    // A later handoff can still commit it.
+    accepted(h.handoff(&mut s, handoff_request("h2", Disposition::Leave)));
+}
+
+#[test]
+fn handoff_rules() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    // A plain transfer may not use connections a consultation holds.
+    let mut plain = handoff_request("h0", Disposition::Leave);
+    plain.consultation = None;
+    assert_eq!(h.handoff(&mut s, plain), Err(HandoffError::Busy));
+    let mut wrong = handoff_request("h1", Disposition::Leave);
+    wrong.to_connection = c("x");
+    assert_eq!(h.handoff(&mut s, wrong), Err(HandoffError::InvalidRequest));
+    let mut wrong = handoff_request("h1", Disposition::Leave);
+    wrong.to = p("supervisor");
+    assert_eq!(
+        h.handoff(&mut s, wrong),
+        Err(HandoffError::WrongParticipant)
+    );
+    // The consultation's own original is not a handoff original.
+    let mut clash = handoff_request("k1", Disposition::Leave);
+    clash.digest = "d-k1".into();
+    assert_eq!(h.handoff(&mut s, clash), Err(HandoffError::Conflict));
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Leave)));
+    assert!(matches!(
+        h.handoff(&mut s, handoff_request("h1", Disposition::Leave)),
+        Ok(Admitted::Replay(_))
+    ));
+    assert_eq!(
+        h.handoff(&mut s, handoff_request("h2", Disposition::Leave)),
+        Err(HandoffError::NotActive)
+    );
+    assert_eq!(
+        h.return_to_retained(&mut s, return_request("ret1")),
+        Err(HandoffError::NotActive)
+    );
+}
+
+#[test]
+fn plain_warm_handoff_goes_straight_to_the_executor() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    let mut req = handoff_request("h1", Disposition::Observe);
+    req.consultation = None;
+    req.to_connection = c("x");
+    req.to = p("supervisor");
+    let fx = accepted(h.handoff(&mut s, req));
+    assert!(matches!(
+        fx[0],
+        HandoffEffect::RecordIntent { linked: None, .. }
+    ));
+    assert_eq!(h.live_records(), 0);
+}
+
+// ---- return -------------------------------------------------------------
+
+#[test]
+fn return_restores_exactly_the_authorized_held_routes_and_retires_the_candidate() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    let before = edges(&s);
+    applied(&mut s, &mut h);
+    let fx = accepted(h.return_to_retained(&mut s, return_request("ret1")));
+    assert_eq!(
+        fx[0],
+        HandoffEffect::RecordIntent {
+            original: o("ret1"),
+            digest: "d-ret1".into(),
+            verb: Verb::Return,
+            linked: Some(o("k1"))
+        }
+    );
+    assert_eq!(edges(&s), before);
+    assert_eq!(
+        s.attachment(&c("b")).unwrap().state,
+        AttachmentState::Retired
+    );
+    assert!(fx.contains(&HandoffEffect::StopHold {
+        original: o("ret1"),
+        remote: c("r")
+    }));
+    assert!(fx.contains(&HandoffEffect::CloseCandidate {
+        original: o("ret1"),
+        candidate: c("b")
+    }));
+    assert_eq!(
+        h.receipt(&o("ret1")).unwrap().state,
+        ReceiptState::Publishing
+    );
+    let rg = s.route_generation();
+    assert_eq!(
+        h.candidate_retired(&o("ret1")),
+        vec![HandoffEffect::Settle {
+            original: o("ret1"),
+            outcome: Outcome::Returned {
+                route_generation: rg,
+                remote_continuing: true
+            }
+        }]
+    );
+    assert_eq!(h.candidate_retired(&o("ret1")), vec![]);
+    assert_eq!(h.live_records(), 0);
+    assert!(matches!(
+        h.return_to_retained(&mut s, return_request("ret1")),
+        Ok(Admitted::Replay(_))
+    ));
+}
+
+#[test]
+fn return_leaves_unauthorized_routes_withdrawn() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    let mut req = return_request("ret1");
+    req.authorized.remove(&(c("a"), c("x")));
+    accepted(h.return_to_retained(&mut s, req));
+    assert!(has(&s, "a", "r") && has(&s, "r", "a"));
+    assert!(!has(&s, "a", "x"));
+}
+
+#[test]
+fn return_after_the_remote_departed_reports_no_continuing_call() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    s.detach(&c("r"));
+    assert!(h.connection_ended(&c("r")).is_empty());
+    assert!(matches!(
+        h.phase(&o("k1")),
+        Some(ConsultPhase::Active { .. })
+    ));
+    let fx = accepted(h.return_to_retained(&mut s, return_request("ret1")));
+    assert!(!fx
+        .iter()
+        .any(|x| matches!(x, HandoffEffect::StopHold { .. })));
+    assert!(has(&s, "a", "x"));
+    let out = h.candidate_retired(&o("ret1"));
+    assert!(matches!(
+        out[..],
+        [HandoffEffect::Settle {
+            outcome: Outcome::Returned {
+                remote_continuing: false,
+                ..
+            },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
+    let mut s = fixture();
+    s.attach(c("x2"), p("supervisor")).unwrap();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    // The supervisor is moving to another device; its cut is in flight.
+    let replace = MoveRequest {
+        original: o("m1"),
+        digest: "d-m1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("supervisor"),
+            old: c("x"),
+            new: c("x2"),
+        },
+        required: vec![tx()],
+        deadline: 100,
+        drain: None,
+        durable: false,
+        successor_may_receive: set(&["r"]),
+    };
+    s.admit(replace).unwrap();
+    let g = s.attachment(&c("x2")).unwrap().generation;
+    s.observe_ready(&o("m1"), &tx(), g);
+    s.begin_cut(&o("m1"), 2).unwrap();
+    let before = edges(&s);
+    let fx = accepted(h.return_to_retained(&mut s, return_request("ret1")));
+    assert_eq!(fx.len(), 1, "only the intent: {fx:?}");
+    assert_eq!(edges(&s), before, "nothing changed part-way");
+    assert_eq!(h.return_phase(&o("ret1")), Some(&ReturnPhase::Restoring));
+    assert_eq!(violation(&s, &h), None);
+    assert!(h.has_pending());
+    // The cut does not publish: the restoration runs in that same turn.
+    let fx = h
+        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+        .unwrap();
+    assert!(fx.contains(&HandoffEffect::CloseCandidate {
+        original: o("ret1"),
+        candidate: c("b")
+    }));
+    assert!(has(&s, "a", "x") && has(&s, "a", "r"));
+    assert!(!h.has_pending());
+}
+
+#[test]
+fn work_does_not_depend_on_other_sessions() {
+    // One Handoffs per Session: a move's work counts the same whether one or
+    // a thousand other Sessions hold consultations.
+    let run = |others: usize| {
+        let mut world: Vec<(Session, Handoffs)> = (0..others)
+            .map(|_| {
+                let mut s = fixture();
+                let mut h = Handoffs::new(16);
+                applied(&mut s, &mut h);
+                (s, h)
+            })
+            .collect();
+        let mut s = fixture();
+        let mut h = Handoffs::new(16);
+        let before = s.work();
+        applied(&mut s, &mut h);
+        accepted(h.return_to_retained(&mut s, return_request("ret1")));
+        world.clear();
+        let after = s.work();
+        after.edges_changed - before.edges_changed
+    };
+    assert_eq!(run(0), run(1000));
+}
+
+// ---- property test ------------------------------------------------------
+
+/// Small deterministic generator: no extra crate, reproducible by seed.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.below(xs.len() as u64) as usize]
+    }
+}
+
+#[test]
+fn random_histories_keep_the_private_floor_and_the_indexes() {
+    let names = ["r", "a", "x", "b", "x2"];
+    // Coverage: the histories must actually reach every interesting state,
+    // or the invariants below would hold vacuously.
+    let (mut active, mut handed_off, mut returned, mut blocked) = (0u32, 0u32, 0u32, 0u32);
+    for seed in 1..=4000u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut s = fixture();
+        s.attach(c("x2"), p("supervisor")).unwrap();
+        let mut h = Handoffs::new(8);
+        let mut terminal: HashMap<OriginalId, ReceiptState> = HashMap::new();
+        let mut now = 0u64;
+        let mut n = 0u32;
+        let mut log: Vec<String> = Vec::new();
+        for _ in 0..80 {
+            now += rng.below(4);
+            // Weighted so that histories get far enough to commit and
+            // return, while still ending connections and authority at random.
+            let op = match rng.below(100) {
+                0..=7 => 0,
+                8..=12 => 1,
+                13..=22 => 2,
+                23..=32 => 3,
+                33..=35 => 4,
+                36..=38 => 5,
+                39..=48 => 6,
+                49..=58 => 7,
+                59..=68 => 8,
+                69..=76 => 9,
+                77..=84 => 10,
+                85..=86 => 11,
+                87..=88 => 12,
+                _ => 13,
+            };
+            log.push(format!("t={now} op={op}"));
+            match op {
+                0 => {
+                    n += 1;
+                    let mut req = consult_request(&format!("k{n}"), rng.below(2) == 0);
+                    req.original = o("k1"); // one context name keeps handoff/return requests aimed
+                    req.digest = format!("d{}", rng.below(2));
+                    req.deadline = now + 60;
+                    let _ = h.consult(&s, req);
+                }
+                1 => {
+                    h.reserved(&o("k1"));
+                }
+                2 => {
+                    let g = candidate_generation(&s) + rng.below(2);
+                    h.observe_ready(&o("k1"), &tx(), g);
+                }
+                3 => {
+                    let _ = h.apply(&mut s, &o("k1"), now);
+                }
+                4 => {
+                    h.expire(&o("k1"), TimerKind::Preparation, now);
+                    for m in ["h1", "m1"] {
+                        s.expire(&o(m), TimerKind::Preparation, now);
+                        h.observe_move(&mut s, &o(m));
+                    }
+                }
+                5 => {
+                    let _ = h.cancel(&o("k1"));
+                    if rng.below(2) == 0 {
+                        let _ = s.cancel(&o("h1"));
+                        h.observe_move(&mut s, &o("h1"));
+                    }
+                }
+                6 => {
+                    let d = if rng.below(2) == 0 {
+                        Disposition::Observe
+                    } else {
+                        Disposition::Leave
+                    };
+                    let mut req = handoff_request("h1", d);
+                    req.deadline = now + 50;
+                    let _ = h.handoff(&mut s, req);
+                }
+                7 => {
+                    let m = *rng.pick(&["h1", "h1", "h1", "m1"]);
+                    let g = s
+                        .attachment(&c(if m == "h1" { "b" } else { "x2" }))
+                        .map(|a| a.generation)
+                        .unwrap_or(0);
+                    s.observe_ready(&o(m), &tx(), g);
+                    let _ = s.begin_cut(&o(m), now);
+                }
+                8 => {
+                    let m = *rng.pick(&["h1", "h1", "h1", "m1"]);
+                    let outcome = *rng.pick(&[
+                        CutOutcome::Published,
+                        CutOutcome::Unpublished,
+                        CutOutcome::Uncertain,
+                    ]);
+                    let committing = h.links.contains_key(&o("h1"));
+                    let _ = h.cut_completed(&mut s, &o(m), outcome, now);
+                    if committing && !h.consultations.contains_key(&o("k1")) {
+                        handed_off += 1;
+                    }
+                }
+                9 => {
+                    let mut req = return_request("ret1");
+                    if rng.below(3) == 0 {
+                        req.authorized.clear();
+                    }
+                    let _ = h.return_to_retained(&mut s, req);
+                }
+                10 => {
+                    if !h.candidate_retired(&o("ret1")).is_empty() {
+                        returned += 1;
+                    }
+                }
+                11 => {
+                    let victim = c(rng.pick(&names));
+                    s.detach(&victim);
+                    h.connection_ended(&victim);
+                    h.observe_move(&mut s, &o("h1"));
+                }
+                12 => {
+                    let who = p(rng.pick(&["customer", "agent", "consultant", "supervisor"]));
+                    let epoch = s.epoch(&who) + 1;
+                    s.withdraw(&who, Withdrawal::All, epoch);
+                    h.withdrawn(&s, &who);
+                    h.observe_move(&mut s, &o("h1"));
+                }
+                _ => {
+                    // Another path subscribes, asking the guard first; or
+                    // the supervisor starts a device move.
+                    if rng.below(3) == 0 {
+                        let _ = s.admit(MoveRequest {
+                            original: o("m1"),
+                            digest: "d-m1".into(),
+                            variant: MoveVariant::ReplaceAttachment {
+                                participant: p("supervisor"),
+                                old: c("x"),
+                                new: c("x2"),
+                            },
+                            required: vec![tx()],
+                            deadline: now + 30,
+                            drain: None,
+                            durable: false,
+                            successor_may_receive: set(&["r"]),
+                        });
+                    } else {
+                        let src = rng.pick(&names);
+                        let rcv = rng.pick(&names);
+                        let edge = e(src, rcv);
+                        if h.admits(&edge) {
+                            let _ = s.subscribe(edge);
+                        }
+                    }
+                }
+            }
+            if h.consultations.values().any(|k| k.phase.private_floor()) {
+                active += 1;
+            }
+            if h.has_pending() {
+                blocked += 1;
+            }
+            if let Some(v) = violation(&s, &h) {
+                panic!("seed {seed}: {v}\n{}", log.join("\n"));
+            }
+            // Index consistency: every indexed connection names a live
+            // consultation that names it back, and the reverse.
+            for (conn, cid) in &h.by_connection {
+                let k = h
+                    .consultations
+                    .get(cid)
+                    .unwrap_or_else(|| panic!("seed {seed}: dangling index {conn}"));
+                assert!(
+                    [&k.request.remote, &k.request.primary, &k.request.candidate].contains(&conn),
+                    "seed {seed}"
+                );
+            }
+            for (cid, k) in &h.consultations {
+                for conn in [&k.request.remote, &k.request.primary, &k.request.candidate] {
+                    assert_eq!(h.by_connection.get(conn), Some(cid), "seed {seed}");
+                }
+            }
+            for original in &h.pending {
+                assert!(
+                    h.consultations.contains_key(original) || h.returns.contains_key(original),
+                    "seed {seed}: pending names nothing"
+                );
+            }
+            for (l, link) in &h.links {
+                assert!(
+                    h.consultations.contains_key(&link.consultation),
+                    "seed {seed}: link {l} outlived its consultation"
+                );
+            }
+            // A terminal receipt never changes.
+            for original in [o("k1"), o("ret1")] {
+                if let Some(r) = h.receipt(&original) {
+                    if let Some(old) = terminal.get(&original) {
+                        assert_eq!(
+                            &r.state,
+                            old,
+                            "seed {seed}: terminal receipt moved\n{}",
+                            log.join("\n")
+                        );
+                    } else if r.state.is_terminal() {
+                        terminal.insert(original.clone(), r.state.clone());
+                    }
+                }
+            }
+            // The published view is exactly the owner's graph.
+            s.publish_routes();
+            let published: BTreeSet<Edge> = s.route_view().current().edges().cloned().collect();
+            let owned: BTreeSet<Edge> = s.edges().cloned().collect();
+            assert_eq!(published, owned, "seed {seed}");
+        }
+    }
+    eprintln!("coverage: active steps {active}, handed off {handed_off}, returned {returned}, blocked steps {blocked}");
+    assert!(active > 1000 && handed_off > 40 && returned > 100 && blocked > 0);
+}

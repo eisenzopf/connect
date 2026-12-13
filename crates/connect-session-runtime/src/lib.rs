@@ -15,6 +15,7 @@
 
 pub mod connection;
 mod directory;
+pub mod handoff;
 mod host;
 mod ids;
 mod moves;

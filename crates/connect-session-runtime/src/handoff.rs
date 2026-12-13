@@ -1,0 +1,1272 @@
+//! The handoff family in memory: `session.consult` prepares a private
+//! consultation, `session.handoff` commits a responsibility transfer, and
+//! `session.consult.return` brings the primary back to the retained remote.
+//!
+//! - **Prepare** (`session.consult`). The primary and a fresh candidate (the
+//!   consultant's device) form a private audience. The candidate is prepared
+//!   muted: no route reaches or leaves it until the audience applies. Applying
+//!   is one owner step: every outside receiver loses the primary as a source
+//!   (the exclusion fence), the primary and candidate hear only each other,
+//!   and the retained remote gets its hold treatment. The removed routes are
+//!   kept in memory as the held programme. Nothing transient is written: the
+//!   durable side sees the accepted intent and the outcome only.
+//! - **Commit** (`session.handoff`). The consultant takes the speaking role.
+//!   This is the shared move executor's [`MoveVariant::TransferResponsibility`]
+//!   with the primary as incumbent and the candidate as successor: the guarded
+//!   cut fences the primary's sending and closes the private leg. In the turn
+//!   that learns the cut published, the held programme is restored mapped
+//!   through the transfer (the remote hears the successor; an observing
+//!   primary keeps its authorized receive routes) and the hold ends. A handoff
+//!   with no consultation is the plain warm transfer and goes straight to the
+//!   executor.
+//! - **Return** (`session.consult.return`). A new original linked to the
+//!   consultation. The held programme is restored exactly, limited to the
+//!   pairs the policy owner authorized at admission, the hold ends and the
+//!   candidate, which stays private for life, is detached and closed. The
+//!   return completes when the candidate's retirement is observed.
+//!
+//! Return is not a device replacement or a role transfer, so it does not use
+//! the move plan's variants; it has its own small typed phase.
+//!
+//! [`Handoffs`] is per Session and sits beside its [`Session`]. Each method is
+//! one bounded synchronous step inside the caller's owner turn: no I/O, no
+//! clock, no storage. Work is proportional to the routes of the three named
+//! attachments, never to the number of resident Sessions. A programme change
+//! that a guarded cut in flight blocks is not polled: it is retried in
+//! [`Handoffs::cut_completed`], the event that unblocks it.
+use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
+use crate::moves::{
+    CutOutcome, Disposition, MoveRequest, MoveVariant, Readiness, ReadyOutcome, RoleScope,
+    TimerKind,
+};
+use crate::receipts::{Receipt, ReceiptIndex, ReceiptState};
+use crate::session::{AdmitOutcome, AttachmentState, Edge, Effect, MoveError, Session, TrackKey};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// What the retained remote hears while the consultation holds the primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldTreatment {
+    Silence,
+    ConfiguredMedia,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsultRequest {
+    pub original: OriginalId,
+    /// Canonical intent digest. A retry with another digest conflicts.
+    pub digest: String,
+    /// The retained remote (the customer's connection). It never receives
+    /// private media.
+    pub remote: ConnectionId,
+    /// The consulting primary's connection.
+    pub primary: ConnectionId,
+    /// The consultant's fresh connection. It must have no route at admission
+    /// and stays private for its whole life.
+    pub candidate: ConnectionId,
+    /// Tracks of the primary the candidate receives in the private bridge.
+    pub primary_tracks: Vec<TrackId>,
+    /// Tracks of the candidate the primary receives in the private bridge.
+    pub candidate_tracks: Vec<TrackId>,
+    /// Tracks the candidate must prove usable before the audience applies.
+    pub required: Vec<TrackKey>,
+    /// Preparation deadline in caller ticks.
+    pub deadline: u64,
+    pub hold: HoldTreatment,
+    /// As [`MoveRequest::durable`]: preparation waits for the Store worker to
+    /// confirm the original.
+    pub durable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffRequest {
+    pub original: OriginalId,
+    pub digest: String,
+    /// The applied consultation this handoff commits, if any. Without one this
+    /// is a plain warm transfer between two attached participants.
+    pub consultation: Option<OriginalId>,
+    pub from: ParticipantId,
+    pub from_connection: ConnectionId,
+    pub to: ParticipantId,
+    pub to_connection: ConnectionId,
+    pub disposition: Disposition,
+    pub scope: RoleScope,
+    pub required: Vec<TrackKey>,
+    pub deadline: u64,
+    pub durable: bool,
+    /// Sources the successor may receive, as the policy owner resolved them.
+    pub successor_may_receive: BTreeSet<ConnectionId>,
+    /// Receivers that may receive the successor when a held route is mapped
+    /// to it. No inherit-everything default.
+    pub successor_audience: BTreeSet<ConnectionId>,
+    /// Sources an observing former speaker may keep receiving when its held
+    /// receive routes are restored.
+    pub observer_may_receive: BTreeSet<ConnectionId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnRequest {
+    pub original: OriginalId,
+    pub digest: String,
+    pub consultation: OriginalId,
+    /// Must name the consultation's retained remote.
+    pub retained: ConnectionId,
+    /// Held routes (source, receiver) the policy owner authorizes again at
+    /// this admission. A held route outside this set stays withdrawn.
+    pub authorized: BTreeSet<(ConnectionId, ConnectionId)>,
+}
+
+/// The consultation's lifecycle. The private floor holds from `Active`
+/// until the context ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsultPhase {
+    /// The durable reservation is committing; nothing is prepared.
+    Reserving,
+    /// The candidate is being prepared muted.
+    Preparing,
+    /// The private audience is applied.
+    Active { route_generation: u64 },
+    /// A handoff from this context is between admission and its outcome.
+    Committing { handoff: OriginalId },
+    /// The handoff published; the held programme waits for a cut in flight
+    /// on one of its receivers to finish.
+    Restoring { handoff: OriginalId },
+    /// A return is restoring the held programme.
+    Returning { ret: OriginalId },
+}
+
+impl ConsultPhase {
+    /// The private floor: edges touching the primary or the candidate stay
+    /// inside the private set.
+    pub fn private_floor(&self) -> bool {
+        !matches!(self, Self::Reserving | Self::Preparing)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReturnPhase {
+    /// A guarded cut in flight blocks a restored route; retried when it ends.
+    Restoring,
+    /// Restored; the candidate's retirement is awaited.
+    AwaitingRetirement {
+        route_generation: u64,
+        remote_continuing: bool,
+    },
+}
+
+/// The operation a durable intent records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    Consult,
+    Handoff,
+    Return,
+}
+
+/// A durable outcome of a consultation or return. Handoff outcomes are the
+/// executor's [`Effect::Settle`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The private audience applied.
+    Applied {
+        route_generation: u64,
+    },
+    /// The primary is back with the remote and the candidate retired.
+    Returned {
+        route_generation: u64,
+        /// False when the remote had already departed: the old engagement is
+        /// settled without inventing a continuing call.
+        remote_continuing: bool,
+    },
+    Cancelled,
+    Expired,
+    Revoked,
+    Refused(&'static str),
+}
+
+impl Outcome {
+    fn receipt(&self) -> ReceiptState {
+        match self {
+            Self::Applied { route_generation }
+            | Self::Returned {
+                route_generation, ..
+            } => ReceiptState::Published {
+                route_generation: *route_generation,
+            },
+            Self::Cancelled => ReceiptState::Cancelled,
+            Self::Expired => ReceiptState::Expired,
+            Self::Revoked => ReceiptState::Revoked,
+            Self::Refused(why) => ReceiptState::Refused(why),
+        }
+    }
+}
+
+/// Work the caller dispatches after the turn, routed like [`Effect`]:
+/// durable effects to the Store worker, media effects to the adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandoffEffect {
+    /// An effect of the shared Session executor, unchanged.
+    Session(Effect),
+    /// Durable: the accepted original, its verb and the consultation it is
+    /// linked to. Replaces the executor's `RecordIntent` for a handoff, so
+    /// one admission is one intent.
+    RecordIntent {
+        original: OriginalId,
+        digest: String,
+        verb: Verb,
+        linked: Option<OriginalId>,
+    },
+    /// Media: prepare the candidate muted for these tracks.
+    PrepareMuted {
+        original: OriginalId,
+        candidate: ConnectionId,
+        generation: u64,
+        required: Vec<TrackKey>,
+    },
+    /// The last required track cleared; call [`Handoffs::apply`].
+    Runnable { original: OriginalId },
+    /// Wake this original at the given tick with a typed timer.
+    Schedule {
+        original: OriginalId,
+        at: u64,
+        timer: TimerKind,
+    },
+    /// Media: release a prepared candidate that will never apply.
+    Discard {
+        original: OriginalId,
+        candidate: ConnectionId,
+    },
+    /// Durable: release the original's reservation.
+    ReleaseReservation { original: OriginalId },
+    /// Durable: the reservation may still commit; report its outcome.
+    InspectReservation { original: OriginalId },
+    /// Media: play the hold treatment to the retained remote.
+    StartHold {
+        original: OriginalId,
+        remote: ConnectionId,
+        treatment: HoldTreatment,
+    },
+    /// Media: end the hold treatment.
+    StopHold {
+        original: OriginalId,
+        remote: ConnectionId,
+    },
+    /// Media: close the private candidate. Its retirement observation
+    /// ([`Handoffs::candidate_retired`]) completes the return.
+    CloseCandidate {
+        original: OriginalId,
+        candidate: ConnectionId,
+    },
+    /// Durable: record the outcome. Scheduled outside the media turn.
+    Settle {
+        original: OriginalId,
+        outcome: Outcome,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admitted {
+    Accepted(Vec<HandoffEffect>),
+    /// The same original with the same intent: read its current receipt.
+    Replay(Receipt),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoffError {
+    /// Refused by the shared executor.
+    Move(MoveError),
+    /// The original exists with another intent digest or as another verb.
+    Conflict,
+    /// A named attachment belongs to another live consultation.
+    Busy,
+    UnknownAttachment,
+    WrongParticipant,
+    InvalidRequest,
+    UnknownOriginal,
+    /// The consultation is not applied, or already committing or returning.
+    NotActive,
+    /// Only a consultation that has not applied can be cancelled.
+    NotPreparing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyRefusal {
+    NotReady,
+    NotPreparing,
+    Expired,
+    /// An affected attachment or participant generation changed, or the
+    /// candidate is no longer private.
+    Changed,
+    /// A guarded cut in flight blocks an affected route. The apply is retried
+    /// in [`Handoffs::cut_completed`].
+    Busy,
+}
+
+#[derive(Clone, Debug)]
+struct Consultation {
+    request: ConsultRequest,
+    /// Participants of the remote, primary and candidate, in that order.
+    participants: [ParticipantId; 3],
+    phase: ConsultPhase,
+    readiness: Readiness,
+    attachments: [(ConnectionId, u64); 3],
+    epochs: [(ParticipantId, u64); 3],
+    /// Routes the exclusion fence removed: every route that touched the
+    /// primary when the audience applied.
+    held: Vec<Edge>,
+    applied_generation: u64,
+}
+
+/// What a consultation-linked handoff needs after it publishes.
+#[derive(Clone, Debug)]
+struct Link {
+    consultation: OriginalId,
+    disposition: Disposition,
+    successor_may_receive: BTreeSet<ConnectionId>,
+    successor_audience: BTreeSet<ConnectionId>,
+    observer_may_receive: BTreeSet<ConnectionId>,
+}
+
+#[derive(Clone, Debug)]
+struct Return {
+    request: ReturnRequest,
+    phase: ReturnPhase,
+}
+
+/// Per-Session handoff state. Live records only: a consultation or return
+/// leaves memory when it ends, and its bounded receipt answers status.
+pub struct Handoffs {
+    consultations: HashMap<OriginalId, Consultation>,
+    /// The live consultation of each of its three connections.
+    by_connection: HashMap<ConnectionId, OriginalId>,
+    /// Consultation-linked handoffs until their restoration is done.
+    links: HashMap<OriginalId, Link>,
+    returns: HashMap<OriginalId, Return>,
+    /// Consultations abandoned while their reservation was committing. A
+    /// reservation that lands later is released, never activated.
+    abandoned_reservations: HashSet<OriginalId>,
+    /// Originals whose programme change a cut in flight blocked.
+    pending: BTreeSet<OriginalId>,
+    receipts: ReceiptIndex,
+}
+
+fn live(s: &Session, c: &ConnectionId) -> bool {
+    s.attachment(c)
+        .is_some_and(|a| a.state != AttachmentState::Retired)
+}
+
+type Programme = BTreeSet<(ConnectionId, TrackId)>;
+
+fn programme(s: &Session, receiver: &ConnectionId) -> Programme {
+    s.edges()
+        .filter(|e| &e.receiver == receiver)
+        .map(|e| (e.source.clone(), e.track.clone()))
+        .collect()
+}
+
+/// Set every receiver's programme, or none. A refusal part-way restores the
+/// programmes this call already replaced and drops their effects. The route
+/// view publishes once at the end of the owner turn, so media never sees the
+/// partial state.
+fn set_programmes(
+    s: &mut Session,
+    changes: BTreeMap<ConnectionId, Programme>,
+) -> Result<Vec<Effect>, MoveError> {
+    let mut done: Vec<(ConnectionId, Programme)> = Vec::new();
+    let mut effects = Vec::new();
+    for (receiver, wanted) in changes {
+        let before = programme(s, &receiver);
+        if before == wanted {
+            continue;
+        }
+        let sources: Vec<_> = wanted.into_iter().collect();
+        match s.set_programme(&receiver, &sources) {
+            Ok(e) => {
+                effects.extend(e);
+                done.push((receiver, before));
+            }
+            Err(err) => {
+                for (r, previous) in done.into_iter().rev() {
+                    let sources: Vec<_> = previous.into_iter().collect();
+                    s.set_programme(&r, &sources)
+                        .expect("a programme replaced in this turn can be put back");
+                }
+                return Err(err);
+            }
+        }
+    }
+    Ok(effects)
+}
+
+fn session(effects: Vec<Effect>) -> impl Iterator<Item = HandoffEffect> {
+    effects.into_iter().map(HandoffEffect::Session)
+}
+
+impl Handoffs {
+    pub fn new(receipt_capacity: usize) -> Self {
+        Self {
+            consultations: HashMap::new(),
+            by_connection: HashMap::new(),
+            links: HashMap::new(),
+            returns: HashMap::new(),
+            abandoned_reservations: HashSet::new(),
+            pending: BTreeSet::new(),
+            receipts: ReceiptIndex::new(receipt_capacity),
+        }
+    }
+
+    fn replay(
+        &self,
+        original: &OriginalId,
+        digest: &str,
+    ) -> Option<Result<Admitted, HandoffError>> {
+        self.receipts.get(original).map(|r| {
+            if r.digest == digest {
+                Ok(Admitted::Replay(r.clone()))
+            } else {
+                Err(HandoffError::Conflict)
+            }
+        })
+    }
+
+    // ---- prepare: session.consult ---------------------------------------
+
+    /// Admit a consultation. The remote keeps its call; nothing changes on
+    /// any route until [`Handoffs::apply`].
+    pub fn consult(
+        &mut self,
+        s: &Session,
+        request: ConsultRequest,
+    ) -> Result<Admitted, HandoffError> {
+        if let Some(answer) = self.replay(&request.original, &request.digest) {
+            return answer;
+        }
+        if s.receipt(&request.original).is_some() || self.links.contains_key(&request.original) {
+            return Err(HandoffError::Conflict);
+        }
+        let named = [&request.remote, &request.primary, &request.candidate];
+        if request.digest.is_empty()
+            || request.required.is_empty()
+            || request.primary_tracks.is_empty()
+            || request.candidate_tracks.is_empty()
+            || named[0] == named[1]
+            || named[0] == named[2]
+            || named[1] == named[2]
+        {
+            return Err(HandoffError::InvalidRequest);
+        }
+        let mut attachments = Vec::with_capacity(3);
+        for c in named {
+            match s.attachment(c) {
+                None => return Err(HandoffError::UnknownAttachment),
+                Some(a) if a.state != AttachmentState::Active => return Err(HandoffError::Busy),
+                Some(a) => attachments.push((c.clone(), a.generation, a.participant.clone())),
+            }
+        }
+        // The private set holds two distinct participants and excludes the
+        // remote's participant.
+        let (rp, pp, cp) = (&attachments[0].2, &attachments[1].2, &attachments[2].2);
+        if rp == pp || rp == cp || pp == cp {
+            return Err(HandoffError::WrongParticipant);
+        }
+        if named.iter().any(|c| self.by_connection.contains_key(*c)) {
+            return Err(HandoffError::Busy);
+        }
+        if s.edges()
+            .any(|e| e.source == request.candidate || e.receiver == request.candidate)
+        {
+            return Err(HandoffError::InvalidRequest);
+        }
+        let participants = [rp.clone(), pp.clone(), cp.clone()];
+        let epochs = participants.clone().map(|p| {
+            let e = s.epoch(&p);
+            (p, e)
+        });
+        let mut it = attachments.into_iter().map(|(c, g, _)| (c, g));
+        let attachments = [
+            it.next().expect("three"),
+            it.next().expect("three"),
+            it.next().expect("three"),
+        ];
+        let candidate_generation = attachments[2].1;
+        let original = request.original.clone();
+        let mut effects = vec![HandoffEffect::RecordIntent {
+            original: original.clone(),
+            digest: request.digest.clone(),
+            verb: Verb::Consult,
+            linked: None,
+        }];
+        let phase = if request.durable {
+            ConsultPhase::Reserving
+        } else {
+            effects.push(HandoffEffect::PrepareMuted {
+                original: original.clone(),
+                candidate: request.candidate.clone(),
+                generation: candidate_generation,
+                required: request.required.clone(),
+            });
+            ConsultPhase::Preparing
+        };
+        effects.push(HandoffEffect::Schedule {
+            original: original.clone(),
+            at: request.deadline,
+            timer: TimerKind::Preparation,
+        });
+        self.receipts.accept(&original, &request.digest);
+        if phase == ConsultPhase::Preparing {
+            self.receipts.set(&original, ReceiptState::Preparing);
+        }
+        for c in named {
+            self.by_connection.insert(c.clone(), original.clone());
+        }
+        let readiness = Readiness::new(candidate_generation, &request.required);
+        self.consultations.insert(
+            original,
+            Consultation {
+                request,
+                participants,
+                phase,
+                readiness,
+                attachments,
+                epochs,
+                held: Vec::new(),
+                applied_generation: 0,
+            },
+        );
+        Ok(Admitted::Accepted(effects))
+    }
+
+    /// The Store worker committed the reservation. Preparation starts now; a
+    /// reservation that lands after the consultation was abandoned is released.
+    pub fn reserved(&mut self, original: &OriginalId) -> Vec<HandoffEffect> {
+        if self.abandoned_reservations.remove(original) {
+            return vec![HandoffEffect::ReleaseReservation {
+                original: original.clone(),
+            }];
+        }
+        let Some(k) = self.consultations.get_mut(original) else {
+            return Vec::new();
+        };
+        if k.phase != ConsultPhase::Reserving {
+            return Vec::new();
+        }
+        k.phase = ConsultPhase::Preparing;
+        self.receipts.set(original, ReceiptState::Preparing);
+        vec![HandoffEffect::PrepareMuted {
+            original: original.clone(),
+            candidate: k.request.candidate.clone(),
+            generation: k.readiness.generation(),
+            required: k.request.required.clone(),
+        }]
+    }
+
+    /// The Store worker reports that an abandoned reservation never committed.
+    pub fn reservation_absent(&mut self, original: &OriginalId) {
+        self.abandoned_reservations.remove(original);
+    }
+
+    /// One adapter observation for one track of the candidate generation.
+    pub fn observe_ready(
+        &mut self,
+        original: &OriginalId,
+        track: &TrackKey,
+        generation: u64,
+    ) -> (ReadyOutcome, Vec<HandoffEffect>) {
+        let Some(k) = self.consultations.get_mut(original) else {
+            return (ReadyOutcome::Stale, Vec::new());
+        };
+        if k.phase != ConsultPhase::Preparing {
+            return (ReadyOutcome::Stale, Vec::new());
+        }
+        let outcome = k.readiness.observe(track, generation);
+        let effects = if outcome == ReadyOutcome::AllReady {
+            vec![HandoffEffect::Runnable {
+                original: original.clone(),
+            }]
+        } else {
+            Vec::new()
+        };
+        (outcome, effects)
+    }
+
+    fn changed(s: &Session, k: &Consultation) -> bool {
+        k.attachments
+            .iter()
+            .any(|(c, g)| s.attachment(c).map(|a| a.generation) != Some(*g))
+            || k.epochs.iter().any(|(p, e)| s.epoch(p) != *e)
+            || s.attachment(&k.request.candidate).map(|a| a.generation)
+                != Some(k.readiness.generation())
+    }
+
+    /// Apply the private audience in this owner turn: the exclusion fence,
+    /// the private bridge and the hold, published together.
+    pub fn apply(
+        &mut self,
+        s: &mut Session,
+        original: &OriginalId,
+        now: u64,
+    ) -> Result<Vec<HandoffEffect>, ApplyRefusal> {
+        let k = self
+            .consultations
+            .get(original)
+            .ok_or(ApplyRefusal::NotPreparing)?;
+        if k.phase != ConsultPhase::Preparing {
+            return Err(ApplyRefusal::NotPreparing);
+        }
+        if now >= k.request.deadline {
+            return Err(ApplyRefusal::Expired);
+        }
+        if !k.readiness.ready() {
+            return Err(ApplyRefusal::NotReady);
+        }
+        let (primary, candidate) = (&k.request.primary, &k.request.candidate);
+        if Self::changed(s, k)
+            || s.edges()
+                .any(|e| &e.source == candidate || &e.receiver == candidate)
+        {
+            return Err(ApplyRefusal::Changed);
+        }
+        let held: Vec<Edge> = s
+            .edges()
+            .filter(|e| &e.source == primary || &e.receiver == primary)
+            .cloned()
+            .collect();
+        let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
+        for edge in held.iter().filter(|e| &e.source == primary) {
+            changes
+                .entry(edge.receiver.clone())
+                .or_insert_with(|| programme(s, &edge.receiver))
+                .remove(&(primary.clone(), edge.track.clone()));
+        }
+        changes.insert(
+            primary.clone(),
+            k.request
+                .candidate_tracks
+                .iter()
+                .map(|t| (candidate.clone(), t.clone()))
+                .collect(),
+        );
+        changes.insert(
+            candidate.clone(),
+            k.request
+                .primary_tracks
+                .iter()
+                .map(|t| (primary.clone(), t.clone()))
+                .collect(),
+        );
+        let applied = match set_programmes(s, changes) {
+            Ok(effects) => effects,
+            Err(MoveError::Busy) => {
+                self.pending.insert(original.clone());
+                return Err(ApplyRefusal::Busy);
+            }
+            Err(_) => return Err(ApplyRefusal::Changed),
+        };
+        self.pending.remove(original);
+        let route_generation = s.route_generation();
+        let k = self.consultations.get_mut(original).expect("checked above");
+        k.held = held;
+        k.applied_generation = route_generation;
+        k.phase = ConsultPhase::Active { route_generation };
+        let outcome = Outcome::Applied { route_generation };
+        self.receipts.set(original, outcome.receipt());
+        let mut effects: Vec<HandoffEffect> = session(applied).collect();
+        effects.push(HandoffEffect::StartHold {
+            original: original.clone(),
+            remote: k.request.remote.clone(),
+            treatment: k.request.hold,
+        });
+        effects.push(HandoffEffect::Settle {
+            original: original.clone(),
+            outcome,
+        });
+        Ok(effects)
+    }
+
+    /// The adapter definitely refused to prepare the candidate.
+    pub fn prepare_refused(&mut self, original: &OriginalId) -> Vec<HandoffEffect> {
+        match self.consultations.get(original).map(|k| &k.phase) {
+            Some(ConsultPhase::Preparing) => {
+                self.abandon(original, Outcome::Refused("preparation"))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A typed deadline fired. Another kind, an early, late or repeated
+    /// wakeup is a no-op.
+    pub fn expire(
+        &mut self,
+        original: &OriginalId,
+        timer: TimerKind,
+        now: u64,
+    ) -> Vec<HandoffEffect> {
+        match self.consultations.get(original) {
+            Some(k)
+                if timer == TimerKind::Preparation
+                    && !k.phase.private_floor()
+                    && now >= k.request.deadline =>
+            {
+                self.abandon(original, Outcome::Expired)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Cancel a consultation that has not applied. An applied one ends only
+    /// by handoff or return.
+    pub fn cancel(&mut self, original: &OriginalId) -> Result<Vec<HandoffEffect>, HandoffError> {
+        match self.consultations.get(original) {
+            Some(k) if !k.phase.private_floor() => Ok(self.abandon(original, Outcome::Cancelled)),
+            Some(_) => Err(HandoffError::NotPreparing),
+            None => match self.receipts.get(original).map(|r| &r.state) {
+                Some(ReceiptState::Cancelled) => Ok(Vec::new()),
+                Some(_) => Err(HandoffError::NotPreparing),
+                None => Err(HandoffError::UnknownOriginal),
+            },
+        }
+    }
+
+    fn abandon(&mut self, original: &OriginalId, outcome: Outcome) -> Vec<HandoffEffect> {
+        let k = self.forget(original).expect("caller checked");
+        self.receipts.set(original, outcome.receipt());
+        let settle = HandoffEffect::Settle {
+            original: original.clone(),
+            outcome,
+        };
+        if k.phase == ConsultPhase::Reserving {
+            self.abandoned_reservations.insert(original.clone());
+            return vec![
+                HandoffEffect::InspectReservation {
+                    original: original.clone(),
+                },
+                settle,
+            ];
+        }
+        vec![
+            HandoffEffect::Discard {
+                original: original.clone(),
+                candidate: k.request.candidate.clone(),
+            },
+            HandoffEffect::ReleaseReservation {
+                original: original.clone(),
+            },
+            settle,
+        ]
+    }
+
+    /// Remove an ended consultation and its index entries.
+    fn forget(&mut self, original: &OriginalId) -> Option<Consultation> {
+        let k = self.consultations.remove(original)?;
+        for c in [&k.request.remote, &k.request.primary, &k.request.candidate] {
+            if self.by_connection.get(c) == Some(original) {
+                self.by_connection.remove(c);
+            }
+        }
+        self.pending.remove(original);
+        Some(k)
+    }
+
+    // ---- commit: session.handoff ----------------------------------------
+
+    /// Admit a handoff as a [`MoveVariant::TransferResponsibility`] move on
+    /// the shared executor. Readiness, the guarded cut and its outcome are the
+    /// executor's; feed cut outcomes through [`Handoffs::cut_completed`].
+    pub fn handoff(
+        &mut self,
+        s: &mut Session,
+        request: HandoffRequest,
+    ) -> Result<Admitted, HandoffError> {
+        if self.receipts.get(&request.original).is_some() {
+            return Err(HandoffError::Conflict);
+        }
+        let link = match &request.consultation {
+            None => {
+                if self.by_connection.contains_key(&request.from_connection)
+                    || self.by_connection.contains_key(&request.to_connection)
+                {
+                    return Err(HandoffError::Busy);
+                }
+                None
+            }
+            Some(cid) => {
+                let k = self
+                    .consultations
+                    .get(cid)
+                    .ok_or(HandoffError::UnknownOriginal)?;
+                match &k.phase {
+                    ConsultPhase::Active { .. } => {}
+                    // The executor answers the replay of this same handoff.
+                    ConsultPhase::Committing { handoff } if handoff == &request.original => {}
+                    _ => return Err(HandoffError::NotActive),
+                }
+                if request.from_connection != k.request.primary
+                    || request.to_connection != k.request.candidate
+                {
+                    return Err(HandoffError::InvalidRequest);
+                }
+                if request.from != k.participants[1] || request.to != k.participants[2] {
+                    return Err(HandoffError::WrongParticipant);
+                }
+                Some(Link {
+                    consultation: cid.clone(),
+                    disposition: request.disposition,
+                    successor_may_receive: request.successor_may_receive.clone(),
+                    successor_audience: request.successor_audience.clone(),
+                    observer_may_receive: request.observer_may_receive.clone(),
+                })
+            }
+        };
+        let original = request.original.clone();
+        let linked = request.consultation.clone();
+        let admitted = s
+            .admit(MoveRequest {
+                original: original.clone(),
+                digest: request.digest,
+                variant: MoveVariant::TransferResponsibility {
+                    from: request.from,
+                    from_connection: request.from_connection,
+                    to: request.to,
+                    to_connection: request.to_connection,
+                    disposition: request.disposition,
+                    scope: request.scope,
+                },
+                required: request.required,
+                deadline: request.deadline,
+                drain: None,
+                durable: request.durable,
+                successor_may_receive: request.successor_may_receive,
+            })
+            .map_err(HandoffError::Move)?;
+        let effects = match admitted {
+            AdmitOutcome::Replay(receipt) => return Ok(Admitted::Replay(receipt)),
+            AdmitOutcome::Accepted(effects) => effects,
+        };
+        if let Some(link) = link {
+            let k = self
+                .consultations
+                .get_mut(&link.consultation)
+                .expect("checked above");
+            k.phase = ConsultPhase::Committing {
+                handoff: original.clone(),
+            };
+            self.links.insert(original, link);
+        }
+        let effects = effects
+            .into_iter()
+            .map(|e| match e {
+                Effect::RecordIntent { original, digest } => HandoffEffect::RecordIntent {
+                    original,
+                    digest,
+                    verb: Verb::Handoff,
+                    linked: linked.clone(),
+                },
+                other => HandoffEffect::Session(other),
+            })
+            .collect();
+        Ok(Admitted::Accepted(effects))
+    }
+
+    /// Feed the adapter's publication result for any move in this Session.
+    /// A consultation-linked handoff that published restores its held
+    /// programme in this turn; programme changes a finished cut was blocking
+    /// are retried here.
+    pub fn cut_completed(
+        &mut self,
+        s: &mut Session,
+        original: &OriginalId,
+        outcome: CutOutcome,
+        now: u64,
+    ) -> Result<Vec<HandoffEffect>, MoveError> {
+        let mut effects: Vec<HandoffEffect> =
+            session(s.complete_cut(original, outcome, now)?).collect();
+        effects.extend(self.observe_move(s, original));
+        effects.extend(self.retry_pending(s, now));
+        Ok(effects)
+    }
+
+    /// Learn the current phase of a handoff move after any executor call that
+    /// can end it (`cancel`, `expire`, `withdraw`, `detach`, `end`). A move
+    /// that ended without publishing gives the consultation back to `Active`.
+    pub fn observe_move(&mut self, s: &mut Session, original: &OriginalId) -> Vec<HandoffEffect> {
+        let Some(link) = self.links.get(original) else {
+            return Vec::new();
+        };
+        let cid = link.consultation.clone();
+        match s.phase(original) {
+            Some(p) if p.published() => {
+                if let Some(k) = self.consultations.get_mut(&cid) {
+                    if k.phase
+                        == (ConsultPhase::Committing {
+                            handoff: original.clone(),
+                        })
+                    {
+                        k.phase = ConsultPhase::Restoring {
+                            handoff: original.clone(),
+                        };
+                        return self.restore_after_handoff(s, &cid);
+                    }
+                }
+                Vec::new()
+            }
+            Some(p) if p.is_terminal() => {
+                self.links.remove(original);
+                if let Some(k) = self.consultations.get_mut(&cid) {
+                    k.phase = ConsultPhase::Active {
+                        route_generation: k.applied_generation,
+                    };
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Map the held programme through the transfer: routes from the primary
+    /// now come from the successor, routes into the primary now reach the
+    /// successor, and an observing primary keeps its authorized receive
+    /// routes. Each mapped route needs the policy owner's permission.
+    fn restore_after_handoff(&mut self, s: &mut Session, cid: &OriginalId) -> Vec<HandoffEffect> {
+        let k = &self.consultations[cid];
+        let ConsultPhase::Restoring { handoff } = &k.phase else {
+            return Vec::new();
+        };
+        let handoff = handoff.clone();
+        let link = &self.links[&handoff];
+        let (primary, successor) = (&k.request.primary, &k.request.candidate);
+        // The successor's connection may have ended while the cut was in
+        // flight: then nothing is mapped onto it.
+        let successor_live = live(s, successor);
+        let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
+        let mut add =
+            |s: &Session, receiver: &ConnectionId, source: &ConnectionId, track: &TrackId| {
+                changes
+                    .entry(receiver.clone())
+                    .or_insert_with(|| programme(s, receiver))
+                    .insert((source.clone(), track.clone()));
+            };
+        for edge in &k.held {
+            if &edge.source == primary {
+                let y = &edge.receiver;
+                if successor_live
+                    && y != successor
+                    && live(s, y)
+                    && link.successor_audience.contains(y)
+                {
+                    add(s, y, successor, &edge.track);
+                }
+            } else {
+                let x = &edge.source;
+                if x == successor || !live(s, x) {
+                    continue;
+                }
+                if successor_live && link.successor_may_receive.contains(x) {
+                    add(s, successor, x, &edge.track);
+                }
+                if link.disposition == Disposition::Observe
+                    && live(s, primary)
+                    && link.observer_may_receive.contains(x)
+                {
+                    add(s, primary, x, &edge.track);
+                }
+            }
+        }
+        let restored = match set_programmes(s, changes) {
+            Ok(effects) => effects,
+            Err(MoveError::Busy) => {
+                self.pending.insert(cid.clone());
+                return Vec::new();
+            }
+            // Liveness is checked above, so only a cut in flight can refuse.
+            // Never panic inside an owner turn: restore nothing instead.
+            Err(other) => {
+                debug_assert!(false, "restoration refused: {other:?}");
+                Vec::new()
+            }
+        };
+        self.links.remove(&handoff);
+        let k = self.forget(cid).expect("present");
+        let mut effects: Vec<HandoffEffect> = session(restored).collect();
+        if live(s, &k.request.remote) {
+            effects.push(HandoffEffect::StopHold {
+                original: handoff,
+                remote: k.request.remote,
+            });
+        }
+        effects
+    }
+
+    // ---- return: session.consult.return ---------------------------------
+
+    /// Admit a return and restore the held programme in this turn when no cut
+    /// in flight blocks it.
+    pub fn return_to_retained(
+        &mut self,
+        s: &mut Session,
+        request: ReturnRequest,
+    ) -> Result<Admitted, HandoffError> {
+        if let Some(answer) = self.replay(&request.original, &request.digest) {
+            return answer;
+        }
+        if s.receipt(&request.original).is_some() || self.links.contains_key(&request.original) {
+            return Err(HandoffError::Conflict);
+        }
+        if request.digest.is_empty() {
+            return Err(HandoffError::InvalidRequest);
+        }
+        let k = self
+            .consultations
+            .get_mut(&request.consultation)
+            .ok_or(HandoffError::UnknownOriginal)?;
+        if !matches!(k.phase, ConsultPhase::Active { .. }) {
+            return Err(HandoffError::NotActive);
+        }
+        if request.retained != k.request.remote {
+            return Err(HandoffError::InvalidRequest);
+        }
+        let original = request.original.clone();
+        k.phase = ConsultPhase::Returning {
+            ret: original.clone(),
+        };
+        self.receipts.accept(&original, &request.digest);
+        self.receipts.set(&original, ReceiptState::Publishing);
+        let mut effects = vec![HandoffEffect::RecordIntent {
+            original: original.clone(),
+            digest: request.digest.clone(),
+            verb: Verb::Return,
+            linked: Some(request.consultation.clone()),
+        }];
+        self.returns.insert(
+            original.clone(),
+            Return {
+                request,
+                phase: ReturnPhase::Restoring,
+            },
+        );
+        effects.extend(self.restore_for_return(s, &original));
+        Ok(Admitted::Accepted(effects))
+    }
+
+    fn restore_for_return(&mut self, s: &mut Session, ret: &OriginalId) -> Vec<HandoffEffect> {
+        let r = &self.returns[ret];
+        if r.phase != ReturnPhase::Restoring {
+            return Vec::new();
+        }
+        let cid = r.request.consultation.clone();
+        let k = &self.consultations[&cid];
+        let (primary, candidate, remote) =
+            (&k.request.primary, &k.request.candidate, &k.request.remote);
+        let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
+        if live(s, primary) {
+            let mut own = programme(s, primary);
+            own.retain(|(source, _)| source != candidate);
+            changes.insert(primary.clone(), own);
+        }
+        for edge in &k.held {
+            if live(s, &edge.source)
+                && live(s, &edge.receiver)
+                && r.request
+                    .authorized
+                    .contains(&(edge.source.clone(), edge.receiver.clone()))
+            {
+                changes
+                    .entry(edge.receiver.clone())
+                    .or_insert_with(|| programme(s, &edge.receiver))
+                    .insert((edge.source.clone(), edge.track.clone()));
+            }
+        }
+        let restored = match set_programmes(s, changes) {
+            Ok(effects) => effects,
+            Err(MoveError::Busy) => {
+                self.pending.insert(ret.clone());
+                return Vec::new();
+            }
+            Err(other) => {
+                debug_assert!(false, "return restoration refused: {other:?}");
+                Vec::new()
+            }
+        };
+        let candidate = candidate.clone();
+        let remote = remote.clone();
+        let candidate_live = live(s, &candidate);
+        // The candidate stays private for life: detach fences its sending and
+        // removes its routes in this same turn.
+        let detached = s.detach(&candidate);
+        let remote_continuing = live(s, &remote);
+        let route_generation = s.route_generation();
+        self.forget(&cid);
+        self.pending.remove(ret);
+        let mut effects: Vec<HandoffEffect> = session(restored).chain(session(detached)).collect();
+        if remote_continuing {
+            effects.push(HandoffEffect::StopHold {
+                original: ret.clone(),
+                remote,
+            });
+        }
+        self.returns.get_mut(ret).expect("present").phase = ReturnPhase::AwaitingRetirement {
+            route_generation,
+            remote_continuing,
+        };
+        if candidate_live {
+            effects.push(HandoffEffect::CloseCandidate {
+                original: ret.clone(),
+                candidate,
+            });
+        } else {
+            // Its retirement was already observed when it departed.
+            effects.extend(self.candidate_retired(ret));
+        }
+        effects
+    }
+
+    /// The candidate's native lifetime is observed retired. The return
+    /// completes.
+    pub fn candidate_retired(&mut self, ret: &OriginalId) -> Vec<HandoffEffect> {
+        let Some(Return {
+            phase:
+                ReturnPhase::AwaitingRetirement {
+                    route_generation,
+                    remote_continuing,
+                },
+            ..
+        }) = self.returns.get(ret).cloned()
+        else {
+            return Vec::new();
+        };
+        self.returns.remove(ret);
+        let outcome = Outcome::Returned {
+            route_generation,
+            remote_continuing,
+        };
+        self.receipts.set(ret, outcome.receipt());
+        vec![HandoffEffect::Settle {
+            original: ret.clone(),
+            outcome,
+        }]
+    }
+
+    // ---- events ---------------------------------------------------------
+
+    /// Retry programme changes that a cut in flight was blocking. Called by
+    /// [`Handoffs::cut_completed`]; call it after any other executor step
+    /// that ends a cut in flight.
+    pub fn retry_pending(&mut self, s: &mut Session, now: u64) -> Vec<HandoffEffect> {
+        let mut effects = Vec::new();
+        for original in std::mem::take(&mut self.pending) {
+            if self.returns.contains_key(&original) {
+                effects.extend(self.restore_for_return(s, &original));
+                continue;
+            }
+            let Some(k) = self.consultations.get(&original) else {
+                continue;
+            };
+            match k.phase {
+                ConsultPhase::Restoring { .. } => {
+                    effects.extend(self.restore_after_handoff(s, &original))
+                }
+                ConsultPhase::Preparing => {
+                    // Busy re-queues itself; any other refusal waits for its
+                    // deadline, cancellation or revocation.
+                    if let Ok(applied) = self.apply(s, &original, now) {
+                        effects.extend(applied);
+                    }
+                }
+                _ => {}
+            }
+        }
+        effects
+    }
+
+    /// The connection ended (call after [`Session::detach`]). A consultation
+    /// that has not applied is revoked. After it applied, the private floor
+    /// stays until an authorized return or handoff ends it.
+    pub fn connection_ended(&mut self, connection: &ConnectionId) -> Vec<HandoffEffect> {
+        let Some(cid) = self.by_connection.get(connection).cloned() else {
+            return Vec::new();
+        };
+        if self.consultations[&cid].phase.private_floor() {
+            return Vec::new();
+        }
+        self.abandon(&cid, Outcome::Revoked)
+    }
+
+    /// A policy owner published a new epoch for `participant` (call after
+    /// [`Session::withdraw`]). A consultation that has not applied and
+    /// involves the participant is revoked; the executor already withdrew
+    /// exactly the affected routes of an applied one.
+    pub fn withdrawn(&mut self, s: &Session, participant: &ParticipantId) -> Vec<HandoffEffect> {
+        let revoked: Vec<OriginalId> = self
+            .consultations
+            .iter()
+            .filter(|(_, k)| !k.phase.private_floor())
+            .filter(|(_, k)| {
+                k.epochs
+                    .iter()
+                    .any(|(p, e)| p == participant && s.epoch(p) != *e)
+            })
+            .map(|(o, _)| o.clone())
+            .collect();
+        revoked
+            .iter()
+            .flat_map(|o| self.abandon(o, Outcome::Revoked))
+            .collect()
+    }
+
+    // ---- guards and reads ----------------------------------------------
+
+    /// Whether a new subscription may be installed. Every path that calls
+    /// [`Session::subscribe`] or [`Session::set_programme`] outside this
+    /// module must ask first: a candidate stays muted until its audience
+    /// applies, and under the private floor a route touching the primary or
+    /// the candidate stays inside the private set.
+    pub fn admits(&self, edge: &Edge) -> bool {
+        for end in [&edge.source, &edge.receiver] {
+            let Some(cid) = self.by_connection.get(end) else {
+                continue;
+            };
+            let k = &self.consultations[cid];
+            let private = [&k.request.primary, &k.request.candidate];
+            let touches = |c: &ConnectionId| private.contains(&c);
+            if !k.phase.private_floor() {
+                if edge.source == k.request.candidate || edge.receiver == k.request.candidate {
+                    return false;
+                }
+            } else if (touches(&edge.source) || touches(&edge.receiver))
+                && !(touches(&edge.source) && touches(&edge.receiver))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The live consultation that holds this connection, if any. A move
+    /// admission on such a connection (for example `connection.replace`) must
+    /// be refused while it is live, except this module's own handoff.
+    pub fn consultation_of(&self, connection: &ConnectionId) -> Option<&OriginalId> {
+        self.by_connection.get(connection)
+    }
+
+    pub fn phase(&self, consultation: &OriginalId) -> Option<&ConsultPhase> {
+        self.consultations.get(consultation).map(|k| &k.phase)
+    }
+
+    pub fn return_phase(&self, ret: &OriginalId) -> Option<&ReturnPhase> {
+        self.returns.get(ret).map(|r| &r.phase)
+    }
+
+    /// Ordinary status of a consultation or return: one lookup.
+    pub fn receipt(&self, original: &OriginalId) -> Option<&Receipt> {
+        self.receipts.get(original)
+    }
+
+    /// Live records held in memory (consultations, linked handoffs, returns).
+    pub fn live_records(&self) -> usize {
+        self.consultations.len() + self.links.len() + self.returns.len()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests;
