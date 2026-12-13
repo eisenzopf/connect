@@ -961,11 +961,11 @@
     },
     {
       "path": "connect-session-runtime-proposal.md",
-      "sha256": "79ed5ca6825a0162f57d1c63bad1b946cbd1e91b996423a8f4d9cc74e412cc09"
+      "sha256": "3141203238925e2997ec005d7bc2c869db0f82c0334315e24f4552219dadbfdf"
     },
     {
       "path": "connect-session-runtime-proposal.html",
-      "sha256": "447a151a80e3b8fd46faf1c8140b2681123340825e796808773e72034f0c67b1"
+      "sha256": "6787501e08b718e4d001b8618f6085da8a0057363fdeb667766b5fc99bced2ca"
     },
     {
       "path": "orchestration-readiness/native-session-owner-comparison.json",
