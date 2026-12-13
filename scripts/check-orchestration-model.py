@@ -216,14 +216,36 @@ def validate_traces(model, index, traces):
             check(all(state[k] == v for k, v in step.get("state", {}).items()), f"{label}: wrong result state")
 
 
+def contains(model, reference):
+    """Every reference element is present unchanged; later releases only add."""
+    for key, value in reference.items():
+        grown = model.get(key)
+        if key == "regions":
+            for name, region in value.items():
+                other = grown.get(name, {})
+                if (other.get("initial"), other.get("scope")) != (region["initial"], region["scope"]) \
+                        or other.get("states", [])[:len(region["states"])] != region["states"]:
+                    return False
+        elif isinstance(value, dict):
+            if any(grown.get(name) != entry for name, entry in value.items()):
+                return False
+        elif isinstance(value, list):
+            if grown[:len(value)] != value:
+                return False
+        elif grown != value:
+            return False
+    return True
+
+
 def load():
-    # The production chart is authoritative. The reviewed reference copy must
-    # stay identical apart from the chart's model_version stamp.
+    # The production chart is authoritative. The reviewed reference copy is
+    # the V1 chart; later releases keep every reviewed element unchanged and
+    # only add (see orchestration/README.md).
     model = read(ROOT / "orchestration" / "connect.yaml")
     reference = read(DIRECTORY / "model.yaml")
     check(
-        {k: v for k, v in model.items() if k != "model_version"} == reference,
-        "orchestration/connect.yaml and orchestration-readiness/model.yaml differ",
+        contains({k: v for k, v in model.items() if k != "model_version"}, reference),
+        "orchestration/connect.yaml changes or removes an element of orchestration-readiness/model.yaml",
     )
     model = reference
     audit = read(DOCS / "connect-orchestration-contract-audit.json")

@@ -75,8 +75,23 @@ fn case(id: &str) -> &'static Case {
 }
 
 fn check_state(state: &State, expected: &BTreeMap<String, String>, location: &str) {
+    // The reviewed oracle is the V1 reference chart. Later releases only add
+    // regions; a reviewed scenario must leave every added region at its
+    // initial state.
+    let initial = production_model().initial_state();
+    let mut added = 0;
+    for (region, value) in state.iter() {
+        if !expected.contains_key(region) {
+            added += 1;
+            assert_eq!(
+                Some(value),
+                initial.get(region),
+                "{location}: added region {region} changed"
+            );
+        }
+    }
     assert_eq!(
-        state.iter().count(),
+        state.iter().count() - added,
         expected.len(),
         "{location}: region count"
     );
