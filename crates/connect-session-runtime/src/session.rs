@@ -96,9 +96,6 @@ pub enum Effect {
     },
     /// Durable: release the original's reservation (refused, late or abandoned).
     ReleaseReservation { original: OriginalId },
-    /// Durable: the reservation is still committing; inspect its outcome
-    /// before releasing it.
-    InspectReservation { original: OriginalId },
     /// Durable: record the outcome. Scheduled outside the media turn.
     Settle {
         original: OriginalId,
@@ -1119,17 +1116,13 @@ impl Session {
         }
         self.receipts.set(original, state.clone());
         if was_reserving {
-            // Nothing was prepared. The durable reservation may still commit:
-            // inspect it, and release it if it lands (see `reserved`).
-            return vec![
-                Effect::InspectReservation {
-                    original: original.clone(),
-                },
-                Effect::Settle {
-                    original: original.clone(),
-                    state,
-                },
-            ];
+            // Nothing was prepared. The durable writer always reports how the
+            // reservation ended; a late success is released in `reserved`.
+            // No run-time read of durable state.
+            return vec![Effect::Settle {
+                original: original.clone(),
+                state,
+            }];
         }
         vec![
             Effect::Discard {

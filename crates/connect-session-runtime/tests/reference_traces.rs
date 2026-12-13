@@ -391,12 +391,12 @@ fn m13_late_reservation_after_withdrawal_never_activates() {
     let AdmitOutcome::Accepted(_) = s.admit(replace(500)).unwrap() else {
         panic!()
     };
-    // move.target-withdrawn while reserving → fenceCandidate + inspectOriginalReservation
+    // move.target-withdrawn while reserving → fenceCandidate and settle. The
+    // model's inspectOriginalReservation is not a run-time durable read here:
+    // the ordered durable writer reports how the reservation ended, and a late
+    // success is released below (boundary ruling, 2026-12-13).
     let withdrawn = s.withdraw(&p("alice"), Withdrawal::All, 1);
-    assert!(has(&withdrawn, |e| matches!(
-        e,
-        Effect::InspectReservation { .. }
-    )));
+    assert!(has(&withdrawn, |e| matches!(e, Effect::Settle { .. })));
     assert!(
         !has(&withdrawn, |e| matches!(e, Effect::Discard { .. })),
         "nothing was prepared"

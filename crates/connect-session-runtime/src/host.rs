@@ -38,7 +38,6 @@ impl Effect {
             Effect::Runnable { .. } => Lane::Owner,
             Effect::RecordIntent { .. }
             | Effect::ReleaseReservation { .. }
-            | Effect::InspectReservation { .. }
             | Effect::Settle { .. }
             | Effect::Reconcile { .. } => Lane::Store,
             Effect::Hint { .. } => Lane::Notice,
