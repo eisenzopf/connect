@@ -231,16 +231,21 @@ pub enum FinishOutcome {
     /// The cancel was decided before the cut began (connect-durable
     /// `Cancelled`). Any dialed call was torn down first.
     Cancelled,
-    /// The server restarted before anything was dialed.
+    /// The server restarted before anything was dialed. Written only by
+    /// restart close-out (durable `Close::Interrupted`), never by a finish.
     Interrupted,
-    /// A dial or the cut began and its outcome is unknown.
+    /// A dial or the cut began and its outcome is unknown. Written by
+    /// restart close-out of a Committing row (durable `Close::Unknown`).
     Unknown,
 }
 
 /// Why a replace failed: connect-durable's failure codes (without
-/// `Interrupted`, which is [`FinishOutcome::Interrupted`]) plus the route
-/// credential's revocation. connect-protocol has no problem-code type, so
-/// [`FinishProblem::code`] gives the wire string.
+/// `Interrupted`, which is [`FinishOutcome::Interrupted`]) plus the C4
+/// problems they cannot name. connect-protocol has no problem-code type, so
+/// [`FinishProblem::code`] gives the wire string. The durable record keeps
+/// the code as `{"problem": "<code>"}` in its outcome payload when the
+/// stored failure ([`FinishProblem::stored_failure`]) does not already name
+/// it (connect-service's replace finish mapping).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinishProblem {
     /// The owner's deadline passed (durable `Expired`).
@@ -287,18 +292,92 @@ impl FinishProblem {
         }
     }
 
-    /// The connect-durable `FailureCode` variant this problem is stored as;
-    /// the record keeps [`code`](Self::code) as its problem.
-    pub fn stored_failure(self) -> &'static str {
+    /// Every problem, for exhaustive mappings and tests.
+    pub const ALL: [FinishProblem; 12] = [
+        FinishProblem::Expired,
+        FinishProblem::Refused,
+        FinishProblem::Forbidden,
+        FinishProblem::Conflict,
+        FinishProblem::Invalid,
+        FinishProblem::Unavailable,
+        FinishProblem::ProviderFailed,
+        FinishProblem::Timeout,
+        FinishProblem::CredentialRevoked,
+        FinishProblem::Uncertain,
+        FinishProblem::TargetLost,
+        FinishProblem::NotPublished,
+    ];
+
+    /// The problem a stored code names, the inverse of [`code`](Self::code).
+    pub fn from_code(code: &str) -> Option<FinishProblem> {
+        FinishProblem::ALL.into_iter().find(|p| p.code() == code)
+    }
+
+    /// The durable failure this problem is stored as. connect-service maps
+    /// [`StoredFailure`] onto connect-durable's `FailureCode`.
+    pub fn stored_failure(self) -> StoredFailure {
         match self {
-            FinishProblem::Expired => "Expired",
-            FinishProblem::Refused | FinishProblem::TargetLost => "Refused",
-            FinishProblem::Forbidden | FinishProblem::CredentialRevoked => "Forbidden",
-            FinishProblem::Conflict => "Conflict",
-            FinishProblem::Invalid => "Invalid",
-            FinishProblem::Unavailable | FinishProblem::Uncertain => "Unavailable",
-            FinishProblem::ProviderFailed | FinishProblem::NotPublished => "ProviderFailed",
-            FinishProblem::Timeout => "Timeout",
+            FinishProblem::Expired => StoredFailure::Expired,
+            FinishProblem::Refused | FinishProblem::TargetLost => StoredFailure::Refused,
+            FinishProblem::Forbidden | FinishProblem::CredentialRevoked => StoredFailure::Forbidden,
+            FinishProblem::Conflict => StoredFailure::Conflict,
+            FinishProblem::Invalid => StoredFailure::Invalid,
+            FinishProblem::Unavailable | FinishProblem::Uncertain => StoredFailure::Unavailable,
+            FinishProblem::ProviderFailed | FinishProblem::NotPublished => {
+                StoredFailure::ProviderFailed
+            }
+            FinishProblem::Timeout => StoredFailure::Timeout,
+        }
+    }
+
+    /// True when the stored failure alone names this problem, so the record
+    /// needs no problem payload.
+    pub fn named_by_stored_failure(self) -> bool {
+        self.stored_failure().problem() == self
+    }
+}
+
+/// connect-durable's `FailureCode` that a finish may write, mirrored here
+/// so connect-media stays free of durable and store dependencies.
+/// `Interrupted` is absent: only restart close-out writes it. connect-service
+/// maps each variant to `FailureCode` with an exhaustive test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StoredFailure {
+    Expired,
+    Refused,
+    Forbidden,
+    Conflict,
+    Invalid,
+    Unavailable,
+    ProviderFailed,
+    Timeout,
+}
+
+impl StoredFailure {
+    /// Every variant, for exhaustive mappings and tests.
+    pub const ALL: [StoredFailure; 8] = [
+        StoredFailure::Expired,
+        StoredFailure::Refused,
+        StoredFailure::Forbidden,
+        StoredFailure::Conflict,
+        StoredFailure::Invalid,
+        StoredFailure::Unavailable,
+        StoredFailure::ProviderFailed,
+        StoredFailure::Timeout,
+    ];
+
+    /// The problem a stored failure means when the record has no problem
+    /// payload.
+    pub fn problem(self) -> FinishProblem {
+        match self {
+            StoredFailure::Expired => FinishProblem::Expired,
+            StoredFailure::Refused => FinishProblem::Refused,
+            StoredFailure::Forbidden => FinishProblem::Forbidden,
+            StoredFailure::Conflict => FinishProblem::Conflict,
+            StoredFailure::Invalid => FinishProblem::Invalid,
+            StoredFailure::Unavailable => FinishProblem::Unavailable,
+            StoredFailure::ProviderFailed => FinishProblem::ProviderFailed,
+            StoredFailure::Timeout => FinishProblem::Timeout,
         }
     }
 }
@@ -481,20 +560,7 @@ mod tests {
             stage: "submission".into(),
             problem,
         };
-        let problems = [
-            FinishProblem::Expired,
-            FinishProblem::Refused,
-            FinishProblem::Forbidden,
-            FinishProblem::Conflict,
-            FinishProblem::Invalid,
-            FinishProblem::Unavailable,
-            FinishProblem::ProviderFailed,
-            FinishProblem::Timeout,
-            FinishProblem::CredentialRevoked,
-            FinishProblem::Uncertain,
-            FinishProblem::TargetLost,
-            FinishProblem::NotPublished,
-        ];
+        let problems = FinishProblem::ALL;
         let mut outcomes = vec![
             FinishOutcome::Committed {
                 result_json: "{}".into(),
@@ -526,18 +592,26 @@ mod tests {
         assert_eq!(FinishProblem::NotPublished.code(), "not-published");
         // Every C4 failure kind keeps its own code and a durable failure.
         for (problem, code, stored) in [
-            (FinishProblem::Uncertain, "uncertain", "Unavailable"),
-            (FinishProblem::Expired, "expired", "Expired"),
+            (
+                FinishProblem::Uncertain,
+                "uncertain",
+                StoredFailure::Unavailable,
+            ),
+            (FinishProblem::Expired, "expired", StoredFailure::Expired),
             (
                 FinishProblem::CredentialRevoked,
                 "credential-revoked",
-                "Forbidden",
+                StoredFailure::Forbidden,
             ),
-            (FinishProblem::TargetLost, "target-lost", "Refused"),
+            (
+                FinishProblem::TargetLost,
+                "target-lost",
+                StoredFailure::Refused,
+            ),
             (
                 FinishProblem::NotPublished,
                 "not-published",
-                "ProviderFailed",
+                StoredFailure::ProviderFailed,
             ),
         ] {
             assert_eq!((problem.code(), problem.stored_failure()), (code, stored));
@@ -549,5 +623,26 @@ mod tests {
             "credential-revoked"
         );
         assert_eq!(FinishProblem::ProviderFailed.code(), "provider-failed");
+        // Codes parse back, and exactly the four C4 problems need a payload.
+        let mut needs_payload = Vec::new();
+        for problem in FinishProblem::ALL {
+            assert_eq!(FinishProblem::from_code(problem.code()), Some(problem));
+            if !problem.named_by_stored_failure() {
+                needs_payload.push(problem);
+            }
+        }
+        assert_eq!(
+            needs_payload,
+            [
+                FinishProblem::CredentialRevoked,
+                FinishProblem::Uncertain,
+                FinishProblem::TargetLost,
+                FinishProblem::NotPublished,
+            ]
+        );
+        assert_eq!(FinishProblem::from_code("interrupted"), None);
+        for stored in StoredFailure::ALL {
+            assert_eq!(stored.problem().stored_failure(), stored);
+        }
     }
 }

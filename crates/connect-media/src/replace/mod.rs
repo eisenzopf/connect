@@ -72,7 +72,7 @@ pub use control::{
 };
 pub use effect::{
     EndpointSignal, FinishOutcome, FinishProblem, MediaEffect, MediaReports, OwnerEvent,
-    OwnerEvents,
+    OwnerEvents, StoredFailure,
 };
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{CurrentMembership, LiveRefusal, ReplaceLive};
