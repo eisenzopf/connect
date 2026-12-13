@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 exclude = [".local", ".deps/rvoip", ".deps/parley", ".deps/rtc-dtls", ".deps/rtc-interceptor", ".deps/quinn-proto", ".deps/web-transport-proto", "examples/connector-template", "examples/connector-contribution", "examples/media-connector-template", "examples/rust-sdk-journey"]
-members = ["crates/connect-orchestration", "crates/connect-session-runtime", "crates/connect-installation-conformance", "crates/connect-media-conformance", "crates/connect-connector-http", "crates/connect-connector-api", "crates/connect-protocol", "crates/connect-store", "crates/connect-durable", "crates/connect-service", "crates/connect-client", "crates/connect-server", "examples/review-loop", "examples/native-video", "crates/connect-connectors", "crates/connect-mcp", "crates/connect-layering"]
+members = ["crates/connect-orchestration", "crates/connect-session-runtime", "crates/connect-media", "crates/connect-installation-conformance", "crates/connect-media-conformance", "crates/connect-connector-http", "crates/connect-connector-api", "crates/connect-protocol", "crates/connect-store", "crates/connect-durable", "crates/connect-service", "crates/connect-client", "crates/connect-server", "examples/review-loop", "examples/native-video", "crates/connect-connectors", "crates/connect-mcp", "crates/connect-layering"]
 
 [workspace.package]
 version = "0.1.0"
@@ -82,6 +82,12 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+
+# Build bundled SQLite optimized in dev and test builds too. Statement and
+# timing budgets measure Connect's SQL, not an unoptimized C library.
+# Test builds use the dev profile's per-package settings.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
 
 # Reproducibly prepared registry source with recorded DTLS retransmission repair.
 [patch.crates-io]

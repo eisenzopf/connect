@@ -260,7 +260,42 @@ async fn exercise_replacement_with_av_control(
     )
     .await;
 }
+// The body below is one large state machine: about 120 KiB in a debug build,
+// with a poll frame of about 770 KiB. Held by value, each async caller above it
+// copied that state onto its own poll frame again, which overflowed the
+// default 2 MiB test thread (no recursion is involved). One heap allocation
+// here keeps every caller's share to a pointer.
 async fn exercise_replacement_with_av_transfer(
+    allocate: bool,
+    start_media: bool,
+    reject_answer: bool,
+    movement: bool,
+    deferred_projection: bool,
+    sdk_algorithm: Option<&'static str>,
+    mcp: bool,
+    selected_case: Option<(bool, bool, bool)>,
+    candidate_target: bool,
+    av: bool,
+    activation_audit: ActivationAudit,
+    transfer_video: bool,
+) {
+    Box::pin(replacement_with_av_transfer_body(
+        allocate,
+        start_media,
+        reject_answer,
+        movement,
+        deferred_projection,
+        sdk_algorithm,
+        mcp,
+        selected_case,
+        candidate_target,
+        av,
+        activation_audit,
+        transfer_video,
+    ))
+    .await;
+}
+async fn replacement_with_av_transfer_body(
     allocate: bool,
     start_media: bool,
     reject_answer: bool,

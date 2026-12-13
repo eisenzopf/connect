@@ -50,6 +50,13 @@ dev = ["connect-orchestration"]
 # In-memory owner of live Sessions. Deliberately no storage dependency.
 dev = ["connect-session-runtime"]
 
+# ---- L2 domain ---------------------------------------------------------------
+
+[crate.connect-media]
+# Media decisions (replace first). Runtime and protocol only: no storage,
+# no rvoip (adapters live in connect-service).
+normal = ["connect-protocol", "connect-session-runtime"]
+
 # ---- L2/L3 durable storage and adapters ---------------------------------------
 
 [crate.connect-durable]
@@ -80,7 +87,7 @@ normal = ["connect-connector-api"]
 # ---- L4 composition --------------------------------------------------------
 
 [crate.connect-service]
-normal = ["connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+normal = ["connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
 dev = ["connect-session-runtime"]
 [crate.connect-service.why]
 "normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."

@@ -1,0 +1,518 @@
+//! Public-interface helpers for the assistant behaviour tests.
+//!
+//! The assistant is an AI member whose voice runs at a provider. Here the
+//! provider is a loopback fixture that speaks the provider's public HTTP and
+//! WebSocket protocol and counts what it is asked to do. Everything the tests
+//! assert is read through the signed client, the HTTP clients, the legacy
+//! client's `context_deliveries` receipt page, the provider fixture's own
+//! counters and the server's assistant host. Nothing reads SQL or names a
+//! table. Setup that has no client API yet (the operator voice route and the
+//! fixture's signing keys) uses the same operator calls the CLI uses.
+use super::*;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket},
+        State, WebSocketUpgrade,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use connect_protocol::routing::{ReachabilityPolicy, RouteMedium};
+use connect_server::{assistant_vapi::*, private_vapi::ProviderSecrets};
+use connect_store::{DiscoveryRuntime, EndpointProfile, EndpointRuntime, VoiceRoute};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+pub(super) const ASSISTANT_ID: &str = "12345678-1234-1234-1234-123456789012";
+const SECRET_REF: &str = "assistant_behaviour_secret";
+const TOKEN: &str = "assistant-behaviour-token";
+
+/// What the provider was asked to do. Counters, not assertions: a handler
+/// panic would not fail the test, so the test checks the counts.
+#[derive(Clone, Default)]
+pub(super) struct Provider {
+    base: String,
+    pub(super) creates: Arc<AtomicUsize>,
+    pub(super) exports: Arc<AtomicUsize>,
+    pub(super) ends: Arc<AtomicUsize>,
+    pub(super) audio: Arc<AtomicUsize>,
+    pub(super) unauthorized: Arc<AtomicUsize>,
+}
+impl Provider {
+    pub(super) fn creates(&self) -> usize {
+        self.creates.load(Ordering::SeqCst)
+    }
+    pub(super) fn exports(&self) -> usize {
+        self.exports.load(Ordering::SeqCst)
+    }
+    pub(super) fn ends(&self) -> usize {
+        self.ends.load(Ordering::SeqCst)
+    }
+    pub(super) fn audio(&self) -> usize {
+        self.audio.load(Ordering::SeqCst)
+    }
+}
+fn authorized(s: &Provider, headers: &axum::http::HeaderMap) {
+    if headers.get("authorization").and_then(|v| v.to_str().ok())
+        != Some(&format!("Bearer {TOKEN}"))
+    {
+        s.unauthorized.fetch_add(1, Ordering::SeqCst);
+    }
+}
+async fn create_call(
+    State(s): State<Provider>,
+    headers: axum::http::HeaderMap,
+    Json(_body): Json<Value>,
+) -> Json<Value> {
+    authorized(&s, &headers);
+    let n = s.creates.fetch_add(1, Ordering::SeqCst);
+    Json(json!({
+        "id": format!("assistant-call-{n}"),
+        "transport": {"websocketCallUrl": format!("{}/assistant-call-{n}/transport", s.base.replace("http:", "ws:"))}
+    }))
+}
+async fn upgrade(
+    State(s): State<Provider>,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> impl axum::response::IntoResponse {
+    authorized(&s, &headers);
+    ws.on_upgrade(move |ws| socket(s, ws))
+}
+async fn socket(s: Provider, mut ws: WebSocket) {
+    while let Some(Ok(frame)) = ws.recv().await {
+        match frame {
+            Message::Text(text) => {
+                let v: Value = serde_json::from_str(&text).unwrap_or_default();
+                if v["type"] == "add-message" {
+                    s.exports.fetch_add(1, Ordering::SeqCst);
+                    let _ = ws
+                        .send(Message::Text(
+                            json!({"type":"conversation-update","messagesOpenAIFormatted":[v["message"].clone()]})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                }
+                if v["type"] == "end-call" {
+                    s.ends.fetch_add(1, Ordering::SeqCst);
+                    let _ = ws
+                        .send(Message::Text(
+                            json!({"type":"status-update","status":"ended"})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                }
+            }
+            Message::Binary(bytes) => {
+                if bytes.iter().any(|b| !matches!(*b, 0xff | 0x7f)) {
+                    s.audio.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Message::Close(_) => return,
+            _ => {}
+        }
+    }
+}
+
+pub(super) async fn start_provider() -> (Provider, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p = Provider {
+        base: format!("http://{}", listener.local_addr().unwrap()),
+        ..Default::default()
+    };
+    let app = Router::new()
+        .route("/call", post(create_call))
+        .route("/{call}/transport", get(upgrade))
+        .with_state(p.clone());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (p, task)
+}
+
+/// The assistant member and everything the server needs to host it.
+pub(super) struct Assistant {
+    pub(super) identity: String,
+    pub(super) participant: String,
+    pub(super) epoch: u64,
+    pub(super) config: CanonicalClientConfig,
+    pub(super) endpoint: String,
+    pub(super) provider: Provider,
+    provider_task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Assistant {
+    fn drop(&mut self) {
+        self.provider_task.abort();
+    }
+}
+
+pub(super) fn assistant_scope() -> Scope {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope
+        .operations
+        .extend(["stream.subscribe".into(), "stream.unsubscribe".into()]);
+    scope
+}
+
+async fn admin(f: &Fixture) -> ApplicationClient {
+    ApplicationClient::open(http_config(f, &f.admin))
+        .await
+        .unwrap()
+}
+
+/// Provision the AI identity, add it to the room, give it a signed native
+/// peer and a verified provider endpoint, and route its voice. Does not
+/// invite it.
+pub(super) async fn add_assistant(r: &mut Room, scope: Scope) -> Assistant {
+    let mut admin = admin(&r.f).await;
+    let ProvisioningOutcome::Identity { identity_id, .. } = admin
+        .provision(ProvisioningCommand::Identity {
+            operation_id: "assistant-identity".into(),
+            alias: "assistant-behaviour".into(),
+            kind: IdentityKind::Ai,
+            display_name: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("identity outcome")
+    };
+    let mut host = http(&r.f, &r.f.client.credential).await;
+    let revision = host
+        .conversation_snapshot(&r.cid, serde_json::from_value(json!({})).unwrap())
+        .await
+        .unwrap()
+        .revision;
+    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = host
+        .participant_change(
+            &r.cid,
+            "assistant-member",
+            Some(revision),
+            payload(
+                "conversation.participant.add",
+                json!({"identity_id":identity_id,"kind":"ai","role":"participant"}),
+            ),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("participant outcome")
+    };
+    let config = identities::party_with_scope(&r.f, &identity_id, 301, vec!["audio".into()], scope);
+    let ProvisioningOutcome::Endpoint { endpoint_id, .. } = admin
+        .provision(ProvisioningCommand::Endpoint {
+            operation_id: "assistant-endpoint".into(),
+            identity_id: identity_id.clone(),
+            device: DeviceSpec {
+                id: "assistant-provider-service".into(),
+                kind: "service".into(),
+                platform: "loopback-fixture".into(),
+            },
+            transport: EndpointTransport::VapiVoice,
+            address: ASSISTANT_ID.into(),
+            capabilities: vec!["audio".into()],
+            secret_ref: Some(SECRET_REF.into()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("endpoint outcome")
+    };
+    admin
+        .provision(ProvisioningCommand::VerifyEndpoint {
+            operation_id: "assistant-endpoint-verified".into(),
+            endpoint_id: endpoint_id.clone(),
+            expected_revision: 0,
+            evidence_ref: "designated-local-fixture".into(),
+        })
+        .await
+        .unwrap();
+    // Operator voice route: the CLI's `voice route` call, no client API yet.
+    let operator =
+        r.f.server
+            .store
+            .authenticate(&r.f.admin)
+            .unwrap()
+            .credential_id;
+    r.f.server
+        .store
+        .configure_voice_route(
+            &operator,
+            &VoiceRoute {
+                id: "assistant-voice".into(),
+                conversation_id: r.cid.clone(),
+                identity_id: identity_id.clone(),
+                assistant_id: ASSISTANT_ID.into(),
+                phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
+                destinations: vec!["+15555550100".into()],
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let (provider, provider_task) = start_provider().await;
+    Assistant {
+        identity: identity_id,
+        participant: participant.participant_id,
+        epoch: participant.membership_epoch,
+        config,
+        endpoint: endpoint_id,
+        provider,
+        provider_task,
+    }
+}
+
+/// Install the server's assistant host for this assistant (the composition a
+/// server does at start-up from its public assistant configuration).
+pub(super) fn host_assistant(f: &Fixture, a: &Assistant) -> Arc<PublicVapiCoordinator> {
+    let endpoints = EndpointRuntime::new(vec![EndpointProfile {
+        transport: EndpointTransport::VapiVoice,
+        media: vec![RouteMedium::Audio],
+    }])
+    .unwrap()
+    .with_secret_refs(vec![(EndpointTransport::VapiVoice, SECRET_REF.into())])
+    .unwrap();
+    let secrets: ProviderSecrets = Arc::new(|reference| {
+        if reference != SECRET_REF {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        connect_server::secrets::SecretValue::new(TOKEN.into())
+            .map_err(|_| connect_protocol::Error::forbidden())
+    });
+    PublicVapiCoordinator::install(
+        &f.server.service,
+        vec![PublicVapiTarget {
+            native_peer: a.config.clone(),
+            provider_endpoint: a.endpoint.clone(),
+            profile: AssistantVapiProfile {
+                api_base: format!("{}/", a.provider.base).parse().unwrap(),
+                websocket_origin: format!("{}/", a.provider.base.replace("http:", "ws:"))
+                    .parse()
+                    .unwrap(),
+                loopback_fixture: true,
+                model: "designated-behaviour-model".into(),
+                application_prompt: "Use only the supplied authorized public history.".into(),
+                context_timing: AssistantProviderTiming::AfterCreation,
+                observations: None,
+            },
+            routing: DiscoveryRuntime {
+                endpoints,
+                ..Default::default()
+            },
+            reachability: ReachabilityPolicy::AllowUnknown,
+        }],
+        secrets,
+    )
+    .unwrap()
+}
+
+/// The Session's current topology revision, from the public snapshot.
+pub(super) async fn topology(f: &Fixture, cid: &str) -> u64 {
+    let mut client = http(f, &f.client.credential).await;
+    let page = serde_json::to_value(
+        client
+            .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "session" && item["data"]["id"] == SESSION)
+        .and_then(|item| item["data"]["topology_revision"].as_u64())
+        .unwrap_or_else(|| panic!("no session topology revision in {page}"))
+}
+
+pub(super) fn invite_request(
+    cid: &str,
+    operation: &str,
+    participant: &str,
+    revision: u64,
+) -> Request {
+    Request {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action: Action::Invite {
+            participants: vec![participant.into()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    }
+}
+
+pub(super) fn accept_request(
+    cid: &str,
+    operation: &str,
+    participant: &str,
+    revision: u64,
+) -> Request {
+    Request {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: SESSION.into(),
+        by_participant: Some(participant.into()),
+        expected_revision: Some(revision),
+        action: Action::Accept {
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    }
+}
+
+pub(super) fn leave_request(
+    cid: &str,
+    operation: &str,
+    participant: &str,
+    revision: u64,
+) -> Request {
+    Request {
+        operation_id: operation.into(),
+        conversation_id: cid.into(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: Some(revision),
+        action: Action::Leave {
+            participant_id: participant.into(),
+        },
+    }
+}
+
+/// Wait until the host reports the assistant settled (context delivered or
+/// stopped) and return that status.
+pub(super) async fn settled(
+    host: &PublicVapiCoordinator,
+    cid: &str,
+    a: &Assistant,
+) -> AssistantVapiStatus {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match host.status(cid, SESSION, &a.identity, a.epoch) {
+            Some(
+                status @ (AssistantVapiStatus::ContextReady | AssistantVapiStatus::Stopped { .. }),
+            ) => return status,
+            _ => {}
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "assistant did not settle: {:?}",
+            host.status(cid, SESSION, &a.identity, a.epoch)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+pub(super) async fn stopped(
+    host: &PublicVapiCoordinator,
+    cid: &str,
+    a: &Assistant,
+    within: Duration,
+) -> Option<String> {
+    let until = tokio::time::Instant::now() + within;
+    loop {
+        if let Some(AssistantVapiStatus::Stopped { problem }) =
+            host.status(cid, SESSION, &a.identity, a.epoch)
+        {
+            return problem;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "assistant did not stop: {:?}",
+            host.status(cid, SESSION, &a.identity, a.epoch)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Send host audio until the provider hears it, or give up after `limit`.
+pub(super) async fn feed_until_heard(
+    sender: &CanonicalClient,
+    handle: u16,
+    provider: &Provider,
+    sequence: u32,
+    limit: Duration,
+) -> bool {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    let before = provider.audio();
+    let end = tokio::time::Instant::now() + limit;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let mut seq = sequence;
+    while tokio::time::Instant::now() < end {
+        tick.tick().await;
+        sender
+            .send_native_media_datagram(
+                &pack_rtp_datagram(&RtpDatagram {
+                    flags: 0,
+                    stream_local_id: handle,
+                    seq,
+                    rtp: RtpMediaPayload {
+                        payload: (0..160)
+                            .map(|n| if n % 16 < 8 { 0x90 } else { 0x10 })
+                            .collect::<Vec<_>>()
+                            .into(),
+                        payload_type: 0,
+                        sequence_number: seq as u16,
+                        timestamp: seq.wrapping_mul(160),
+                        ssrc: 0x4736_0a11,
+                    },
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        seq = seq.wrapping_add(1);
+        if provider.audio() > before + 1 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The assistant's receipts in this conversation, as a member (the guest)
+/// reads them over the HTTP application API.
+pub(super) async fn receipts(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+) -> Vec<connect_protocol::ContextDelivery> {
+    let mut member = ApplicationClient::open(http_config(f, credential))
+        .await
+        .unwrap();
+    let operation = connect_protocol::Operation::ContextDeliveries {
+        conversation_id: cid.into(),
+        before: None,
+        limit: 50,
+    };
+    match member.execute(operation.try_into().unwrap()).await.unwrap() {
+        connect_protocol::Outcome::ContextDeliveries(page) => page.deliveries,
+        other => panic!("receipt page: {other:?}"),
+    }
+}
+
+/// Wait until the receipts satisfy `done`, and return them.
+pub(super) async fn wait_receipts(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    what: &str,
+    done: impl Fn(&[connect_protocol::ContextDelivery]) -> bool,
+) -> Vec<connect_protocol::ContextDelivery> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let all = receipts(f, credential, cid).await;
+        if done(&all) {
+            return all;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "{what}: receipts {all:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
