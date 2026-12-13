@@ -340,19 +340,63 @@ impl<H: Holder> CapacityLedger<H> {
         journal: Budget,
         receipts: Budget,
     ) -> Result<Units, CapacityError> {
+        let limits = Limits { journal, receipts };
+        self.try_admit(
+            holder,
+            tenant,
+            kind,
+            immediate,
+            &[(scope, limits, Over::Store)],
+        )
+        .map_err(|refused| match refused {
+            Refused::Invalid(e) | Refused::Limit { budget: e, .. } => e,
+        })
+    }
+
+    /// The one admission path: validate, check every `(scope, limits)` in
+    /// order, then hold. Both [`admit_kind`](Self::admit_kind) and
+    /// [`admit_within`](Self::admit_within) go through it.
+    fn try_admit(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        kind: Kind,
+        immediate: Units,
+        checks: &[(Scope<'_>, Limits, Over)],
+    ) -> Result<Units, Refused> {
         if !kind.valid() {
-            return Err(CapacityError::InvalidReserve);
+            return Err(Refused::Invalid(CapacityError::InvalidReserve));
         }
         if self.entries.contains_key(&holder) {
-            return Err(CapacityError::AlreadyReserved);
+            return Err(Refused::Invalid(CapacityError::AlreadyReserved));
         }
         let new = kind.units();
-        let held = self.held(scope);
-        if !journal.fits(held.journal, new.journal + immediate.journal) {
-            return Err(CapacityError::Journal);
-        }
-        if !receipts.fits(held.receipts, new.receipts + immediate.receipts) {
-            return Err(CapacityError::Receipts);
+        let need = new.add(immediate);
+        for (scope, limits, over) in checks {
+            let held = self.held(*scope);
+            let room = |budget: CapacityError, b: Budget, held: u64, need: u64| {
+                if b.fits(held, need) {
+                    Ok(())
+                } else {
+                    Err(Refused::Limit {
+                        scope: *over,
+                        budget,
+                        already_over: !b.fits(held, 0),
+                    })
+                }
+            };
+            room(
+                CapacityError::Journal,
+                limits.journal,
+                held.journal,
+                need.journal,
+            )?;
+            room(
+                CapacityError::Receipts,
+                limits.receipts,
+                held.receipts,
+                need.receipts,
+            )?;
         }
         self.credit(&tenant, new);
         self.entries.insert(holder, Reservation { tenant, kind });
@@ -399,46 +443,12 @@ impl<H: Holder> CapacityLedger<H> {
         store: Limits,
         quota: Option<Limits>,
     ) -> Result<Units, Refused> {
-        if !kind.valid() {
-            return Err(Refused::Invalid(CapacityError::InvalidReserve));
-        }
-        if self.entries.contains_key(&holder) {
-            return Err(Refused::Invalid(CapacityError::AlreadyReserved));
-        }
-        let new = kind.units();
-        let need = new.add(immediate);
-        let check = |held: Units, limits: Limits, scope: Over| -> Result<(), Refused> {
-            let over = |budget: CapacityError, b: Budget, held: u64, need: u64| {
-                if b.fits(held, need) {
-                    Ok(())
-                } else {
-                    Err(Refused::Limit {
-                        scope,
-                        budget,
-                        already_over: !b.fits(held, 0),
-                    })
-                }
-            };
-            over(
-                CapacityError::Journal,
-                limits.journal,
-                held.journal,
-                need.journal,
-            )?;
-            over(
-                CapacityError::Receipts,
-                limits.receipts,
-                held.receipts,
-                need.receipts,
-            )
-        };
-        check(self.held(Scope::All), store, Over::Store)?;
+        let quota_scope = Scope::Tenant(&tenant);
+        let mut checks = vec![(Scope::All, store, Over::Store)];
         if let Some(q) = quota {
-            check(self.held(Scope::Tenant(&tenant)), q, Over::Tenant)?;
+            checks.push((quota_scope, q, Over::Tenant));
         }
-        self.credit(&tenant, new);
-        self.entries.insert(holder, Reservation { tenant, kind });
-        Ok(new)
+        self.try_admit(holder, tenant.clone(), kind, immediate, &checks)
     }
 
     /// How far a scope is over its limits right now, if at all. For the

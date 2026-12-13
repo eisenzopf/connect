@@ -828,3 +828,161 @@ fn owed_streams_and_natives_are_re_held_in_their_unknown_form() {
         Err(CapacityError::InvalidReserve)
     );
 }
+
+#[test]
+fn admit_within_holds_what_it_admits_so_headroom_is_used_once() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    let store = limits(10, 100);
+    // A task holds 1 and needs 1 immediate on top. With a limit of 3 (and
+    // `consumed` left at 0) two fit; a third only fits if the first two
+    // were never held.
+    let store4 = limits(3, 100);
+    assert_eq!(
+        l.admit_within(1, t("a"), Kind::Task, IMMEDIATE, store4, None),
+        Ok(u(1, 1))
+    );
+    assert_eq!(l.held(Scope::All), u(1, 1), "the admission is held");
+    assert_eq!(l.kind(&1), Some(Kind::Task));
+    assert!(l
+        .admit_within(2, t("a"), Kind::Task, IMMEDIATE, store4, None)
+        .is_ok());
+    assert_eq!(
+        l.admit_within(3, t("a"), Kind::Task, IMMEDIATE, store4, None),
+        Err(Refused::Limit {
+            scope: Over::Store,
+            budget: CapacityError::Journal,
+            already_over: false,
+        }),
+        "the same headroom is not handed out twice"
+    );
+    // Per tenant too.
+    let quota = Some(limits(2, 100));
+    assert!(l
+        .admit_within(4, t("b"), Kind::Task, IMMEDIATE, store, quota)
+        .is_ok());
+    assert_eq!(
+        l.admit_within(5, t("b"), Kind::Task, IMMEDIATE, store, quota),
+        Err(Refused::Limit {
+            scope: Over::Tenant,
+            budget: CapacityError::Journal,
+            already_over: false,
+        })
+    );
+}
+
+#[test]
+fn admit_within_checks_the_receipt_limit_at_both_scopes() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    // A native needs 1 receipt held plus 1 immediate.
+    assert_eq!(
+        l.admit_within(1, t("a"), Kind::native(1), IMMEDIATE, limits(100, 1), None),
+        Err(Refused::Limit {
+            scope: Over::Store,
+            budget: CapacityError::Receipts,
+            already_over: false,
+        })
+    );
+    assert_eq!(
+        l.admit_within(
+            1,
+            t("a"),
+            Kind::native(1),
+            IMMEDIATE,
+            limits(100, 100),
+            Some(limits(100, 1))
+        ),
+        Err(Refused::Limit {
+            scope: Over::Tenant,
+            budget: CapacityError::Receipts,
+            already_over: false,
+        })
+    );
+    assert!(l
+        .admit_within(
+            1,
+            t("a"),
+            Kind::native(1),
+            IMMEDIATE,
+            limits(100, 2),
+            Some(limits(100, 2))
+        )
+        .is_ok());
+    assert_eq!(l.len(), 1);
+}
+
+#[test]
+fn admit_within_counts_the_immediate_units() {
+    let mut l: CapacityLedger<u32> = CapacityLedger::new();
+    // A data write holds 1 journal unit; with 2 immediate it needs 3.
+    let immediate = u(2, 0);
+    assert!(matches!(
+        l.admit_within(1, t("a"), Kind::DataWrite, immediate, limits(2, 10), None),
+        Err(Refused::Limit {
+            budget: CapacityError::Journal,
+            ..
+        })
+    ));
+    assert!(matches!(
+        l.admit_within(1, t("a"), Kind::DataWrite, u(0, 1), limits(10, 0), None),
+        Err(Refused::Limit {
+            budget: CapacityError::Receipts,
+            ..
+        })
+    ));
+    assert_eq!(
+        l.admit_within(1, t("a"), Kind::DataWrite, immediate, limits(3, 10), None),
+        Ok(u(1, 0)),
+        "immediate units are checked, not held"
+    );
+    assert_eq!(l.held(Scope::All), u(1, 0));
+}
+
+/// Both admission entry points take the same decision for the same input.
+#[test]
+fn admit_kind_and_admit_within_agree() {
+    let mut r = Rng(99);
+    for _ in 0..2_000 {
+        let mut a: CapacityLedger<u32> = CapacityLedger::new();
+        let mut b: CapacityLedger<u32> = CapacityLedger::new();
+        for h in 0..r.below(6) as u32 {
+            let k = Kind::native(1 + r.below(20) as u16);
+            a.rehold(h, t("a"), k).unwrap();
+            b.rehold(h, t("a"), k).unwrap();
+        }
+        let kind = match r.below(4) {
+            0 => Kind::native(1 + r.below(30) as u16),
+            1 => Kind::stream(),
+            2 => Kind::Task,
+            _ => Kind::DtmfDelivery,
+        };
+        let immediate = u(r.below(3), r.below(3));
+        let lim = Limits {
+            journal: Budget {
+                limit: r.below(200),
+                consumed: r.below(50),
+                other: r.below(10),
+            },
+            receipts: Budget {
+                limit: r.below(12),
+                consumed: r.below(4),
+                other: 0,
+            },
+        };
+        let x = a.admit_kind(
+            100,
+            t("a"),
+            kind,
+            immediate,
+            Scope::All,
+            lim.journal,
+            lim.receipts,
+        );
+        let y = b.admit_within(100, t("a"), kind, immediate, lim, None);
+        match (x, y) {
+            (Ok(p), Ok(q)) => assert_eq!(p, q),
+            (Err(e), Err(Refused::Limit { budget, .. })) => assert_eq!(e, budget),
+            other => panic!("disagree: {other:?}"),
+        }
+        assert_eq!(a.held(Scope::All), b.held(Scope::All));
+    }
+}
