@@ -52,6 +52,7 @@
 //! There is no new durable state. [`OperationClose::Expired`] is recorded as
 //! `failed` with error code `expired`, as existing deadline handling does.
 
+use crate::capacity::{units, Phase, Units};
 use crate::ids::{OriginalId, TenantId};
 use std::collections::{HashMap, HashSet};
 
@@ -119,13 +120,18 @@ pub struct OperationRecord {
     /// The capacity reservation this operation took when it was accepted, if
     /// any.
     pub reservation: Option<Reservation>,
-    /// A cancel was accepted for this operation (durable; its first cancel
-    /// decision is already written, so capacity holds less for it).
+    /// In the new design a cancel has no durable record: it changes live
+    /// state, and the durable write is the finish with outcome Cancelled. So
+    /// this is absent at restart and the store passes `false`. An Unknown
+    /// operation is then re-held as not cancelled, over-reserving by at most
+    /// one slot until reconciliation finishes it. The field stays so a caller
+    /// that does know can say so.
     pub cancel_requested: bool,
 }
 
-/// What [`crate::capacity::CapacityLedger::admit`] took for an operation,
-/// recorded with the accepted operation so a restart can hold it again.
+/// What [`crate::capacity::CapacityLedger::admit`] took for an operation.
+/// Tenant and terminal reserve are written with the accepted operation, in
+/// the same insert, so a restart can hold it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reservation {
     pub tenant: TenantId,
@@ -237,12 +243,22 @@ pub enum Left {
     },
 }
 
-/// A reservation the service must hold again before admitting new work, in
-/// the capacity ledger's in-flight, outcome-unknown form: admit `reserve` for
-/// `tenant`, then mark it [`crate::capacity::CapacityLedger::uncertain`], and
-/// [`crate::capacity::CapacityLedger::cancel_requested`] when
-/// `cancel_requested` is set. Release it when reconciliation finishes the
-/// operation.
+/// A reservation the service must hold again before admitting new work.
+///
+/// Every entry holds the capacity ledger's in-flight, outcome-unknown form
+/// ([`Phase::InFlight`] with `unknown: true`): `r` journal units (one row per
+/// recipient plus the operation fact, which is what any finish other than
+/// Completed writes) plus the decision slot, and one receipt, the last two
+/// unless a cancel was requested. That is the right size for both cases:
+///
+/// * an `Unknown` operation may still be using what it reserved outside the
+///   process, and its reconciled finish writes that same audience fan-out;
+/// * an `Interrupted` original that is never retried is later finished as
+///   failed `expired`, which writes the same fan-out. Terminal writes go
+///   through the budget like any other, so without this room a full quota
+///   could leave it Interrupted for ever.
+///
+/// Release it when the operation finishes (reconciliation, retry or expiry).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rehold {
     pub record: Box<str>,
@@ -251,19 +267,38 @@ pub struct Rehold {
     pub cancel_requested: bool,
 }
 
+impl Rehold {
+    /// The phase to hold the entry in: admit `reserve` for `tenant`, then
+    /// [`crate::capacity::CapacityLedger::uncertain`] (and
+    /// [`crate::capacity::CapacityLedger::cancel_requested`] if set). Until
+    /// capacity can insert directly in this phase without the admission
+    /// check, a caller may instead add [`Rehold::units`] to
+    /// [`crate::capacity::Budget::other`].
+    pub fn phase(&self) -> Phase {
+        Phase::InFlight {
+            unknown: true,
+            cancel_requested: self.cancel_requested,
+        }
+    }
+
+    /// Units held in [`Rehold::phase`].
+    pub fn units(&self) -> Units {
+        units(self.reservation.reserve, self.phase())
+    }
+}
+
 /// The close-out decisions, in input order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryPlan {
     pub operations: Vec<OperationDecision>,
     pub effects: Vec<EffectDecision>,
     pub left: Vec<Left>,
-    /// Reservations of dead-epoch operations that end this pass `Unknown`
-    /// (closed now or already Unknown). What they reserved may still be in use
-    /// outside the process, so capacity holds it until reconciliation finishes
-    /// the operation. An operation that closes `Interrupted` or `Expired`
-    /// holds nothing: its retry reserves again. A live-epoch operation's
-    /// reservation is already held by this process. This is a read-only list
-    /// for the in-memory capacity owner; it writes nothing durable.
+    /// Reservations of dead-epoch operations that end this pass `Unknown` or
+    /// `Interrupted` (closed now, or already in that phase); see [`Rehold`].
+    /// `Expired` holds nothing: this plan writes its finish at start-up,
+    /// before new work is admitted. A live-epoch operation's reservation is
+    /// already held by this process. This is a read-only list for the in-memory capacity
+    /// owner; it writes nothing durable.
     pub rehold: Vec<Rehold>,
 }
 
@@ -374,19 +409,25 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             continue;
         }
         let decision = close_operation(op, outside.get(&*op.record), input.now);
-        let ends_unknown = match decision {
-            Some((to, _)) => to == OperationClose::Unknown,
-            None => op.phase == OperationPhase::Unknown,
+        let ends = match decision {
+            Some((to, _)) => Some(to),
+            None => match op.phase {
+                OperationPhase::Unknown => Some(OperationClose::Unknown),
+                OperationPhase::Interrupted => Some(OperationClose::Interrupted),
+                _ => None,
+            },
         };
-        if ends_unknown {
-            if let Some(reservation) = &op.reservation {
-                plan.rehold.push(Rehold {
-                    record: op.record.clone(),
-                    original: op.original.clone(),
-                    reservation: reservation.clone(),
-                    cancel_requested: op.cancel_requested,
-                });
-            }
+        let holds = matches!(
+            ends,
+            Some(OperationClose::Unknown | OperationClose::Interrupted)
+        );
+        if let (true, Some(reservation)) = (holds, &op.reservation) {
+            plan.rehold.push(Rehold {
+                record: op.record.clone(),
+                original: op.original.clone(),
+                reservation: reservation.clone(),
+                cancel_requested: op.cancel_requested,
+            });
         }
         let Some((to, reason)) = decision else {
             continue;
