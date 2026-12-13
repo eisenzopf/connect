@@ -350,17 +350,11 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
     })
 }
 
-/// Capture the exact topology under the current transaction and owned guard.
-/// The same rows in the same second give the same topology, so it is kept until
-/// the next commit. The caller still checks this actor and its authority scopes.
+/// Capture the exact topology under the current transaction and owned guard,
+/// from the current rows on every call. The caller still checks this actor
+/// and its authority scopes.
 pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
-    let key = crate::authority_facts::actor_key(actor)?;
-    let second = crate::now().to_string();
-    let key = [key.as_str(), cid, second.as_str()];
-    let captured = crate::authority_facts::read_state(c, "topology", &key, || {
-        capture_rows(c, actor, cid).map(std::sync::Arc::new)
-    })?;
-    Ok(captured.as_ref().clone())
+    capture_rows(c, actor, cid)
 }
 type Captured = (u64, Vec<SnapshotItem>, usize, i64);
 fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
@@ -445,24 +439,19 @@ fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
 /// Admission consumes their current authority footprint and source-byte budget
 /// without rendering a full topology or visiting Connection/Stream children. The actual snapshot
 /// uses this same traversal, then renders those children under its transaction.
-/// Nothing produced here is an authorization grant. The rows are kept only
-/// until the next commit, within the snapshot byte budget.
+/// Nothing produced here is an authorization grant. The rows are read on
+/// every call, within the snapshot byte budget.
 pub(super) fn visit_sources(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
 ) -> Result<()> {
-    let key = crate::authority_facts::actor_key(actor)?;
-    let second = crate::now().to_string();
-    let key = [key.as_str(), cid, second.as_str()];
-    let sources = crate::authority_facts::read_state(c, "topology-sources", &key, || {
-        let mut items = vec![];
-        let mut bytes = 0;
-        read_sources(c, actor, cid, |item| push(&mut items, &mut bytes, item))?;
-        Ok(std::sync::Arc::new(items))
-    })?;
-    sources.iter().cloned().try_for_each(&mut visit)
+    // Read from the current rows on every call, within the snapshot byte budget.
+    let mut items = vec![];
+    let mut bytes = 0;
+    read_sources(c, actor, cid, |item| push(&mut items, &mut bytes, item))?;
+    items.into_iter().try_for_each(&mut visit)
 }
 fn read_sources(
     c: &Connection,

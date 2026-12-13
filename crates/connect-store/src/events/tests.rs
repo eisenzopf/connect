@@ -2077,17 +2077,20 @@ fn owned_initial_snapshot_page_survives_same_identity_eviction_but_continuation_
     );
 }
 
+/// No topology is remembered: every snapshot captures the current rows, so a
+/// commit shows on the very next snapshot. (This replaced a test of the
+/// removed "topology" cache, which expected an unchanged topology once.)
 #[test]
-fn an_unchanged_topology_is_captured_once_and_a_commit_captures_it_again() {
+fn every_snapshot_captures_the_current_topology() {
     let f = Fixture::new();
     let captured = || {
         let before = snapshot_capture_count();
         let page = f.snapshot(0, 100);
         (snapshot_capture_count() - before, page)
     };
-    captured();
-    // A new second or a test beside this one may cost a capture, never always.
-    let (_, old) = (0..50).map(|_| captured()).find(|(n, _)| *n == 0).unwrap();
+    let (first, old) = captured();
+    let (again, _) = captured();
+    assert_eq!((first, again), (1, 1), "a snapshot answered from memory");
     let (session, _) = f.live_source();
     let (count, new) = captured();
     assert_eq!(count, 1);
