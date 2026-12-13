@@ -85,13 +85,22 @@ struct Media {
     cuts: Mutex<Vec<CutPlan>>,
 }
 impl ReplaceMedia for Media {
-    fn media(&self, _slot: SlotRef, effect: Effect) {
+    fn media(&self, _slot: SlotRef, effect: Effect, _live: &ReplaceLive) -> Vec<MediaEffect> {
         self.effects.lock().unwrap().push(effect);
+        Vec::new()
     }
-    fn cut(&self, _slot: SlotRef, plan: CutPlan) {
+    fn cut(&self, _slot: SlotRef, plan: CutPlan, live: &ReplaceLive) -> Vec<MediaEffect> {
+        // The snapshot names the replace being cut.
+        assert_eq!(live.original, plan.original.as_str());
         self.cuts.lock().unwrap().push(plan);
+        Vec::new()
     }
-    fn notice(&self, _slot: SlotRef, _effect: Effect) {}
+    fn notice(&self, _slot: SlotRef, _effect: Effect, _live: &ReplaceLive) -> Vec<MediaEffect> {
+        Vec::new()
+    }
+    fn event(&self, _slot: SlotRef, _event: OwnerEvent, _live: &ReplaceLive) -> Vec<MediaEffect> {
+        Vec::new()
+    }
 }
 
 struct Fresh(AtomicBool);

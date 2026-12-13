@@ -609,6 +609,7 @@ pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
 pub(crate) mod replace;
 pub(crate) mod replace_recovery;
+pub(crate) mod replace_wiring;
 pub(crate) mod routed_carriers;
 pub(crate) mod shadow_replace;
 pub(crate) mod shadow_status;

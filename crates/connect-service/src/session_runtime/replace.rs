@@ -23,16 +23,12 @@ use connect_session_runtime::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-/// Media and notification work, carried by the rvoip adapter. Every method
-/// enqueues and returns.
-pub(crate) trait ReplaceMedia: Send + Sync + 'static {
-    /// Prepare, discard, drain, retire and fence effects.
-    fn media(&self, slot: SlotRef, effect: Effect);
-    /// Send the signed takeover and apply this exact plan; report the
-    /// physical result with [`Replacer::complete_cut`].
-    fn cut(&self, slot: SlotRef, plan: CutPlan);
-    fn notice(&self, slot: SlotRef, effect: Effect);
-}
+/// Media and notification work, carried by the rvoip adapter
+/// (`connect_media::replace`, the step-C interface): it takes the owner's
+/// [`ReplaceLive`] snapshot and returns [`MediaEffect`]s instead of touching
+/// the Store.
+pub(crate) use connect_media::replace::ReplaceMedia;
+use connect_media::replace::{LiveGenerations, MediaEffect, OwnerEvent, OwnerEvents, ReplaceLive};
 
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
@@ -137,6 +133,12 @@ struct Live {
     owed: Option<Finish>,
     /// The retry task for `owed` is running.
     retrying: bool,
+    /// Owner revision of this replace: advanced by every media effect the
+    /// owner takes, so a snapshot planned at an older revision is stale.
+    revision: u64,
+    /// Media effects returned for this replace, in order, for the owner to
+    /// apply (step C/D integration).
+    media_effects: Vec<MediaEffect>,
 }
 
 /// First wait before retrying a finish that did not commit, doubled each
@@ -161,6 +163,8 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     /// Protected room for every admitted replace's terminal facts.
     capacity: Mutex<CapacityLedger<OriginalId>>,
     budgets: Arc<dyn CapacityBudgets>,
+    /// Owner-held lease generations (replace the Store's `.current()` leases).
+    leases: Mutex<LiveGenerations>,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
@@ -179,7 +183,54 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             live: Mutex::new(HashMap::new()),
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
+            leases: Mutex::new(LiveGenerations::default()),
         })
+    }
+
+    /// The snapshot the media path acts on for `original` (empty for
+    /// effects that name no replace).
+    pub(crate) fn snapshot(&self, original: Option<&OriginalId>) -> ReplaceLive {
+        let Some(original) = original else {
+            return ReplaceLive::default();
+        };
+        let revision = self.lock().get(original).map_or(0, |l| l.revision);
+        ReplaceLive {
+            original: original.as_str().to_owned(),
+            revision,
+            leases: self
+                .leases
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .snapshot(),
+            ..ReplaceLive::default()
+        }
+    }
+
+    /// Keep what the media path returned for the owner to apply.
+    fn take_effects(&self, original: Option<&OriginalId>, effects: Vec<MediaEffect>) {
+        if effects.is_empty() {
+            return;
+        }
+        let mut live = self.lock();
+        match original.and_then(|o| live.get_mut(o)) {
+            Some(entry) => {
+                entry.revision += 1;
+                entry.media_effects.extend(effects);
+            }
+            None => tracing::debug!(
+                target: "connect_service::replace",
+                count = effects.len(),
+                "Media effects for no live replace dropped"
+            ),
+        }
+    }
+
+    /// Effects the media path reported after its call returned.
+    pub(crate) fn report(&self, effects: Vec<MediaEffect>) {
+        for effect in effects {
+            let original = OriginalId::new(effect_original(&effect)).ok();
+            self.take_effects(original.as_ref(), vec![effect]);
+        }
     }
 
     fn capacity(&self) -> std::sync::MutexGuard<'_, CapacityLedger<OriginalId>> {
@@ -350,7 +401,10 @@ fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
 
 impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     fn media(&self, slot: SlotRef, effect: Effect) {
-        self.media.media(slot, effect);
+        let original = super::routed_carriers::original_of(&effect).cloned();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.media(slot, effect, &live);
+        self.take_effects(original.as_ref(), effects);
     }
 
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
@@ -368,6 +422,8 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 None => (None, String::new(), false),
             }
         };
+        let snapshot = self.snapshot(Some(&original));
+        let me = self.me.clone();
         let sink = self.sink.clone();
         let media = self.media.clone();
         let authority = self.fresh.clone();
@@ -384,7 +440,10 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     .as_ref()
                     .is_some_and(|a| sink.begin_external(a, &attempt).is_ok());
             if recorded {
-                media.cut(slot, plan);
+                let effects = media.cut(slot, plan, &snapshot);
+                if let Some(me) = me.upgrade() {
+                    me.take_effects(Some(&original), effects);
+                }
             } else if let Some(owner) = owner.and_then(|w| w.upgrade()) {
                 // Not sent: definitely unpublished. A revoked grant ends the
                 // move; an unrecorded attempt leaves it to its deadline.
@@ -444,7 +503,80 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     }
 
     fn notice(&self, slot: SlotRef, effect: Effect) {
-        self.media.notice(slot, effect);
+        let original = super::routed_carriers::original_of(&effect).cloned();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.notice(slot, effect, &live);
+        self.take_effects(original.as_ref(), effects);
+    }
+}
+
+/// Owner events from rvoip callbacks (readiness, role, cut result, target
+/// lost): handed to the media path in place of any polling.
+impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
+    fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
+        let original = OriginalId::new(event_original(&event)).ok();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.event(slot, event, &live);
+        self.take_effects(original.as_ref(), effects);
+    }
+}
+
+fn event_original(event: &OwnerEvent) -> &str {
+    match event {
+        OwnerEvent::ReadinessChanged { original, .. }
+        | OwnerEvent::RoleChanged { original, .. }
+        | OwnerEvent::CutResult { original, .. }
+        | OwnerEvent::TargetLost { original, .. } => original,
+    }
+}
+
+/// The replace a media effect belongs to.
+fn effect_original(effect: &MediaEffect) -> &str {
+    use MediaEffect as M;
+    match effect {
+        M::PreparationSnapshotRegistered { lease }
+        | M::SceneSnapshotRegistered { lease }
+        | M::AllocationBegun { lease }
+        | M::StartBegun { lease } => &lease.original,
+        M::PreflightFailed { original, .. }
+        | M::CandidateClaimed { original, .. }
+        | M::CandidateRetirementBegun { original, .. }
+        | M::CandidateRetirementUncertain { original, .. }
+        | M::CandidateRetired { original, .. }
+        | M::PreparationBegun { original, .. }
+        | M::PreparationUncertain { original, .. }
+        | M::PreparationAborted { original, .. }
+        | M::Prepared { original, .. }
+        | M::PreparationStopped { original, .. }
+        | M::CandidateActivationBegun { original, .. }
+        | M::MediaPhaseBegun { original, .. }
+        | M::MediaPhaseRecorded { original, .. }
+        | M::AllocationUncertain { original, .. }
+        | M::Allocated { original, .. }
+        | M::AllocationStopped { original, .. }
+        | M::StartUncertain { original, .. }
+        | M::Started { original, .. }
+        | M::StartedCandidateStopped { original, .. }
+        | M::UncertainStartStopped { original, .. }
+        | M::CommitPrepared { original, .. }
+        | M::Committed { original, .. }
+        | M::CommitUncertain { original, .. }
+        | M::CommitNotSubmitted { original, .. }
+        | M::TelephonePhase { original, .. }
+        | M::TelephoneResources { original, .. }
+        | M::TelephoneAllocated { original, .. }
+        | M::TelephoneSubmitted { original, .. }
+        | M::TelephoneUncertain { original, .. }
+        | M::TelephoneCommitUncertain { original, .. }
+        | M::TelephoneAbandoned { original, .. }
+        | M::TelephoneProgrammeStaged { original, .. }
+        | M::TelephoneProgrammeCommitted { original, .. }
+        | M::RoutePublicationPrepared { original, .. }
+        | M::RoutePublicationCompleted { original, .. }
+        | M::TelephoneConnectionCleanupSettled { original, .. }
+        | M::SipEstablishedInstalled { original, .. }
+        | M::PacketObserversRetained { original, .. }
+        | M::Progress { original, .. } => original,
     }
 }
 
@@ -547,6 +679,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         finished: None,
                         result_json: None,
                         cancel_requested: false,
+                        revision: 0,
+                        media_effects: Vec::new(),
                         finishing: false,
                         owed: None,
                         retrying: false,
