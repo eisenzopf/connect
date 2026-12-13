@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [features]
-memory-diagnostics = ["test-support", "connect-service/memory-diagnostics"]
+memory-diagnostics = ["connect-service/memory-diagnostics"]
 default = ["cli"]
 cli = []
 test-support = ["connect-store/test-support", "connect-service/test-support", "connect-client/test-support", "rvoip-webrtc/test-hooks"]
