@@ -71,7 +71,7 @@ security-framework.workspace = true
 
 [dev-dependencies]
 connect-client = { workspace = true, features = ["test-support"] }
-connect-service = { workspace = true, features = ["test-support"] }
+connect-service = { workspace = true, features = ["test-support", "replace-test-reads"] }
 connect-store = { workspace = true, features = ["test-support"] }
 rvoip-core = { workspace = true, features = ["test-support"] }
 rtc = { package = "rvoip-rtc", path = "../../.deps/rvoip/crates/webrtc/rvoip-rtc", default-features = false }

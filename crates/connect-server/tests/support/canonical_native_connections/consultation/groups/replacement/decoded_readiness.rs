@@ -37,6 +37,12 @@ pub(super) struct Prepared {
     readiness: NativeReplacementReadiness,
     audio: audio::Decoder,
 }
+impl Prepared {
+    /// The stream revision the signed public start offer carried.
+    pub(super) fn stream_revision(&self) -> u64 {
+        self.readiness.stream_revision()
+    }
+}
 pub(super) struct VideoSource<'a> {
     pub client: &'a CanonicalClient,
     pub handle: u16,

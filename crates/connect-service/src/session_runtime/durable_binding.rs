@@ -85,6 +85,15 @@ pub(crate) struct DurableBinding {
     /// Interned journal conversations, by tenant key and conversation ID.
     journals: Mutex<HashMap<(i64, String), durable::JournalKey>>,
     spent: Mutex<durable::Cost>,
+    /// Test fault: the next external begin's transaction aborts inside the
+    /// durable worker (connect-durable fault injection), as an I/O error.
+    #[cfg(feature = "replace-test-reads")]
+    fail_next_begin: std::sync::atomic::AtomicBool,
+    /// Test evidence: external begins submitted to the durable worker, and
+    /// those whose transaction the armed fault aborted (and that returned
+    /// the worker's error).
+    #[cfg(feature = "replace-test-reads")]
+    begin_counts: Mutex<(u64, u64)>,
 }
 
 impl DurableBinding {
@@ -101,6 +110,10 @@ impl DurableBinding {
             owed: Mutex::new(HashMap::new()),
             journals: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
+            #[cfg(feature = "replace-test-reads")]
+            fail_next_begin: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "replace-test-reads")]
+            begin_counts: Mutex::new((0, 0)),
         }
     }
 
@@ -560,7 +573,18 @@ impl DurableSink for DurableBinding {
             }
             _ => return Err(DurableError::NotOpen),
         };
-        self.write(move |tx| {
+        #[cfg(feature = "replace-test-reads")]
+        let fault = self
+            .fail_next_begin
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(feature = "replace-test-reads")]
+        {
+            self.begin_counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .0 += 1;
+        }
+        let written = self.write(move |tx| {
             let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
             tx.begin_effect(
                 &mut handle,
@@ -568,10 +592,21 @@ impl DurableSink for DurableBinding {
                     provider,
                     provider_ref: None,
                 },
-            )
-            .map(|_| ())
-        })
-        .map_err(error)?;
+            )?;
+            #[cfg(feature = "replace-test-reads")]
+            if fault {
+                tx.fault_abort_transaction();
+            }
+            Ok(())
+        });
+        #[cfg(feature = "replace-test-reads")]
+        if fault && written.is_err() {
+            self.begin_counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .1 += 1;
+        }
+        written.map_err(error)?;
         if let Some(open) = self.lock().get_mut(&accepted.key) {
             open.begun = Some(attempt.id.clone());
         }
@@ -662,8 +697,20 @@ impl DurableSink for DurableBinding {
 #[path = "durable_binding_tests.rs"]
 mod tests;
 
-#[cfg(feature = "test-support")]
+#[cfg(feature = "replace-test-reads")]
 impl DurableBinding {
+    /// Arm the test fault: the next external begin (a replace's cut or
+    /// dial) aborts its connect-durable transaction after the INSERT ran.
+    pub(crate) fn fail_next_begin_for_test(&self) {
+        self.fail_next_begin
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// (external begins submitted, begins the armed fault aborted).
+    pub(crate) fn begin_counts_for_test(&self) -> (u64, u64) {
+        *self.begin_counts.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Test observation of one replace's connect-durable record: its state
     /// and every external attempt it began, in order, as
     /// (provider, state, owner epoch). None when no replace record exists.

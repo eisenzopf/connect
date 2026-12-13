@@ -346,8 +346,8 @@ async fn exactly_one_capture(
     // Now: one Committed phase and one confirmed cut (connect-durable), no
     // stop phase, the owner's candidate is the target at generation 2, and
     // the record answers under this operation. The movement's source route
-    // and private ancestry are open (assertion-map.md); actual_routes and
-    // assert_private_ancestry still check them on the live routes.
+    // is the owner context's source runtime connection; its private
+    // ancestry is the private consultation the owner's target snapshot names.
     let view = inspect(f, credential, operation).await;
     assert_cut_once(&view, &native_phases(false, "Committed"), "completed");
     assert!(
@@ -358,11 +358,18 @@ async fn exactly_one_capture(
             .any(|p| phase_name(p).contains("Stopped") || phase_name(p).contains("Aborted")),
         "{view:?}"
     );
-    if let Some(owner) = view.owner.as_ref() {
+    {
+        let owner = view.owner.as_ref().expect("owner holds the captured move");
         let candidate = owner.candidate.as_ref().expect("owner names the candidate");
         assert_eq!(candidate.runtime_connection_id, target);
         assert_eq!(candidate.generation, 2);
+        let source = owner.source.as_ref().expect("owner names the source");
+        assert_eq!(source.runtime_connection_id, old);
+        assert_eq!(
+            owner.private_consultation.as_deref(),
+            Some(parent),
+            "the known captured move must retain its exact actual original private ancestry"
+        );
     }
-    let _ = (old, parent);
     view
 }

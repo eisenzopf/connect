@@ -46,10 +46,24 @@ pub(super) fn original_cutoff(
     f: &Fixture,
     root: &connect_client::canonical::payloads::OperationUpdated,
 ) -> OriginalPreparation {
-    let (record_id,reservation_id,expires_at,candidate_connection_id,candidate_runtime_id,generation):
-        (String,String,i64,String,String,u64)=rusqlite::Connection::open(&f.config.database).unwrap()
-        .query_row("SELECT operation_record_id,reservation_id,expires_at,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",
-            [root.record_id.as_ref().unwrap().as_str()],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).unwrap();
+    // E-e: was the native_replacements row. The record is the public
+    // update's; the reservation is the owner's candidate (its connection ID
+    // is the reservation identity), with its expiry, runtime connection and
+    // generation. Equality across reads still detects any change.
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(root.operation_id.as_str())
+        .expect("owner holds the original replace");
+    let candidate = owner.candidate.expect("owner names the candidate");
+    let (record_id, reservation_id, expires_at, candidate_connection_id, candidate_runtime_id, generation) = (
+        root.record_id.as_ref().unwrap().as_str().to_owned(),
+        candidate.connection_id.clone(),
+        candidate.expires_at,
+        candidate.connection_id,
+        candidate.runtime_connection_id,
+        candidate.generation,
+    );
     assert_eq!(record_id, root.record_id.as_ref().unwrap().as_str());
     assert_eq!(generation, 2);
     let wall = std::time::SystemTime::now()

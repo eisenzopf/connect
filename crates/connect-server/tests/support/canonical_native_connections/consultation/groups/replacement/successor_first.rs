@@ -506,7 +506,7 @@ async fn inner(
     // begin in connect-durable.
     let committed = inspect(f, key, &command.operation_id).await;
     if phase_count(&committed, "Committed") != 1
-        || committed.durable_effects.len() != 1
+        || begins(&committed) != [Begin::Cut]
         || committed.durable_effects[0].state != "confirmed"
     {
         return Err("exact original commit effect missing/repeated".into());

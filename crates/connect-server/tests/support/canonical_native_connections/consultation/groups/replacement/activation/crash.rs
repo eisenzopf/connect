@@ -75,7 +75,7 @@ pub(crate) async fn pause_after_capture(
         Some("committing"),
         "{view:?}"
     );
-    assert_eq!(view.durable_effects.len(), 1, "{view:?}");
+    assert_eq!(begins(&view), [Begin::Cut], "{view:?}");
     super::unpublished(f, candidate, &record.record_id);
     let mut config = f.config.clone();
     config.bind = f.server.address;

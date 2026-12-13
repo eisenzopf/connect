@@ -1252,6 +1252,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 #[path = "replace_tests.rs"]
 mod tests;
 
-#[cfg(feature = "test-support")]
+#[cfg(feature = "replace-test-reads")]
 #[path = "replace_test_reads.rs"]
 pub(crate) mod test_reads;

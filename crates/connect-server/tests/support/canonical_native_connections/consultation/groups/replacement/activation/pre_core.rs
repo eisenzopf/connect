@@ -119,18 +119,44 @@ pub(in super::super) async fn verify(
     // once, the commit refused before submission exactly once and never
     // taken, nothing uncertain, and no cut attempt in connect-durable.
     let view = inspect(f, credential, &command.operation_id).await;
-    for phase in native_phases(false, "Started") {
-        assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
+    // Validator fix 1: exact per-stage sequences. Each preparation stage was
+    // begun once, succeeded once, then compensated once by its stop phase.
+    for (outcome, exact) in [
+        (
+            "Prepared",
+            &["PreparationBegun", "Prepared", "PreparationStopped"][..],
+        ),
+        (
+            "Allocated",
+            &["AllocationBegun", "Allocated", "AllocationStopped"][..],
+        ),
+        (
+            "Started",
+            &["StartBegun", "Started", "StartedCandidateStopped"][..],
+        ),
+    ] {
+        assert_eq!(stage_sequence(&view, outcome), exact, "{outcome}: {view:?}");
     }
-    assert_eq!(phase_count(&view, "CommitNotSubmitted"), 1, "{view:?}");
-    assert_eq!(phase_count(&view, "Committed"), 0, "{view:?}");
-    assert!(!view
-        .owner
-        .as_ref()
-        .unwrap()
-        .phases
-        .iter()
-        .any(|p| phase_name(p).contains("Uncertain")));
+    // The attach, activate and readiness phases each ran once and succeeded.
+    // Their three compensations have no D6 owner phase yet: OPEN, waits on
+    // E-c giving media-phase undo an owner effect (assertion-map.md).
+    for phase in ["attach", "activate", "readiness"] {
+        assert_media_phase(&view, phase, true);
+    }
+    // The commit was refused before submission, once; never committed.
+    let commit = stage_sequence(&view, "Committed");
+    assert!(
+        commit == ["CommitNotSubmitted"] || commit == ["CommitPrepared", "CommitNotSubmitted"],
+        "{view:?}"
+    );
+    assert!(
+        !view.owner.as_ref().unwrap().phases.iter().any(|p| {
+            let n = phase_name(p);
+            n.contains("Uncertain") || n.ends_with("Aborted") || p.contains("ok: false")
+        }),
+        "{view:?}"
+    );
+    assert!(view.durable_effects.is_empty(), "no cut attempt: {view:?}");
     assert_eq!(view.durable_state.as_deref(), Some("failed"), "{view:?}");
     super::unpublished(f, candidate, &stopped.record_id);
     let c = rusqlite::Connection::open(&f.config.database).unwrap();

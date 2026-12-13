@@ -89,11 +89,15 @@ pub(super) async fn verify(
             tokio::time::Instant::now() + Duration::from_millis(250) < original_until,
             "actual SQL fault must be submitted before the original cutoff"
         );
-        // Actual SQLite transaction has begun before this INSERT trigger
-        // refuses. Public storage errors cannot prove pre-DML retry eligibility.
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        db.execute_batch("CREATE TRIGGER fixture_final_begin_failure BEFORE INSERT ON operation_effects WHEN NEW.provider='native-replacement-commit' BEGIN SELECT RAISE(ABORT,'controlled real post-BEGIN final begin failure'); END;").unwrap();
-        drop(db);
+        // E-e: was a Store INSERT trigger on operation_effects. Under D6 the
+        // cut begin is a connect-durable write: arm a real connect-durable
+        // fault that aborts that begin's transaction after its INSERT ran,
+        // inside the durable worker. It fires once.
+        let begins_before = f.server.service.replace_begin_counts_for_test();
+        assert!(
+            f.server.service.fail_next_replace_begin_for_test(),
+            "no runtime replacer to fault"
+        );
         // Force one genuine primary-reservation WouldBlock/Ok(None), before
         // any WriterNotice, BEGIN or Core effect; this is still the actual raw
         // SQL mutex, not a supplied result. It drops before the retry pause.
@@ -128,15 +132,21 @@ pub(super) async fn verify(
         );
         assert_eq!(observed.issued, 1);
         assert_eq!(custody.actual_begin_submissions(), observed.issued);
+        // E-e (validator fix 5): was one Store post-BEGIN INSERT attempt
+        // that SQLite refused with the controlled trigger. Now: exactly one
+        // replace begin reached the connect-durable worker, and exactly that
+        // one had its transaction aborted by the armed durable fault and
+        // returned the worker's error.
+        let begins_after = f.server.service.replace_begin_counts_for_test();
         assert_eq!(
-            observed.sql_begins, 1,
-            "exactly one actual post-BEGIN attempt"
+            begins_after.0 - begins_before.0,
+            1,
+            "exactly one actual connect-durable begin attempt"
         );
-        assert_eq!(observed.before_dml, 1);
-        assert_eq!(observed.insert_errors, 1);
         assert_eq!(
-            observed.controlled_trigger_errors, 1,
-            "actual INSERT must report SQLite 1811 and the controlled trigger text"
+            begins_after.1 - begins_before.1,
+            1,
+            "the begin must fail by the armed connect-durable fault"
         );
         assert_eq!(observed.binding_mismatches, 0);
         assert_eq!(observed.unconfirmed, 1);
@@ -158,22 +168,27 @@ pub(super) async fn verify(
             0,
             "actual failed transaction must roll back"
         );
+        // The failed begin leaves the outcome uncertain, once, not refused.
+        assert_eq!(phase_count(&rolled, "CommitUncertain"), 1, "{rolled:?}");
+        assert_eq!(phase_count(&rolled, "CommitNotSubmitted"), 0, "{rolled:?}");
         assert!(
             rolled.durable_effects.is_empty(),
             "original effect INSERT must roll back: {rolled:?}"
         );
         // Removing the fault must not cause resubmission during the SAME
         // original publication interval: the owned outcome stays uncertain.
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .execute_batch("DROP TRIGGER fixture_final_begin_failure")
-            .unwrap();
+        // E-e: the connect-durable fault is one-shot; it is already spent.
         evidence.cancelled_original(f, peers, original_until).await;
         tokio::time::sleep_until(original_until).await;
         assert_eq!(
             custody.native_begin_snapshot_for_test(),
             observed,
             "no call/SQL entry/outcome after uncertainty, even after removing the fault"
+        );
+        assert_eq!(
+            f.server.service.replace_begin_counts_for_test(),
+            begins_after,
+            "no connect-durable begin resubmitted after the uncertain one"
         );
         assert_eq!(custody.actual_begin_submissions(), observed.calls);
         assert_eq!(custody.native_begin_binding_for_test(), binding);
@@ -231,7 +246,7 @@ pub(super) async fn verify(
     // generation 1 and submitting": connect-durable holds exactly one cut
     // begin, unsettled, and the owner has no known commit yet.
     let started_view = inspect(f, key, &command.operation_id).await;
-    assert_eq!(started_view.durable_effects.len(), 1, "{started_view:?}");
+    assert_eq!(begins(&started_view), [Begin::Cut], "{started_view:?}");
     assert_eq!(started_view.durable_effects[0].state, "submitting");
     assert_eq!(phase_count(&started_view, "Committed"), 0);
     let started = (
@@ -353,7 +368,7 @@ pub(super) async fn verify(
             // no observation, not confirmed, until unknown": still exactly
             // the one cut begin, no known commit, and it settles unknown.
             let actual = inspect(f, key, &command.operation_id).await;
-            assert_eq!(actual.durable_effects.len(), 1, "{actual:?}");
+            assert_eq!(begins(&actual), [Begin::Cut], "{actual:?}");
             assert_eq!(
                 (
                     actual.durable_effects[0].provider.clone(),

@@ -336,85 +336,174 @@ fn phase_count(view: &connect_service::ReplaceInspection, phase: &str) -> usize 
             .count()
     })
 }
-/// Restates "N Store effects, all confirmed at attempt 1" before the cut:
-/// every listed phase was taken exactly once (a replayed or retried step
-/// takes it twice), no step stayed uncertain, and nothing reached
-/// connect-durable beyond the accept (D6: effect begins are the cut and
-/// the dial only).
-fn assert_phases_once(view: &connect_service::ReplaceInspection, phases: &[&str]) {
+/// E-e (validator fix 1): the stage each lifecycle phase belongs to, with
+/// the exact sequence a stage that succeeded once at its first attempt
+/// takes. Any other sequence in that stage (a repeated begin, an abort or
+/// stop, an uncertainty) is what the old "exactly one effect, confirmed,
+/// attempt 1" refused.
+const STAGES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "CandidateRetired",
+        &[
+            "CandidateRetirementBegun",
+            "CandidateRetirementUncertain",
+            "CandidateRetired",
+        ],
+        &["CandidateRetirementBegun", "CandidateRetired"],
+    ),
+    (
+        "Prepared",
+        &[
+            "PreparationBegun",
+            "PreparationUncertain",
+            "PreparationAborted",
+            "Prepared",
+            "PreparationStopped",
+        ],
+        &["PreparationBegun", "Prepared"],
+    ),
+    (
+        "Allocated",
+        &[
+            "AllocationBegun",
+            "AllocationUncertain",
+            "Allocated",
+            "AllocationStopped",
+        ],
+        &["AllocationBegun", "Allocated"],
+    ),
+    (
+        "Started",
+        &[
+            "StartBegun",
+            "StartUncertain",
+            "Started",
+            "StartedCandidateStopped",
+            "UncertainStartStopped",
+        ],
+        &["StartBegun", "Started"],
+    ),
+    (
+        "Committed",
+        &[
+            "CommitPrepared",
+            "Committed",
+            "CommitUncertain",
+            "CommitNotSubmitted",
+        ],
+        &["CommitPrepared", "Committed"],
+    ),
+];
+/// E-e (validator fix 1): phase names that record a failed, abandoned,
+/// stopped or uncertain step. A replace whose listed steps all succeeded
+/// once takes none of them.
+fn failure_phase(phase: &str) -> bool {
+    let name = phase_name(phase);
+    name.contains("Uncertain")
+        || name.ends_with("Aborted")
+        || name.ends_with("Stopped")
+        || name.ends_with("Failed")
+        || name.ends_with("NotSubmitted")
+        || name.ends_with("Abandoned")
+        || phase.contains("ok: false")
+}
+/// E-e (validator fix 2): the outcome a success phase must carry. A phase
+/// with an `ok` field counts only when it is `ok: true`.
+fn outcome_ok(phase: &str) -> bool {
+    !phase.contains("ok: false")
+}
+/// E-e (validator fixes 1 and 2): the owner's phases of every listed stage
+/// are exactly that stage's success sequence, each success phase carries a
+/// successful outcome, the listed successes come in the listed order, and no
+/// phase anywhere records a failure, stop, abort or uncertainty.
+fn assert_lifecycle(view: &connect_service::ReplaceInspection, phases: &[&str]) {
     let owner = view
         .owner
         .as_ref()
         .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"));
     for phase in phases {
-        assert_eq!(
-            phase_count(view, phase),
-            1,
-            "{phase} not taken once: {view:?}"
-        );
+        match STAGES.iter().find(|(outcome, _, _)| outcome == phase) {
+            Some((_, family, exact)) => {
+                let taken: Vec<&str> = owner
+                    .phases
+                    .iter()
+                    .map(|p| phase_name(p))
+                    .filter(|n| family.contains(n))
+                    .collect();
+                assert_eq!(
+                    &taken, exact,
+                    "{phase} stage not taken exactly once: {view:?}"
+                );
+            }
+            None => {
+                let taken: Vec<&String> = owner
+                    .phases
+                    .iter()
+                    .filter(|p| phase_name(p) == *phase)
+                    .collect();
+                assert_eq!(taken.len(), 1, "{phase} not taken once: {view:?}");
+                assert!(outcome_ok(taken[0]), "{phase} did not succeed: {view:?}");
+            }
+        }
     }
-    assert!(
-        !owner
-            .phases
-            .iter()
-            .any(|p| phase_name(p).contains("Uncertain")),
-        "uncertain owner phase: {view:?}"
-    );
+    let order: Vec<&str> = owner
+        .phases
+        .iter()
+        .map(|p| phase_name(p))
+        .filter(|n| phases.contains(n))
+        .collect();
+    assert_eq!(&order, phases, "listed phases out of order: {view:?}");
+    let failed: Vec<&String> = owner.phases.iter().filter(|p| failure_phase(p)).collect();
+    assert!(failed.is_empty(), "failure phases {failed:?}: {view:?}");
+}
+/// E-e (validator fix 4): which durable begin an attempt is. The dial is
+/// recorded on a SIP provider; every other replace begin is the cut.
+/// DEPENDS ON E-b/E-d assigning those providers (assertion-map.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Begin {
+    Dial,
+    Cut,
+}
+fn begin_kind(effect: &connect_service::ReplaceDurableEffect) -> Begin {
+    match effect.provider.as_str() {
+        "SipInitial" | "SipConsult" => Begin::Dial,
+        _ => Begin::Cut,
+    }
+}
+fn begins(view: &connect_service::ReplaceInspection) -> Vec<Begin> {
+    view.durable_effects.iter().map(begin_kind).collect()
+}
+/// Restates "N Store effects, all confirmed at attempt 1" before the cut:
+/// each listed stage took its exact success sequence (assert_lifecycle) and
+/// nothing reached connect-durable beyond the accept (D6: effect begins are
+/// the cut and the dial only).
+fn assert_phases_once(view: &connect_service::ReplaceInspection, phases: &[&str]) {
+    assert_lifecycle(view, phases);
     assert!(view.durable_effects.is_empty(), "{view:?}");
 }
 /// Restates "N Store effects, all confirmed at attempt 1" after the cut:
-/// the phases before it were taken once, and connect-durable holds exactly
-/// one cut attempt, settled confirmed (a second begin or an unsettled one
-/// fails).
+/// the owner still holds the replace (validator fix 3: it never forgets;
+/// a missing owner fails), each listed stage took its exact success
+/// sequence, and connect-durable holds exactly one begin, the cut, settled
+/// confirmed.
 fn assert_cut_once(view: &connect_service::ReplaceInspection, phases: &[&str], state: &str) {
-    if let Some(owner) = view.owner.as_ref() {
-        for phase in phases {
-            assert_eq!(
-                phase_count(view, phase),
-                1,
-                "{phase} not taken once: {view:?}"
-            );
-        }
-        assert!(
-            !owner
-                .phases
-                .iter()
-                .any(|p| phase_name(p).contains("Uncertain")),
-            "uncertain owner phase: {view:?}"
-        );
-    }
+    assert_lifecycle(view, phases);
     assert_eq!(view.durable_state.as_deref(), Some(state), "{view:?}");
-    assert_eq!(view.durable_effects.len(), 1, "{view:?}");
+    assert_eq!(begins(view), [Begin::Cut], "{view:?}");
     assert_eq!(view.durable_effects[0].state, "confirmed", "{view:?}");
 }
 /// Restates "N telephone-replace Store effects, all confirmed at attempt 1"
-/// (C4): each listed owner phase taken once, nothing uncertain, and
-/// connect-durable holds `begins` attempts (the dial, then the cut), each
-/// begun once and confirmed.
-fn assert_telephone_once(
-    view: &connect_service::ReplaceInspection,
-    phases: &[&str],
-    begins: usize,
-) {
-    let owner = view
-        .owner
-        .as_ref()
-        .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"));
-    for phase in phases {
-        assert_eq!(
-            phase_count(view, phase),
-            1,
-            "{phase} not taken once: {view:?}"
-        );
-    }
-    assert!(
-        !owner
-            .phases
-            .iter()
-            .any(|p| phase_name(p).contains("Uncertain")),
-        "uncertain owner phase: {view:?}"
-    );
-    assert_eq!(view.durable_effects.len(), begins, "{view:?}");
+/// (C4): each listed owner phase taken once with a successful outcome, in
+/// order, nothing failed or uncertain, and connect-durable holds the dial
+/// and then (when `cut`) the cut, each begun once and confirmed.
+fn assert_telephone_once(view: &connect_service::ReplaceInspection, phases: &[&str], cut: bool) {
+    assert_lifecycle(view, phases);
+    let wanted: &[Begin] = if cut {
+        &[Begin::Dial, Begin::Cut]
+    } else {
+        &[Begin::Dial]
+    };
+    assert_eq!(begins(view), wanted, "{view:?}");
     assert!(
         view.durable_effects.iter().all(|e| e.state == "confirmed"),
         "{view:?}"
@@ -1324,3 +1413,210 @@ mod replacement;
 
 #[path = "groups/sdk_movements.rs"]
 mod sdk_movements;
+
+/// E-e mutant checks (validator): each counterexample the validator gave
+/// must fail the restated helper; the honest sequence must pass.
+#[cfg(test)]
+mod e_e_mutants {
+    use super::*;
+    use connect_service::{ReplaceDurableEffect, ReplaceInspection, ReplaceOwnerView};
+    fn view(phases: &[&str], begins: &[(&str, &str)], state: &str) -> ReplaceInspection {
+        ReplaceInspection {
+            durable_state: Some(state.into()),
+            durable_effects: begins
+                .iter()
+                .map(|(provider, state)| ReplaceDurableEffect {
+                    provider: (*provider).into(),
+                    state: (*state).into(),
+                    owner_epoch: 1,
+                })
+                .collect(),
+            owner: Some(ReplaceOwnerView {
+                phases: phases
+                    .iter()
+                    .map(|p| format!("{p} {{ original: \"op\" }}"))
+                    .collect(),
+                ..Default::default()
+            }),
+        }
+    }
+    fn fails(check: impl FnOnce() + std::panic::UnwindSafe) -> bool {
+        std::panic::catch_unwind(check).is_err()
+    }
+    const HONEST: &[&str] = &[
+        "PreparationBegun",
+        "Prepared",
+        "AllocationBegun",
+        "Allocated",
+        "StartBegun",
+        "Started",
+        "CommitPrepared",
+        "Committed",
+    ];
+    #[test]
+    fn honest_sequences_pass() {
+        assert_phases_once(
+            &view(&HONEST[..6], &[], "accepted"),
+            &["Prepared", "Allocated", "Started"],
+        );
+        assert_cut_once(
+            &view(HONEST, &[("Device", "confirmed")], "completed"),
+            &native_phases(false, "Committed"),
+            "completed",
+        );
+    }
+    #[test]
+    fn begin_abort_begin_fails() {
+        let v = view(
+            &[
+                "PreparationBegun",
+                "PreparationAborted",
+                "PreparationBegun",
+                "Prepared",
+            ],
+            &[],
+            "accepted",
+        );
+        assert!(fails(|| assert_phases_once(&v, &["Prepared"])));
+    }
+    #[test]
+    fn repeated_begin_fails() {
+        let v = view(
+            &["PreparationBegun", "PreparationBegun", "Prepared"],
+            &[],
+            "accepted",
+        );
+        assert!(fails(|| assert_phases_once(&v, &["Prepared"])));
+    }
+    #[test]
+    fn extra_failure_phases_fail() {
+        for extra in [
+            "AllocationStopped",
+            "CommitNotSubmitted",
+            "TelephoneAbandoned",
+            "PreflightFailed",
+            "StartUncertain",
+        ] {
+            let mut phases = HONEST[..6].to_vec();
+            phases.push(extra);
+            let v = view(&phases, &[], "accepted");
+            assert!(
+                fails(|| assert_phases_once(&v, &["Prepared", "Allocated", "Started"])),
+                "{extra}"
+            );
+        }
+    }
+    #[test]
+    fn unsuccessful_outcome_payload_fails() {
+        let phases = [
+            "TelephoneAllocated",
+            "TelephoneSubmitted",
+            "TelephoneResources",
+            "TelephoneProgrammeCommitted",
+        ];
+        let mut v = view(
+            &phases,
+            &[("SipInitial", "confirmed"), ("Device", "confirmed")],
+            "completed",
+        );
+        v.owner.as_mut().unwrap().phases[2] =
+            "TelephoneResources { original: \"op\", ok: false }".into();
+        assert!(fails(|| assert_telephone_once(
+            &v,
+            TELEPHONE_COMMITTED,
+            true
+        )));
+        v.owner.as_mut().unwrap().phases[2] =
+            "TelephoneResources { original: \"op\", ok: true }".into();
+        assert_telephone_once(&v, TELEPHONE_COMMITTED, true);
+    }
+    #[test]
+    fn forgotten_owner_fails_cut_check() {
+        let mut v = view(HONEST, &[("Device", "confirmed")], "completed");
+        v.owner = None;
+        assert!(fails(|| assert_cut_once(
+            &v,
+            &native_phases(false, "Committed"),
+            "completed"
+        )));
+    }
+    #[test]
+    fn dial_is_not_a_cut() {
+        let v = view(HONEST, &[("SipInitial", "confirmed")], "completed");
+        assert!(fails(|| assert_cut_once(
+            &v,
+            &native_phases(false, "Committed"),
+            "completed"
+        )));
+        let phases = [
+            "TelephoneAllocated",
+            "TelephoneSubmitted",
+            "TelephoneResources",
+            "TelephoneProgrammeCommitted",
+        ];
+        let cut_only = view(&phases, &[("Device", "confirmed")], "accepted");
+        assert!(fails(|| assert_telephone_once(
+            &cut_only,
+            TELEPHONE_COMMITTED,
+            false
+        )));
+        assert!(fails(|| assert_at_most_dial(&cut_only)));
+        let dial_only = view(&phases, &[("SipInitial", "submitting")], "accepted");
+        assert_at_most_dial(&dial_only);
+        assert!(fails(|| assert_at_most_cut(&dial_only)));
+    }
+}
+
+/// E-e (validator fix 4): before the cut, a telephone replace holds at most
+/// its dial in connect-durable, never a cut.
+fn assert_at_most_dial(view: &connect_service::ReplaceInspection) {
+    let b = begins(view);
+    assert!(b.is_empty() || b == [Begin::Dial], "{view:?}");
+}
+/// E-e (validator fix 4): a native replace holds at most its cut, never a
+/// dial.
+fn assert_at_most_cut(view: &connect_service::ReplaceInspection) {
+    let b = begins(view);
+    assert!(b.is_empty() || b == [Begin::Cut], "{view:?}");
+}
+
+/// E-e (validator fix 1): the owner's phases in the stage of `outcome`
+/// (see STAGES), in order, by name.
+fn stage_sequence<'v>(view: &'v connect_service::ReplaceInspection, outcome: &str) -> Vec<&'v str> {
+    let (_, family, _) = STAGES
+        .iter()
+        .find(|(o, _, _)| *o == outcome)
+        .unwrap_or_else(|| panic!("no stage {outcome}"));
+    view.owner
+        .as_ref()
+        .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"))
+        .phases
+        .iter()
+        .map(|p| phase_name(p))
+        .filter(|n| family.contains(n))
+        .collect()
+}
+/// E-e: the media phase `phase` was begun once and recorded once with
+/// outcome `ok` (was one Store media step and its effect).
+fn assert_media_phase(view: &connect_service::ReplaceInspection, phase: &str, ok: bool) {
+    let owner = view
+        .owner
+        .as_ref()
+        .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"));
+    let named = format!("phase: {phase:?}");
+    let of = |name: &str| {
+        owner
+            .phases
+            .iter()
+            .filter(|p| phase_name(p) == name && p.contains(&named))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("MediaPhaseBegun").len(), 1, "{phase} begun: {view:?}");
+    let recorded = of("MediaPhaseRecorded");
+    assert_eq!(recorded.len(), 1, "{phase} recorded: {view:?}");
+    assert!(
+        recorded[0].contains(&format!("ok: {ok}")),
+        "{phase}: {view:?}"
+    );
+}

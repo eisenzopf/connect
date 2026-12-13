@@ -243,6 +243,7 @@ async fn inner(
     }
     let mut selected_revision = None;
     let mut abort_unsettled_before = None;
+    let mut abort_reply: Option<Value> = None;
     match case {
         Case::Revoke => {
             // SAME actual actor credential used by the original signed Root;
@@ -263,17 +264,40 @@ async fn inner(
         Case::Abort => {
             // Snapshot the actual existing cancellation condition BEFORE the
             // signed mutation, while the same marked original is still fresh.
-            let db = rusqlite::Connection::open(&f.config.database).map_err(|e| e.to_string())?;
-            let unsettled:usize=db.query_row("SELECT count(*) FROM unsettled_transition_operations WHERE operation_record_id=?1",[&original.record_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-            drop(db);
+            // E-e: was the Store's unsettled lineage rows. Under D6 the
+            // uncompensated stages are owner memory: each stage the owner
+            // took (Prepared, Allocated, Started) with no stop phase yet.
+            let view = f
+                .server
+                .service
+                .replace_owner_for_test(&command.operation_id)
+                .ok_or("owner holds no live original")?;
+            let taken = |name: &str| view.phases.iter().filter(|p| phase_name(p) == name).count();
+            let unsettled: usize = [
+                ("Prepared", "PreparationStopped"),
+                ("Allocated", "AllocationStopped"),
+                ("Started", "StartedCandidateStopped"),
+            ]
+            .iter()
+            .map(|(stage, stop)| taken(stage).saturating_sub(taken(stop)))
+            .sum();
             if unsettled == 0 {
                 return Err("fully prepared original has no unsettled cancellation lineage".into());
             }
             abort_unsettled_before = Some(unsettled);
-            tokio::time::timeout_at(until,controller.request_value("operation.cancel",
+            // E-e: the cancel decision is answered on the public signed
+            // acknowledgement (its details), not an operation_decisions row.
+            let reply = tokio::time::timeout_at(until,controller.request_value("operation.cancel",
                 json!({"operation_id":command.operation_id,"reason":"cancel actual captured ordinary successor before final cut"}),
                 CommandScope {conversation_id:Some(command.conversation_id.clone()),session_id:Some(command.session_id.clone()),connection_id:command.connection_id.clone(),operation_id:Some("cancel-captured-original-successor".into()),..Default::default()}))
-                .await.map_err(|_|"signed cancellation original cutoff".to_owned())?.map_err(|e|format!("signed cancellation {e:?}"))?.ack().map_err(|e|format!("signed cancellation ACK {e:?}"))?;
+                .await.map_err(|_|"signed cancellation original cutoff".to_owned())?.map_err(|e|format!("signed cancellation {e:?}"))?;
+            let details = reply
+                .ack()
+                .map_err(|e| format!("signed cancellation ACK {e:?}"))?
+                .details
+                .clone()
+                .unwrap_or_default();
+            abort_reply = Some(details.get("result").cloned().unwrap_or(details));
         }
         Case::SelectionWithdraw => {
             // Legal existing stream.unsubscribe, NOT invalid subscriptions[].
@@ -354,7 +378,6 @@ async fn inner(
         .map_err(|e| format!("{e:?}"))?
         .ok_or("the replace has no durable record")?;
     let (durable_state, confirmed_commits, abort_decision): (String, usize, Option<AbortDecision>) = {
-        let db = rusqlite::Connection::open(&f.config.database).map_err(|e| e.to_string())?;
         let state = settled.durable_state.clone().unwrap_or_default();
         let confirmed = settled
             .durable_effects
@@ -362,7 +385,27 @@ async fn inner(
             .filter(|e| e.state == "confirmed")
             .count();
         let decision = if let Some(unsettled_before) = abort_unsettled_before {
-            let (requested,target_operation,state_at_decision,disposition):(bool,String,String,String)=db.query_row("SELECT target.cancel_requested,json_extract(own.result_json,'$.target_operation_id'),json_extract(own.result_json,'$.state_at_decision'),json_extract(own.result_json,'$.disposition') FROM operations own JOIN operation_decisions d ON d.operation_record_id=own.record_id AND d.action='cancel' JOIN operations target ON target.record_id=d.target_record_id AND target.owner_id=own.owner_id AND target.tenant_id=own.tenant_id AND target.conversation_id=own.conversation_id AND target.session_id=own.session_id WHERE target.record_id=?1 AND target.operation_id=?2 AND own.operation_id='cancel-captured-original-successor' AND own.command_type='operation.cancel' AND own.state='completed'",rusqlite::params![&original.record_id,&command.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|e|e.to_string())?;
+            // E-e: cancel_requested is the target replace's owner memory;
+            // the target, the state at decision and the disposition are the
+            // public cancel acknowledgement's result.
+            let requested = settled
+                .owner
+                .as_ref()
+                .ok_or("owner holds no replace")?
+                .cancel_requested;
+            let reply = abort_reply.clone().ok_or("no cancel acknowledgement")?;
+            let field = |name: &str| {
+                reply
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let (target_operation, state_at_decision, disposition) = (
+                field("target_operation_id"),
+                field("state_at_decision"),
+                field("disposition"),
+            );
             Some(AbortDecision {
                 unsettled_before,
                 cancel_requested: requested,

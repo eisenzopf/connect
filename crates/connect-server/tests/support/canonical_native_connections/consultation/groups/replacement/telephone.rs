@@ -49,6 +49,7 @@ struct Dialog {
     call_id: String,
     initial_uri: String,
 }
+type ReplaceProbe = Arc<Mutex<Option<(Arc<connect_service::Service>, String, String)>>>;
 struct PeerSip {
     socket: Arc<UdpSocket>,
     dialog: Arc<Mutex<Option<Dialog>>>,
@@ -63,6 +64,9 @@ struct PeerSip {
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// The runtime replace this peer's INVITE must follow durably (E-e):
+    /// service, submitting credential ID and operation ID.
+    replace_probe: ReplaceProbe,
     media: UdpSocket,
     media_target: Arc<Mutex<Option<std::net::SocketAddr>>>,
     task: tokio::task::JoinHandle<()>,
@@ -95,6 +99,8 @@ impl PeerSip {
         let info_rejected = reject_info.clone();
         let ledger = Arc::new(Mutex::new(None::<std::path::PathBuf>));
         let recorded = ledger.clone();
+        let replace_probe: ReplaceProbe = Arc::new(Mutex::new(None));
+        let probed = replace_probe.clone();
         let captured = calls.clone();
         let seen = methods.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -137,10 +143,35 @@ impl PeerSip {
                             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                         )
                         .unwrap();
-                        let durable: bool = db.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.phase='start' AND s.started=1 AND e.state='submitting' AND e.attempt=1 AND e.correlation_key=?1 AND EXISTS(SELECT 1 FROM native_replacement_steps a JOIN operation_effects ae ON ae.id=a.effect_id WHERE a.operation_record_id=s.operation_record_id AND a.phase='allocate' AND ae.state='confirmed' AND json_extract(a.observation_json,'$.call_reference.value')=?1)) OR EXISTS(SELECT 1 FROM initial_telephone_operations i JOIN external_operation_effects e ON e.id=i.effect_id WHERE i.signaling_started=1 AND i.runtime_connection_id IS NOT NULL AND i.sip_call_id=?1 AND e.state='submitting' AND e.attempt=1 AND e.provider_ref=?1 AND e.correlation_key=i.operation_record_id)",
+                        // Initial telephone operations (not replace) keep their
+                        // Store ledger.
+                        let initial: bool = db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM initial_telephone_operations i JOIN external_operation_effects e ON e.id=i.effect_id WHERE i.signaling_started=1 AND i.runtime_connection_id IS NOT NULL AND i.sip_call_id=?1 AND e.state='submitting' AND e.attempt=1 AND e.provider_ref=?1 AND e.correlation_key=i.operation_record_id)",
                             [request.call_id().unwrap().value()], |r|r.get(0),
                         ).unwrap();
+                        // E-e: was "a started start step whose submitting effect
+                        // (attempt 1) correlates this Call-ID, after a confirmed
+                        // allocation naming it". Now: the owner allocated, and
+                        // connect-durable holds exactly one unsettled attempt for
+                        // the replace, its dial begin, carrying this Call-ID.
+                        let probe = probed.lock().unwrap().clone();
+                        let replace = match probe {
+                            Some((service, credential, operation)) => {
+                                let view = service
+                                    .replace_inspection_for_test(&credential, &operation)
+                                    .await
+                                    .unwrap();
+                                view.is_some_and(|view| {
+                                    phase_count(&view, "TelephoneAllocated") == 1
+                                        && begins(&view) == [Begin::Dial]
+                                        && view.durable_effects[0].state == "submitting"
+                                        && dial_call_id(&view.durable_effects[0])
+                                            == Some(request.call_id().unwrap().value().as_str())
+                                })
+                            }
+                            None => false,
+                        };
+                        let durable = initial || replace;
                         if request.to().and_then(|to| to.tag()).is_some() {
                             let established = seen_dialog
                                 .lock()
@@ -302,6 +333,7 @@ impl PeerSip {
             reject_info,
             reject_refresh,
             ledger,
+            replace_probe,
             media,
             media_target,
             task,
@@ -597,6 +629,16 @@ async fn private_input_isolation_after_programme(peers: &mut [Peer], incumbent: 
     if incumbent {
         eprintln!("SIP early private isolation: queued incumbent markers={incumbent_packets}");
     }
+}
+/// The Call-ID a durable dial begin carries.
+///
+/// DEPENDS ON E-d: E-d records the Call-ID durably with `DialBegun`, before
+/// the INVITE; its field name in the durable record is not known yet, so
+/// this returns None and the INVITE-time check fails until E-d lands and
+/// this reads that field (assertion-map.md). It never reads `provider_ref`.
+fn dial_call_id(effect: &connect_service::ReplaceDurableEffect) -> Option<&str> {
+    let _ = effect;
+    None
 }
 async fn until(check: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -983,6 +1025,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         )
         .await;
     }
+    let probe_service = f.server.service.clone();
     let controller_key = f
         .server
         .store
@@ -1009,6 +1052,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         },
         payload_extensions: Default::default(),
     };
+    *peer.replace_probe.lock().unwrap() = Some((
+        probe_service,
+        controller_key.id.clone(),
+        command.operation_id.clone(),
+    ));
     #[cfg(feature = "test-support")]
     let mut credential_programme = matches!(stop, Stop::CredentialProgramme)
         .then(|| credential_programme::Prepared::new(&f, retained_config.as_ref().unwrap()));
@@ -1147,20 +1195,27 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let raw:String=db.query_row("SELECT observation_json FROM telephone_replacement_resources WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id=?1)",[&command.operation_id],|r|r.get(0)).unwrap();
-        let observation: Value = serde_json::from_str(&raw).unwrap();
+        // E-e: the resources observation (a Store row) is the telephone
+        // audio the owner holds for the replace (C4 TelephoneAudio).
+        let resources = || {
+            f.server
+                .service
+                .replace_owner_for_test(&command.operation_id)
+                .and_then(|o| o.telephone_audio)
+                .expect("owner holds the telephone audio resources")
+        };
+        let observation = resources();
         assert_eq!(
-            observation["codec"],
+            observation.codec,
             if payload == 0 { "pcmu" } else { "pcma" }
         );
-        assert_eq!(observation["payload_type"], payload);
-        assert_eq!(observation["clock_rate_hz"], 8000);
-        assert_eq!(observation["stream_revision"], 2);
-        assert_eq!(observation["prepared_muted"], true);
-        assert_eq!(observation["media_ready"], false);
+        assert_eq!(observation.payload_type, payload);
+        assert_eq!(observation.clock_rate_hz, 8000);
+        assert_eq!(observation.stream_revision, 2);
+        assert!(observation.prepared_muted);
+        assert!(!observation.media_ready);
         controller.transition(command.clone()).await.unwrap();
-        let raw_after:String=db.query_row("SELECT observation_json FROM telephone_replacement_resources WHERE operation_record_id=(SELECT record_id FROM operations WHERE operation_id=?1)",[&command.operation_id],|r|r.get(0)).unwrap();
-        assert_eq!(raw_after, raw);
+        assert_eq!(resources(), observation);
         // Actual private activation must finish before any local preparation RTP.
         let phase_until = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -1242,7 +1297,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             // programme in owner memory and no cut begin beyond the dial.
             let pending_view = inspect(&f, &controller_key.id, &command.operation_id).await;
             assert_eq!(phase_count(&pending_view, "TelephoneProgrammeCommitted"), 0, "{pending_view:?}");
-            assert!(pending_view.durable_effects.len() <= 1, "{pending_view:?}");
+            assert_at_most_dial(&pending_view);
             if matches!(stop, Stop::PrivateRestart | Stop::PrivateDrop) {
                 drop(peers);
                 restart::without_redial(
@@ -1429,7 +1484,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         }
         #[cfg(feature = "test-support")]
         if let Some(held_ack) = held_ack {
-            until(|| db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_route_publications p JOIN operations o ON o.record_id=p.operation_record_id WHERE o.operation_id=?1)", [&command.operation_id], |r| r.get::<_, bool>(0)).unwrap()).await;
+            // E-e: a runtime replace has no Store operations row; match the
+            // publication by the record ID the one operation dispatch reports.
+            let record = status(&f, &controller_key.id, &command.operation_id).await.record_id;
+            until(|| db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_route_publications p WHERE p.operation_record_id=?1)", [&record], |r| r.get::<_, bool>(0)).unwrap()).await;
             let pending = status(&f, &controller_key.id, &command.operation_id).await;
             assert_eq!(pending.state, OperationState::Committing);
             assert!(pending.result.is_none());
@@ -1437,7 +1495,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             assert_telephone_once(
                 &inspect(&f, &controller_key.id, &command.operation_id).await,
                 TELEPHONE_COMMITTED,
-                2,
+                true,
             );
             assert_eq!(peer.unique(), 1);
             held_ack
@@ -1538,7 +1596,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         // E-e: was 8 confirmed Store effects at attempt 1; the candidate
         // runtime is owner memory.
         let done_view = inspect(&f, &controller_key.id, &command.operation_id).await;
-        assert_telephone_once(&done_view, TELEPHONE_COMMITTED, 2);
+        assert_telephone_once(&done_view, TELEPHONE_COMMITTED, true);
         let candidate: String = done_view
             .owner
             .as_ref()
@@ -1894,12 +1952,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     assert!(during.result.is_none());
     // E-e: was 3 (7 answered) Store effects: allocation confirmed, the
     // start submitting (confirmed answered) and correlated to the dialed
-    // Call-ID. Now: the owner allocated once and connect-durable holds the
-    // one dial begin, unsettled until answered. The Call-ID correlation is
-    // open (assertion-map.md): connect-durable keeps no provider reference.
+    // Call-ID. Now: the owner allocated once (exactly, nothing failed or
+    // uncertain) and connect-durable holds the one dial begin and no cut,
+    // unsettled until answered. The Call-ID correlation is checked at
+    // INVITE time against the durable dial (DEPENDS ON E-d's field).
     let during_view = inspect(&f, &controller_key.id, &command.operation_id).await;
-    assert_eq!(phase_count(&during_view, "TelephoneAllocated"), 1, "{during_view:?}");
-    assert_eq!(during_view.durable_effects.len(), 1, "{during_view:?}");
+    assert_lifecycle(&during_view, &["TelephoneAllocated"]);
+    assert_eq!(begins(&during_view), [Begin::Dial], "{during_view:?}");
     assert_eq!(
         during_view.durable_effects[0].state,
         if answered.is_some() { "confirmed" } else { "submitting" }

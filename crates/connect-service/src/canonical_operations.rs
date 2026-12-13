@@ -254,7 +254,10 @@ impl Service {
             }),
         })
     }
+}
 
+#[cfg(feature = "replace-test-reads")]
+impl Service {
     /// Fixture observation of one runtime replace (replace step E-e): its
     /// connect-durable record and attempts, and the Session owner's memory
     /// while it holds the replace. Restates checks that read the dropped
@@ -307,10 +310,7 @@ impl Service {
             owner,
         }))
     }
-}
 
-#[cfg(feature = "test-support")]
-impl Service {
     /// Fixture observation of the Session owner's memory for the live
     /// replace `operation_id`, whoever submitted it (for checks whose
     /// submitting credential is revoked or not at hand). Owner memory only.
@@ -322,11 +322,35 @@ impl Service {
         let original = connect_session_runtime::OriginalId::new(operation_id).ok()?;
         replacer.owner_view_for_test(&original)
     }
+
+    /// Arm a real connect-durable fault: the next replace external begin
+    /// (cut or dial) aborts its transaction inside the durable worker.
+    /// False when no runtime replacer is wired.
+    pub fn fail_next_replace_begin_for_test(&self) -> bool {
+        let Some(replacer) = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+        else {
+            return false;
+        };
+        replacer.durable_for_test().fail_next_begin_for_test();
+        true
+    }
+
+    /// (replace external begins submitted to connect-durable, begins the
+    /// armed connect-durable fault aborted). (0, 0) with no replacer.
+    pub fn replace_begin_counts_for_test(&self) -> (u64, u64) {
+        self.canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+            .map_or((0, 0), |r| r.durable_for_test().begin_counts_for_test())
+    }
 }
 
 /// One runtime replace as a fixture sees it (replace step E-e).
-#[cfg(feature = "test-support")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(feature = "replace-test-reads")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplaceInspection {
     /// connect-durable record state (`accepted`, `committing`, `completed`,
     /// `failed`, `cancelled`, `unknown`); None before the accept committed.
@@ -339,8 +363,8 @@ pub struct ReplaceInspection {
 }
 
 /// One connect-durable external attempt of a replace.
-#[cfg(feature = "test-support")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(feature = "replace-test-reads")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplaceDurableEffect {
     /// connect-durable provider, by name.
     pub provider: String,

@@ -544,12 +544,21 @@ pub(in super::super) async fn paused(
             if record.state == OperationState::Completed {
                 stopped_without_ready(f, candidate, &record);
                 // E-e: was "every Store effect at attempt 1 / generation 1":
-                // no owner phase taken twice and at most one cut begin.
+                // no owner phase taken twice, no stage begun twice or left
+                // uncertain, and at most the cut begin (never a dial).
                 let view = inspect(f, credential, &command.operation_id).await;
                 for phase in view.owner.iter().flat_map(|o| o.phases.iter()) {
                     assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
                 }
-                assert!(view.durable_effects.len() <= 1, "{view:?}");
+                assert!(
+                    !view
+                        .owner
+                        .iter()
+                        .flat_map(|o| o.phases.iter())
+                        .any(|p| phase_name(p).contains("Uncertain")),
+                    "{view:?}"
+                );
+                assert_at_most_cut(&view);
                 break;
             }
             assert!(

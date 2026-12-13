@@ -980,11 +980,29 @@ async fn replacement_with_av_transfer_body(
                     assert_phases_once(&started_view, &native_phases(candidate_target, "Started"));
                     // E-e: the start observation is owner memory. Generation
                     // 2 is the owner's candidate; media not ready means the
-                    // owner has not left Preparing. stream_revision 2 and
-                    // prepared_muted are open (assertion-map.md).
+                    // owner has not left Preparing.
                     let held = started_view.owner.as_ref().unwrap();
                     assert_eq!(held.candidate.as_ref().map(|c| c.generation), Some(2));
                     assert_eq!(held.receipt.as_deref(), Some("Preparing"));
+                    // E-e: stream_revision 2 is the revision the server's
+                    // signed public start offer carried (public client).
+                    assert_eq!(decoded_preparation.as_ref().unwrap().stream_revision(), 2);
+                    // E-e: prepared_muted: the started candidate's own audio
+                    // reaches no participant before activation (public media).
+                    peers.push(Peer {
+                        client,
+                        config: None,
+                        identity: f.client.identity_id.clone(),
+                        participant: owner.clone(),
+                        id: candidate.to_owned(),
+                        handle: replacement_handle.unwrap(),
+                        clock: tokio::time::Instant::now(),
+                        sequence: 1,
+                        live: true,
+                    });
+                    let muted = peers.len() - 1;
+                    probe(&mut peers, muted, &[], "replace-prepared-candidate-muted").await;
+                    client = peers.pop().unwrap().client;
                     let mut replay = offer.clone();
                     replay["replacement_preparation"]["profile"] =
                         json!("connect-replacement-media-v1");

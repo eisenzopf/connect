@@ -17,18 +17,18 @@ pub(super) fn hold_original(f: &Fixture, operation: &str) -> rusqlite::Connectio
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )
     .unwrap();
-    let quoted: String = connection
-        .query_row("SELECT quote(?1)", [operation], |r| r.get(0))
-        .unwrap();
+    // E-e: was "the replace's Store operation row with a recorded commit
+    // observation and audience". A runtime replace has neither under D6;
+    // the route publication is projected only after the owner committed, so
+    // hold the publication of the operation that has no Store row (the
+    // runtime replace). DEPENDS ON E-d keeping this Store projection write.
+    let _ = operation;
     connection
-        .execute_batch(&format!(
+        .execute_batch(
         "CREATE TRIGGER hold_original_sip_projection BEFORE INSERT ON telephone_route_publications
-         WHEN EXISTS(SELECT 1 FROM operations o JOIN telephone_replacement_commits t
-              ON t.operation_record_id=o.record_id WHERE o.operation_id={quoted}
-              AND o.command_type='connection.replace' AND o.record_id=NEW.operation_record_id
-              AND t.observation_json IS NOT NULL AND t.audience_json IS NOT NULL)
-         BEGIN SELECT RAISE(ABORT,'original SIP projection writer temporarily unavailable'); END;"
-    ))
+         WHEN NEW.operation_record_id NOT IN (SELECT record_id FROM operations)
+         BEGIN SELECT RAISE(ABORT,'original SIP projection writer temporarily unavailable'); END;",
+    )
         .unwrap();
     connection
 }
@@ -75,14 +75,20 @@ pub(super) async fn wait_for_original_expiry(
     // E-e: was "the commit observation and audience are recorded and 8
     // Store effects are confirmed at attempt 1". The effects are the owner's
     // committed programme plus the confirmed dial and cut begins in
-    // connect-durable; the commit observation/audience row is open
-    // (assertion-map.md).
+    // connect-durable; the commit observation/audience row is the owner's
+    // committed programme and resolved recipients.
     let _ = db;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let view = inspect(f, controller, operation).await;
+            // E-e: the commit row's observation is the owner's committed
+            // programme; its audience is the owner's resolved recipients.
             if phase_count(&view, "TelephoneProgrammeCommitted") == 1
-                && view.durable_effects.len() == 2
+                && view
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| !o.recipients.is_empty())
+                && begins(&view) == [Begin::Dial, Begin::Cut]
                 && view.durable_effects.iter().all(|e| e.state == "confirmed")
             {
                 break;
@@ -93,7 +99,7 @@ pub(super) async fn wait_for_original_expiry(
     .await
     .unwrap();
     let captured = inspect(f, controller, operation).await;
-    assert_telephone_once(&captured, TELEPHONE_COMMITTED, 2);
+    assert_telephone_once(&captured, TELEPHONE_COMMITTED, true);
     // E-e: the replacement's expiry is the owner's admission expiry.
     let expiry: i64 = captured
         .owner
@@ -176,7 +182,7 @@ pub(super) async fn verify_refused(
         Some("unknown"),
         "{settled:?}"
     );
-    assert_eq!(settled.durable_effects.len(), 2, "{settled:?}");
+    assert_eq!(begins(&settled), [Begin::Dial, Begin::Cut], "{settled:?}");
     assert!(
         settled
             .durable_effects
@@ -185,7 +191,7 @@ pub(super) async fn verify_refused(
         "{settled:?}"
     );
     if settled.owner.is_some() {
-        assert_telephone_once(&settled, TELEPHONE_COMMITTED, 2);
+        assert_telephone_once(&settled, TELEPHONE_COMMITTED, true);
     }
     let live: bool = db
         .query_row(
