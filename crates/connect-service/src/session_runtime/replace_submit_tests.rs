@@ -114,12 +114,14 @@ async fn connections_the_owner_does_not_hold_are_refused() {
         keys: None,
         ..caller()
     };
-    assert!(admission(
+    // Refused as forbidden; keys are never provisioned on the request path.
+    let refused = admission(
         &owner,
         &unprovisioned,
-        &command("conn-laptop", "conn-bob", None)
+        &command("conn-laptop", "conn-bob", None),
     )
-    .is_err());
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
     stop.cancel();
 }
 

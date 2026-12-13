@@ -217,16 +217,6 @@ impl Service {
         use crate::session_runtime::replace_submit as submit;
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
-        let mut caller = caller.clone();
-        if caller.keys.is_none() && caller.may_replace {
-            let keys = runtime
-                .late_keys
-                .of(&runtime.media.store, &runtime.durable, &caller.identity)
-                .await
-                .map_err(|_| Error::storage())?;
-            caller.keys = Some(keys);
-        }
-        let caller = &caller;
         let admission = submit::admission(replacer.owner(), caller, command)?;
         let original = connect_session_runtime::OriginalId::new(&command.operation_id)
             .map_err(|_| Error::new("invalid-request", "Invalid operation ID"))?;

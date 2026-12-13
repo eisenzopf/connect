@@ -156,9 +156,8 @@ pub(super) async fn verify(
     // policy, and still falls inside the credential's recipient ceiling.
     let auditor = f
         .server
-        .store
-        .create_identity("physical-record-auditor")
-        .unwrap()
+        .durable_identity("physical-record-auditor")
+        .await
         .id;
     let auditor_key = key(f, &auditor, true);
     let mut admin = writer(f, &f.admin).await;

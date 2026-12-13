@@ -6,9 +6,9 @@ use connect_store::{Scope, Store};
 use std::{net::SocketAddr, path::Path};
 
 pub(super) fn write(store: &Store, directory: &Path, expiry: i64, bind: SocketAddr) -> Result<()> {
-    let app = store.create_identity("reviews")?;
-    let peer = store.create_identity("agent")?;
-    let outside = store.create_identity("outside")?;
+    let app = crate::cli::init::identity(&store, "reviews")?;
+    let peer = crate::cli::init::identity(&store, "agent")?;
+    let outside = crate::cli::init::identity(&store, "outside")?;
     let scope = super::credentials::with_task_management(Scope::messaging(vec![
         peer.id.clone(),
         outside.id.clone(),

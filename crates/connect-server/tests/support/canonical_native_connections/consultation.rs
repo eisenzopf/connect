@@ -34,7 +34,7 @@ async fn production_consultation_admits_confirmed_native_ready_routes_without_cl
         .unwrap()
         .participant_id
         .clone();
-    let consultant = f.server.store.create_identity("consultant").unwrap().id;
+    let consultant = f.server.durable_identity("consultant").await.id;
     let added = clients[1]
         .participant_change(
             &cid,
@@ -427,9 +427,8 @@ async fn private_candidate_case_with_auxiliary_checks(
         identity_id
     } else {
         f.server
-            .store
-            .create_identity("private-consultant")
-            .unwrap()
+            .durable_identity("private-consultant")
+            .await
             .id
     };
     let added = clients[1]

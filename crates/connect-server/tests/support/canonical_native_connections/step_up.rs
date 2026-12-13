@@ -19,9 +19,8 @@ async fn setup(algorithm: &str) -> (Fixture, String, String, String, CanonicalCl
     drop(clients);
     let user = f
         .server
-        .store
-        .create_identity("native-signal-human-consenter")
-        .unwrap()
+        .durable_identity("native-signal-human-consenter")
+        .await
         .id;
     let actor = f.server.store.authenticate(&f.client.credential).unwrap();
     let mut operations = actor.scope.operations.clone();
