@@ -268,9 +268,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     FinishOutcome::Committed { result_json } => Finish::Completed {
                         result_json: result_json.clone(),
                     },
-                    FinishOutcome::Failed { stage } => Finish::Failed {
-                        code: format!("failed-{stage}"),
+                    // The problem code is what the record carries; the
+                    // stage is diagnostic.
+                    FinishOutcome::Failed { problem, .. } => Finish::Failed {
+                        code: problem.code().into(),
                     },
+                    FinishOutcome::Cancelled => Finish::Cancelled,
                     FinishOutcome::Interrupted => Finish::Failed {
                         code: "interrupted".into(),
                     },
@@ -588,7 +591,6 @@ impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
         self.take_effects(original.as_ref(), effects);
     }
 }
-
 
 /// The replace a media effect belongs to.
 fn effect_original(effect: &MediaEffect) -> &str {
