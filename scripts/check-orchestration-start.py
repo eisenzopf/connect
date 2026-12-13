@@ -68,7 +68,7 @@ def check_source(source, bindings, writers, gates):
 
 
 def check_reviews(decisions, directory):
-    expected = {"CR-01", "CR-02", "CR-03", "CR-04", "GATE-IMPACT", "PROOFS"}
+    expected = {"CR-01", "CR-01A", "CR-02", "CR-03", "CR-04", "GATE-IMPACT", "PROOFS"}
     require(distinct(decisions["reviews"], "review_id") == expected, "Missing design review")
     for row in decisions["reviews"]:
         require(row["author"] != row["reviewer"] and row["decision"] == "accepted", row["scope"])

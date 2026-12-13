@@ -76,6 +76,18 @@
         "planned-proofs.json": "d92857535a0b552196f6eda66ecd2c19221e6033e9ab3cee2d4dfe9db81d72e9"
       },
       "basis": "All cases match exact IDs, assertions, kinds and owning tasks. The coordinator checked the corrected six-domain and full journey mappings, installed consumer cases, and distinct manifest, causal cohort and manual gate evidence requirements."
+    },
+    {
+      "review_id": "CR-01A",
+      "scope": "Installed negotiated successor envelopes: handoff.published, handoff.received, handoff.presented",
+      "author": "R3 handoff thread (claude/project-thread-nn52yf)",
+      "reviewer": "Independent validator (Validate migration changes independently)",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-13",
+      "inputs": {
+        "installed-successor-envelopes.json": "4144015f66db2d34e923b5f6d00fff19c2e969e60dfa96119859ac211628a033"
+      },
+      "basis": "Independent validator reviewed installed-successor-envelopes.json at sha256 4144015f66db2d34e923b5f6d00fff19c2e969e60dfa96119859ac211628a033: three successors installed by locked rvoip patches; inbound handoff.received → publication-receipt (ORCH-NOTIFY), handoff.presented → move.presented (ORCH-REPLACE); outbound handoff.published unrouted, ORCH-NOTIFY + BOUND-READ (server-emitted projection conferring no transition, as conversation.event); roles derived from planned direction; CR-01 inventory unchanged."
     }
   ]
 }
