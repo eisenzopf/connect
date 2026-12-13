@@ -72,13 +72,14 @@ class InstalledSuccessors(unittest.TestCase):
     def setUp(self):
         self.bindings = {
             "envelopes": {},
-            "rule_bindings": {"ORCH-NOTIFY": {}, "ORCH-REPLACE": {}, "BOUND-AUTH": {}},
+            "rule_bindings": {"ORCH-NOTIFY": {}, "ORCH-REPLACE": {}, "BOUND-READ": {}},
             "negotiated_successor_envelopes": {
-                "handoff.received": {"rule": "ORCH-NOTIFY"},
-                "handoff.readiness": {"rule": "ORCH-NOTIFY"},
+                "handoff.received": {"rule": "ORCH-NOTIFY", "direction": "target to server"},
+                "handoff.readiness": {"rule": "ORCH-NOTIFY", "direction": "target to server"},
+                "handoff.published": {"rule": "ORCH-NOTIFY", "direction": "server to original target"},
             },
         }
-        self.audit = {"envelopes": [], "boundary_rules": [{"id": "BOUND-AUTH"}]}
+        self.audit = {"envelopes": [], "boundary_rules": [{"id": "BOUND-READ"}]}
         self.model = {"transitions": [{"family": "ORCH-NOTIFY", "on": "ack"},
                                       {"family": "ORCH-REPLACE", "on": "presented"}],
                       "events": {"ack": {"source": "publication-receipt"},
@@ -128,12 +129,41 @@ class InstalledSuccessors(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unreviewed .*'handoff.readiness'"):
             self.check("handoff.received", "handoff.readiness")
 
+    def outbound(self):
+        self.installed["handoff.published"] = {"entry_role": "attributed-observation-or-projection",
+                                               "rules": ["ORCH-NOTIFY", "BOUND-READ"],
+                                               "installed_by": "patches/rvoip/wire.patch"}
+
+    def test_an_outbound_notice_is_a_projection(self):
+        self.outbound()
+        self.check("handoff.received", "handoff.published")
+
     def test_an_outbound_notice_cannot_be_routed_as_a_command(self):
-        self.model["events"]["ack"]["source"] = "handoff.received"
-        self.installed["handoff.received"] = {"entry_role": "attributed-observation-or-projection",
-                                              "rules": ["ORCH-NOTIFY", "BOUND-AUTH"],
-                                              "installed_by": "patches/rvoip/wire.patch"}
-        with self.assertRaisesRegex(ValueError, "routed as a command"):
+        self.outbound()
+        self.model["events"]["ack"]["source"] = "handoff.published"
+        del self.installed["handoff.received"]["normalized_event_source"]
+        self.model["events"]["presented"]["source"] = "handoff.received"
+        self.bindings["negotiated_successor_envelopes"]["handoff.received"]["rule"] = "ORCH-REPLACE"
+        self.installed["handoff.received"]["rules"] = ["ORCH-REPLACE"]
+        with self.assertRaisesRegex(ValueError, "routed as a command: handoff.published"):
+            self.check("handoff.received", "handoff.published")
+
+    def test_an_outbound_notice_labelled_as_a_command_is_refused(self):
+        self.outbound()
+        self.installed["handoff.published"]["entry_role"] = TYPED
+        self.installed["handoff.published"]["normalized_event_source"] = "publication-receipt"
+        with self.assertRaisesRegex(ValueError, "misclassified wire role for handoff.published"):
+            self.check("handoff.received", "handoff.published")
+
+    def test_an_inbound_entry_labelled_as_a_projection_is_refused(self):
+        self.installed["handoff.received"]["entry_role"] = "attributed-observation-or-projection"
+        self.installed["handoff.received"]["rules"] = ["ORCH-NOTIFY", "BOUND-READ"]
+        with self.assertRaisesRegex(ValueError, "misclassified wire role for handoff.received"):
+            self.check("handoff.received")
+
+    def test_an_unknown_planned_direction_is_refused(self):
+        self.bindings["negotiated_successor_envelopes"]["handoff.received"]["direction"] = "peer to peer"
+        with self.assertRaisesRegex(ValueError, "unclassified planned direction"):
             self.check("handoff.received")
 
     def installation(self, patch_text, locked=("patches/rvoip/wire.patch",)):

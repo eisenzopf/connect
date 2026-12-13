@@ -76,6 +76,18 @@
         "planned-proofs.json": "d92857535a0b552196f6eda66ecd2c19221e6033e9ab3cee2d4dfe9db81d72e9"
       },
       "basis": "All cases match exact IDs, assertions, kinds and owning tasks. The coordinator checked the corrected six-domain and full journey mappings, installed consumer cases, and distinct manifest, causal cohort and manual gate evidence requirements."
+    },
+    {
+      "review_id": "CR-01A",
+      "scope": "Installed negotiated successor envelopes: handoff.published, handoff.received, handoff.presented",
+      "author": "R3 handoff thread (claude/project-thread-nn52yf)",
+      "reviewer": "Independent validator (Validate migration changes independently)",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-13",
+      "inputs": {
+        "installed-successor-envelopes.json": "4144015f66db2d34e923b5f6d00fff19c2e969e60dfa96119859ac211628a033"
+      },
+      "basis": "The independent validator approved commit 8c55692e: the three envelopes registered by the locked rvoip wire patches (COS-05 publication receipt, CO-R043 takeover) are classified apart from the CR-01 inventory, which stays frozen under its own digest. Inbound handoff.received and handoff.presented normalize to publication-receipt (ORCH-NOTIFY) and move.presented (ORCH-REPLACE). Outbound handoff.published stays unrouted and is classified BOUND-READ like the other server-emitted notices, as the adversarial validator required. Entry roles are derived from each successor's planned direction. This record pins the exact classification file."
     }
   ]
 }

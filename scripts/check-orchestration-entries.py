@@ -172,6 +172,17 @@ def check_installation(installed, lock, read):
         require(name in added, f"{patch} does not register {name}")
 
 
+PLANNED_ROLES = {"server to": "attributed-observation-or-projection",
+                 "target to server": "typed-command-or-native-readiness"}
+
+
+def planned_role(name, successor):
+    """The entry role follows from the direction reviewed when the successor was planned."""
+    roles = [role for prefix, role in PLANNED_ROLES.items() if successor["direction"].startswith(prefix)]
+    require(len(roles) == 1, f"unclassified planned direction for {name}: {successor['direction']!r}")
+    return roles[0]
+
+
 def check_envelopes(names, bindings, audit, model, installed=None):
     installed = installed or {}
     chart_rules = {row["family"] for row in model["transitions"]}
@@ -189,7 +200,9 @@ def check_envelopes(names, bindings, audit, model, installed=None):
     reviewed = {**bindings["envelopes"], **installed}
     same(names, reviewed, "UCTP registrations")
     audit_roles = {r["type"]: r["entry_role"] for r in audit["envelopes"]}
-    audit_roles.update((name, entry["entry_role"]) for name, entry in installed.items())
+    # The audited role of an installed successor is derived from its planned
+    # direction, never copied from the classification being checked.
+    audit_roles.update((name, planned_role(name, successors[name])) for name in installed)
     same(names, audit_roles, "audited wire roles")
     routed = {}
     for row in model["transitions"]:

@@ -5,9 +5,9 @@
   "envelopes": {
     "handoff.published": {
       "entry_role": "attributed-observation-or-projection",
-      "rules": ["ORCH-NOTIFY", "BOUND-AUTH"],
+      "rules": ["ORCH-NOTIFY", "BOUND-READ"],
       "installed_by": "patches/rvoip/connect-negotiated-publication-receipt-wire.patch",
-      "note": "Server to original target only. notify.originalPublication emits it after the physical cut on the signed physical peer. It is never an entry and is not routed to the reducer."
+      "note": "Server to original target only. notify.originalPublication emits it after the physical cut on the signed physical peer. It is never an entry and is not routed to the reducer; classified like the other server-emitted notices (session.ended, operation.updated, stream.opened)."
     },
     "handoff.received": {
       "entry_role": "typed-command-or-native-readiness",
