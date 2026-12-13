@@ -45,6 +45,14 @@ impl Originals {
         }
     }
 
+    /// Forget originals whose writes were refused, so a retry is decided
+    /// afresh against the reloaded state.
+    pub(super) fn forget_revisions(&mut self, revisions: &std::collections::BTreeSet<u64>) {
+        self.applied.retain(|_, (_, r)| !revisions.contains(r));
+        let applied = &self.applied;
+        self.order.retain(|id| applied.contains_key(id));
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.applied.len()

@@ -3,6 +3,37 @@
 use connect_session_runtime::*;
 use std::sync::Arc;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit(
+                &participant,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn c(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
@@ -37,9 +68,9 @@ fn session() -> (Runtime, SlotRef, Arc<RouteView>) {
         .unwrap();
     let view = runtime
         .turn(slot, |s| {
-            s.attach(c("laptop"), p("alice")).unwrap();
-            s.attach(c("bob"), p("bob")).unwrap();
-            s.attach(c("phone"), p("alice")).unwrap();
+            s.admit_attachment(c("laptop"), p("alice")).unwrap();
+            s.admit_attachment(c("bob"), p("bob")).unwrap();
+            s.admit_attachment(c("phone"), p("alice")).unwrap();
             s.subscribe(e("laptop", "bob")).unwrap();
             s.subscribe(e("bob", "laptop")).unwrap();
             s.route_view()

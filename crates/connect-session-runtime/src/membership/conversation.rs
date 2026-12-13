@@ -3,8 +3,10 @@
 use super::originals::Originals;
 use super::{
     Actor, Answer, ConversationId, Decision, Departure, Fact, Grant, IdentityId, Intent,
-    InvitationId, InvitationOutcome, Original, Refusal, Release, Revocation, Role,
+    InvitationId, InvitationOutcome, Original, PriorityCommand, Refusal, Release, Revocation,
+    RevocationCause, Role, Snapshot,
 };
+use crate::ids::OriginalId;
 use crate::ids::{ParticipantId, SessionId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -14,6 +16,8 @@ pub struct ConversationLimits {
     pub members: usize,
     /// Pending invitations, expired ones included until replaced or used.
     pub pending_invitations: usize,
+    /// Member records loaded, departed ones included (their epoch history).
+    pub member_records: usize,
     /// Hot replay retention.
     pub originals: usize,
 }
@@ -23,6 +27,7 @@ impl Default for ConversationLimits {
         Self {
             members: 256,
             pending_invitations: 256,
+            member_records: 1024,
             originals: 1024,
         }
     }
@@ -62,6 +67,14 @@ pub struct Conversation {
     dependents: HashMap<ParticipantId, BTreeMap<SessionId, u32>>,
     originals: Originals,
     limits: ConversationLimits,
+    /// Revisions of intents sent to the writer and not yet confirmed.
+    unconfirmed: BTreeSet<u64>,
+    /// The writer refused an intent: commands are refused until reconcile.
+    fenced: bool,
+    /// Revisions whose intents the writer refused.
+    refused: BTreeSet<u64>,
+    /// Live Session owners holding this conversation loaded.
+    sessions: usize,
 }
 
 impl Conversation {
@@ -111,10 +124,44 @@ impl Conversation {
             dependents: HashMap::new(),
             originals: Originals::new(limits.originals),
             limits,
+            unconfirmed: BTreeSet::new(),
+            fenced: false,
+            refused: BTreeSet::new(),
+            sessions: 0,
         }
     }
 
-    pub fn restore_member(&mut self, participant: ParticipantId, member: Member) {
+    /// The load path: an owner built from one durable snapshot, refused over
+    /// any limit. See `load` for the whole contract.
+    pub fn load(snapshot: Snapshot, limits: ConversationLimits) -> Result<Self, Refusal> {
+        let mut c = Self::restore(
+            snapshot.conversation,
+            snapshot.owner,
+            snapshot.revision,
+            limits,
+        );
+        for (participant, member) in snapshot.members {
+            c.restore_member(participant, member)?;
+        }
+        for (id, invitation) in snapshot.invitations {
+            c.restore_invitation(id, invitation)?;
+        }
+        Ok(c)
+    }
+
+    /// Add one durable member record. Refused over the member limits.
+    pub fn restore_member(
+        &mut self,
+        participant: ParticipantId,
+        member: Member,
+    ) -> Result<(), Refusal> {
+        let replacing = self.members.get(&participant);
+        let records = self.members.len() + usize::from(replacing.is_none());
+        let active = self.active - usize::from(replacing.is_some_and(|m| m.active))
+            + usize::from(member.active);
+        if records > self.limits.member_records || active > self.limits.members {
+            return Err(Refusal::Capacity);
+        }
         if member.active {
             self.active += 1;
         }
@@ -125,12 +172,118 @@ impl Conversation {
                 self.active -= 1;
             }
         }
+        Ok(())
     }
 
-    pub fn restore_invitation(&mut self, id: InvitationId, invitation: Invitation) {
+    /// Add one durable pending invitation. Refused over the limit.
+    pub fn restore_invitation(
+        &mut self,
+        id: InvitationId,
+        invitation: Invitation,
+    ) -> Result<(), Refusal> {
+        if !self.invitations.contains_key(&id)
+            && self.invitations.len() >= self.limits.pending_invitations
+        {
+            return Err(Refusal::Capacity);
+        }
         self.pending_for
             .insert(invitation.identity.clone(), id.clone());
         self.invitations.insert(id, invitation);
+        Ok(())
+    }
+
+    // ---- load lifetime ----------------------------------------------------
+
+    /// A Session owner for this conversation was reserved: keep it loaded.
+    pub fn session_opened(&mut self) {
+        self.sessions += 1;
+    }
+
+    /// A Session owner for this conversation was removed.
+    pub fn session_closed(&mut self) {
+        self.sessions = self.sessions.saturating_sub(1);
+    }
+
+    /// The writer committed the intent of `revision`.
+    pub fn confirm(&mut self, revision: u64) {
+        self.unconfirmed.remove(&revision);
+    }
+
+    /// Intents sent and not yet confirmed.
+    pub fn unconfirmed(&self) -> usize {
+        self.unconfirmed.len()
+    }
+
+    /// No live Session holds the owner and the writer confirmed everything.
+    pub fn can_unload(&self) -> bool {
+        self.sessions == 0 && self.unconfirmed.is_empty()
+    }
+
+    pub fn is_fenced(&self) -> bool {
+        self.fenced
+    }
+
+    /// The writer refused the intent of `revision` (its base was stale).
+    /// The owner stops deciding until [`Self::reconcile`] installs the
+    /// durable state.
+    pub fn write_refused(&mut self, revision: u64) {
+        self.unconfirmed.remove(&revision);
+        self.refused.insert(revision);
+        self.fenced = true;
+    }
+
+    /// Adopt a fresh durable snapshot after a refused write. Every epoch the
+    /// owner held open that the durable records no longer hold open is
+    /// closed: its dependent Sessions get a revocation under `original` (the
+    /// reload's identifier). Dependencies on epochs still open are kept.
+    pub fn reconcile(
+        &mut self,
+        original: &OriginalId,
+        snapshot: Snapshot,
+    ) -> Result<Vec<Revocation>, Refusal> {
+        if snapshot.conversation != self.id {
+            return Err(Refusal::WrongScope);
+        }
+        let fresh = Self::load(snapshot, self.limits)?;
+        let mut revocations = Vec::new();
+        let mut participants: Vec<ParticipantId> = self.dependents.keys().cloned().collect();
+        participants.sort();
+        for p in participants {
+            let old = &self.members[&p];
+            let still = fresh
+                .members
+                .get(&p)
+                .is_some_and(|m| m.active && m.epoch == old.epoch);
+            if still {
+                continue;
+            }
+            let sessions: Vec<SessionId> = self
+                .dependents
+                .remove(&p)
+                .map(|s| s.into_keys().collect())
+                .unwrap_or_default();
+            revocations.push(Revocation {
+                original: original.clone(),
+                conversation: self.id.clone(),
+                participant: p.clone(),
+                epoch: old.epoch,
+                sessions,
+            });
+        }
+        self.owner = fresh.owner;
+        self.revision = fresh.revision;
+        self.members = fresh.members;
+        self.by_identity = fresh.by_identity;
+        self.active = fresh.active;
+        self.invitations = fresh.invitations;
+        self.pending_for = fresh.pending_for;
+        // Every intent after a refused one was decided on the stale state;
+        // the ordered writer refuses those too. Forget all their originals.
+        let mut invalid = std::mem::take(&mut self.refused);
+        invalid.append(&mut self.unconfirmed);
+        self.originals.forget_revisions(&invalid);
+        self.fenced = false;
+        Ok(revocations)
     }
 
     // ---- reads ----------------------------------------------------------
@@ -206,6 +359,9 @@ impl Conversation {
         if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
             return Ok(Some(revision));
         }
+        if self.fenced {
+            return Err(Refusal::Unavailable);
+        }
         if expected != self.revision {
             return Err(Refusal::StaleRevision);
         }
@@ -219,15 +375,18 @@ impl Conversation {
         fact: Fact,
         revocations: Vec<Revocation>,
     ) -> Answer {
+        let base_revision = self.revision;
         self.revision += 1;
         self.originals
             .record(&original.id, &original.digest, self.revision);
+        self.unconfirmed.insert(self.revision);
         Answer::from(Decision {
             revision: self.revision,
             intent: Some(Intent {
                 original: original.id.clone(),
                 conversation: self.id.clone(),
                 session: None,
+                base_revision,
                 revision: self.revision,
                 audience,
                 fact,
@@ -636,6 +795,76 @@ impl Conversation {
         ))
     }
 
+    // ---- priority lane ------------------------------------------------------
+
+    /// Run one command from the urgent queue.
+    pub fn apply_priority(&mut self, command: PriorityCommand) -> Result<Answer, Refusal> {
+        match command {
+            PriorityCommand::Remove {
+                original,
+                actor,
+                expected,
+                participant,
+                reason,
+            } => self.remove(&original, &actor, expected, &participant, reason),
+            PriorityCommand::RevokeIdentity {
+                original,
+                identity,
+                cause,
+            } => Ok(self.revoke_identity(&original, &identity, cause)),
+        }
+    }
+
+    /// The binding index (R5) revoked `identity` or its credential. The seam
+    /// for credential and identity revocation: no expected revision and no
+    /// permission check (the index is the authority), never refused. The
+    /// member's epoch closes and its dependent Sessions get a revocation in
+    /// this turn. While the owner is fenced the epoch still closes and the
+    /// revocations still go out, but no intent is written: the binding
+    /// index's own record is the durable fact, and the reload excludes
+    /// revoked identities. An identity that is not an active member changes
+    /// nothing.
+    pub fn revoke_identity(
+        &mut self,
+        original: &Original,
+        identity: &IdentityId,
+        cause: RevocationCause,
+    ) -> Answer {
+        if let Ok(Some(revision)) = self.originals.check(&original.id, &original.digest) {
+            return Answer::Replay { revision };
+        }
+        let Some(participant) = self.active_participant(identity).cloned() else {
+            return Answer::Replay {
+                revision: self.revision,
+            };
+        };
+        if !self.fenced {
+            return self.depart(original, participant, Departure::Revoked { cause });
+        }
+        let member = self.members.get_mut(&participant).expect("active member");
+        member.active = false;
+        let epoch = member.epoch;
+        self.active -= 1;
+        let sessions: Vec<SessionId> = self
+            .dependents
+            .remove(&participant)
+            .map(|s| s.into_keys().collect())
+            .unwrap_or_default();
+        Answer::from(Decision {
+            revision: self.revision,
+            intent: None,
+            effects: Vec::new(),
+            revocations: vec![Revocation {
+                original: original.id.clone(),
+                conversation: self.id.clone(),
+                participant,
+                epoch,
+                sessions,
+            }],
+            releases: Vec::new(),
+        })
+    }
+
     // ---- grants ---------------------------------------------------------
 
     /// Grant `participant` presence in `session` under its current epoch and
@@ -647,6 +876,9 @@ impl Conversation {
         session: &SessionId,
         participant: &ParticipantId,
     ) -> Result<Grant, Refusal> {
+        if self.fenced {
+            return Err(Refusal::Unavailable);
+        }
         let member = self
             .members
             .get(participant)

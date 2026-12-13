@@ -34,15 +34,19 @@
 //! connections and the Sessions that depend on them, never to the number of
 //! resident Sessions or conversations.
 mod conversation;
+mod lane;
 mod lifecycle;
+mod load;
 mod originals;
 #[cfg(test)]
 mod tests;
 
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
+pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub use lifecycle::{
     EndKind, Permission, Phase, Presence, PresenceState, SessionLimits, SessionMembership,
 };
+pub use load::{Loading, Snapshot};
 
 use crate::ids::{InvalidId, OriginalId, ParticipantId, SessionId, MAX_ID_BYTES};
 use crate::session::Effect;
@@ -178,6 +182,10 @@ pub enum Refusal {
     Ended,
     Capacity,
     InvalidRequest,
+    /// The owner is fenced after the writer refused one of its intents, or
+    /// its membership is still loading past the caller's deadline. The
+    /// client retries after the reload.
+    Unavailable,
 }
 
 impl Refusal {
@@ -194,6 +202,7 @@ impl Refusal {
             | Self::InvitationExpired => "conflict",
             Self::UnknownConnection | Self::InvalidRequest => "invalid-request",
             Self::Capacity => "capacity-exceeded",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -242,7 +251,22 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Departure {
     Left,
-    Removed { reason: Option<Box<str>> },
+    Removed {
+        reason: Option<Box<str>>,
+    },
+    /// The identity or credential behind the member was revoked; arrives on
+    /// the priority lane from the binding index (R5).
+    Revoked {
+        cause: RevocationCause,
+    },
+}
+
+/// Why an identity or credential was revoked, as the binding index reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevocationCause {
+    IdentityRevoked,
+    CredentialRevoked,
+    TenantSuspended,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +377,12 @@ pub struct Intent {
     pub conversation: ConversationId,
     /// `None` for a conversation-scoped fact.
     pub session: Option<SessionId>,
+    /// The owner's revision this change was decided against. The writer
+    /// refuses the intent unless the durable revision still equals it, so a
+    /// stale owner cannot overwrite newer records (the owner then fences and
+    /// reloads: [`Conversation::write_refused`]). `SessionOpened` creates its
+    /// record and has base 0 with revision 0.
+    pub base_revision: u64,
     /// The owner's revision after the change: conversation revision, or the
     /// Session's topology revision.
     pub revision: u64,

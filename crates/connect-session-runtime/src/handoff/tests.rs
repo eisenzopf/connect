@@ -2,6 +2,37 @@
 use super::*;
 use crate::session::Direction;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit(
+                &participant,
+                Some(crate::session::Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn c(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
@@ -43,10 +74,10 @@ fn set(xs: &[&str]) -> BTreeSet<ConnectionId> {
 /// the consultant's fresh device `b`.
 fn fixture() -> Session {
     let mut s = Session::new(64);
-    s.attach(c("r"), p("customer")).unwrap();
-    s.attach(c("a"), p("agent")).unwrap();
-    s.attach(c("x"), p("supervisor")).unwrap();
-    s.attach(c("b"), p("consultant")).unwrap();
+    s.admit_attachment(c("r"), p("customer")).unwrap();
+    s.admit_attachment(c("a"), p("agent")).unwrap();
+    s.admit_attachment(c("x"), p("supervisor")).unwrap();
+    s.admit_attachment(c("b"), p("consultant")).unwrap();
     for (src, rcv) in [("r", "a"), ("a", "r"), ("a", "x"), ("r", "x")] {
         s.subscribe(e(src, rcv)).unwrap();
     }
@@ -311,7 +342,7 @@ fn admission_rules() {
     assert_eq!(h.consult(&s, bad), Err(HandoffError::UnknownAttachment));
     // The remote's participant cannot be in the private set.
     let mut s2 = fixture();
-    s2.attach(c("r2"), p("customer")).unwrap();
+    s2.admit_attachment(c("r2"), p("customer")).unwrap();
     let mut bad = consult_request("k1", false);
     bad.candidate = c("r2");
     assert_eq!(h.consult(&s2, bad), Err(HandoffError::WrongParticipant));
@@ -714,7 +745,7 @@ fn revocation_after_the_cut_is_the_executors_ordinary_withdrawal() {
 #[test]
 fn revocation_while_a_return_waits_drops_the_restored_route() {
     let mut s = fixture();
-    s.attach(c("x2"), p("supervisor")).unwrap();
+    s.admit_attachment(c("x2"), p("supervisor")).unwrap();
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     s.admit(MoveRequest {
@@ -1565,7 +1596,7 @@ fn return_after_the_remote_departed_reports_no_continuing_call() {
 #[test]
 fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
     let mut s = fixture();
-    s.attach(c("x2"), p("supervisor")).unwrap();
+    s.admit_attachment(c("x2"), p("supervisor")).unwrap();
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     // The supervisor is moving to another device; its cut is in flight.
@@ -1659,7 +1690,7 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
     for seed in 1..=4000u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut s = fixture();
-        s.attach(c("x2"), p("supervisor")).unwrap();
+        s.admit_attachment(c("x2"), p("supervisor")).unwrap();
         let mut h = Handoffs::new(8);
         let mut terminal: HashMap<OriginalId, ReceiptState> = HashMap::new();
         let mut now = 0u64;

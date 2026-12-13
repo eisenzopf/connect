@@ -5,7 +5,7 @@
 //! across other commands, and checks the invariants after every step.
 use super::*;
 use crate::ids::{ConnectionId, TrackId};
-use crate::session::{AttachmentState, Edge, Session};
+use crate::session::{Edge, Session};
 
 pub(crate) fn ident(s: &str) -> IdentityId {
     IdentityId::new(s).unwrap()
@@ -38,6 +38,16 @@ pub(crate) fn orig(s: &str) -> Original {
         digest: format!("digest-{s}"),
     }
 }
+/// Some valid slot handle, for routing effects in tests.
+pub(crate) fn slot() -> crate::SlotRef {
+    crate::Runtime::new(1, 4)
+        .open(crate::SessionKey {
+            tenant: crate::TenantId::new("t").unwrap(),
+            session: sid("s1"),
+        })
+        .unwrap()
+}
+
 /// A grant in conversation c1 for Session s1, participant ID = identity.
 pub(crate) fn grant(name: &str, epoch: u64) -> Grant {
     Grant {
@@ -82,6 +92,12 @@ struct Live {
     membership: SessionMembership,
     routes: Session,
     connections: Vec<ConnectionId>,
+    /// Source lease deadlines the host passed (`Session::lease`).
+    leases: std::collections::HashMap<ConnectionId, u64>,
+    /// Connections a binding fence reached (`Session::fence_connection`).
+    fenced: std::collections::HashSet<ConnectionId>,
+    /// The latest tick passed to `Session::at`.
+    clock: u64,
 }
 
 struct World {
@@ -117,6 +133,7 @@ impl World {
                 ConversationLimits {
                     members: 5,
                     pending_invitations: 4,
+                    member_records: 16,
                     originals: 64,
                 },
             ),
@@ -333,6 +350,9 @@ impl World {
                     ),
                     routes: Session::new(16),
                     connections: Vec::new(),
+                    leases: Default::default(),
+                    fenced: Default::default(),
+                    clock: 0,
                 });
             }
             7 => {
@@ -380,8 +400,9 @@ impl World {
                 let Some(i) = self.pick_session() else { return };
                 // Media gates (attach, subscribe) three times as often as
                 // each lifecycle command, so routes exist to be fenced.
-                const WEIGHTED: [usize; 16] = [
-                    10, 11, 11, 12, 13, 14, 15, 16, 17, 17, 17, 18, 18, 18, 19, 13,
+                const WEIGHTED: [usize; 21] = [
+                    20, 21, 22, 10, 11, 11, 12, 13, 14, 15, 16, 17, 17, 17, 18, 18, 18, 19, 13, 23,
+                    24,
                 ];
                 let _ = choice;
                 let command = WEIGHTED[self.rng.below(WEIGHTED.len())];
@@ -421,7 +442,8 @@ impl World {
         }
         let o = self.original();
         let before = self.sessions[i].membership.revision();
-        let r = self.sessions[i].membership.open(&o, creator, invited);
+        let l = &mut self.sessions[i];
+        let r = l.membership.open(&mut l.routes, &o, creator, invited);
         self.session_answer(i, before, &o, r, grants);
     }
 
@@ -441,7 +463,7 @@ impl World {
             for l in &mut self.sessions {
                 if let Ok(Some(rev)) = l.membership.replay(&o) {
                     let before = l.membership.revision();
-                    let r = l.membership.accept(&o, &actor, None);
+                    let r = l.membership.accept(&mut l.routes, &o, &actor, None);
                     assert_eq!(r, Ok(Answer::Replay { revision: rev }));
                     assert_eq!(rev, revision);
                     assert_eq!(l.membership.revision(), before);
@@ -499,7 +521,11 @@ impl World {
                 (pool[x].clone(), pool[y].clone())
             })
         };
+        let now = self.now;
         let l = &mut self.sessions[i];
+        // The host passes the turn's tick before any install site.
+        l.routes.at(now);
+        l.clock = now;
         let m = &mut l.membership;
         let before = m.revision();
         let expected = use_expected.then_some(before);
@@ -519,7 +545,7 @@ impl World {
                 self.session_answer(i, before, &o, answer, vec![g]);
                 return;
             }
-            11 => m.accept(&o, &actor, expected),
+            11 => m.accept(&mut l.routes, &o, &actor, expected),
             12 => m.reject(&mut l.routes, &o, &actor, expected, "busy"),
             13 => m.leave(&mut l.routes, &o, &actor, expected, &target),
             14 if self.rng.chance(30) => m.end(&mut l.routes, &o, &actor, expected, "done"),
@@ -558,6 +584,77 @@ impl World {
                     if self.rng.chance(30) {
                         m.detach(&mut l.routes, &c);
                     }
+                }
+                return;
+            }
+            // Unguarded callers: straight at the route owner, as another
+            // runtime module would, with any participant and connection.
+            20 => {
+                let who = if self.rng.chance(20) {
+                    p("stranger")
+                } else {
+                    target.clone()
+                };
+                // The host records the binding's lease, sometimes one that
+                // passes soon, sometimes before the attach.
+                let lease = now + 1 + (r as u64 % 12);
+                let before_attach = self.rng.chance(50);
+                if before_attach {
+                    l.routes.lease(&connection, lease);
+                }
+                if l.routes.attach(connection.clone(), who).is_ok() {
+                    if !before_attach {
+                        l.routes.lease(&connection, lease);
+                    }
+                    l.leases.insert(connection.clone(), lease);
+                    l.connections.push(connection);
+                }
+                return;
+            }
+            // A binding fence (revocation of its credential, key or device).
+            23 => {
+                if !l.connections.is_empty() {
+                    let c = l.connections[r % l.connections.len()].clone();
+                    let effects = l.routes.fence_connection(&c);
+                    self.routes_fenced += fenced(&effects);
+                    l.fenced.insert(c);
+                }
+                return;
+            }
+            // The binding's expiry timer turn for passed leases (the gate
+            // already refuses them before it runs).
+            24 => {
+                let due: Vec<ConnectionId> = l
+                    .leases
+                    .iter()
+                    .filter(|(c, t)| **t <= now && !l.fenced.contains(*c))
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                for c in due {
+                    l.routes.fence_connection(&c);
+                    l.fenced.insert(c);
+                }
+                return;
+            }
+            21 => {
+                if let Some((source, receiver)) = pair {
+                    let _ = l.routes.subscribe(Edge {
+                        source,
+                        receiver,
+                        track: TrackId::new("audio").unwrap(),
+                    });
+                }
+                return;
+            }
+            22 => {
+                if let Some((source, receiver)) = pair {
+                    let sources: Vec<(ConnectionId, TrackId)> = l
+                        .connections
+                        .iter()
+                        .filter(|c| **c != receiver && (**c == source || r.is_multiple_of(2)))
+                        .map(|c| (c.clone(), TrackId::new("audio").unwrap()))
+                        .collect();
+                    let _ = l.routes.set_programme(&receiver, &sources);
                 }
                 return;
             }
@@ -633,34 +730,75 @@ fn check_step(w: &World) -> Result<(), String> {
                 m.live_participants()
             ));
         }
-        // No route survives without current permission at both ends.
+        // No route survives without current permission, by direction,
+        // whoever installed it: the source's participant may send and its
+        // gate is open, the receiver's participant may receive.
+        let participant = |c: &ConnectionId| l.routes.attachment(c).map(|a| a.participant.clone());
         for e in l.routes.edges() {
-            let src = m.owner_of(&e.source);
-            let rx = m.owner_of(&e.receiver);
-            if !src.is_some_and(|p| m.permits(p, Permission::Send)) {
+            let src = participant(&e.source);
+            if !src.is_some_and(|p| m.permits(&p, Permission::Send))
+                || !l.routes.attachment(&e.source).is_some_and(|a| a.sends)
+            {
                 return Err(format!(
                     "{s}: route from {} without send permission",
                     e.source
                 ));
             }
-            if !rx.is_some_and(|p| m.permits(p, Permission::Receive)) {
+            if !participant(&e.receiver).is_some_and(|p| m.permits(&p, Permission::Receive)) {
                 return Err(format!(
                     "{s}: route to {} without receive permission",
                     e.receiver
                 ));
             }
         }
-        // Send gates follow permission.
+        // Binding authority: nothing reaches or leaves a fenced connection,
+        // and once the owner's clock passes a lease the published table
+        // delivers nothing to or from it, before its timer turn runs.
+        let lapsed = |c: &ConnectionId| l.leases.get(c).is_some_and(|t| *t <= l.clock);
+        for e in l.routes.edges() {
+            if l.fenced.contains(&e.source) || l.fenced.contains(&e.receiver) {
+                return Err(format!("{s}: route {e:?} survives a binding fence"));
+            }
+        }
+        l.routes.publish_routes();
+        let table = l.routes.route_view().current();
         for c in &l.connections {
-            let a = l.routes.attachment(c);
-            match m.owner_of(c) {
-                Some(p) if !m.permits(p, Permission::Send) && a.is_some_and(|a| a.sends) => {
+            if (l.fenced.contains(c) || lapsed(c))
+                && !(table.fences_receive(c.as_str()) && table.fences_send(c.as_str()))
+                && l.routes.attachment(c).is_some()
+            {
+                return Err(format!(
+                    "{s}: fenced or lapsed {c} still in the published table"
+                ));
+            }
+        }
+        // Send gates follow permission, for every attachment.
+        for c in &l.connections {
+            if let Some(a) = l.routes.attachment(c) {
+                if a.sends && !m.permits(&a.participant, Permission::Send) {
                     return Err(format!("{s}: {c} may still send"));
                 }
-                None if a.is_some_and(|a| a.state != AttachmentState::Retired) => {
-                    return Err(format!("{s}: {c} left the owner but is not retired"));
-                }
-                _ => {}
+            }
+        }
+        // The route owner's permits are exactly what membership allows.
+        for (p, _) in l.routes.permits() {
+            if m.presence(p).is_none() {
+                return Err(format!("{s}: permit of {p} that membership never granted"));
+            }
+        }
+        for (p, presence) in m.presences() {
+            let want = m
+                .permits(p, Permission::Receive)
+                .then(|| crate::session::Permit {
+                    epoch: presence.epoch,
+                    may_send: presence.role.may_send(),
+                    may_receive: true,
+                });
+            if l.routes.permit_of(p) != want {
+                return Err(format!(
+                    "{s}: permit of {p} is {:?}, membership says {want:?}",
+                    l.routes.permit_of(p)
+                ));
             }
         }
         if matches!(m.phase(), Phase::Ended(_)) && (l.routes.edges().count() > 0 || live > 0) {
@@ -766,15 +904,39 @@ fn the_step_check_catches_a_route_installed_around_the_gate() {
         membership: SessionMembership::new(cid("c1"), sid("s0"), SessionLimits::default()),
         routes: Session::new(4),
         connections: Vec::new(),
+        leases: Default::default(),
+        fenced: Default::default(),
+        clock: 0,
     });
     let l = &mut w.sessions[0];
     let creator = w.conv.grant(&sid("s0"), &participant_of(OWNER)).unwrap();
-    l.membership.open(&orig("o"), creator, vec![]).unwrap();
+    l.membership
+        .open(&mut l.routes, &orig("o"), creator, vec![])
+        .unwrap();
     l.membership
         .attach(&mut l.routes, &a(OWNER), ConnectionId::new("ok").unwrap())
         .unwrap();
+    w.sessions[0]
+        .connections
+        .push(ConnectionId::new("ok").unwrap());
     assert_eq!(check_step(&w), Ok(()));
-    // A stranger's attachment and route added directly on the route owner.
+    // The gate refuses a stranger whoever calls...
+    let l = &mut w.sessions[0];
+    assert!(l
+        .routes
+        .attach(ConnectionId::new("rogue").unwrap(), p("rogue"))
+        .is_err());
+    // ...so plant the violation by forging a permit membership never gave:
+    // the check must notice both the permit and the route.
+    l.routes.permit(
+        &p("rogue"),
+        Some(crate::session::Permit {
+            epoch: 1,
+            may_send: true,
+            may_receive: true,
+        }),
+    );
+    assert!(check_step(&w).unwrap_err().contains("permit of"));
     let l = &mut w.sessions[0];
     l.routes
         .attach(ConnectionId::new("rogue").unwrap(), p("rogue"))
@@ -809,12 +971,15 @@ fn the_step_check_catches_a_presence_that_escaped_its_revocation() {
         membership: SessionMembership::new(cid("c1"), sid("s0"), SessionLimits::default()),
         routes: Session::new(4),
         connections: Vec::new(),
+        leases: Default::default(),
+        fenced: Default::default(),
+        clock: 0,
     });
     let creator = w.conv.grant(&sid("s0"), &participant_of(OWNER)).unwrap();
     let g = w.conv.grant(&sid("s0"), &participant_of("u0")).unwrap();
-    w.sessions[0]
-        .membership
-        .open(&orig("o"), creator, vec![g])
+    let l = &mut w.sessions[0];
+    l.membership
+        .open(&mut l.routes, &orig("o"), creator, vec![g])
         .unwrap();
     w.conv
         .remove(&orig("rm"), &a(OWNER), 1, &participant_of("u0"), None)

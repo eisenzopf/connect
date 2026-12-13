@@ -9,7 +9,7 @@ use super::{
     Refusal, Release, Revocation, Role,
 };
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
-use crate::session::{Edge, Effect, MoveError, Session, Withdrawal};
+use crate::session::{Edge, Effect, MoveError, Permit, Session};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +141,7 @@ impl SessionMembership {
     /// grants it obtained.
     pub fn open(
         &mut self,
+        session: &mut Session,
         original: &Original,
         creator: Grant,
         invited: Vec<Grant>,
@@ -190,9 +191,11 @@ impl SessionMembership {
                 phase,
             },
         );
+        let effects = self.publish_all(session);
         Ok(Answer::from(Decision {
             revision: self.revision,
             intent: Some(intent),
+            effects,
             ..Decision::default()
         }))
     }
@@ -345,6 +348,7 @@ impl SessionMembership {
             original: original.clone(),
             conversation: self.conversation.clone(),
             session: Some(self.session.clone()),
+            base_revision: self.revision.saturating_sub(1),
             revision: self.revision,
             audience: self.audience(extra),
             fact,
@@ -407,14 +411,43 @@ impl SessionMembership {
         })
     }
 
+    /// What Session's permission gate should hold for `participant` now.
+    fn desired_permit(&self, participant: &ParticipantId) -> Option<Permit> {
+        self.permits(participant, Permission::Receive)
+            .then(|| Permit {
+                epoch: self.presence[participant].epoch,
+                may_send: self.presence[participant].role.may_send(),
+                may_receive: true,
+            })
+    }
+
+    /// Publish `participant`'s permit into the route owner if it changed.
+    /// Session enforces it on every attach and route installation, whoever
+    /// the caller is.
+    fn publish(&self, session: &mut Session, participant: &ParticipantId) -> Vec<Effect> {
+        let desired = self.desired_permit(participant);
+        if session.permit_of(participant) == desired {
+            return Vec::new();
+        }
+        session.permit(participant, desired)
+    }
+
+    fn publish_all(&self, session: &mut Session) -> Vec<Effect> {
+        let mut participants: Vec<&ParticipantId> = self.presence.keys().collect();
+        participants.sort();
+        participants
+            .into_iter()
+            .flat_map(|p| self.publish(session, p))
+            .collect()
+    }
+
     /// Stop every route and send gate of `participant` now, then retire the
-    /// connections it attached here. `Session::withdraw` covers routes of any
-    /// attachment of the participant, including a cut in flight (fenced now,
-    /// cleaned up when its outcome is known), and revokes moves that froze
-    /// the participant's epoch.
+    /// connections it attached here. Removing the permit makes Session
+    /// withdraw the routes of every attachment of the participant, whoever
+    /// attached it, including a cut in flight (fenced now, cleaned up when
+    /// its outcome is known), and revokes moves that froze its epoch.
     fn fence(&mut self, session: &mut Session, participant: &ParticipantId) -> Vec<Effect> {
-        let epoch = session.epoch(participant) + 1;
-        let mut effects = session.withdraw(participant, Withdrawal::All, epoch);
+        let mut effects = self.publish(session, participant);
         let connections = self
             .presence
             .get_mut(participant)
@@ -450,12 +483,13 @@ impl SessionMembership {
         }
         releases.sort_by(|a, b| a.participant.cmp(&b.participant));
         self.connections.clear();
-        let effects = session.end();
+        let mut effects = session.end();
         let ending = Ending {
             kind,
             reason: reason.into(),
         };
         self.phase = Phase::Ended(kind);
+        effects.extend(self.publish_all(session));
         self.ending = Some(ending.clone());
         (ending, effects, releases)
     }
@@ -524,6 +558,7 @@ impl SessionMembership {
     /// The actor accepts their pending invitation.
     pub fn accept(
         &mut self,
+        session: &mut Session,
         original: &Original,
         actor: &Actor,
         expected: Option<u64>,
@@ -539,6 +574,8 @@ impl SessionMembership {
         let session_accepted = self.phase == Phase::Invited;
         self.phase = Phase::Accepted;
         let epoch = self.presence[&participant].epoch;
+        // Acceptance can make the creator permitted too (Invited -> Accepted).
+        let effects = self.publish_all(session);
         Ok(self.commit(
             original,
             None,
@@ -547,7 +584,7 @@ impl SessionMembership {
                 epoch,
                 session_accepted,
             },
-            Vec::new(),
+            effects,
             Vec::new(),
         ))
     }
@@ -716,8 +753,8 @@ impl SessionMembership {
     }
 
     /// A manager changes `target`'s Session role. Becoming an Observer
-    /// fences the target's sending in this turn. Sending is not re-enabled
-    /// by a later role change; the participant's next attachment sends.
+    /// fences the target's sending in this turn; becoming a sending role
+    /// again re-opens the send gate of its active attachments in this turn.
     pub fn set_role(
         &mut self,
         session: &mut Session,
@@ -743,12 +780,8 @@ impl SessionMembership {
         }
         p.role = role.clone();
         let epoch = p.epoch;
-        let effects = if role.may_send() {
-            Vec::new()
-        } else {
-            let next = session.epoch(target) + 1;
-            session.withdraw(target, Withdrawal::Send, next)
-        };
+        // Demotion fences sending now; promotion reopens it now.
+        let effects = self.publish(session, target);
         Ok(self.commit(
             original,
             None,
@@ -826,10 +859,9 @@ impl SessionMembership {
 
     // ---- media gates --------------------------------------------------------
 
-    /// Admit a device attachment for the actor. Only a present participant
-    /// of an accepted Session under an open epoch may attach. An Observer's
-    /// attachment has its sending fenced in the same turn. No durable write:
-    /// attachments are live state.
+    /// Admit a device attachment for the actor and record it here. Session's
+    /// gate admits only a permitted participant and opens the send gate only
+    /// for a role that may send. No durable write: attachments are live state.
     pub fn attach(
         &mut self,
         session: &mut Session,
@@ -845,38 +877,26 @@ impl SessionMembership {
         }
         session
             .attach(connection.clone(), participant.clone())
-            .map_err(|_| Refusal::InvalidRequest)?;
+            .map_err(|e| match e {
+                MoveError::NotPermitted => Refusal::Forbidden,
+                _ => Refusal::InvalidRequest,
+            })?;
         self.connections
             .insert(connection.clone(), participant.clone());
         let p = self.presence.get_mut(&participant).expect("present");
         p.connections.insert(connection);
-        if p.role.may_send() {
-            return Ok(Vec::new());
-        }
-        let next = session.epoch(&participant) + 1;
-        Ok(session.withdraw(&participant, Withdrawal::Send, next))
+        Ok(Vec::new())
     }
 
-    /// Install a subscription after checking both ends against owner state:
-    /// both connections were attached here, both participants may receive,
-    /// and the source may send.
+    /// Install a subscription. Session's gate checks both ends against the
+    /// permits this owner published.
     pub fn subscribe(&mut self, session: &mut Session, edge: Edge) -> Result<bool, Refusal> {
         if matches!(self.phase, Phase::Ended(_)) {
             return Err(Refusal::Ended);
         }
-        let source = self
-            .connections
-            .get(&edge.source)
-            .ok_or(Refusal::UnknownConnection)?;
-        let receiver = self
-            .connections
-            .get(&edge.receiver)
-            .ok_or(Refusal::UnknownConnection)?;
-        if !self.permits(source, Permission::Send) || !self.permits(receiver, Permission::Receive) {
-            return Err(Refusal::Forbidden);
-        }
         session.subscribe(edge).map_err(|e| match e {
             MoveError::Busy => Refusal::WrongState,
+            MoveError::NotPermitted => Refusal::Forbidden,
             _ => Refusal::UnknownConnection,
         })
     }
@@ -921,14 +941,16 @@ mod tests {
         }
     }
 
-    fn opened(creator: &str, invited: &[&str]) -> (SessionMembership, Decision) {
+    fn opened(creator: &str, invited: &[&str]) -> (SessionMembership, Session, Decision) {
         let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+        let mut s = Session::new(16);
         let d = applied(m.open(
+            &mut s,
             &orig("open"),
             grant(creator, 1),
             invited.iter().map(|i| grant(i, 1)).collect(),
         ));
-        (m, d)
+        (m, s, d)
     }
 
     fn revocation(who: &str, epoch: u64) -> Revocation {
@@ -943,9 +965,8 @@ mod tests {
 
     /// Alice calls Bob and Carol; Bob accepts; Alice and Bob talk.
     fn call() -> (SessionMembership, Session) {
-        let (mut m, _) = opened("alice", &["bob", "carol"]);
-        let mut s = Session::new(16);
-        applied(m.accept(&orig("acc"), &a("bob"), Some(0)));
+        let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+        applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
         m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
         m.attach(&mut s, &a("bob"), c("bob-1")).unwrap();
         m.subscribe(&mut s, edge("alice-1", "bob-1")).unwrap();
@@ -965,7 +986,7 @@ mod tests {
 
     #[test]
     fn open_with_invitees_waits_for_acceptance_and_solo_starts_accepted() {
-        let (m, d) = opened("alice", &["bob"]);
+        let (m, s, d) = opened("alice", &["bob"]);
         assert_eq!(m.phase(), Phase::Invited);
         assert!(matches!(
             d.intent.unwrap().fact,
@@ -974,18 +995,30 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(opened("alice", &[]).0.phase(), Phase::Accepted);
+        assert_eq!(
+            s.permit_of(&p("alice")),
+            None,
+            "nobody is permitted before acceptance"
+        );
+        let (m, s, _) = opened("alice", &[]);
+        assert_eq!(m.phase(), Phase::Accepted);
+        assert!(s.permit_of(&p("alice")).is_some());
     }
 
     #[test]
     fn open_replays_and_a_second_open_is_refused() {
-        let (mut m, _) = opened("alice", &["bob"]);
+        let (mut m, mut s, _) = opened("alice", &["bob"]);
         assert_eq!(
-            m.open(&orig("open"), grant("alice", 1), vec![grant("bob", 1)]),
+            m.open(
+                &mut s,
+                &orig("open"),
+                grant("alice", 1),
+                vec![grant("bob", 1)]
+            ),
             Ok(Answer::Replay { revision: 0 })
         );
         assert_eq!(
-            m.open(&orig("other"), grant("alice", 1), vec![]),
+            m.open(&mut s, &orig("other"), grant("alice", 1), vec![]),
             Err(Refusal::WrongState)
         );
     }
@@ -995,15 +1028,14 @@ mod tests {
         let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
         let mut s = Session::new(4);
         assert_eq!(
-            m.accept(&orig("x"), &a("bob"), Some(0)),
+            m.accept(&mut s, &orig("x"), &a("bob"), Some(0)),
             Err(Refusal::WrongState)
         );
         assert_eq!(m.attach(&mut s, &a("bob"), c("b")), Err(Refusal::Forbidden));
         assert_eq!(m.revoke(&mut s, &revocation("bob", 1)).intent, None);
         assert_eq!(m.closed_epoch(&p("bob")), 1);
-        // The grant Bob obtained before his removal arrives late: refused.
         assert_eq!(
-            m.open(&orig("o"), grant("alice", 1), vec![grant("bob", 1)]),
+            m.open(&mut s, &orig("o"), grant("alice", 1), vec![grant("bob", 1)]),
             Err(Refusal::StaleEpoch)
         );
         assert_eq!(m.phase(), Phase::Reserved, "refusal changed nothing");
@@ -1012,61 +1044,123 @@ mod tests {
     #[test]
     fn grants_for_another_scope_are_refused() {
         let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+        let mut s = Session::new(4);
         let mut g = grant("bob", 1);
         g.session = sid("s2");
         assert_eq!(
-            m.open(&orig("o"), grant("alice", 1), vec![g]),
+            m.open(&mut s, &orig("o"), grant("alice", 1), vec![g]),
             Err(Refusal::WrongScope)
         );
     }
 
     #[test]
     fn nobody_attaches_before_acceptance_and_strangers_never_do() {
-        let (mut m, _) = opened("alice", &["bob"]);
-        let mut s = Session::new(4);
+        let (mut m, mut s, _) = opened("alice", &["bob"]);
         assert_eq!(
             m.attach(&mut s, &a("alice"), c("x")),
             Err(Refusal::Forbidden)
         );
-        applied(m.accept(&orig("acc"), &a("bob"), Some(0)));
+        assert_eq!(
+            s.attach(c("x"), p("alice")),
+            Err(MoveError::NotPermitted),
+            "the route owner itself refuses, whoever calls"
+        );
+        applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
         assert_eq!(
             m.attach(&mut s, &a("mallory"), c("m")),
             Err(Refusal::Forbidden)
         );
+        assert_eq!(s.attach(c("m"), p("mallory")), Err(MoveError::NotPermitted));
         assert!(m.attach(&mut s, &a("alice"), c("x")).is_ok());
     }
 
     #[test]
     fn stale_expected_revision_and_digest_conflicts_are_refused() {
-        let (mut m, _) = opened("alice", &["bob"]);
+        let (mut m, mut s, _) = opened("alice", &["bob"]);
         assert_eq!(
-            m.accept(&orig("acc"), &a("bob"), Some(5)),
+            m.accept(&mut s, &orig("acc"), &a("bob"), Some(5)),
             Err(Refusal::StaleRevision)
         );
         assert_eq!(
-            m.accept(&orig("acc"), &a("bob"), None),
+            m.accept(&mut s, &orig("acc"), &a("bob"), None),
             Err(Refusal::StaleRevision)
         );
-        applied(m.accept(&orig("acc"), &a("bob"), Some(0)));
+        applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
         assert_eq!(
-            m.accept(&orig("acc"), &a("bob"), Some(0)),
+            m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)),
             Ok(Answer::Replay { revision: 1 })
         );
         let other = Original {
             id: orig("acc").id,
             digest: "different".into(),
         };
-        assert_eq!(m.accept(&other, &a("bob"), Some(1)), Err(Refusal::Conflict));
+        assert_eq!(
+            m.accept(&mut s, &other, &a("bob"), Some(1)),
+            Err(Refusal::Conflict)
+        );
     }
 
     #[test]
-    fn subscribe_needs_connections_attached_through_this_owner() {
+    fn unguarded_callers_cannot_restore_a_revoked_route() {
         let (mut m, mut s) = call();
-        s.attach(c("sneaky"), p("carol")).unwrap();
+        m.revoke(&mut s, &revocation("bob", 1));
+        // Bob's attachment was retired; a caller holding an old programme
+        // (as handoff restoration does) tries to put Bob's routes back.
         assert_eq!(
-            m.subscribe(&mut s, edge("sneaky", "bob-1")),
-            Err(Refusal::UnknownConnection)
+            s.subscribe(edge("alice-1", "bob-1")),
+            Err(MoveError::UnknownAttachment)
         );
+        // An attachment of Bob's that is still live cannot get routes either.
+        assert_eq!(s.attach(c("bob-2"), p("bob")), Err(MoveError::NotPermitted));
+        // set_programme clips: the permitted part of a change still applies.
+        let (mut m, mut s) = call();
+        applied(m.accept(&mut s, &orig("acc2"), &a("carol"), Some(1)));
+        m.attach(&mut s, &a("carol"), c("carol-1")).unwrap();
+        // Bob's second device reached the route owner directly; this owner
+        // does not record it, so it stays live after the revocation.
+        s.attach(c("bob-side"), p("bob")).unwrap();
+        m.revoke(&mut s, &revocation("bob", 1));
+        s.set_programme(
+            &c("alice-1"),
+            &[(c("bob-side"), audio()), (c("carol-1"), audio())],
+        )
+        .unwrap();
+        assert!(s.edges().any(|e| *e == edge("carol-1", "alice-1")));
+        assert!(s.edges().all(|e| e.source != c("bob-side")));
+    }
+
+    #[test]
+    fn send_withdrawal_keeps_what_a_participant_hears() {
+        let (mut m, mut s) = call();
+        applied(m.set_role(
+            &mut s,
+            &orig("r"),
+            &a("alice"),
+            Some(1),
+            &p("bob"),
+            Role::observer(),
+        ));
+        assert!(
+            s.edges().any(|e| *e == edge("alice-1", "bob-1")),
+            "still hears Alice"
+        );
+        assert!(s.edges().all(|e| e.source != c("bob-1")), "no longer heard");
+        assert_eq!(
+            s.subscribe(edge("bob-1", "alice-1")),
+            Err(MoveError::NotPermitted)
+        );
+        // Receive-only withdrawal by the route owner: Bob still speaks.
+        let (_, mut s) = call();
+        s.permit(
+            &p("bob"),
+            Some(Permit {
+                epoch: 1,
+                may_send: true,
+                may_receive: false,
+            }),
+        );
+        assert!(s.edges().any(|e| *e == edge("bob-1", "alice-1")));
+        assert!(s.edges().all(|e| e.receiver != c("bob-1")));
     }
 
     #[test]
@@ -1077,7 +1171,7 @@ mod tests {
             Err(Refusal::Forbidden),
             "invited is not present"
         );
-        applied(m.accept(&orig("acc2"), &a("carol"), Some(1)));
+        applied(m.accept(&mut s, &orig("acc2"), &a("carol"), Some(1)));
         m.attach(&mut s, &a("carol"), c("carol-1")).unwrap();
         m.subscribe(&mut s, edge("alice-1", "carol-1")).unwrap();
         let d = applied(m.leave(&mut s, &orig("l"), &a("bob"), Some(2), &p("bob")));
@@ -1098,6 +1192,7 @@ mod tests {
             }]
         );
         assert_eq!(m.phase(), Phase::Accepted);
+        assert_eq!(s.permit_of(&p("bob")), None);
     }
 
     #[test]
@@ -1174,9 +1269,9 @@ mod tests {
     }
 
     #[test]
-    fn revocation_fences_attachments_this_owner_did_not_admit() {
-        // Defence in depth: an attachment of Bob's that reached the route
-        // owner by another path still loses every route at revocation.
+    fn revocation_fences_attachments_this_owner_did_not_record() {
+        // An attachment of Bob's admitted by Session's gate directly (not
+        // through this owner) still loses every route at revocation.
         let (mut m, mut s) = call();
         s.attach(c("bob-side"), p("bob")).unwrap();
         s.subscribe(edge("alice-1", "bob-side")).unwrap();
@@ -1186,15 +1281,15 @@ mod tests {
         assert!(removed.contains(&edge("alice-1", "bob-side")));
         assert!(removed.contains(&edge("bob-side", "alice-1")));
         assert!(!s.attachment(&c("bob-side")).unwrap().sends);
-        assert!(s
-            .edges()
-            .all(|e| e.source != c("bob-side") && e.receiver != c("bob-side")));
+        assert_eq!(
+            s.subscribe(edge("alice-1", "bob-side")),
+            Err(MoveError::NotPermitted)
+        );
     }
 
     #[test]
     fn removing_the_last_live_participant_ends_and_fences_everything() {
-        let (mut m, _) = opened("alice", &[]);
-        let mut s = Session::new(4);
+        let (mut m, mut s, _) = opened("alice", &[]);
         m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
         let d = m.revoke(&mut s, &revocation("alice", 1));
         assert_eq!(m.phase(), Phase::Ended(EndKind::Ended));
@@ -1209,8 +1304,7 @@ mod tests {
 
     #[test]
     fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
-        let (mut m, _) = opened("alice", &["bob", "carol"]);
-        let mut s = Session::new(4);
+        let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
         let d = applied(m.reject(&mut s, &orig("r1"), &a("bob"), None, "busy"));
         assert!(matches!(
             d.intent.unwrap().fact,
@@ -1229,7 +1323,7 @@ mod tests {
         ));
         assert_eq!(d.releases.len(), 2, "carol and the creator released");
 
-        let (mut m, _) = opened("alice", &["bob"]);
+        let (mut m, mut s, _) = opened("alice", &["bob"]);
         assert_eq!(
             m.cancel(&mut s, &orig("c"), &a("bob"), None, "x"),
             Err(Refusal::Forbidden)
@@ -1250,10 +1344,11 @@ mod tests {
         assert_eq!(removed_edges(&d.effects).len(), 2);
         assert_eq!(s.edges().count(), 0);
         assert!(s.attachment(&c("alice-1")).is_some_and(|x| !x.sends));
+        assert_eq!(s.permit_of(&p("alice")), None);
     }
 
     #[test]
-    fn observer_cannot_be_a_source() {
+    fn observer_cannot_be_a_source_and_promotion_reopens_sending() {
         let (mut m, mut s) = call();
         let d = applied(m.set_role(
             &mut s,
@@ -1272,11 +1367,29 @@ mod tests {
             m.subscribe(&mut s, edge("bob-1", "alice-1")),
             Err(Refusal::Forbidden)
         );
-        let effects = m.attach(&mut s, &a("bob"), c("bob-2")).unwrap();
-        assert!(effects.iter().any(
-            |e| matches!(e, Effect::FenceRoutes { senders, .. } if senders.contains(&c("bob-2")))
+        m.attach(&mut s, &a("bob"), c("bob-2")).unwrap();
+        assert!(
+            !s.attachment(&c("bob-2")).unwrap().sends,
+            "an Observer attaches muted"
+        );
+        // Promotion: both attachments send again in this turn, no reattach.
+        let d = applied(m.set_role(
+            &mut s,
+            &orig("r2"),
+            &a("alice"),
+            Some(2),
+            &p("bob"),
+            Role::participant(),
         ));
-        assert!(!s.attachment(&c("bob-2")).unwrap().sends);
+        assert!(d.effects.iter().any(|e| matches!(e, Effect::Hint { .. })));
+        assert!(s.attachment(&c("bob-1")).unwrap().sends);
+        assert!(s.attachment(&c("bob-2")).unwrap().sends);
+        m.subscribe(&mut s, edge("bob-1", "alice-1")).unwrap();
+        s.publish_routes();
+        assert!(s
+            .route_view()
+            .current()
+            .admits(&c("bob-1"), &c("alice-1"), &audio()));
     }
 
     #[test]

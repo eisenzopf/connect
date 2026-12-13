@@ -441,6 +441,16 @@ fn e(s: &str, r: &str) -> Edge {
 fn fixture() -> (Session, BindingIndex<Entry>) {
     let mut s = Session::new(16);
     let mut ix = BindingIndex::new();
+    for who in ["alice", "bob"] {
+        s.permit(
+            &p(who),
+            Some(crate::session::Permit {
+                epoch: 1,
+                may_send: true,
+                may_receive: true,
+            }),
+        );
+    }
     for (conn_id, who, cred) in [
         ("laptop", "alice", "cl"),
         ("phone", "alice", "cp"),
@@ -496,13 +506,13 @@ fn prepare(s: &mut Session) {
     s.observe_ready(&o("r1"), &rx("audio"), generation);
 }
 
-/// The host's delivery of a fence to its Session turn, as the integrator
-/// would wire it for Connection entries.
+/// The host's delivery of a fence to its Session turn: the Session gate
+/// clears both directions of that connection (`Session::fence_connection`).
 fn deliver(s: &mut Session, fences: &[Fence<Entry>]) -> Vec<Effect> {
     let mut out = Vec::new();
     for f in fences {
         if let Entry::Connection(_, connection) = &f.holder {
-            out.extend(s.detach(connection));
+            out.extend(s.fence_connection(connection));
         }
     }
     out
@@ -529,26 +539,92 @@ fn revoked_before_the_cut_the_move_is_revoked_and_the_successor_never_gets_a_rou
 }
 
 #[test]
-fn revoked_during_the_cut_sending_stops_now_and_routes_go_when_the_outcome_lands() {
+fn revoked_during_the_cut_the_successor_stops_sending_and_receiving_in_the_revoking_turn() {
     let (mut s, mut ix) = fixture();
+    let view = s.route_view();
     prepare(&mut s);
     let plan = s.begin_cut(&o("r1"), 10).unwrap();
     assert!(!plan.add_receivers.is_empty());
+    s.publish_routes();
+    // The adapter already holds the post-cut table and may switch to it.
+    let pending = view.pending(&o("r1")).expect("pending table");
+    assert!(pending.admits(&c("bob"), &c("phone"), &t("audio")));
     let r = ix.revoke(credential("cp"), 10_000, 11);
     let effects = deliver(&mut s, &r.fences);
-    assert_eq!(
-        effects,
-        vec![Effect::FenceSenders {
+    assert!(
+        effects.contains(&Effect::FenceSenders {
             senders: vec![c("phone")]
-        }],
+        }),
         "the successor's send gate closes in the revoking turn, cut or no cut"
     );
-    assert!(!s.attachment(&c("phone")).unwrap().sends);
-    // The adapter reports the publication; the pending detach runs in the
-    // same turn, so the successor keeps no route.
-    s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    s.publish_routes();
+    // End of the revoking turn: no table the media path can read delivers
+    // to or from the revoked device.
+    let now = view.current();
+    assert!(now.fences_receive("phone") && now.fences_send("phone"));
+    assert!(!now.admits(&c("bob"), &c("phone"), &t("audio")));
+    assert!(view.pending(&o("r1")).is_none(), "pending table withdrawn");
+    // The adapter reports the publication: the move settles Revoked and no
+    // route is installed for the successor.
+    let effects = s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    assert!(effects.contains(&Effect::Settle {
+        original: o("r1"),
+        state: ReceiptState::Revoked
+    }));
+    assert_eq!(s.receipt(&o("r1")).unwrap().state, ReceiptState::Revoked);
+    s.publish_routes();
     assert!(!touches(&s, "phone"));
-    assert!(!touches(&s, "laptop"), "the incumbent was replaced");
+    assert!(!touches(&s, "laptop"), "the incumbent was cut");
+    let after = view.current();
+    assert!(after.fences_receive("phone") && after.fences_send("phone"));
+    // Nobody can bring it back.
+    assert!(s.subscribe(e("bob", "phone")).is_err());
+    assert!(s.attach(c("phone"), p("alice")).is_err());
+}
+
+#[test]
+fn a_passed_lease_is_refused_at_the_gate_before_its_timer_turn() {
+    let (mut s, _ix) = fixture();
+    s.lease(&c("phone"), 50);
+    s.lease(&c("bob"), 10_000);
+    s.at(49);
+    assert!(s.subscribe(e("bob", "phone")).unwrap());
+    // The lease passes; the binding's expiry timer has not run yet.
+    s.at(50);
+    assert_eq!(
+        s.subscribe(e("phone", "bob")),
+        Err(crate::session::MoveError::NotPermitted)
+    );
+    assert!(s
+        .set_programme(
+            &c("bob"),
+            &[(c("phone"), t("audio")), (c("laptop"), t("audio"))]
+        )
+        .is_ok());
+    assert!(
+        !s.edges().any(|x| x.source == c("phone")),
+        "set_programme clips the expired source"
+    );
+    s.publish_routes();
+    let table = s.route_view().current();
+    assert!(
+        table.fences_receive("phone"),
+        "receive stops at the lease tick"
+    );
+    assert!(!table.admits(&c("bob"), &c("phone"), &t("audio")));
+    // A move onto the expired connection is refused, and so is a cut whose
+    // successor's lease passed while it was preparing.
+    assert_eq!(
+        s.admit(replace()),
+        Err(crate::session::MoveError::NotPermitted)
+    );
+    let (mut s, _ix) = fixture();
+    s.lease(&c("phone"), 50);
+    prepare(&mut s);
+    assert!(s.begin_cut(&o("r1"), 50).is_err());
+    // A clock never runs backwards.
+    s.at(10);
+    assert!(s.subscribe(e("phone", "bob")).is_err());
 }
 
 #[test]

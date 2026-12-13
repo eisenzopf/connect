@@ -60,9 +60,12 @@ impl RouteTable {
         self.known.contains(connection) && !self.receivers.contains(connection)
     }
 
-    /// The per-packet question: the edge exists and its source may send.
+    /// The per-packet question: the edge exists, its source may send and its
+    /// receiver may receive (a receive fence holds even while a route into
+    /// the receiver is still listed, as during a cut in flight).
     pub fn admits(&self, source: &ConnectionId, receiver: &ConnectionId, track: &TrackId) -> bool {
         self.senders.contains(source)
+            && self.receivers.contains(receiver)
             && self.edges.contains(&Edge {
                 source: source.clone(),
                 receiver: receiver.clone(),

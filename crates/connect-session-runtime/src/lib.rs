@@ -38,6 +38,6 @@ pub use moves::{
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
 pub use session::{
-    AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, MoveError, Session,
-    SessionWork, TrackKey, Withdrawal,
+    AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, Floor, MoveError, Permit,
+    Session, SessionWork, TrackKey, Withdrawal,
 };

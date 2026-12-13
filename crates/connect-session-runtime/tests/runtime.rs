@@ -2,6 +2,37 @@
 //! the guarded cut, exact authority withdrawal, receipts and the directory.
 use connect_session_runtime::*;
 
+/// Test fixture: publish a full permit for the participant (as the
+/// membership owner would once it is present), then attach through the
+/// gate.
+trait AdmitForTest {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError>;
+}
+
+impl AdmitForTest for Session {
+    fn admit_attachment(
+        &mut self,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<u64, MoveError> {
+        if self.permit_of(&participant).is_none() {
+            self.permit(
+                &participant,
+                Some(Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
+        self.attach(connection, participant)
+    }
+}
+
 fn c(s: &str) -> ConnectionId {
     ConnectionId::new(s).unwrap()
 }
@@ -52,9 +83,9 @@ fn trip(a: &str, b: &str, k: &str) -> (String, String, String) {
 /// attached but not yet subscribed.
 fn two_party() -> Session {
     let mut s = Session::new(64);
-    s.attach(c("laptop"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("phone"), p("alice")).unwrap();
+    s.admit_attachment(c("laptop"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("phone"), p("alice")).unwrap();
     for k in ["audio", "video"] {
         s.subscribe(e("laptop", "bob", k)).unwrap();
         s.subscribe(e("bob", "laptop", k)).unwrap();
@@ -264,9 +295,9 @@ fn replace_without_drain_retires_old_device_at_the_cut() {
 /// Alice serves a customer and consults Bob privately. Bob takes the call.
 fn transfer_fixture() -> Session {
     let mut s = Session::new(64);
-    s.attach(c("alice"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("customer"), p("customer")).unwrap();
+    s.admit_attachment(c("alice"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("customer"), p("customer")).unwrap();
     s.subscribe(e("alice", "customer", "audio")).unwrap();
     s.subscribe(e("customer", "alice", "audio")).unwrap();
     s.subscribe(e("alice", "bob", "audio")).unwrap();
@@ -345,8 +376,8 @@ fn transfer_with_leave_removes_the_former_speaker() {
 #[test]
 fn revocation_before_the_cut_denies_activation_and_spares_unrelated_routes() {
     let mut s = two_party();
-    s.attach(c("carol"), p("carol")).unwrap();
-    s.attach(c("dave"), p("dave")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("dave"), p("dave")).unwrap();
     s.subscribe(e("carol", "dave", "audio")).unwrap();
     prepared(&mut s, replace("r1", None));
     let effects = s.withdraw(&p("alice"), Withdrawal::All, 1);
@@ -473,10 +504,10 @@ fn originals_replay_conflict_and_exclude_competing_moves() {
 #[test]
 fn another_participants_withdrawal_does_not_refuse_the_cut() {
     let mut s = two_party();
-    s.attach(c("tablet"), p("alice")).unwrap();
+    s.admit_attachment(c("tablet"), p("alice")).unwrap();
     prepared(&mut s, replace("r1", None));
     // Another participant's withdrawal does not touch this move.
-    s.attach(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
     s.withdraw(&p("carol"), Withdrawal::All, 3);
     assert!(s.begin_cut(&o("r1"), 10).is_ok());
 }
@@ -542,9 +573,9 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
 #[test]
 fn receipt_index_evicts_only_terminal_receipts() {
     let mut s = Session::new(1);
-    s.attach(c("a"), p("alice")).unwrap();
-    s.attach(c("b"), p("alice")).unwrap();
-    s.attach(c("x"), p("bob")).unwrap();
+    s.admit_attachment(c("a"), p("alice")).unwrap();
+    s.admit_attachment(c("b"), p("alice")).unwrap();
+    s.admit_attachment(c("x"), p("bob")).unwrap();
     let req = |id: &str| MoveRequest {
         original: o(id),
         digest: id.into(),
@@ -703,10 +734,10 @@ fn an_incumbent_lost_during_the_cut_is_fenced_now_and_detached_after_publication
 #[test]
 fn the_successor_receives_only_the_sources_its_grant_names() {
     let mut s = Session::new(64);
-    s.attach(c("laptop"), p("alice")).unwrap();
-    s.attach(c("bob"), p("bob")).unwrap();
-    s.attach(c("carol"), p("carol")).unwrap();
-    s.attach(c("phone"), p("alice")).unwrap();
+    s.admit_attachment(c("laptop"), p("alice")).unwrap();
+    s.admit_attachment(c("bob"), p("bob")).unwrap();
+    s.admit_attachment(c("carol"), p("carol")).unwrap();
+    s.admit_attachment(c("phone"), p("alice")).unwrap();
     for peer in ["bob", "carol"] {
         s.subscribe(e(peer, "laptop", "audio")).unwrap();
         s.subscribe(e("laptop", peer, "audio")).unwrap();
