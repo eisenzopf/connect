@@ -15,6 +15,7 @@
 //! allow-list (so no storage crate of any kind gets in), and durable storage
 //! never links the runtime or the Store.
 
+use proc_macro2::{Delimiter, TokenTree};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -392,7 +393,29 @@ fn workspace_dependencies_follow_the_layering_rule() {
 /// state in memory and does no file, network or process I/O.
 const RUNTIME_FORBIDDEN_STD: &[&str] = &["fs", "net", "process", "os"];
 
-/// Rust files of the runtime's library and build script (not its tests).
+/// Macros that reach native code or pull in source the scan cannot see.
+const RUNTIME_FORBIDDEN_MACROS: &[&str] = &[
+    "asm",
+    "global_asm",
+    "naked_asm",
+    "include",
+    "include_str",
+    "include_bytes",
+];
+
+/// Attributes that link native code, export symbols or load a module from
+/// another path. Also refused anywhere inside `cfg_attr(...)`.
+const RUNTIME_FORBIDDEN_ATTRS: &[&str] = &[
+    "link",
+    "link_name",
+    "link_section",
+    "no_mangle",
+    "export_name",
+    "path",
+    "unsafe",
+];
+
+/// Rust files of the runtime's library (not its integration tests).
 fn runtime_sources() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir)
@@ -407,166 +430,198 @@ fn runtime_sources() -> Vec<PathBuf> {
             }
         }
     }
-    let root = crate_dir().join("../connect-session-runtime");
     let mut out = Vec::new();
-    walk(&root.join("src"), &mut out);
-    let build = root.join("build.rs");
-    if build.exists() {
-        out.push(build);
-    }
+    walk(
+        &crate_dir().join("../connect-session-runtime/src"),
+        &mut out,
+    );
     out
 }
 
-/// Offending uses of forbidden `std` modules in one source text, with line
-/// comments removed and whitespace collapsed so `std :: fs`, `::std::fs`,
-/// `use std::{io, fs}` and `extern crate std as s` are all caught.
-fn forbidden_std_uses(text: &str) -> Vec<String> {
-    let code: String = text
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join(" ");
-    // Collapse whitespace to single spaces, then drop spaces around path and
-    // group punctuation, keeping word boundaries elsewhere.
-    let mut squashed = code.split_whitespace().collect::<Vec<_>>().join(" ");
-    for punct in ["::", "{", "}", ",", "#", "[", "!", "("] {
-        squashed = squashed
-            .replace(&format!(" {punct}"), punct)
-            .replace(&format!("{punct} "), punct);
-    }
-    let mut found = Vec::new();
-    // `std` renamed as a whole: `extern crate std as s`, `use std as s`,
-    // `use ::std as s`.
-    let renamed = squashed.match_indices("std as ").any(|(at, _)| {
-        !squashed[..at]
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    });
-    if renamed {
-        found.push("renames std".to_string());
-    }
-    let mut rest = squashed.as_str();
-    while let Some(at) = rest.find("std::") {
-        let after = &rest[at + 5..];
-        let before = rest[..at].chars().last();
-        rest = after;
-        // `std::` must start a path segment (not e.g. `my_std::`).
-        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-            continue;
+/// Every forbidden construct in one Rust source text. The text is lexed with
+/// proc-macro2, so comments, string contents and spacing cannot hide or fake
+/// a match; a file that does not lex is itself refused.
+fn forbidden_runtime_uses(text: &str) -> Vec<String> {
+    match text.parse::<proc_macro2::TokenStream>() {
+        Ok(tokens) => {
+            let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+            let mut found = Vec::new();
+            scan_tokens(&tokens, &mut found);
+            found
         }
-        let entries = match after.strip_prefix('{') {
-            Some(group) => top_level_entries(group),
-            None => vec![after.to_string()],
-        };
-        for entry in entries {
-            let first: String = entry
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$' || *c == '*')
-                .collect();
-            if first == "self" {
-                found.push("renames std (`self` in a std group)".to_string());
-            } else if first.starts_with('$') {
-                found.push(format!("std::{first} (module chosen by a macro)"));
-            } else if first.starts_with('*') {
-                found.push("glob import of std".to_string());
-            } else if RUNTIME_FORBIDDEN_STD.contains(&first.as_str()) {
-                found.push(format!("std::{first}"));
-            }
-        }
+        Err(e) => vec![format!("does not lex: {e}")],
     }
-    found
 }
 
-/// Top-level comma-separated entries of a `{ ... }` group whose opening brace
-/// has been stripped, stopping at its matching closing brace.
-fn top_level_entries(group: &str) -> Vec<String> {
-    let mut entries = vec![String::new()];
-    let mut depth = 0usize;
-    for c in group.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => break,
-            '}' => depth -= 1,
-            ',' if depth == 0 => {
-                entries.push(String::new());
-                continue;
+fn is_ident(t: Option<&TokenTree>, name: &str) -> bool {
+    matches!(t, Some(TokenTree::Ident(i)) if i == name)
+}
+
+fn is_punct(t: Option<&TokenTree>, ch: char) -> bool {
+    matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == ch)
+}
+
+/// Every identifier anywhere inside `tokens`, groups included.
+fn idents_in(tokens: &[TokenTree], out: &mut Vec<String>) {
+    for t in tokens {
+        match t {
+            TokenTree::Ident(i) => out.push(i.to_string()),
+            TokenTree::Group(g) => {
+                idents_in(&g.stream().into_iter().collect::<Vec<_>>(), out);
             }
             _ => {}
         }
-        if let Some(last) = entries.last_mut() {
-            last.push(c);
-        }
     }
-    entries
 }
 
-/// Ways to reach native code or the linker without naming std: FFI blocks,
-/// link attributes, inline assembly, exported symbols and build-script link
-/// directives (system SQLite could come in through any of them).
-const RUNTIME_FORBIDDEN_NATIVE: &[&str] = &[
-    "extern \"",
-    "extern\"",
-    "extern{",
-    "#[link",
-    "#![link",
-    "asm!",
-    "#[no_mangle",
-    "#[export_name",
-    "#[unsafe(",
-    "rustc-link-lib",
-    "rustc-link-search",
-    "rustc-link-arg",
-];
-
-/// Offending native-code constructs in one source text (same normalization as
-/// [`forbidden_std_uses`]; `global_asm!` and `naked_asm!` match `asm!`).
-fn forbidden_native_uses(text: &str) -> Vec<String> {
-    let code: String = text
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut squashed = code.split_whitespace().collect::<Vec<_>>().join(" ");
-    for punct in ["{", "#", "[", "!", "("] {
-        squashed = squashed
-            .replace(&format!(" {punct}"), punct)
-            .replace(&format!("{punct} "), punct);
+fn scan_tokens(tokens: &[TokenTree], found: &mut Vec<String>) {
+    for (i, t) in tokens.iter().enumerate() {
+        let next = tokens.get(i + 1);
+        match t {
+            TokenTree::Group(g) => {
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                // Attribute body: `#[...]` or `#![...]`.
+                let is_attr = g.delimiter() == Delimiter::Bracket
+                    && (is_punct(i.checked_sub(1).and_then(|j| tokens.get(j)), '#')
+                        || (is_punct(i.checked_sub(1).and_then(|j| tokens.get(j)), '!')
+                            && is_punct(i.checked_sub(2).and_then(|j| tokens.get(j)), '#')));
+                if is_attr {
+                    check_attribute(&inner, found);
+                }
+                scan_tokens(&inner, found);
+            }
+            TokenTree::Ident(id) => {
+                let name = id.to_string();
+                // FFI: `extern "C" {`, `extern {`, `extern $abi`.
+                if name == "extern" {
+                    match next {
+                        Some(TokenTree::Literal(_)) => found.push("FFI: extern \"...\"".into()),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+                            found.push("FFI: extern { ... }".into())
+                        }
+                        Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
+                            found.push("FFI: extern $abi (ABI from a macro)".into())
+                        }
+                        _ => {}
+                    }
+                }
+                // Macro calls: `name!`.
+                if is_punct(next, '!') && RUNTIME_FORBIDDEN_MACROS.contains(&name.as_str()) {
+                    found.push(format!("macro {name}!"));
+                }
+                // `std as x` (extern crate std as x, use std as x).
+                if name == "std" && is_ident(next, "as") {
+                    found.push("renames std".into());
+                }
+                // `std::<segment>` and `std::{...}`.
+                if name == "std" && is_punct(next, ':') && is_punct(tokens.get(i + 2), ':') {
+                    check_std_path(tokens.get(i + 3), found);
+                }
+            }
+            _ => {}
+        }
     }
-    RUNTIME_FORBIDDEN_NATIVE
-        .iter()
-        .filter(|needle| squashed.contains(*needle))
-        .map(|needle| format!("native code: `{needle}`"))
-        .collect()
+}
+
+fn check_attribute(inner: &[TokenTree], found: &mut Vec<String>) {
+    let Some(TokenTree::Ident(first)) = inner.first() else {
+        return;
+    };
+    let first = first.to_string();
+    if RUNTIME_FORBIDDEN_ATTRS.contains(&first.as_str()) {
+        found.push(format!("attribute #[{first}]"));
+    }
+    if first == "cfg_attr" {
+        let mut names = Vec::new();
+        idents_in(&inner[1..], &mut names);
+        for name in names {
+            if RUNTIME_FORBIDDEN_ATTRS.contains(&name.as_str()) {
+                found.push(format!("attribute #[cfg_attr(.., {name})]"));
+            }
+        }
+    }
+}
+
+/// `after` is the token following `std::`.
+fn check_std_path(after: Option<&TokenTree>, found: &mut Vec<String>) {
+    match after {
+        Some(TokenTree::Ident(seg)) => {
+            let seg = seg.to_string();
+            if RUNTIME_FORBIDDEN_STD.contains(&seg.as_str()) {
+                found.push(format!("std::{seg}"));
+            }
+        }
+        Some(TokenTree::Punct(p)) if p.as_char() == '*' => found.push("glob import of std".into()),
+        Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
+            found.push("std::$ (module chosen by a macro)".into())
+        }
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            // First token of each top-level entry (tokens inside nested
+            // groups are single Group tokens, so commas split correctly).
+            let mut start = true;
+            for t in &inner {
+                if start {
+                    match t {
+                        TokenTree::Ident(i) if i == "self" => {
+                            found.push("renames std (`self` in a std group)".into())
+                        }
+                        TokenTree::Ident(i)
+                            if RUNTIME_FORBIDDEN_STD.contains(&i.to_string().as_str()) =>
+                        {
+                            found.push(format!("std::{i}"))
+                        }
+                        TokenTree::Punct(p) if p.as_char() == '*' => {
+                            found.push("glob import of std".into())
+                        }
+                        TokenTree::Punct(p) if p.as_char() == '$' => {
+                            found.push("std::$ (module chosen by a macro)".into())
+                        }
+                        _ => {}
+                    }
+                }
+                start = is_punct(Some(t), ',');
+            }
+        }
+        _ => {}
+    }
 }
 
 #[test]
 fn runtime_library_code_does_no_io() {
     let mut errors = Vec::new();
+    let build = crate_dir().join("../connect-session-runtime/build.rs");
+    if build.exists() {
+        // No build script today. The change that generates the runtime's
+        // transitions from connect.yaml must extend this check to scan the
+        // build script and the files it generates before removing this line.
+        errors.push(format!(
+            "{}: the runtime has no build script yet",
+            build.display()
+        ));
+    }
     for path in runtime_sources() {
         let text = std::fs::read_to_string(&path).expect("read runtime source");
-        for found in forbidden_std_uses(&text)
-            .into_iter()
-            .chain(forbidden_native_uses(&text))
-        {
+        for found in forbidden_runtime_uses(&text) {
             errors.push(format!("{}: {found}", path.display()));
         }
     }
     assert!(
         errors.is_empty(),
-        "connect-session-runtime library code must not do I/O:\n  {}",
+        "connect-session-runtime library code must not do I/O or reach native code:\n  {}",
         errors.join("\n  ")
     );
 }
 
 #[test]
-fn forbidden_std_scan_catches_spellings() {
+fn runtime_scan_catches_spellings() {
     for bad in [
+        // std modules, any spelling
         "use std::fs;",
-        "let f = ::std::fs::read(p);",
+        "fn f() { let x = ::std::fs::read(p); }",
         "use std :: net :: TcpStream;",
         "use std::{io, process::Command};",
-        "std::os::unix::net::UnixStream::connect(p)",
+        "fn f() { std::os::unix::net::UnixStream::connect(p); }",
         "extern crate std as s;",
         "use std::{fs as f};",
         "use std::{self as s};",
@@ -575,58 +630,47 @@ fn forbidden_std_scan_catches_spellings() {
         "use std::*;",
         "use ::std as s;",
         "macro_rules! m { ($m:ident) => { std::$m::read(p) } }",
-        "use std::os::unix::net::UnixStream;",
+        // native code
+        "extern \"C\" { fn open(p: *const u8, f: i32) -> i32; }",
+        "extern { fn write(); }",
+        "macro_rules! ffi { ($abi:literal) => { extern $abi { fn open(); } } } ffi!(\"C\");",
+        "#[link(name = \"sqlite3\")] extern \"C\" {}",
+        "#[cfg_attr(all(), link(name = \"sqlite3\"))] mod m {}",
+        "#[cfg_attr(all(), no_mangle)] pub fn f() {}",
+        "#[cfg_attr(unix, export_name = \"x\")] pub fn f() {}",
+        "fn f() { core::arch::asm!(\"syscall\"); }",
+        "global_asm!(\"\");",
+        "#[no_mangle] pub fn f() {}",
+        "#[unsafe(no_mangle)] pub fn f() {}",
+        // code from outside src/
+        "#[path = \"/elsewhere.rs\"] mod x;",
+        "include!(\"../probe/outside.rs\");",
+        "const S: &str = include_str!(\"x\");",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));",
+        // `//` inside a string does not hide the rest of the line
+        "const _U: &str = \"//\"; extern \"C\" { fn write(); }",
+        // unterminated input is refused
+        "fn f() { \"",
     ] {
-        assert!(!forbidden_std_uses(bad).is_empty(), "missed: {bad}");
+        assert!(!forbidden_runtime_uses(bad).is_empty(), "missed: {bad}");
     }
     for fine in [
         "use std::sync::Arc;",
         "use std::{collections::BTreeMap, fmt};",
-        "// std::fs is mentioned in a comment",
-        "use my_std::fs;",
         "use std::{io::{self, Read}, fmt};",
-        "use std::net_ok_name_is_not_net;",
-    ] {
-        assert!(
-            forbidden_std_uses(fine).is_empty(),
-            "false positive: {fine}"
-        );
-    }
-}
-
-/// Builds `fixtures/runtime_io_bypasses.rs` as a scratch crate with the
-/// runtime's clippy.toml and checks clippy refuses every line marked BYPASS.
-#[test]
-fn forbidden_native_scan_catches_spellings() {
-    for bad in [
-        "extern \"C\" { fn open(p: *const u8, f: i32) -> i32; }",
-        "extern { fn write(); }",
-        "#[link(name = \"sqlite3\")] extern \"C\" {}",
-        "# [ link ( name = \"sqlite3\" ) ]",
-        "core::arch::asm!(\"syscall\");",
-        "global_asm!(\"\");",
-        "#[no_mangle] pub fn f() {}",
-        "#[unsafe(no_mangle)] pub fn f() {}",
-        "println!(\"cargo:rustc-link-lib=sqlite3\");",
-    ] {
-        assert!(!forbidden_native_uses(bad).is_empty(), "missed: {bad}");
-    }
-    for fine in [
+        "// std::fs and extern \"C\" in a comment",
+        "/* extern \"C\" { } */",
+        "/// Doc: include!(x) and #[link] are only words here.\nfn f() {}",
+        "const S: &str = \"extern \\\"C\\\" std::fs include!()\";",
+        "use my_std::fs;",
         "extern crate alloc;",
-        "// extern \"C\" in a comment",
-        "let external = 1;",
+        "#[derive(Debug)] struct S;",
+        "#[cfg_attr(test, derive(Debug))] struct S;",
     ] {
-        assert!(
-            forbidden_native_uses(fine).is_empty(),
-            "false positive: {fine}"
-        );
+        let found = forbidden_runtime_uses(fine);
+        assert!(found.is_empty(), "false positive {found:?}: {fine}");
     }
 }
-
-/// Crates whose `[lints] workspace = true` is landing from the builder's
-/// branch (2026-12-13). A listed crate that already opts in only warns, so
-/// either merge order passes; delete the entry once it does.
-const LINTS_PENDING: &[&str] = &["connect-orchestration", "connect-session-runtime"];
 
 /// Every workspace crate opts into the workspace lints, and those forbid
 /// unsafe code, so no crate can declare FFI or raw syscalls unnoticed.
@@ -656,17 +700,11 @@ fn every_crate_uses_the_workspace_lints() {
             .and_then(|l| l.get("workspace"))
             .and_then(toml::Value::as_bool)
             == Some(true);
-        let pending = LINTS_PENDING.contains(&package.name.as_str());
-        match (opted_in, pending) {
-            (true, true) => eprintln!(
-                "warning: {} now uses the workspace lints; remove it from LINTS_PENDING",
-                package.name
-            ),
-            (false, false) => errors.push(format!(
+        if !opted_in {
+            errors.push(format!(
                 "{} lacks `[lints] workspace = true` in {}",
                 package.name, package.manifest_path
-            )),
-            _ => {}
+            ));
         }
     }
     assert!(
@@ -676,6 +714,8 @@ fn every_crate_uses_the_workspace_lints() {
     );
 }
 
+/// Builds `fixtures/runtime_io_bypasses.rs` as a scratch crate with the
+/// runtime's clippy.toml and checks clippy refuses every line marked BYPASS.
 #[test]
 fn runtime_clippy_config_catches_bypasses() {
     let fixture = crate_dir().join("fixtures/runtime_io_bypasses.rs");

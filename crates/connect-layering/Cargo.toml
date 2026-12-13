@@ -14,6 +14,8 @@ description = "Checks every workspace crate's dependencies against allowed-depen
 serde = { workspace = true }
 serde_json.workspace = true
 toml.workspace = true
+# Lexes runtime sources so comments and strings cannot hide or fake a match.
+proc-macro2 = { version = "1", default-features = false }
 
 [features]
 # Lets the test read CONNECT_LAYERING_MANIFEST / CONNECT_LAYERING_RULES, to
