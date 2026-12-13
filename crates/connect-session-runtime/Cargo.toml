@@ -17,6 +17,12 @@ arc-swap.workspace = true
 # builds never enable it: the membership owner is the only caller of
 # `Session::permit`.
 test-support = []
+# Boundary exception (listed in .local/normalization/boundary-exceptions.md):
+# exposes `Session::project_permit` so connect-service's Store-path shadow
+# projection can admit attachments the Store already authorized, until the
+# service joins through `membership::SessionMembership`. Only
+# connect-service enables it.
+store-projection = []
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -7,8 +7,8 @@
 //! a disagreement or a commit outside the decision point is logged.
 use super::{session_key, Admitted, SessionRuntime};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy, MovePhase,
-    MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId, TrackKey,
+    ConnectionId, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy, MoveError,
+    MovePhase, MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -178,17 +178,23 @@ impl ShadowReplace {
         };
         // Shadow grant: the incumbent's current sources. Per-pair permission
         // parity is covered by the Store fixture tests, not by this mode.
-        let grant = owner
+        let grant: std::collections::BTreeSet<ConnectionId> = owner
             .turn(slot, |s| {
-                let _ = s.attach(new.clone(), incoming.clone());
+                // The candidate's participant was projected with the
+                // incumbent, so it holds a permit; a refusal is reported.
+                let effects = s.project_permit(&incoming);
+                match s.attach(new.clone(), incoming.clone()) {
+                    Ok(_) | Err(MoveError::Conflict) => {}
+                    Err(_) => return (Err("candidate-refused"), effects),
+                }
                 let grant = s
                     .edges()
                     .filter(|e| e.receiver == old && e.source != new)
                     .map(|e| e.source.clone())
                     .collect();
-                (grant, Vec::new())
+                (Ok(grant), effects)
             })
-            .map_err(|_| "stale-slot")?;
+            .map_err(|_| "stale-slot")??;
         let request = MoveRequest {
             original: original.clone(),
             digest: match kind {

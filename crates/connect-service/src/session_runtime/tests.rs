@@ -111,6 +111,10 @@ fn two_party(owner: &SessionRuntime) -> SlotRef {
     let slot = owner.open(key("s1")).unwrap();
     owner
         .turn(slot, |s| {
+            // As the registry projection does: the Store path authorized
+            // both participants, so their permits are projected first.
+            s.project_permit(&p("alice"));
+            s.project_permit(&p("bob"));
             s.attach(c("laptop"), p("alice")).unwrap();
             s.attach(c("bob"), p("bob")).unwrap();
             s.attach(c("phone"), p("alice")).unwrap();
@@ -318,6 +322,37 @@ async fn a_stopped_owner_refuses_turns() {
         owner.admit(slot, replace("m5", false)),
         Err(RuntimeError::Stale)
     );
+}
+
+#[tokio::test]
+async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = owner
+        .project_attach(key("s3"), c("laptop"), p("alice"))
+        .unwrap();
+    // The phone's credential binding was fenced before the registry
+    // projected it: the gate refuses and the caller hears why.
+    owner
+        .turn(slot, |s| ((), s.fence_connection(&c("phone"))))
+        .unwrap();
+    assert_eq!(
+        owner.project_attach(key("s3"), c("phone"), p("alice")),
+        Err(super::ProjectError::Refused(MoveError::NotPermitted))
+    );
+    // The projected participant holds the Store path's permit; the refused
+    // device has no attachment and no route.
+    let attached = owner
+        .read(slot, |s| {
+            (
+                s.attachment(&c("laptop")).is_some(),
+                s.attachment(&c("phone")).is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!(attached, (true, false));
+    stop.cancel();
 }
 
 #[tokio::test]

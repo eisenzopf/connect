@@ -434,6 +434,26 @@ impl Session {
         effects
     }
 
+    /// Boundary exception, feature `store-projection` (connect-service only):
+    /// the Store path authorized `participant` and the service projects that
+    /// into the runtime. Grants the full permit only if membership has not
+    /// published one; it never widens or replaces an existing permit. Goes
+    /// away when the service joins through `membership::SessionMembership`.
+    #[cfg(feature = "store-projection")]
+    pub fn project_permit(&mut self, participant: &ParticipantId) -> Vec<Effect> {
+        if self.permits.contains_key(participant) {
+            return Vec::new();
+        }
+        self.permit(
+            participant,
+            Some(Permit {
+                epoch: 1,
+                may_send: true,
+                may_receive: true,
+            }),
+        )
+    }
+
     /// Integration-test fixtures only (feature `test-support`, never on in
     /// production): publish a permit as the membership owner would.
     #[cfg(feature = "test-support")]

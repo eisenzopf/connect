@@ -1042,6 +1042,10 @@ impl Policy {
                     let _ = connection.owner_view.set(view);
                 }
             }
+            Err(crate::session_runtime::ProjectError::Refused(error)) => {
+                tracing::warn!(target: "connect_service::session_runtime", ?error,
+                    "Attachment projection refused by the Session gate");
+            }
             Err(error) => {
                 tracing::debug!(target: "connect_service::session_runtime", ?error,
                     "Attachment projection refused");
