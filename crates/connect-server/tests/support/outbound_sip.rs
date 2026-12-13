@@ -24,6 +24,9 @@ pub(crate) struct OutboundHarness {
     pub(crate) conversation_id: String,
     pub(crate) session_id: String,
     pub(crate) owner_credential_id: String,
+    /// The credential the SDK client signs with (the app).
+    #[allow(dead_code)]
+    pub(crate) app_credential_id: String,
     pub(crate) participant_id: String,
 }
 
@@ -140,6 +143,7 @@ impl OutboundHarness {
             .await
             .unwrap();
         app.endpoint = server.address;
+        let app_credential_id = app_key.id.clone();
         app.credential_id = app_key.id;
         app.credential = app_key.token;
         let client = ConnectClient::open(app).await.unwrap();
@@ -151,6 +155,7 @@ impl OutboundHarness {
             conversation_id: conversation.id,
             session_id: session.id,
             owner_credential_id: operator.id,
+            app_credential_id,
             participant_id: agent.identity_id,
         }
     }

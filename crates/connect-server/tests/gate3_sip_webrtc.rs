@@ -359,15 +359,25 @@ async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_brid
     browser_call.close().await.unwrap();
     let _ = native.close_native_audio(&native_audio).await;
 
+    // The legacy session.get application call is refused ("Use the canonical
+    // command API"); read the Session through the same Store path this test
+    // set it up with.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if native
-                .session_get(&conversation.id, &session.id)
-                .await
+            let Outcome::Session(current) = server
+                .store
+                .execute(
+                    &app_key.id,
+                    &Operation::SessionGet {
+                        conversation_id: conversation.id.clone(),
+                        session_id: session.id.clone(),
+                    },
+                )
                 .unwrap()
-                .state
-                == "accepted"
-            {
+            else {
+                panic!("expected session");
+            };
+            if current.state == "accepted" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

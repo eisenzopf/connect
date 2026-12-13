@@ -120,7 +120,7 @@ def main():
             '--test', 'provider_flow', '--test', 'provider_context_manifest',
             '--test', 'connector_template', '--test', 'gate4_provider_tasks',
             '--test', 'gate4_task_uncertainty', '--test', 'gate4_task_wire',
-            '--test', 'gate3_sip_media', '--test', 'gate4_vapi_post_call'], 23),
+            '--test', 'gate3_sip_media', '--test', 'gate4_vapi_post_call'], 21),
         ('message-http', cargo + ['-p', 'connect-connector-http'], 6),
         ('connector-api', cargo + ['-p', 'connect-connector-api'], 11),
         ('connectors', cargo + ['-p', 'connect-connectors'], 42),

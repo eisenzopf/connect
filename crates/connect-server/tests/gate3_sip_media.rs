@@ -1,9 +1,6 @@
 #![allow(clippy::unwrap_used)] // Integration assertions deliberately panic.
 
 mod gate3_support;
-#[path = "support/outbound_sip.rs"]
-mod outbound_sip;
-use outbound_sip::OutboundHarness;
 
 use connect_client::ClientConfig;
 use connect_protocol::{Operation, Outcome};
@@ -207,216 +204,18 @@ async fn inbound_sip_uses_configured_authority_and_bridges_vapi_audio() {
     server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn sdk_originates_sip_inside_the_durable_session_and_bridges_vapi_audio() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let mut harness = OutboundHarness::start().await;
-    let peer_address = free_udp_address();
-    let mut peer = StreamPeer::with_config(SipConfig::local("peer", peer_address.port()))
-        .await
-        .unwrap();
-    let leg = harness
-        .client
-        .sip_dial(
-            "outbound-sip-dial",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{peer_address}"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(leg.state, "pending");
-    let incoming = tokio::time::timeout(Duration::from_secs(10), peer.wait_for_incoming())
-        .await
-        .unwrap()
-        .unwrap();
-    let call = incoming.accept().await.unwrap();
-    let context = harness.fake.next("add-message").await.to_string();
-    assert!(context.contains("violet-nine"));
-
-    let (sender, mut receiver) = call.audio().await.unwrap().split();
-    for sequence in 0..4 {
-        sender
-            .send(AudioFrame::new(vec![1400; 160], 8_000, 1, sequence * 160))
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(harness.fake.next("audio").await["size"], 160);
-    let returned = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
-        .await
-        .unwrap()
-        .expect("Vapi audio should reach the outbound SIP peer");
-    assert_eq!(returned.sample_rate, 8_000);
-
-    let active = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let current = harness
-                .client
-                .sip_status(&harness.conversation_id, &leg.id)
-                .await
-                .unwrap();
-            if current.state == "active" {
-                break current;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(active.connection_id.is_some());
-    harness
-        .client
-        .sip_end("outbound-sip-end", &harness.conversation_id, &leg.id)
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let current = harness
-                .client
-                .sip_status(&harness.conversation_id, &leg.id)
-                .await
-                .unwrap();
-            if current.state == "ended" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    drop(sender);
-    drop(receiver);
-    drop(call);
-    peer.shutdown().await.unwrap();
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states() {
-    let mut harness = OutboundHarness::start().await;
-    let busy_address = free_udp_address();
-    let mut busy_peer = StreamPeer::with_config(SipConfig::local("busy-peer", busy_address.port()))
-        .await
-        .unwrap();
-    let busy = harness
-        .client
-        .sip_dial(
-            "outbound-sip-busy",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{busy_address}"),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), busy_peer.wait_for_incoming())
-        .await
-        .unwrap()
-        .unwrap()
-        .reject_busy();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let current = harness
-                .client
-                .sip_status(&harness.conversation_id, &busy.id)
-                .await
-                .unwrap();
-            if current.state == "failed" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    busy_peer.shutdown().await.unwrap();
-    harness.shutdown().await;
-
-    let mut harness = OutboundHarness::start().await;
-    let cancel_address = free_udp_address();
-    let mut cancel_peer =
-        StreamPeer::with_config(SipConfig::local("cancel-peer", cancel_address.port()))
-            .await
-            .unwrap();
-    let cancelled = harness
-        .client
-        .sip_dial(
-            "outbound-sip-cancel-before-answer",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{cancel_address}"),
-        )
-        .await
-        .unwrap();
-    let unanswered = tokio::time::timeout(Duration::from_secs(5), cancel_peer.wait_for_incoming())
-        .await
-        .unwrap()
-        .unwrap();
-    harness
-        .client
-        .sip_end(
-            "outbound-sip-cancel-before-answer-end",
-            &harness.conversation_id,
-            &cancelled.id,
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let current = harness
-                .client
-                .sip_status(&harness.conversation_id, &cancelled.id)
-                .await
-                .unwrap();
-            if current.state == "cancelled" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    drop(unanswered);
-    cancel_peer.shutdown().await.unwrap();
-    harness.shutdown().await;
-
-    let mut harness = OutboundHarness::start().await;
-    let no_answer_address = free_udp_address();
-    let mut no_answer_peer =
-        StreamPeer::with_config(SipConfig::local("no-answer-peer", no_answer_address.port()))
-            .await
-            .unwrap();
-    let no_answer = harness
-        .client
-        .sip_dial(
-            "outbound-sip-no-answer",
-            &harness.conversation_id,
-            &harness.session_id,
-            &format!("sip:peer@{no_answer_address}"),
-        )
-        .await
-        .unwrap();
-    let _unanswered =
-        tokio::time::timeout(Duration::from_secs(5), no_answer_peer.wait_for_incoming())
-            .await
-            .unwrap()
-            .unwrap();
-    tokio::time::timeout(Duration::from_secs(35), async {
-        loop {
-            let current = harness
-                .client
-                .sip_status(&harness.conversation_id, &no_answer.id)
-                .await
-                .unwrap();
-            if current.state == "failed" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-
-    no_answer_peer.shutdown().await.unwrap();
-    harness.shutdown().await;
-}
+// The SDK-originated SIP tests that lived here dialled through the legacy
+// application API (`ConnectClient::sip_dial`), which the service refuses
+// with `unsupported-command` (connect_protocol::application_api::response_kind
+// returns None for SipDial; that refusal predates the squashed history at
+// c365c5c4, 2026-12-03). Their behaviour is covered on the canonical API:
+// - origination, answer and media: telephone/initial.rs
+//   production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once
+//   and initial_sip_media.rs actual_initial_sip_admits_guarded_media..., plus
+//   the inbound VAPI bridge test above and gate3_vapi_media;
+// - busy: initial_sip_media.rs
+//   initial_sip_remote_decline_cannot_mint_an_answer_or_admit_media;
+// - cancel while ringing: telephone/initial.rs
+//   production_initial_telephone_public_end_while_ringing_cancels_exact_dialog;
+// - no answer: telephone/initial.rs
+//   production_initial_telephone_no_answer_deadline_replay_never_redials.

@@ -153,15 +153,21 @@ async fn task_cancel_after_invite_reaches_the_peer_and_preserves_conversation() 
         "forbidden"
     );
     // A call/task terminal state does not end the persistent conversation.
-    assert!(h
-        .client
-        .send(
-            "after-cancel",
-            &h.conversation_id,
-            "The conversation continues."
-        )
-        .await
-        .is_ok());
+    // The legacy send application call is refused ("Use the canonical command
+    // API"), so the message goes through the Store path the harness uses.
+    assert!(matches!(
+        h.server.store.execute(
+            &h.app_credential_id,
+            &Operation::Send {
+                request_id: "after-cancel".into(),
+                conversation_id: h.conversation_id.clone(),
+                message: connect_protocol::messages::MessageDraft::text_all(
+                    "The conversation continues."
+                ),
+            },
+        ),
+        Ok(Outcome::Accepted { .. })
+    ));
     drop(incoming);
     peer.shutdown().await.unwrap();
     h.shutdown().await;

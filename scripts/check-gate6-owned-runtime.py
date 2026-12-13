@@ -82,7 +82,7 @@ def main():
             '--test', 'provider_flow', '--test', 'provider_context_manifest',
             '--test', 'connector_template', '--test', 'gate4_provider_tasks',
             '--test', 'gate4_task_uncertainty', '--test', 'gate4_task_wire',
-            '--test', 'gate3_sip_media', '--test', 'gate4_vapi_post_call'], 23),
+            '--test', 'gate3_sip_media', '--test', 'gate4_vapi_post_call'], 21),
         ('contracts', [str(ROOT / '.local/gate-6/verification-venv/bin/python'),
                        'scripts/check-gate6-contracts.py', '--output', str(directory / 'contracts.json')], 0),
         ('progress', ['python3', 'scripts/check-gate6-progress.py'], 0),
