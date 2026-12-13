@@ -129,7 +129,7 @@ td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-n
 </tbody></table></div>
 <p><code>628faae9</code> (re-hold Interrupted as well as Unknown) followed a ruling that was withdrawn on December 13: only Unknown operations are re-held (inventory item D7, below). The fix is assigned to the R4 thread and is not in the merged history at <code>4882b027</code>.</p>
 <h3>connect-durable schema v3</h3>
-<p>Approved by both validators. Merged on the branch December 13, 2026, after the rules suite passed a 100-run stability check 100 of 100 at 27a8477a (merge commit to be added). Measured December 12:</p>
+<p>Approved by both validators. Merged on the branch December 13, 2026, after the rules suite passed a 100-run stability check 100 of 100 at 27a8477a (merge commit 54dbb168). Measured December 12:</p>
 <ul>
 <li>A replace (accept, then finish with its journal fact) is 4 statements and 260 VM steps.</li>
 <li>A journal fact for 256 recipients writes 7.7 pages instead of 272 with the v2 layout, because delivery rows are clustered by event, not by recipient.</li>
