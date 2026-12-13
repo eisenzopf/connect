@@ -680,24 +680,8 @@ fn facts_for_without_connection_dependency_in(
         crate::authority_facts::used_process_state();
         return resolve();
     }
-    // The origin is immutable. Its token names it, and is kept with the result
-    // so that the address cannot come to name another origin meanwhile.
-    let address = format!("{:p}", Arc::as_ptr(&origin.metadata));
-    let second = crate::now().to_string();
-    let epoch = format!("{}/{}", origin.credential_epoch, origin.expires_at);
-    let key = [
-        address.as_str(),
-        epoch.as_str(),
-        store.runtime_epoch(),
-        origin.offer_record_id(),
-        purpose.name(),
-        own_unpublished_handoff.unwrap_or_default(),
-        second.as_str(),
-    ];
-    crate::authority_facts::read_state(c, "native-connection", &key, || {
-        Ok((resolve()?, origin.metadata.clone()))
-    })
-    .map(|(facts, _)| facts)
+    // Resolved from the current rows on every call.
+    resolve()
 }
 /// Everything here follows from committed rows, the immutable origin and the
 /// current second. Checks on process state belong in the caller above.
