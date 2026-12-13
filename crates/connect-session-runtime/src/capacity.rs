@@ -85,6 +85,43 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The form an owed entry is held in after a restart, the single mapping
+    /// the recovery plan's `rehold` entries use (Unknown or Interrupted
+    /// operations, whose finish is still owed). Pass the result to
+    /// [`CapacityLedger::rehold`]:
+    ///
+    /// * native: `InFlight { unknown: true }` (`r`, plus 1 unless cancelled);
+    ///   it never passes through the in-flight `2r+1` amount;
+    /// * stream: [`StreamStage::Later`] (`unknown` and `interrupted` fall in
+    ///   the SQL's `ELSE 1`);
+    /// * other kinds: unchanged.
+    ///
+    /// The cancel flag is kept. A native entry that is `Live` has no cancel
+    /// decision to keep and comes back not cancelled.
+    pub fn at_restart(self) -> Self {
+        match self {
+            Self::Native { reserve, phase } => Self::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    unknown: true,
+                    cancel_requested: match phase {
+                        Phase::InFlight {
+                            cancel_requested, ..
+                        } => cancel_requested,
+                        Phase::Live => false,
+                    },
+                },
+            },
+            Self::Stream {
+                cancel_requested, ..
+            } => Self::Stream {
+                stage: StreamStage::Later,
+                cancel_requested,
+            },
+            other => other,
+        }
+    }
+
     /// A newly admitted native entry.
     pub fn native(reserve: u16) -> Self {
         Self::Native {
@@ -335,31 +372,6 @@ impl<H: Holder> CapacityLedger<H> {
         self.credit(&tenant, units);
         self.entries.insert(holder, Reservation { tenant, kind });
         Ok(units)
-    }
-
-    /// Start-up form of [`rehold`](Self::rehold) for the recovery plan's
-    /// `rehold` entries: an operation left Unknown is inserted directly in
-    /// the in-flight, outcome-unknown phase (`r`, plus 1 unless its first
-    /// cancel decision is already written). It never passes through the
-    /// in-flight `2r+1` amount and is never refused for budget.
-    pub fn rehold_unknown(
-        &mut self,
-        holder: H,
-        tenant: TenantId,
-        reserve: u16,
-        cancel_requested: bool,
-    ) -> Result<Units, CapacityError> {
-        self.rehold(
-            holder,
-            tenant,
-            Kind::Native {
-                reserve,
-                phase: Phase::InFlight {
-                    unknown: true,
-                    cancel_requested,
-                },
-            },
-        )
     }
 
     /// Would `additional` units of other work fit beside what is reserved?

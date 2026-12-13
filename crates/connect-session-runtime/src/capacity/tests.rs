@@ -1,5 +1,17 @@
 use super::*;
 
+/// The restart form of a native entry with this cancel flag.
+fn unknown_native(reserve: u16, cancel_requested: bool) -> Kind {
+    Kind::Native {
+        reserve,
+        phase: Phase::InFlight {
+            unknown: false,
+            cancel_requested,
+        },
+    }
+    .at_restart()
+}
+
 fn t(s: &str) -> TenantId {
     TenantId::new(s).unwrap()
 }
@@ -264,7 +276,11 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
     let mut after: CapacityLedger<u32> = CapacityLedger::new();
     for o in &owed {
         let held = after
-            .rehold_unknown(o.record, t(o.tenant), o.reserve, o.cancel_requested)
+            .rehold(
+                o.record,
+                t(o.tenant),
+                unknown_native(o.reserve, o.cancel_requested),
+            )
             .unwrap();
         assert_eq!(
             held,
@@ -293,11 +309,11 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
         assert_eq!(after.phase(&o.record), before.phase(&o.record));
     }
     assert_eq!(
-        after.rehold_unknown(1, t("a"), 3, false),
+        after.rehold(1, t("a"), unknown_native(3, false)),
         Err(CapacityError::AlreadyReserved)
     );
     assert_eq!(
-        after.rehold_unknown(4, t("a"), 0, false),
+        after.rehold(4, t("a"), unknown_native(0, false)),
         Err(CapacityError::InvalidReserve)
     );
 }
@@ -306,7 +322,7 @@ fn rehold_after_a_crash_restores_exactly_the_totals_held_before_it() {
 fn rehold_cannot_be_used_to_exceed_limits_for_new_work() {
     let mut l: CapacityLedger<u32> = CapacityLedger::new();
     // Re-held work alone already exceeds the journal limit of 10.
-    l.rehold_unknown(1, t("a"), 9, false).unwrap(); // 10
+    l.rehold(1, t("a"), unknown_native(9, false)).unwrap(); // 10
     l.rehold(2, t("a"), Kind::Task).unwrap(); // 1
     let j = budget(10);
     // Every kind of new work is refused, and nothing is held for it.
@@ -676,4 +692,59 @@ fn running_totals_equal_the_budget_sql_over_random_histories() {
     }
     // Every kind of step really happens.
     assert!(ops.iter().all(|n| *n > 1_000), "{ops:?}");
+}
+#[test]
+fn at_restart_keeps_a_native_entrys_cancel_flag() {
+    for unknown in [false, true] {
+        for cancel_requested in [false, true] {
+            let k = Kind::Native {
+                reserve: 3,
+                phase: Phase::InFlight {
+                    unknown,
+                    cancel_requested,
+                },
+            }
+            .at_restart();
+            assert_eq!(
+                k,
+                Kind::Native {
+                    reserve: 3,
+                    phase: Phase::InFlight {
+                        unknown: true,
+                        cancel_requested
+                    }
+                },
+                "unknown {unknown}, cancel {cancel_requested}"
+            );
+            // r plus the decision slot and a receipt, both gone once cancelled.
+            let open = u64::from(!cancel_requested);
+            assert_eq!(k.units(), u(3 + open, open));
+            let mut l: CapacityLedger<u32> = CapacityLedger::new();
+            assert_eq!(l.rehold(1, t("a"), k).unwrap(), u(3 + open, open));
+        }
+    }
+    let live = Kind::Native {
+        reserve: 3,
+        phase: Phase::Live,
+    };
+    assert_eq!(live.at_restart(), unknown_native(3, false));
+    for cancel_requested in [false, true] {
+        for stage in [
+            StreamStage::Accepted,
+            StreamStage::Preparing,
+            StreamStage::Later,
+        ] {
+            assert_eq!(
+                Kind::Stream {
+                    stage,
+                    cancel_requested
+                }
+                .at_restart(),
+                Kind::Stream {
+                    stage: StreamStage::Later,
+                    cancel_requested
+                }
+            );
+        }
+    }
 }
