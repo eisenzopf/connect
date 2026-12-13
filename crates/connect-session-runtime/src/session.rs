@@ -9,7 +9,7 @@ use crate::moves::{
     CutOutcome, CutPlan, CutRefusal, Disposition, Expected, Move, MovePhase, MoveRequest,
     MoveVariant, Readiness, ReadyOutcome, RetireReason, TimerKind,
 };
-use crate::receipts::{Receipt, ReceiptIndex, ReceiptState};
+use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Direction relative to the attachment: `Send` is the device's uplink into
@@ -1069,9 +1069,14 @@ impl Session {
         };
         self.scheduled
             .push((original.clone(), request.deadline, TimerKind::Preparation));
-        self.receipts.accept(&original, &request.digest);
+        let admitted = self.receipts.accept(&original, &request.digest);
+        debug_assert!(
+            matches!(admitted, Admission::New),
+            "a held original reached accept"
+        );
         if phase == MovePhase::Preparing {
-            self.receipts.set(&original, ReceiptState::Preparing);
+            let changed = self.receipts.set(&original, ReceiptState::Preparing);
+            debug_assert!(changed, "a new receipt moves on");
         }
         self.busy.insert(incumbent, original.clone());
         self.busy.insert(successor.clone(), original.clone());
