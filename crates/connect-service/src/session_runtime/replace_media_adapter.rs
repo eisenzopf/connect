@@ -91,7 +91,7 @@ pub(crate) fn target_member(
         conversation_id: conversation.to_owned(),
         identity_id: identity.to_owned(),
         kind,
-        role: m.presence.clone(),
+        role: m.role.clone(),
         membership_epoch: m.membership_epoch,
         active: m.current,
         removal_reason: None,

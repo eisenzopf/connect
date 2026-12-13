@@ -382,7 +382,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             participant_id: membership.participant_id.clone(),
             identity_id: owner.owner_of(&held.old)?.to_string(),
             membership_epoch: membership.membership_epoch,
-            role: membership.presence.clone(),
+            role: membership.role.clone(),
             source: OwnerConnection {
                 connection_id: owner.public_of(&held.old)?.to_string(),
                 runtime_connection_id: held.old.as_str().to_owned(),
@@ -467,7 +467,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 Some(CurrentMembership {
                     participant_id: participant.as_str().to_owned(),
                     membership_epoch: permit.epoch,
-                    presence: role.to_string(),
+                    role: role.to_string(),
                     present,
                     current: true,
                 })

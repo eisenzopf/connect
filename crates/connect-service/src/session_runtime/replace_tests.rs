@@ -1372,7 +1372,7 @@ async fn an_observer_moved_to_a_phone_cannot_send_audio() {
 
     let live = r.carriers.snapshot(Some(&original));
     let membership = live.membership.clone().unwrap();
-    assert_eq!(membership.presence, "observer", "the Session role");
+    assert_eq!(membership.role, "observer", "the Session role");
     assert!(membership.present, "attachment presence is separate");
     let context = live.context.clone().unwrap();
     assert_eq!(context.role, "observer");

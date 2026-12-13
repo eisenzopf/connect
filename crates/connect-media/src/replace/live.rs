@@ -516,10 +516,10 @@ pub struct ReplaceLive {
 pub struct CurrentMembership {
     pub participant_id: String,
     pub membership_epoch: u64,
-    /// The Session (presence) role the participant holds now, for example
+    /// The Session role the participant holds now, for example
     /// `observer`: the owner's membership state, never the request and
     /// never whether the device is attached.
-    pub presence: String,
+    pub role: String,
     /// The incumbent attachment is still active (the appearance is current).
     pub present: bool,
     /// Still a current member of the conversation.
@@ -616,7 +616,7 @@ mod tests {
         let member = CurrentMembership {
             participant_id: "alice".into(),
             membership_epoch: 2,
-            presence: "speaker".into(),
+            role: "speaker".into(),
             present: true,
             current: true,
         };
