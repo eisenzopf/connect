@@ -13,6 +13,8 @@
 //! a later turn. Packets never enter this crate. [`Host`] routes effects so
 //! that media work never waits behind a durable write.
 
+pub mod binding;
+pub mod capacity;
 pub mod connection;
 mod directory;
 pub mod handoff;

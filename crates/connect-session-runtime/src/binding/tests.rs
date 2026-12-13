@@ -1,0 +1,613 @@
+use super::*;
+use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId, TenantId, TrackId};
+use crate::moves::{CutOutcome, MovePhase, MoveRequest, MoveVariant};
+use crate::receipts::ReceiptState;
+use crate::session::{AdmitOutcome, Direction, Edge, Effect, Session, TrackKey};
+
+/// What the integrator is expected to key the index by: the Session and the
+/// entry inside it, so one revocation reaches Connection, handoff and
+/// consultation entries alike.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Entry {
+    Connection(SessionId, ConnectionId),
+    Consultation(SessionId, OriginalId),
+}
+
+fn sid(s: &str) -> SessionId {
+    SessionId::new(s).unwrap()
+}
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+fn o(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+fn p(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+fn t(s: &str) -> TrackId {
+    TrackId::new(s).unwrap()
+}
+fn tenant() -> TenantId {
+    TenantId::new("t1").unwrap()
+}
+fn conn(session: &str, connection: &str) -> Entry {
+    Entry::Connection(sid(session), c(connection))
+}
+
+/// identity, credential, key, device, lease.
+fn binding(identity: &str, credential: &str, key: &str, device: &str, until: u64) -> Binding {
+    Binding {
+        tenant: tenant(),
+        identity: IdentityId::new(identity).unwrap(),
+        credential: CredentialId::new(credential).unwrap(),
+        key: KeyId::new(key).unwrap(),
+        device: DeviceId::new(device).unwrap(),
+        source_expires_at: until,
+        resources: Resources::new([ResourceId::new("bob").unwrap()]).unwrap(),
+        preparation: PreparationId::new(format!("prep-{credential}-{device}")).unwrap(),
+    }
+}
+fn credential(id: &str) -> Subject {
+    Subject {
+        tenant: tenant(),
+        kind: SubjectKind::Credential(CredentialId::new(id).unwrap()),
+    }
+}
+fn key(id: &str) -> Subject {
+    Subject {
+        tenant: tenant(),
+        kind: SubjectKind::Key(KeyId::new(id).unwrap()),
+    }
+}
+fn device(id: &str) -> Subject {
+    Subject {
+        tenant: tenant(),
+        kind: SubjectKind::Device(DeviceId::new(id).unwrap()),
+    }
+}
+fn identity(id: &str) -> Subject {
+    Subject {
+        tenant: tenant(),
+        kind: SubjectKind::Identity(IdentityId::new(id).unwrap()),
+    }
+}
+fn fenced(r: &[Fence<Entry>]) -> Vec<Entry> {
+    let mut v: Vec<Entry> = r.iter().map(|f| f.holder.clone()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn resources_are_sorted_bounded_and_give_the_terminal_reserve() {
+    let r = Resources::new(["b", "a", "b"].map(|s| ResourceId::new(s).unwrap())).unwrap();
+    assert_eq!(r.len(), 2);
+    assert_eq!(r.as_slice()[0].as_str(), "a");
+    assert_eq!(r.reserve(), 3);
+    assert_eq!(Resources::default().reserve(), 1);
+    let max = Resources::new((0..MAX_RESOURCES).map(|i| ResourceId::new(i.to_string()).unwrap()))
+        .unwrap();
+    assert_eq!(max.reserve(), 257);
+    assert!(
+        Resources::new((0..=MAX_RESOURCES).map(|i| ResourceId::new(i.to_string()).unwrap()))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_credential_revocation_fences_exactly_its_holders_across_sessions_and_entry_kinds() {
+    let mut ix = BindingIndex::new();
+    ix.bind(
+        conn("s1", "laptop"),
+        binding("alice", "cred-a", "k1", "d1", 1_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(
+        conn("s2", "laptop2"),
+        binding("alice", "cred-a", "k1", "d1", 1_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(
+        Entry::Consultation(sid("s3"), o("consult-1")),
+        binding("alice", "cred-a", "k1", "d1", 1_000),
+        0,
+    )
+    .unwrap();
+    // Same identity, another credential and device: untouched.
+    ix.bind(
+        conn("s1", "phone"),
+        binding("alice", "cred-b", "k2", "d2", 1_000),
+        0,
+    )
+    .unwrap();
+    // Another identity entirely.
+    ix.bind(
+        conn("s1", "bob"),
+        binding("bob", "cred-x", "k9", "d9", 1_000),
+        0,
+    )
+    .unwrap();
+
+    let r = ix.revoke(credential("cred-a"), 1_000, 10);
+    assert_eq!(
+        fenced(&r.fences),
+        vec![
+            conn("s1", "laptop"),
+            conn("s2", "laptop2"),
+            Entry::Consultation(sid("s3"), o("consult-1")),
+        ]
+    );
+    assert!(r
+        .fences
+        .iter()
+        .all(|f| f.cause == FenceCause::Revoked(credential("cred-a"))));
+    assert_eq!(r.member, None, "a credential is not a membership");
+    assert_eq!(ix.len(), 2);
+    assert!(ix.grant(&conn("s1", "phone"), 10).is_ok());
+    assert!(ix.grant(&conn("s1", "bob"), 10).is_ok());
+    assert_eq!(ix.grant(&conn("s1", "laptop"), 10), Err(Refusal::Unbound));
+    assert_eq!(ix.holders(&credential("cred-a")).count(), 0);
+    // Repeating it fences nothing more.
+    assert!(ix.revoke(credential("cred-a"), 1_000, 11).fences.is_empty());
+}
+
+#[test]
+fn key_device_and_identity_revocations_each_reach_their_own_holders() {
+    let mut ix = BindingIndex::new();
+    ix.bind(
+        conn("s1", "a"),
+        binding("alice", "c1", "k1", "d1", 1_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(
+        conn("s1", "b"),
+        binding("alice", "c1", "k2", "d2", 1_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(
+        conn("s1", "c"),
+        binding("alice", "c2", "k3", "d2", 1_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(conn("s1", "z"), binding("zed", "c9", "k9", "d9", 1_000), 0)
+        .unwrap();
+
+    assert_eq!(
+        fenced(&ix.revoke(key("k1"), 1_000, 1).fences),
+        vec![conn("s1", "a")]
+    );
+    assert_eq!(
+        fenced(&ix.revoke(device("d2"), 100, 1).fences),
+        vec![conn("s1", "b"), conn("s1", "c")]
+    );
+    let r = ix.revoke(identity("zed"), 100, 1);
+    assert_eq!(fenced(&r.fences), vec![conn("s1", "z")]);
+    assert_eq!(
+        r.member,
+        Some(MemberNotice {
+            tenant: tenant(),
+            identity: IdentityId::new("zed").unwrap()
+        }),
+        "an identity revocation must also reach the membership owners"
+    );
+    assert!(ix.is_empty());
+}
+
+#[test]
+fn an_identity_revocation_names_the_member_even_with_no_live_entry() {
+    let mut ix: BindingIndex<Entry> = BindingIndex::new();
+    let r = ix.revoke(identity("alice"), 50, 0);
+    assert!(r.fences.is_empty());
+    assert!(
+        r.member.is_some(),
+        "a present member with no connection is still removed"
+    );
+}
+
+#[test]
+fn subjects_are_tenant_scoped() {
+    let mut ix = BindingIndex::new();
+    ix.bind(
+        conn("s1", "a"),
+        binding("alice", "c1", "k1", "d1", 1_000),
+        0,
+    )
+    .unwrap();
+    let other = Subject {
+        tenant: TenantId::new("t2").unwrap(),
+        kind: SubjectKind::Credential(CredentialId::new("c1").unwrap()),
+    };
+    assert!(ix.revoke(other, 100, 1).fences.is_empty());
+    assert_eq!(ix.len(), 1);
+}
+
+#[test]
+fn a_revocation_that_races_the_admission_refuses_the_late_bind_until_its_window_passes() {
+    let mut ix = BindingIndex::new();
+    // Revoked at 10; an admission that checked the credential at 9 binds at 12.
+    assert!(ix.revoke(credential("c1"), 100, 10).fences.is_empty());
+    assert_eq!(
+        ix.bind(
+            conn("s1", "a"),
+            binding("alice", "c1", "k1", "d1", 1_000),
+            12
+        ),
+        Err(BindError::Revoked(credential("c1")))
+    );
+    assert!(ix.is_empty());
+    assert_eq!(ix.remembered_revocations(), 1);
+    // After the window the memory is dropped (the durable store refuses
+    // admissions of a revoked credential by itself).
+    ix.bind(
+        conn("s1", "b"),
+        binding("bob", "c2", "k2", "d2", 1_000),
+        100,
+    )
+    .unwrap();
+    assert_eq!(ix.remembered_revocations(), 0);
+    // A window in the past remembers nothing.
+    ix.revoke(credential("c3"), 5, 100);
+    assert_eq!(ix.remembered_revocations(), 0);
+}
+
+#[test]
+fn a_repeated_revocation_extends_but_never_shortens_the_window() {
+    let mut ix: BindingIndex<Entry> = BindingIndex::new();
+    ix.revoke(credential("c1"), 100, 0);
+    ix.revoke(credential("c1"), 50, 1);
+    assert!(ix
+        .bind(conn("s", "a"), binding("a", "c1", "k", "d", 1_000), 60)
+        .is_err());
+    ix.revoke(credential("c1"), 200, 61);
+    assert!(ix
+        .bind(conn("s", "a"), binding("a", "c1", "k", "d", 1_000), 150)
+        .is_err());
+    assert!(ix
+        .bind(conn("s", "a"), binding("a", "c1", "k", "d", 1_000), 200)
+        .is_ok());
+}
+
+#[test]
+fn the_lease_fences_at_its_deadline_and_the_host_rearms_one_timer() {
+    let mut ix = BindingIndex::new();
+    assert_eq!(
+        ix.bind(conn("s1", "a"), binding("alice", "c1", "k1", "d1", 500), 0),
+        Ok(Some(500)),
+        "first deadline arms the timer"
+    );
+    assert_eq!(
+        ix.bind(conn("s1", "b"), binding("bob", "c2", "k2", "d2", 900), 0),
+        Ok(None),
+        "a later deadline leaves the armed timer alone"
+    );
+    assert_eq!(
+        ix.bind(conn("s1", "c"), binding("carol", "c3", "k3", "d3", 300), 0),
+        Ok(Some(300))
+    );
+    // The lease is refused at the install site before the timer has fired.
+    assert_eq!(ix.grant(&conn("s1", "c"), 300), Err(Refusal::Expired));
+    assert!(ix.grant(&conn("s1", "c"), 299).is_ok());
+
+    let (f, next) = ix.expire(299);
+    assert!(f.is_empty());
+    assert_eq!(next, Some(300));
+    let (f, next) = ix.expire(500);
+    assert_eq!(fenced(&f), vec![conn("s1", "a"), conn("s1", "c")]);
+    assert!(f.iter().any(|x| x.cause == FenceCause::Expired { at: 300 }));
+    assert_eq!(next, Some(900));
+    assert_eq!(ix.grant(&conn("s1", "a"), 500), Err(Refusal::Unbound));
+    assert!(ix.grant(&conn("s1", "b"), 500).is_ok());
+}
+
+#[test]
+fn bind_refuses_an_expired_lease_and_a_second_binding() {
+    let mut ix = BindingIndex::new();
+    assert_eq!(
+        ix.bind(conn("s", "a"), binding("a", "c", "k", "d", 10), 10),
+        Err(BindError::Expired),
+        "a lease equal to now has passed, as `source_expires_at > now()` did"
+    );
+    ix.bind(conn("s", "a"), binding("a", "c", "k", "d", 11), 10)
+        .unwrap();
+    assert_eq!(
+        ix.bind(conn("s", "a"), binding("a", "c2", "k2", "d2", 99), 10),
+        Err(BindError::AlreadyBound)
+    );
+    assert_eq!(ix.get(&conn("s", "a")).unwrap().credential.as_str(), "c");
+}
+
+#[test]
+fn a_refresh_moves_the_entry_to_the_new_credential_in_one_step() {
+    let mut ix = BindingIndex::new();
+    ix.bind(conn("s1", "a"), binding("alice", "old", "k1", "d1", 100), 0)
+        .unwrap();
+    let refresh = |epoch, cred: &str, until| Refresh {
+        credential: CredentialId::new(cred).unwrap(),
+        key: KeyId::new("k2").unwrap(),
+        device: DeviceId::new("d1").unwrap(),
+        source_expires_at: until,
+        epoch,
+    };
+    assert_eq!(
+        ix.refresh(&conn("s1", "a"), refresh(1, "new", 400), 50),
+        Ok(Some(400))
+    );
+    assert_eq!(ix.epoch(&conn("s1", "a")), Some(1));
+    assert_eq!(
+        ix.refresh(&conn("s1", "a"), refresh(1, "other", 900), 51),
+        Err(BindError::StaleEpoch),
+        "a repeated or late refresh changes nothing"
+    );
+    assert!(ix.revoke(credential("old"), 100, 60).fences.is_empty());
+    assert!(ix.revoke(key("k1"), 100, 60).fences.is_empty());
+    assert!(
+        ix.grant(&conn("s1", "a"), 200).is_ok(),
+        "old lease no longer applies"
+    );
+    // A refresh onto a revoked credential is refused and keeps the current one.
+    assert_eq!(
+        ix.refresh(&conn("s1", "a"), refresh(2, "old", 900), 61),
+        Err(BindError::Revoked(credential("old")))
+    );
+    assert_eq!(ix.get(&conn("s1", "a")).unwrap().credential.as_str(), "new");
+    assert_eq!(
+        fenced(&ix.revoke(credential("new"), 400, 62).fences),
+        vec![conn("s1", "a")]
+    );
+    assert_eq!(
+        ix.refresh(&conn("s1", "a"), refresh(3, "x", 900), 63),
+        Err(BindError::Unbound)
+    );
+}
+
+#[test]
+fn release_unbinds_without_a_fence() {
+    let mut ix = BindingIndex::new();
+    ix.bind(conn("s", "a"), binding("a", "c", "k", "d", 100), 0)
+        .unwrap();
+    assert!(ix.release(&conn("s", "a")).is_some());
+    assert!(ix.release(&conn("s", "a")).is_none());
+    assert!(ix.revoke(credential("c"), 100, 1).fences.is_empty());
+    assert_eq!(ix.expire(1_000).0, vec![]);
+    assert_eq!(ix.next_deadline(), None);
+}
+
+#[test]
+fn revocation_work_is_proportional_to_the_affected_entries_not_the_resident_ones() {
+    let mut ix = BindingIndex::new();
+    for i in 0..10_000 {
+        let s = format!("s{i}");
+        ix.bind(
+            conn(&s, "x"),
+            binding(
+                &format!("id{i}"),
+                &format!("c{i}"),
+                &format!("k{i}"),
+                &format!("d{i}"),
+                1_000_000,
+            ),
+            0,
+        )
+        .unwrap();
+    }
+    ix.bind(
+        conn("target", "a"),
+        binding("alice", "ca", "ka", "da", 1_000_000),
+        0,
+    )
+    .unwrap();
+    ix.bind(
+        conn("target", "b"),
+        binding("alice", "ca", "kb", "db", 1_000_000),
+        0,
+    )
+    .unwrap();
+    let before = ix.work();
+    let r = ix.revoke(credential("ca"), 10, 1);
+    let after = ix.work();
+    assert_eq!(r.fences.len(), 2);
+    assert_eq!(after.holders_visited - before.holders_visited, 2);
+    assert_eq!(
+        after.index_updates - before.index_updates,
+        8,
+        "4 subjects x 2 holders"
+    );
+    assert_eq!(ix.len(), 10_000);
+}
+
+// ---- seams with the Session route owner (public API only) ---------------
+
+fn rx(track: &str) -> TrackKey {
+    TrackKey {
+        track: t(track),
+        direction: Direction::Receive,
+    }
+}
+fn e(s: &str, r: &str) -> Edge {
+    Edge {
+        source: c(s),
+        receiver: c(r),
+        track: t("audio"),
+    }
+}
+
+/// Alice's laptop and Bob talk; Alice's phone is attached to replace the
+/// laptop. Each attachment is bound to the credential of its device.
+fn fixture() -> (Session, BindingIndex<Entry>) {
+    let mut s = Session::new(16);
+    let mut ix = BindingIndex::new();
+    for (conn_id, who, cred) in [
+        ("laptop", "alice", "cl"),
+        ("phone", "alice", "cp"),
+        ("bob", "bob", "cb"),
+    ] {
+        s.attach(c(conn_id), p(who)).unwrap();
+        ix.bind(
+            conn("s1", conn_id),
+            binding(
+                who,
+                cred,
+                &format!("k-{cred}"),
+                &format!("d-{cred}"),
+                10_000,
+            ),
+            0,
+        )
+        .unwrap();
+    }
+    s.subscribe(e("laptop", "bob")).unwrap();
+    s.subscribe(e("bob", "laptop")).unwrap();
+    (s, ix)
+}
+
+fn replace() -> MoveRequest {
+    MoveRequest {
+        original: o("r1"),
+        digest: "r1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("alice"),
+            old: c("laptop"),
+            new: c("phone"),
+        },
+        required: vec![rx("audio")],
+        deadline: 1_000,
+        drain: None,
+        durable: false,
+        successor_may_receive: [c("bob")].into(),
+    }
+}
+
+fn prepare(s: &mut Session) {
+    let AdmitOutcome::Accepted(effects) = s.admit(replace()).unwrap() else {
+        panic!("accepted")
+    };
+    let generation = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .unwrap();
+    s.observe_ready(&o("r1"), &rx("audio"), generation);
+}
+
+/// The host's delivery of a fence to its Session turn, as the integrator
+/// would wire it for Connection entries.
+fn deliver(s: &mut Session, fences: &[Fence<Entry>]) -> Vec<Effect> {
+    let mut out = Vec::new();
+    for f in fences {
+        if let Entry::Connection(_, connection) = &f.holder {
+            out.extend(s.detach(connection));
+        }
+    }
+    out
+}
+
+fn touches(s: &Session, connection: &str) -> bool {
+    s.edges()
+        .any(|e| e.source.as_str() == connection || e.receiver.as_str() == connection)
+}
+
+#[test]
+fn revoked_before_the_cut_the_move_is_revoked_and_the_successor_never_gets_a_route() {
+    let (mut s, mut ix) = fixture();
+    prepare(&mut s);
+    let r = ix.revoke(credential("cp"), 10_000, 5);
+    assert_eq!(fenced(&r.fences), vec![conn("s1", "phone")]);
+    deliver(&mut s, &r.fences);
+    assert_eq!(s.receipt(&o("r1")).unwrap().state, ReceiptState::Revoked);
+    assert!(s.begin_cut(&o("r1"), 6).is_err());
+    assert!(!touches(&s, "phone"));
+    assert!(touches(&s, "laptop"), "the incumbent keeps serving");
+    // The guard refuses a re-attach of the revoked entry.
+    assert_eq!(ix.grant(&conn("s1", "phone"), 6), Err(Refusal::Unbound));
+}
+
+#[test]
+fn revoked_during_the_cut_sending_stops_now_and_routes_go_when_the_outcome_lands() {
+    let (mut s, mut ix) = fixture();
+    prepare(&mut s);
+    let plan = s.begin_cut(&o("r1"), 10).unwrap();
+    assert!(!plan.add_receivers.is_empty());
+    let r = ix.revoke(credential("cp"), 10_000, 11);
+    let effects = deliver(&mut s, &r.fences);
+    assert_eq!(
+        effects,
+        vec![Effect::FenceSenders {
+            senders: vec![c("phone")]
+        }],
+        "the successor's send gate closes in the revoking turn, cut or no cut"
+    );
+    assert!(!s.attachment(&c("phone")).unwrap().sends);
+    // The adapter reports the publication; the pending detach runs in the
+    // same turn, so the successor keeps no route.
+    s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    assert!(!touches(&s, "phone"));
+    assert!(!touches(&s, "laptop"), "the incumbent was replaced");
+}
+
+#[test]
+fn revoked_during_an_unpublished_cut_the_incumbent_keeps_serving() {
+    let (mut s, mut ix) = fixture();
+    prepare(&mut s);
+    s.begin_cut(&o("r1"), 10).unwrap();
+    let r = ix.revoke(device("d-cp"), 100, 11);
+    deliver(&mut s, &r.fences);
+    s.complete_cut(&o("r1"), CutOutcome::Unpublished, 12)
+        .unwrap();
+    assert!(!touches(&s, "phone"));
+    assert!(touches(&s, "laptop"));
+    assert!(s.attachment(&c("laptop")).unwrap().sends);
+}
+
+#[test]
+fn revoked_after_the_cut_the_successor_loses_every_route_in_one_turn() {
+    let (mut s, mut ix) = fixture();
+    prepare(&mut s);
+    s.begin_cut(&o("r1"), 10).unwrap();
+    s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    assert!(touches(&s, "phone"));
+    assert!(matches!(
+        s.phase(&o("r1")),
+        Some(MovePhase::Alone { .. }) | Some(MovePhase::Draining { .. })
+    ));
+    let r = ix.revoke(key("k-cp"), 10_000, 20);
+    let effects = deliver(&mut s, &r.fences);
+    assert!(matches!(
+        effects.first(),
+        Some(Effect::FenceRoutes { removed, senders, .. }) if removed.len() == 2 && senders == &vec![c("phone")]
+    ));
+    assert!(!touches(&s, "phone"));
+    assert!(s.edges().next().is_none(), "Bob now hears nobody");
+    assert!(ix.grant(&conn("s1", "bob"), 20).is_ok(), "Bob is untouched");
+}
+
+#[test]
+fn an_expired_lease_fences_like_a_revocation() {
+    let (mut s, mut ix) = fixture();
+    ix.release(&conn("s1", "laptop"));
+    ix.bind(
+        conn("s1", "laptop"),
+        binding("alice", "cl", "k-cl", "d-cl", 50),
+        0,
+    )
+    .unwrap();
+    let (f, _) = ix.expire(50);
+    assert_eq!(fenced(&f), vec![conn("s1", "laptop")]);
+    deliver(&mut s, &f);
+    assert!(!touches(&s, "laptop"));
+}
+
+#[test]
+fn the_connection_book_carries_this_binding_type() {
+    // Compile-level seam check: the R1 book is generic over the binding it
+    // keeps (`prepare_bound`), and this module's value fits it.
+    let book: crate::connection::ConnectionBook<Binding> =
+        crate::connection::ConnectionBook::with_bindings(4);
+    assert!(book.binding(&c("none")).is_none());
+}
