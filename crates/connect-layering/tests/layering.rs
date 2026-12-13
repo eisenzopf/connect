@@ -492,18 +492,21 @@ fn scan_tokens(tokens: &[TokenTree], found: &mut Vec<String>) {
             }
             TokenTree::Ident(id) => {
                 let name = id.to_string();
-                // FFI: `extern "C" {`, `extern {`, `extern $abi`.
-                if name == "extern" {
-                    match next {
-                        Some(TokenTree::Literal(_)) => found.push("FFI: extern \"...\"".into()),
+                // FFI: `extern "C" {`, `extern {`, `extern $abi`, `extern fn`,
+                // and `extern` handed to a macro as a token. Only
+                // `extern crate` is allowed.
+                if name == "extern" && !is_ident(next, "crate") {
+                    let what = match next {
+                        Some(TokenTree::Literal(_)) => "extern \"...\"",
                         Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
-                            found.push("FFI: extern { ... }".into())
+                            "extern { ... }"
                         }
                         Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
-                            found.push("FFI: extern $abi (ABI from a macro)".into())
+                            "extern $abi (ABI from a macro)"
                         }
-                        _ => {}
-                    }
+                        _ => "extern outside `extern crate` (e.g. passed to a macro)",
+                    };
+                    found.push(format!("FFI: {what}"));
                 }
                 // Macro calls: `name!`.
                 if is_punct(next, '!') && RUNTIME_FORBIDDEN_MACROS.contains(&name.as_str()) {
@@ -635,6 +638,8 @@ fn runtime_scan_catches_spellings() {
         "extern { fn write(); }",
         "macro_rules! ffi { ($abi:literal) => { extern $abi { fn open(); } } } ffi!(\"C\");",
         "#[link(name = \"sqlite3\")] extern \"C\" {}",
+        "macro_rules! e { ($kw:ident) => { $kw \"C\" { fn write(fd: i32); } } } e!(extern);",
+        "pub extern fn f() {}",
         "#[cfg_attr(all(), link(name = \"sqlite3\"))] mod m {}",
         "#[cfg_attr(all(), no_mangle)] pub fn f() {}",
         "#[cfg_attr(unix, export_name = \"x\")] pub fn f() {}",
