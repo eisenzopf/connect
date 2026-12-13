@@ -182,6 +182,10 @@ struct Live {
     slot: SlotRef,
     participant: ParticipantId,
     old: ConnectionId,
+    /// The successor connection and the tracks it must present: the target
+    /// path reports readiness for these (E-b).
+    new: ConnectionId,
+    required: Vec<TrackKey>,
     /// The media path finished preparation, so the target's allocation is
     /// accepted: only then may status say Preparing (strict gate 1).
     prepared: bool,
@@ -282,6 +286,8 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     /// blocking pool, never on the media, notice or event call that
     /// returned them (host.rs: storage never blocks media).
     lane: OnceLock<tokio::sync::mpsc::UnboundedSender<(SlotRef, MediaEffect)>>,
+    /// The target side of each replace (E-b), owner memory only.
+    targets: Mutex<HashMap<OriginalId, target::TargetLive>>,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
@@ -302,6 +308,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
             lane: OnceLock::new(),
+            targets: Mutex::new(HashMap::new()),
         })
     }
 
@@ -323,7 +330,16 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let scope = membership
             .as_ref()
             .and_then(|m| self.owner_scope(original, &held, m));
-        assemble(original, &held, self.lease_snapshot(), membership, scope)
+        let mut live = assemble(original, &held, self.lease_snapshot(), membership, scope);
+        if let Some(target) = self
+            .targets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(original)
+        {
+            target.fill(&mut live);
+        }
+        live
     }
 
     fn lease_snapshot(
@@ -1148,6 +1164,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         slot,
                         participant: submit.participant.clone(),
                         old: submit.old.clone(),
+                        new: submit.new.clone(),
+                        required: submit.required.clone(),
                         prepared: false,
                         named: submit.named.clone(),
                         scope: submit.scope.clone(),
@@ -1408,6 +1426,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     /// The target device left or lost its authority before or after the cut.
     pub(crate) fn target_lost(&self, slot: SlotRef, connection: &ConnectionId) {
+        // The target memory goes with it: a later readiness or start finds
+        // no allocation, and the leases it held are no longer current.
+        self.carriers.forget_target(connection);
         let _ = self.owner.project_detach(slot, connection);
     }
 
@@ -1459,9 +1480,21 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .is_some_and(|l| l.finished.is_some() || l.replayed.is_some())
         {
             live.remove(original);
+            drop(live);
+            self.carriers
+                .targets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(original);
         }
     }
 }
+
+#[path = "replace_target.rs"]
+mod target;
+pub(crate) use target::{
+    GatePlan, ReadyArrival, ReadyReply, TargetArrival, TargetReply, TargetView, READY_PROFILE,
+};
 
 #[cfg(test)]
 #[path = "replace_tests.rs"]
