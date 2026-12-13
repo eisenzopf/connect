@@ -23,7 +23,8 @@ use connect_session_runtime::{
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use connect_media::replace::live::CurrentMembership;
+use connect_media::replace::live::{CurrentMembership, LiveCredential, ReplaceOrigin};
+use connect_media::replace::media_path::Authority;
 /// Media and notification work, carried by the rvoip adapter
 /// (`connect_media::replace`, the step-C interface): it takes the owner's
 /// [`ReplaceLive`] snapshot and returns [`MediaEffect`]s instead of touching
@@ -32,6 +33,7 @@ pub(crate) use connect_media::replace::ReplaceMedia;
 use connect_media::replace::{
     FinishOutcome, LiveGenerations, MediaEffect, OwnerEvent, OwnerEvents, ReplaceLive,
 };
+use connect_media::replace::{OwnerConnection, OwnerScope, ReplaceContext, TargetEndpoint};
 
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
@@ -73,6 +75,19 @@ pub(crate) struct ReplaceGrant {
     pub(crate) revocable_elsewhere: bool,
     /// The identity's durable keys, carried by its credential binding.
     pub(crate) keys: DurableKeys,
+    /// Unix seconds at which the submitting credential lapses.
+    pub(crate) credential_expires_at: Option<i64>,
+}
+
+/// What admission learned about the replace beyond the move itself: the
+/// submitted request and the retained and candidate connections. The
+/// snapshot builds the media path's origin and context from these and the
+/// Session owner; none of it is read back from the Store.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReplaceScope {
+    pub(crate) request: Option<connect_protocol::transitions::TransitionRequest>,
+    pub(crate) retained: Option<ConnectionId>,
+    pub(crate) candidate: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +106,7 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) recipients: Vec<String>,
     /// The scope fields the client's operation record names.
     pub(crate) named: super::replace_submit::Named,
+    pub(crate) scope: ReplaceScope,
 }
 
 /// What a client's operation record says about an accepted live replace.
@@ -170,6 +186,15 @@ struct Live {
     /// accepted: only then may status say Preparing (strict gate 1).
     prepared: bool,
     named: super::replace_submit::Named,
+    /// Admission's request, retained and candidate connections.
+    scope: ReplaceScope,
+    /// The submitter as its credential binding held it at admission.
+    identity: String,
+    tenant: String,
+    may_replace: bool,
+    credential_expires_at: Option<i64>,
+    /// The endpoint the signed target bound at allocation; first bind wins.
+    target: Option<TargetEndpoint>,
     /// Unix seconds at admission.
     created_at: i64,
     /// The accepted record's write ended (committed, replayed or refused).
@@ -185,6 +210,46 @@ impl Live {
         self.accept_refused = refused;
         for waiter in self.accept_waiters.drain(..) {
             let _ = waiter.send(());
+        }
+    }
+}
+
+/// What a snapshot copies out of one live entry before reading the owner
+/// (the carriers' lock is never held across an owner read).
+struct Held {
+    revision: u64,
+    slot: SlotRef,
+    participant: ParticipantId,
+    old: ConnectionId,
+    conversation: String,
+    session: String,
+    credential: String,
+    digest: String,
+    identity: String,
+    tenant: String,
+    may_replace: bool,
+    credential_expires_at: Option<i64>,
+    scope: ReplaceScope,
+    target: Option<TargetEndpoint>,
+}
+
+impl Held {
+    fn of(l: &Live) -> Self {
+        Self {
+            revision: l.revision,
+            slot: l.slot,
+            participant: l.participant.clone(),
+            old: l.old.clone(),
+            conversation: l.record.conversation.clone(),
+            session: l.record.session.clone(),
+            credential: l.credential.clone(),
+            digest: l.record.digest.clone(),
+            identity: l.identity.clone(),
+            tenant: l.tenant.clone(),
+            may_replace: l.may_replace,
+            credential_expires_at: l.credential_expires_at,
+            scope: l.scope.clone(),
+            target: l.target.clone(),
         }
     }
 }
@@ -246,23 +311,145 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let Some(original) = original else {
             return ReplaceLive::default();
         };
-        let held = self
-            .lock()
-            .get(original)
-            .map(|l| (l.revision, l.slot, l.participant.clone(), l.old.clone()));
-        let revision = held.as_ref().map_or(0, |h| h.0);
-        let membership =
-            held.and_then(|(_, slot, participant, old)| self.membership(slot, &participant, &old));
+        let held = self.lock().get(original).map(Held::of);
+        let Some(held) = held else {
+            return ReplaceLive {
+                original: original.as_str().to_owned(),
+                leases: self.lease_snapshot(),
+                ..ReplaceLive::default()
+            };
+        };
+        let membership = self.membership(held.slot, &held.participant, &held.old);
+        let scope = membership
+            .as_ref()
+            .and_then(|m| self.owner_scope(original, &held, m));
         ReplaceLive {
             original: original.as_str().to_owned(),
-            revision,
-            leases: self
-                .leases
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .snapshot(),
+            revision: held.revision,
+            leases: self.lease_snapshot(),
+            origin: held.scope.request.clone().map(|request| ReplaceOrigin {
+                record_id: original.as_str().to_owned(),
+                request,
+                credential: held.credential.clone(),
+                digest: held.digest.clone(),
+            }),
+            credential: Some(LiveCredential {
+                credential_id: held.credential.clone(),
+                identity_id: held.identity.clone(),
+                tenant_id: held.tenant.clone(),
+                scopes: if held.may_replace {
+                    vec![super::replace_submit::COMMAND_TYPE.to_owned()]
+                } else {
+                    Vec::new()
+                },
+                // An unknown expiry is no authority (never "forever").
+                expires_at: held.credential_expires_at.unwrap_or(i64::MIN),
+            }),
+            context: scope
+                .zip(held.target.as_ref())
+                .map(|(scope, target)| ReplaceContext::of(&scope, target)),
             membership,
             ..ReplaceLive::default()
+        }
+    }
+
+    fn lease_snapshot(
+        &self,
+    ) -> std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64> {
+        self.leases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .snapshot()
+    }
+
+    /// The owner-held half of the context: the participant's current
+    /// membership and the source and retained attachments as the Session
+    /// owner and the registry's projection hold them now. None when either
+    /// attachment is gone, belongs to someone else, or has no public ID.
+    fn owner_scope(
+        &self,
+        original: &OriginalId,
+        held: &Held,
+        membership: &CurrentMembership,
+    ) -> Option<OwnerScope> {
+        let owner = self.owner()?;
+        let retained = held.scope.retained.clone()?;
+        let (source_generation, retained_generation) = owner
+            .read(held.slot, |s| {
+                let source = s
+                    .attachment(&held.old)
+                    .filter(|a| a.participant == held.participant)?;
+                let peer = s
+                    .attachment(&retained)
+                    .filter(|a| a.participant != held.participant)?;
+                Some((source.generation, peer.generation))
+            })
+            .ok()
+            .flatten()?;
+        Some(OwnerScope {
+            operation_record_id: original.as_str().to_owned(),
+            conversation_id: held.conversation.clone(),
+            session_id: held.session.clone(),
+            participant_id: membership.participant_id.clone(),
+            identity_id: owner.owner_of(&held.old)?.to_string(),
+            membership_epoch: membership.membership_epoch,
+            role: membership.presence.clone(),
+            source: OwnerConnection {
+                connection_id: owner.public_of(&held.old)?.to_string(),
+                runtime_connection_id: held.old.as_str().to_owned(),
+                generation: source_generation,
+            },
+            retained: OwnerConnection {
+                connection_id: owner.public_of(&retained)?.to_string(),
+                runtime_connection_id: retained.as_str().to_owned(),
+                generation: retained_generation,
+            },
+            candidate_connection_id: held.scope.candidate.clone(),
+        })
+    }
+
+    /// Record the endpoint the signed target proved at allocation. The first
+    /// bind wins; the same endpoint again is accepted, another is refused.
+    pub(crate) fn bind_target(&self, original: &OriginalId, target: TargetEndpoint) -> bool {
+        let mut live = self.lock();
+        let Some(entry) = live.get_mut(original) else {
+            return false;
+        };
+        match &entry.target {
+            Some(bound) => *bound == target,
+            None => {
+                entry.target = Some(target);
+                true
+            }
+        }
+    }
+
+    /// `StartAuthority::current` for a held media invocation: the credential
+    /// still holds by the fresh check and no cancel was requested. An
+    /// unknown replace has no authority (never a default of true). The fresh
+    /// check may read storage, so it runs on the blocking pool: callers are
+    /// the per-invocation admission, never the media lane (M1).
+    pub(crate) async fn authority(&self, original: &OriginalId) -> Authority {
+        let held = self.lock().get(original).map(|l| {
+            (
+                l.credential.clone(),
+                l.cancel_requested || l.finished.is_some(),
+            )
+        });
+        let Some((credential, cancelled)) = held else {
+            return Authority {
+                credential_current: false,
+                cancelled: true,
+            };
+        };
+        let fresh = self.fresh.clone();
+        let credential_current =
+            tokio::task::spawn_blocking(move || fresh.still_authorized(&credential))
+                .await
+                .unwrap_or(false);
+        Authority {
+            credential_current,
+            cancelled,
         }
     }
 
@@ -941,6 +1128,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         old: submit.old.clone(),
                         prepared: false,
                         named: submit.named.clone(),
+                        scope: submit.scope.clone(),
+                        identity: grant.identity.clone(),
+                        tenant: submit.key.tenant.clone(),
+                        may_replace: grant.may_replace,
+                        credential_expires_at: grant.credential_expires_at,
+                        target: None,
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
                         accept_refused: None,

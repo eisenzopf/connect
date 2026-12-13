@@ -244,6 +244,7 @@ impl Service {
             keys: meta.durable_keys.map(|(tenant, principal)| {
                 connect_session_runtime::binding::DurableKeys { tenant, principal }
             }),
+            expires_at: Some(meta.actor.expires_at),
         };
         self.replace_operation(&caller, &action).await
     }

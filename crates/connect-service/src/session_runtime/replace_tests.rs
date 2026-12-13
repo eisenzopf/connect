@@ -235,6 +235,7 @@ fn grant() -> ReplaceGrant {
         target_identity: "idn-alice".into(),
         revocable_elsewhere: false,
         keys: KEYS,
+        credential_expires_at: Some(i64::MAX),
     }
 }
 
@@ -262,6 +263,7 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         within,
         recipients: vec!["idn-alice".into(), "idn-bob".into()],
         named: Default::default(),
+        scope: Default::default(),
     }
 }
 
@@ -1099,4 +1101,201 @@ async fn a_failed_cut_begin_applies_no_cut() {
     );
     assert!(r.media.sent.lock().unwrap().is_empty(), "no cut");
     r.stop.cancel();
+}
+
+/// The target endpoint a signed target proved at allocation (test value).
+fn endpoint(device: &str) -> connect_media::replace::TargetEndpoint {
+    connect_media::replace::TargetEndpoint {
+        endpoint_id: "end-phone".into(),
+        endpoint_revision: 4,
+        device_id: device.into(),
+        device_kind: "phone".into(),
+        device_platform: "ios".into(),
+        transport: connect_protocol::provisioning::EndpointTransport::Quic,
+        address: "quic://phone".into(),
+        capabilities: vec!["audio".into()],
+        secret_ref: None,
+        route_owner_id: "idn-alice".into(),
+    }
+}
+
+/// A submit with admission's scope: the request and the retained peer.
+fn scoped(operation: &str) -> ReplaceSubmit {
+    use connect_protocol::transitions::{TransitionIntent, TransitionRequest};
+    let mut submit = submit(operation, 60_000);
+    submit.scope = ReplaceScope {
+        request: Some(TransitionRequest {
+            operation_id: operation.into(),
+            conversation_id: "cnv".into(),
+            session_id: "ses".into(),
+            connection_id: Some("conn-laptop".into()),
+            expected_revision: 1,
+            expires_at: 1_900_000_000,
+            intent: TransitionIntent::Replace {
+                endpoint_id: Some("end-phone".into()),
+                candidate_connid: None,
+                retained_connid: "conn-bob".into(),
+                video: None,
+            },
+            payload_extensions: Default::default(),
+        }),
+        retained: Some(c("bob")),
+        candidate: None,
+    };
+    submit
+}
+
+fn generation(r: &Rig, connection: &str) -> u64 {
+    r.replacer
+        .owner()
+        .read(r.slot, |s| {
+            s.attachment(&c(connection)).map(|a| a.generation)
+        })
+        .unwrap()
+        .unwrap()
+}
+
+/// E-c (A1, A2, A6): origin, credential and context come from admission's
+/// memory and the Session owner. The context exists only once the target
+/// bound its endpoint, follows the owner's current membership and source
+/// attachment, and the first bound endpoint cannot be swapped.
+#[tokio::test]
+async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
+    let r = rig();
+    let owner = r.replacer.owner().clone();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    r.replacer
+        .submit(r.slot, &grant(), scoped("op-context"))
+        .unwrap();
+    let original = o("op-context");
+
+    let before = r.carriers.snapshot(Some(&original));
+    let origin = before.origin.as_ref().expect("admission's origin");
+    assert_eq!(
+        (
+            origin.record_id.as_str(),
+            origin.credential.as_str(),
+            origin.digest.as_str()
+        ),
+        ("op-context", "cred", "digest-op-context")
+    );
+    assert_eq!(origin.request.intent.retained(), "conn-bob");
+    let credential = before
+        .credential
+        .as_ref()
+        .expect("the binding's credential");
+    assert_eq!(credential.scopes, vec!["connection.replace".to_owned()]);
+    assert_eq!(credential.expires_at, i64::MAX);
+    // No target bound yet: the context is missing, never guessed.
+    assert!(before.context.is_none());
+
+    assert!(r.carriers.bind_target(&original, endpoint("dev-phone")));
+    let bound = r.carriers.snapshot(Some(&original));
+    let context = bound
+        .context
+        .clone()
+        .expect("owner scope plus bound target");
+    assert_eq!(
+        (
+            context.participant_id.as_str(),
+            context.identity_id.as_str(),
+            context.membership_epoch
+        ),
+        ("alice", "idn-alice", 1)
+    );
+    assert_eq!(
+        (
+            context.source_connection_id.as_str(),
+            context.source_runtime_connection_id.as_str(),
+            context.source_generation
+        ),
+        ("conn-laptop", "laptop", generation(&r, "laptop"))
+    );
+    assert_eq!(
+        (
+            context.retained_connection_id.as_str(),
+            context.retained_runtime_connection_id.as_str(),
+            context.retained_generation
+        ),
+        ("conn-bob", "bob", generation(&r, "bob"))
+    );
+    assert_eq!(
+        (
+            context.target_endpoint_id.as_str(),
+            context.target_device_id.as_str(),
+            context.target_address.as_str()
+        ),
+        ("end-phone", "dev-phone", "quic://phone")
+    );
+
+    // Counter: another device cannot rebind the target; the first stays.
+    assert!(!r.carriers.bind_target(&original, endpoint("dev-other")));
+    assert!(r.carriers.bind_target(&original, endpoint("dev-phone")));
+    let kept = r.carriers.snapshot(Some(&original));
+    assert_eq!(kept.context.unwrap().target_device_id, "dev-phone");
+
+    // Counter (A1): the owner re-grants alice at epoch 2; the context
+    // follows the owner, not admission's epoch.
+    owner
+        .turn(r.slot, |s| {
+            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+        })
+        .unwrap();
+    let rejoined = r.carriers.snapshot(Some(&original));
+    assert_eq!(rejoined.context.unwrap().membership_epoch, 2);
+
+    // Counter (A2): the source attachment is gone, so no context at all.
+    owner.project_detach(r.slot, &c("laptop")).unwrap();
+    let gone = r.carriers.snapshot(Some(&original));
+    assert!(gone.context.is_none());
+    // An unknown replace binds nothing.
+    assert!(!r
+        .carriers
+        .bind_target(&o("op-unknown"), endpoint("dev-phone")));
+    r.stop.cancel();
+}
+
+/// E-c (A4): a held media invocation's authority is the fresh check and the
+/// cancel state, never a default of true.
+#[tokio::test]
+async fn held_media_authority_is_fresh_and_never_assumed() {
+    let r = rig();
+    let unknown = r.carriers.authority(&o("op-nobody")).await;
+    assert!(!unknown.credential_current && unknown.cancelled);
+
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-authority", 60_000))
+        .unwrap();
+    let original = o("op-authority");
+    let live = r.carriers.authority(&original).await;
+    assert!(live.credential_current && !live.cancelled);
+
+    // Counter: the credential is revoked elsewhere.
+    r.fresh.0.store(false, Ordering::Release);
+    assert!(!r.carriers.authority(&original).await.credential_current);
+    r.fresh.0.store(true, Ordering::Release);
+
+    // Counter: a cancel was requested.
+    r.replacer.cancel(r.slot, &original);
+    assert!(r.carriers.authority(&original).await.cancelled);
+    r.stop.cancel();
+}
+
+/// E-c: no Store replacement read can fill the snapshot. The adapter holds
+/// no conversion from a Store row, and the carriers name no Store type.
+#[test]
+fn no_store_replacement_row_reaches_the_snapshot() {
+    let adapter = include_str!("replace_media_adapter.rs");
+    let carriers = include_str!("replace.rs");
+    for source in [adapter, carriers] {
+        for forbidden in [
+            "connect_store",
+            "store::Native",
+            "store::Telephone",
+            "NativeReplacementContext",
+        ] {
+            assert!(!source.contains(forbidden), "{forbidden}");
+        }
+    }
 }

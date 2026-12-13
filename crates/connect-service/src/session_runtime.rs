@@ -353,6 +353,17 @@ impl SessionRuntime {
             .map(|(identity, _, _)| identity.clone())
     }
 
+    /// The public connection ID an attached runtime connection answers to,
+    /// from memory.
+    pub(crate) fn public_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .by_runtime
+            .get(connection)
+            .map(|(_, public, _)| public.clone())
+    }
+
     /// The runtime attachment a public connection ID names, from memory.
     pub(crate) fn attached(&self, public: &str) -> Option<Attached> {
         let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());

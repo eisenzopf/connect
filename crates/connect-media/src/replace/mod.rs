@@ -75,5 +75,8 @@ pub use effect::{
     OwnerEvents, StoredFailure,
 };
 pub use lease::{Lease, LeaseKind, LiveGenerations};
-pub use live::{CurrentMembership, LiveRefusal, ReplaceLive};
+pub use live::{
+    CurrentMembership, LiveRefusal, OwnerConnection, OwnerScope, ReplaceContext, ReplaceLive,
+    TargetEndpoint,
+};
 pub use media::ReplaceMedia;

@@ -8,7 +8,9 @@
 //! the registry's projection into the Session owner (public ID -> runtime
 //! attachment, identity, Session). Nothing here reads or writes the Store.
 use super::durable_sink::{DurableKeys, DurableRecord, DurableState, Finish, OperationKey};
-use super::replace::{AcceptView, ReplaceGrant, ReplaceRefusal, ReplaceStatus, ReplaceSubmit};
+use super::replace::{
+    AcceptView, ReplaceGrant, ReplaceRefusal, ReplaceScope, ReplaceStatus, ReplaceSubmit,
+};
 use super::SessionRuntime;
 use connect_protocol::transitions::{
     OperationRecord, OperationState, TransitionCommand, TransitionIntent, MAX_OPERATION_TTL,
@@ -29,6 +31,8 @@ pub(crate) struct Caller {
     pub(crate) may_replace: bool,
     /// Assigned at provisioning; an unprovisioned identity cannot submit.
     pub(crate) keys: Option<DurableKeys>,
+    /// Unix seconds at which the credential lapses.
+    pub(crate) expires_at: Option<i64>,
 }
 
 impl Caller {
@@ -40,6 +44,7 @@ impl Caller {
             tenant: binding.tenant_id.clone(),
             may_replace: binding.may_replace,
             keys: binding.durable_keys,
+            expires_at: principal.expires_at.map(|at| at.timestamp()),
         }
     }
 
@@ -174,6 +179,7 @@ pub(crate) fn admission(
             // still live in the shared Store.
             revocable_elsewhere: true,
             keys: caller.keys.ok_or_else(Error::forbidden)?,
+            credential_expires_at: caller.expires_at,
         },
         submit: ReplaceSubmit {
             key: caller.key(&command.operation_id)?,
@@ -188,8 +194,21 @@ pub(crate) fn admission(
             // Operation updates go to the submitter only.
             recipients: vec![caller.identity.clone()],
             named: Named::of(command),
+            scope: ReplaceScope {
+                request: Some(command.with_expiry(expires_at(within))),
+                retained: Some(retained.runtime),
+                candidate: candidate_connid.clone(),
+            },
         },
     })
+}
+
+/// The operation's Unix-second expiry, `within` milliseconds from now.
+fn expires_at(within: u64) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(now.saturating_add(within / 1000)).unwrap_or(i64::MAX)
 }
 
 pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {

@@ -30,6 +30,7 @@ fn caller() -> Caller {
             tenant: 3,
             principal: 5,
         }),
+        expires_at: Some(i64::MAX),
     }
 }
 
