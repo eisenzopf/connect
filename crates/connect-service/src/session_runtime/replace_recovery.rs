@@ -4,14 +4,15 @@
 //! (other owner epochs) left unfinished in `connect-durable`, hands it to the
 //! runtime's pure [`recovery::recover`], applies the close-outs as conditional
 //! writes in one transaction, and holds again the capacity that every
-//! operation ending Unknown or Interrupted still owes. Nothing is resent.
+//! operation ending Unknown still owes (an Interrupted close-out is a
+//! finished failure and holds nothing). Nothing is resent.
 //! This is the only place durable records inform the replace path.
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
     Reservation, Reserved,
 };
-use connect_session_runtime::{OriginalId, TenantId};
+use connect_session_runtime::OriginalId;
 
 /// What recovery did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,8 +49,9 @@ fn phase(record: &durable::OperationRecord) -> Option<OperationPhase> {
         S::Accepted => Some(OperationPhase::Accepted),
         S::Committing => Some(OperationPhase::Committing),
         S::Unknown => Some(OperationPhase::Unknown),
-        S::Interrupted => Some(OperationPhase::Interrupted),
-        S::Succeeded | S::Failed(_) | S::Expired | S::Cancelled => None,
+        // An interrupted close-out is a finished failure; a retry is a new
+        // admission, so it holds nothing across a restart.
+        S::Interrupted | S::Succeeded | S::Failed(_) | S::Expired | S::Cancelled => None,
     }
 }
 
@@ -93,7 +95,6 @@ pub(crate) async fn recover_unfinished(
                     epoch: record.owner_epoch.to_string().into(),
                     expires_at: record.expires_at.and_then(|at| u64::try_from(at).ok()),
                     reservation: reservation(record),
-                    cancel_requested: false,
                 });
             }
             let effect_inputs: Vec<recovery::EffectRecord> = effects

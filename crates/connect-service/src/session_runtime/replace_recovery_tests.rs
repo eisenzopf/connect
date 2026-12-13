@@ -125,15 +125,16 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
             Some(durable::FailureCode::Expired)
         )
     );
-    // Unknown and Interrupted still owe a finish: both are held again, with
-    // the reserve their admission took; Expired is finished and holds nothing.
+    // Only Unknown still owes a finish and is held again, with the reserve
+    // its admission took. Interrupted and Expired are finished failures and
+    // hold nothing; an interrupted retry is a new admission (D6/D7).
     let mut reheld: Vec<&str> = recovered
         .rehold
         .iter()
         .map(|r| r.original.as_str())
         .collect();
     reheld.sort_unstable();
-    assert_eq!(reheld, ["op-preparing", "op-sent"]);
+    assert_eq!(reheld, ["op-sent"]);
     let mut ledger: CapacityLedger<connect_session_runtime::OriginalId> = CapacityLedger::new();
     for entry in &recovered.rehold {
         ledger
