@@ -96,7 +96,6 @@ fn in_process_effects_do_not_make_an_operation_unknown() {
             Reach::InProcess,
             EffectPhase::Confirmed { undone: false },
         ),
-        fx("e3", "a", Reach::InProcess, EffectPhase::Prepared),
     ];
     let plan = run(&ops, &effects);
     assert_eq!(
@@ -105,16 +104,12 @@ fn in_process_effects_do_not_make_an_operation_unknown() {
     );
     assert_eq!(fx_close(&plan, "e1"), Some(EffectClose::LostWithProcess));
     assert_eq!(fx_close(&plan, "e2"), None, "a confirmed fact is history");
-    assert_eq!(fx_close(&plan, "e3"), Some(EffectClose::NotDispatched));
 }
 
 #[test]
 fn external_submitting_effect_closes_unknown_with_its_operation() {
     let ops = [op("a", OperationPhase::Preparing)];
-    let effects = [
-        fx("e1", "a", Reach::External, EffectPhase::Submitting),
-        fx("e2", "a", Reach::External, EffectPhase::Prepared),
-    ];
+    let effects = [fx("e1", "a", Reach::External, EffectPhase::Submitting)];
     let plan = run(&ops, &effects);
     assert_eq!(
         op_close(&plan, "a"),
@@ -123,11 +118,6 @@ fn external_submitting_effect_closes_unknown_with_its_operation() {
     assert_eq!(fx_close(&plan, "e1"), Some(EffectClose::Unknown));
     let d = plan.effects.iter().find(|d| &*d.effect == "e1").unwrap();
     assert_eq!(&*d.attempt, "att-e1", "reconcile under the same attempt");
-    assert_eq!(
-        fx_close(&plan, "e2"),
-        Some(EffectClose::NotDispatched),
-        "an attempt never sent has nothing to reconcile"
-    );
 }
 
 #[test]
@@ -174,7 +164,7 @@ fn undone_external_effect_does_not() {
 #[test]
 fn an_effect_already_unknown_keeps_its_operation_unknown() {
     for reach in [Reach::InProcess, Reach::External] {
-        let ops = [op("a", OperationPhase::Interrupted)];
+        let ops = [op("a", OperationPhase::Preparing)];
         let plan = run(&ops, &[fx("e1", "a", reach, EffectPhase::Unknown)]);
         assert_eq!(
             op_close(&plan, "a"),
@@ -200,8 +190,6 @@ fn commit_in_flight_closes_unknown() {
 fn deadline_passed_closes_expired_only_when_nothing_left_the_process() {
     let mut a = op("a", OperationPhase::Preparing);
     a.expires_at = Some(100);
-    let mut b = op("b", OperationPhase::Interrupted);
-    b.expires_at = Some(50);
     let mut c = op("c", OperationPhase::Preparing);
     c.expires_at = Some(50);
     let mut d = op("d", OperationPhase::Committing);
@@ -209,11 +197,8 @@ fn deadline_passed_closes_expired_only_when_nothing_left_the_process() {
     let mut e = op("e", OperationPhase::Preparing);
     e.expires_at = Some(101);
     let plan = run_at(
-        &[a, b, c, d, e],
-        &[
-            fx("c1", "c", Reach::External, EffectPhase::Submitting),
-            fx("a1", "a", Reach::External, EffectPhase::Prepared),
-        ],
+        &[a, c, d, e],
+        &[fx("c1", "c", Reach::External, EffectPhase::Submitting)],
         100,
     );
     let expired = Some((OperationClose::Expired, CloseReason::DeadlinePassed));
@@ -222,47 +207,26 @@ fn deadline_passed_closes_expired_only_when_nothing_left_the_process() {
         expired,
         "deadline equal to now has passed"
     );
-    assert_eq!(op_close(&plan, "b"), expired);
     assert_eq!(op_close(&plan, "c").unwrap().0, OperationClose::Unknown);
     assert_eq!(op_close(&plan, "d").unwrap().0, OperationClose::Unknown);
     assert_eq!(op_close(&plan, "e").unwrap().0, OperationClose::Interrupted);
-    assert_eq!(fx_close(&plan, "a1"), Some(EffectClose::NotDispatched));
 }
 
 #[test]
 fn already_closed_operations_get_no_write() {
-    let plan = run(
-        &[
-            op("a", OperationPhase::Interrupted),
-            op("b", OperationPhase::Unknown),
-        ],
-        &[],
-    );
+    let plan = run(&[op("b", OperationPhase::Unknown)], &[]);
     assert!(plan.is_empty(), "{plan:?}");
 }
 
 #[test]
-fn prepared_effects_close_under_any_dead_operation() {
+fn a_dead_attempt_of_a_live_operation_is_unknown() {
     let mut live = op("c", OperationPhase::Accepted);
     live.epoch = LIVE.into();
     let plan = run(
-        &[
-            op("a", OperationPhase::Interrupted),
-            op("b", OperationPhase::Unknown),
-            live,
-        ],
-        &[
-            fx("a1", "a", Reach::External, EffectPhase::Prepared),
-            fx("b1", "b", Reach::External, EffectPhase::Prepared),
-            // A dead attempt of a live operation: the live owner's business.
-            fx("c1", "c", Reach::External, EffectPhase::Prepared),
-            fx("c2", "c", Reach::External, EffectPhase::Submitting),
-        ],
+        &[op("b", OperationPhase::Unknown), live],
+        &[fx("c2", "c", Reach::External, EffectPhase::Submitting)],
     );
     assert!(plan.operations.is_empty(), "{plan:?}");
-    assert_eq!(fx_close(&plan, "a1"), Some(EffectClose::NotDispatched));
-    assert_eq!(fx_close(&plan, "b1"), Some(EffectClose::NotDispatched));
-    assert_eq!(fx_close(&plan, "c1"), None);
     assert_eq!(
         fx_close(&plan, "c2"),
         Some(EffectClose::Unknown),
@@ -303,17 +267,15 @@ fn unknown_operation_still_gets_its_submitting_effects_closed() {
 #[test]
 fn effects_of_finished_operations_are_judged_alone() {
     // "z" is not passed in: its operation is finished. A compensation that
-    // was submitting is still unknown; a prepared one is left alone.
+    // was submitting is still unknown; an in-process one was lost.
     let plan = run(
         &[],
         &[
             fx("z1", "z", Reach::External, EffectPhase::Submitting),
-            fx("z2", "z", Reach::External, EffectPhase::Prepared),
             fx("z3", "z", Reach::InProcess, EffectPhase::Submitting),
         ],
     );
     assert_eq!(fx_close(&plan, "z1"), Some(EffectClose::Unknown));
-    assert_eq!(fx_close(&plan, "z2"), None);
     assert_eq!(fx_close(&plan, "z3"), Some(EffectClose::LostWithProcess));
 }
 
@@ -370,10 +332,8 @@ fn rehold_follows_how_each_operation_ends() {
     a.reservation = reserve("t1", 2);
     let mut b = op("b", OperationPhase::Unknown); // already Unknown
     b.reservation = reserve("t1", 1);
-    let mut c = op("c", OperationPhase::Accepted); // closes Interrupted
+    let mut c = op("c", OperationPhase::Accepted); // closes Interrupted: finished
     c.reservation = reserve("t1", 1);
-    let mut h = op("h", OperationPhase::Interrupted); // already Interrupted
-    h.reservation = reserve("t2", 4);
     let mut d = op("d", OperationPhase::Accepted); // closes Expired
     d.reservation = reserve("t1", 1);
     d.expires_at = Some(1);
@@ -381,7 +341,7 @@ fn rehold_follows_how_each_operation_ends() {
     e.reservation = reserve("t1", 1);
     e.epoch = LIVE.into();
     let g = op("g", OperationPhase::Committing); // never reserved
-    let plan = run(&[a, b, c, d, e, g, h], &[]);
+    let plan = run(&[a, b, c, d, e, g], &[]);
     let entry = |record: &str, tenant: &str, reserve: u16| Rehold {
         record: record.into(),
         original: OriginalId::new(format!("orig-{record}")).unwrap(),
@@ -394,15 +354,7 @@ fn rehold_follows_how_each_operation_ends() {
             },
         },
     };
-    assert_eq!(
-        plan.rehold,
-        vec![
-            entry("a", "t1", 2),
-            entry("b", "t1", 1),
-            entry("c", "t1", 1),
-            entry("h", "t2", 4),
-        ]
-    );
+    assert_eq!(plan.rehold, vec![entry("a", "t1", 2), entry("b", "t1", 1),]);
 }
 
 #[test]
@@ -438,9 +390,9 @@ fn stream_operations_rehold_as_later_stage_streams() {
     expired.expires_at = Some(1);
     let plan = run(
         &[
-            stream("a", OperationPhase::Accepted),   // closes Interrupted
+            stream("a", OperationPhase::Accepted), // closes Interrupted: none
             stream("b", OperationPhase::Committing), // closes Unknown
-            stream("c", OperationPhase::Unknown),    // already Unknown
+            stream("c", OperationPhase::Unknown),  // already Unknown
             expired,
         ],
         &[],
@@ -457,14 +409,6 @@ fn stream_operations_rehold_as_later_stage_streams() {
     assert_eq!(
         kinds,
         vec![
-            (
-                "a",
-                later,
-                Units {
-                    journal: 3,
-                    receipts: 1
-                }
-            ),
             (
                 "b",
                 later,
@@ -508,15 +452,14 @@ fn state_independent_kinds_rehold_unchanged() {
     );
 }
 
-/// The quota-full expiry, for a native offer to three recipients and for a
-/// stream: an un-retried Interrupted operation must still be able to write
-/// its finish as failed `expired` when the store is otherwise full. Native:
-/// `r` = 4, the finish writes 4 journal rows (three `connection_retired` plus
-/// the operation fact) and one receipt. Stream: the finish is sized as the
-/// room the store keeps for it today in a later stage (3 journal rows, one
-/// receipt).
+/// The quota-full finish of an Unknown operation, for a native offer to three
+/// recipients and for a stream: its reconciled finish must still fit when the
+/// store is otherwise full. Native: `r` = 4, a finish other than Completed
+/// writes 4 journal rows (three `connection_retired` plus the operation fact)
+/// and one receipt. Stream: the room the store keeps for it in a later stage
+/// (3 journal rows, one receipt).
 #[test]
-fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
+fn an_unknown_operation_can_still_finish_with_the_quota_full() {
     use crate::capacity::{Budget, CapacityLedger, Scope};
     const RECIPIENTS: u16 = 3;
     let r = RECIPIENTS + 1;
@@ -537,12 +480,10 @@ fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
         ),
     ];
     for (reservation, finish) in cases {
-        let mut a = op("a", OperationPhase::Accepted);
+        let mut a = op("a", OperationPhase::Committing);
         a.reservation = reservation;
-        a.expires_at = Some(500);
-        // First restart, before the deadline: closes Interrupted, re-held.
-        let plan = run_at(std::slice::from_ref(&a), &[], 100);
-        assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Interrupted);
+        let plan = run(std::slice::from_ref(&a), &[]);
+        assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Unknown);
         let entry = &plan.rehold[0];
         let mut ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
         let held = ledger
@@ -575,14 +516,8 @@ fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
         let (journal, receipts) = budgets(none);
         assert!(!ledger.fits(Scope::All, journal, receipts, one_row));
 
-        // The deadline passes: Expired, nothing more held, and the finish
-        // fits once the operation's own entry is released for it.
-        let mut interrupted = a.clone();
-        interrupted.phase = OperationPhase::Interrupted;
-        interrupted.revision += 1;
-        let later = run_at(&[interrupted], &[], 600);
-        assert_eq!(op_close(&later, "a").unwrap().0, OperationClose::Expired);
-        assert!(later.rehold.is_empty());
+        // Reconciliation finishes it: the entry is released for its finish,
+        // which fits.
         assert_eq!(ledger.release(&entry.record), Some(held));
         assert!(ledger.fits(Scope::All, journal, receipts, finish));
 
@@ -598,6 +533,90 @@ fn an_unretried_interrupted_operation_can_still_expire_with_the_quota_full() {
         };
         let (journal, receipts) = budgets(taken);
         assert!(!ledger.fits(Scope::All, journal, receipts, finish));
+    }
+}
+
+/// An Interrupted operation is a finished failure (`failed`, code
+/// `interrupted`): it holds no quota after the restart, and a retry of the
+/// same original is one admission, counted once, that fits with exactly its
+/// own room free.
+#[test]
+fn an_interrupted_operation_holds_no_quota_and_a_retry_counts_once() {
+    use crate::capacity::{Budget, CapacityError, CapacityLedger, Scope};
+    const R: u16 = 4;
+    for reserved in [Reserved::Native { reserve: R }, Reserved::Stream] {
+        let mut a = op("a", OperationPhase::Accepted);
+        a.reservation = held("t1", reserved);
+        let plan = run(std::slice::from_ref(&a), &[]);
+        assert_eq!(op_close(&plan, "a").unwrap().0, OperationClose::Interrupted);
+        assert!(plan.rehold.is_empty(), "{reserved:?}: {plan:?}");
+
+        let mut ledger: CapacityLedger<Box<str>> = CapacityLedger::new();
+        for h in &plan.rehold {
+            ledger
+                .rehold(h.record.clone(), h.tenant.clone(), h.kind)
+                .unwrap();
+        }
+        assert_eq!(ledger.held(Scope::All), Units::default());
+
+        // The retry: a new admission of the same original. With room for
+        // exactly one admission, it fits, and the ledger holds it once.
+        let accepted = match reserved {
+            Reserved::Native { reserve } => Kind::native(reserve),
+            _ => Kind::stream(),
+        };
+        let one = accepted.units();
+        let exact = |free: u64| Budget {
+            limit: 1_000,
+            consumed: 1_000 - free,
+            other: 0,
+        };
+        let record: Box<str> = "a".into();
+        let t1 = TenantId::new("t1").unwrap();
+        assert_eq!(
+            ledger.admit_kind(
+                record.clone(),
+                t1.clone(),
+                accepted,
+                Units::default(),
+                Scope::All,
+                exact(one.journal),
+                exact(one.receipts),
+            ),
+            Ok(one)
+        );
+        assert_eq!(ledger.held(Scope::All), one, "counted once");
+
+        // Counter-case, the previous rule (re-hold Interrupted too): the
+        // retry finds its own holder taken and the same room counted twice.
+        let mut old: CapacityLedger<Box<str>> = CapacityLedger::new();
+        old.rehold(record.clone(), t1.clone(), accepted.at_restart())
+            .unwrap();
+        assert_eq!(
+            old.admit_kind(
+                record.clone(),
+                t1.clone(),
+                accepted,
+                Units::default(),
+                Scope::All,
+                exact(one.journal),
+                exact(one.receipts),
+            ),
+            Err(CapacityError::AlreadyReserved)
+        );
+        let under_another_key = old.admit_kind(
+            "a-retry".into(),
+            t1,
+            accepted,
+            Units::default(),
+            Scope::All,
+            exact(one.journal),
+            exact(one.receipts),
+        );
+        assert!(
+            under_another_key.is_err(),
+            "the leaked hold eats the retry's room"
+        );
     }
 }
 
@@ -624,16 +643,14 @@ impl Rng {
     }
 }
 
-const OP_PHASES: [OperationPhase; 6] = [
+const OP_PHASES: [OperationPhase; 5] = [
     OperationPhase::Accepted,
     OperationPhase::Preparing,
     OperationPhase::Ready,
     OperationPhase::Committing,
-    OperationPhase::Interrupted,
     OperationPhase::Unknown,
 ];
-const FX_PHASES: [EffectPhase; 7] = [
-    EffectPhase::Prepared,
+const FX_PHASES: [EffectPhase; 6] = [
     EffectPhase::Submitting,
     EffectPhase::Confirmed { undone: false },
     EffectPhase::Confirmed { undone: true },
@@ -696,7 +713,8 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
 }
 
 /// Apply a plan the way the durable store would, keeping only unfinished
-/// operations (Expired is terminal).
+/// operations. Interrupted and Expired are both finished failures (`failed`
+/// with code `interrupted` or `expired`), so they leave the unfinished set.
 fn apply(
     ops: &[OperationRecord],
     effects: &[EffectRecord],
@@ -709,24 +727,21 @@ fn apply(
         assert_eq!(o.revision, d.from_revision);
         assert_eq!(o.phase, d.from);
         o.revision += 1;
-        o.phase = match d.to {
-            OperationClose::Interrupted => OperationPhase::Interrupted,
-            OperationClose::Unknown => OperationPhase::Unknown,
-            OperationClose::Expired => OperationPhase::Accepted, // removed below
-        };
+        if d.to == OperationClose::Unknown {
+            o.phase = OperationPhase::Unknown;
+        }
     }
-    let expired: HashSet<_> = plan
+    let finished: HashSet<_> = plan
         .operations
         .iter()
-        .filter(|d| d.to == OperationClose::Expired)
+        .filter(|d| d.to != OperationClose::Unknown)
         .map(|d| d.record.clone())
         .collect();
-    ops.retain(|o| !expired.contains(&o.record));
+    ops.retain(|o| !finished.contains(&o.record));
     for d in &plan.effects {
         let e = effects.iter_mut().find(|e| e.effect == d.effect).unwrap();
         assert_eq!(e.phase, d.from);
         e.phase = match d.to {
-            EffectClose::NotDispatched => EffectPhase::Cancelled,
             EffectClose::LostWithProcess => EffectPhase::Failed,
             EffectClose::Unknown => EffectPhase::Unknown,
         };
@@ -737,10 +752,7 @@ fn apply(
 /// Independent oracle, written as the full truth table from the design rather
 /// than from `Outside::note`: does this attempt mean something may have
 /// changed outside the dead process and is not known to be settled?
-const MAY_HAVE_LEFT: [(Reach, EffectPhase, bool); 14] = [
-    // Never sent: nothing left.
-    (Reach::External, EffectPhase::Prepared, false),
-    (Reach::InProcess, EffectPhase::Prepared, false),
+const MAY_HAVE_LEFT: [(Reach, EffectPhase, bool); 12] = [
     // Sent, no answer: an external one may have arrived; an in-process one
     // died with the process.
     (Reach::External, EffectPhase::Submitting, true),
@@ -816,11 +828,10 @@ fn property_never_resubmits_and_closes_every_dead_attempt() {
             let e = effects.iter().find(|e| e.effect == d.effect).unwrap();
             assert_eq!(&*e.epoch, DEAD, "seed {seed}");
             assert_eq!(e.attempt, d.attempt, "seed {seed}: same attempt ID");
-            // Only an undispatched or submitting attempt is ever written, and
-            // never into a phase that dispatches.
+            // Only a submitting attempt is ever written, and never into a
+            // phase that dispatches.
             match (e.phase, e.reach, d.to) {
-                (EffectPhase::Prepared, _, EffectClose::NotDispatched)
-                | (EffectPhase::Submitting, Reach::External, EffectClose::Unknown)
+                (EffectPhase::Submitting, Reach::External, EffectClose::Unknown)
                 | (EffectPhase::Submitting, Reach::InProcess, EffectClose::LostWithProcess) => {}
                 other => panic!("seed {seed}: forbidden effect write {other:?}"),
             }
@@ -871,32 +882,12 @@ fn property_interrupted_only_when_nothing_left_the_process() {
                     matches!(
                         end,
                         Some(OperationClose::Interrupted | OperationClose::Expired)
-                    ) || (end.is_none() && o.phase == OperationPhase::Interrupted),
+                    ),
                     "seed {seed}: {o:?} got {end:?}"
                 );
                 let expired = o.expires_at.is_some_and(|at| at <= 100);
                 assert_eq!(end == Some(OperationClose::Expired), expired, "seed {seed}");
             }
-        }
-        // A prepared attempt closes exactly when a dead epoch owned its
-        // operation.
-        for e in &effects {
-            if &*e.epoch != DEAD || e.phase != EffectPhase::Prepared {
-                continue;
-            }
-            let dead_op = ops
-                .iter()
-                .any(|o| o.record == e.record && &*o.epoch == DEAD);
-            let close = plan
-                .effects
-                .iter()
-                .find(|d| d.effect == e.effect)
-                .map(|d| d.to);
-            assert_eq!(
-                close,
-                dead_op.then_some(EffectClose::NotDispatched),
-                "seed {seed}: {e:?}"
-            );
         }
     }
 }
@@ -910,31 +901,27 @@ fn property_recovery_reaches_a_fixed_point_in_one_pass() {
         let (ops2, effects2) = apply(&ops, &effects, &plan);
         let again = run_at(&ops2, &effects2, 100);
         assert!(again.is_empty(), "seed {seed}: second pass wrote {again:?}");
-        // Every dead operation is now closed.
+        // Every dead operation still unfinished is now Unknown; the rest
+        // finished as Interrupted or Expired and left the set.
         for o in &ops2 {
             if &*o.epoch == DEAD {
-                assert!(
-                    matches!(
-                        o.phase,
-                        OperationPhase::Interrupted | OperationPhase::Unknown
-                    ),
-                    "seed {seed}: {o:?}"
-                );
+                assert_eq!(o.phase, OperationPhase::Unknown, "seed {seed}: {o:?}");
             }
         }
     }
 }
 
 #[test]
-fn property_rehold_is_exactly_the_unfinished_reservations() {
+fn property_rehold_is_exactly_the_unknown_reservations() {
     for seed in 0..CASES {
         let mut rng = Rng(seed);
         let (ops, effects) = generate(&mut rng);
         let plan = run_at(&ops, &effects, 100);
         let (after, after_fx) = apply(&ops, &effects, &plan);
         // Oracle from the applied state, not from the code's branch: every
-        // dead operation still unfinished after the pass, with a reservation,
-        // is held again with the units budget.rs charges an operation whose
+        // dead operation that is Unknown after the pass (Interrupted is a
+        // finished failure and holds nothing), with a reservation, is held
+        // again with the units budget.rs charges an operation whose
         // state is no longer accepted or preparing (written from its SQL, not
         // from capacity's tables).
         let mut expected: Vec<_> = after
@@ -942,13 +929,10 @@ fn property_rehold_is_exactly_the_unfinished_reservations() {
             .filter(|o| &*o.epoch == DEAD)
             .filter_map(|o| {
                 let r = o.reservation.clone()?;
-                assert!(
-                    matches!(
-                        o.phase,
-                        OperationPhase::Unknown | OperationPhase::Interrupted
-                    ),
-                    "seed {seed}: dead operation left {:?}",
-                    o.phase
+                assert_eq!(
+                    o.phase,
+                    OperationPhase::Unknown,
+                    "seed {seed}: dead operation left unfinished"
                 );
                 let (journal, receipts) = match r.kind {
                     Reserved::Native { reserve } => (u64::from(reserve) + 1, 1),
