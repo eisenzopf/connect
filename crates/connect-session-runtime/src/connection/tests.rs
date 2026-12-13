@@ -1,0 +1,652 @@
+//! Behaviour tests for one Connection's lifetime. No storage is involved:
+//! each test reads the effects a turn returns and the book's own views.
+use super::*;
+use crate::ids::{ParticipantId, TrackId};
+use crate::Lane;
+
+pub(super) fn pid(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+pub(super) fn cid(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+pub(super) fn oid(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+pub(super) fn rid(s: &str) -> RuntimeConnectionId {
+    RuntimeConnectionId::new(s).unwrap()
+}
+
+pub(super) fn offer() -> Offer {
+    Offer {
+        streams: vec![
+            OfferedStream {
+                id: TrackId::new("audio").unwrap(),
+                medium: Medium::Audio,
+                direction: StreamDirection::SendRecv,
+                codecs: vec!["opus".into(), "g.711-mu".into()],
+            },
+            OfferedStream {
+                id: TrackId::new("video").unwrap(),
+                medium: Medium::Video,
+                direction: StreamDirection::SendOnly,
+                codecs: vec!["vp8".into()],
+            },
+        ],
+    }
+}
+
+pub(super) fn spec(n: &str) -> PrepareSpec {
+    PrepareSpec {
+        connection: cid(&format!("c-{n}")),
+        participant: pid("alice"),
+        membership_epoch: 1,
+        endpoint: EndpointId::new("ep-laptop").unwrap(),
+        runtime_connection: rid(&format!("core-{n}")),
+        generation: 1,
+        replaces: None,
+        offer_original: oid(&format!("op-{n}")),
+        offer: offer(),
+        recipients: [pid("alice"), pid("bob")].into(),
+    }
+}
+
+pub(super) fn request(n: &str, durable: bool) -> OfferRequest {
+    OfferRequest {
+        original: oid(&format!("op-{n}")),
+        connection: cid(&format!("c-{n}")),
+        digest: format!("digest-{n}"),
+        deadline: 100,
+        durable,
+    }
+}
+
+pub(super) fn answer(generation: u64) -> Answer {
+    Answer {
+        streams: vec![NegotiatedStream {
+            id: TrackId::new("audio").unwrap(),
+            medium: Medium::Audio,
+            direction: StreamDirection::SendRecv,
+            codec: "opus".into(),
+            local_id: 1,
+            stream_generation: 1,
+            connection_generation: generation,
+        }],
+    }
+}
+
+const READY: ReadyReport = ReadyReport {
+    stream_revision: 1,
+    participant_revision: 1,
+};
+
+fn accepted(admit: OfferAdmit) -> Effects {
+    match admit {
+        OfferAdmit::Accepted(e) => e,
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+}
+
+fn applied(o: Observed) -> Effects {
+    match o {
+        Observed::Applied(e) => e,
+        other => panic!("expected Applied, got {other:?}"),
+    }
+}
+
+fn attempt_of(effects: &[ConnectionEffect]) -> AttemptId {
+    effects
+        .iter()
+        .find_map(|e| match e {
+            ConnectionEffect::Negotiate { attempt, .. } => Some(*attempt),
+            _ => None,
+        })
+        .expect("negotiate effect")
+}
+
+fn durables(effects: &[ConnectionEffect]) -> Vec<&Durable> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            ConnectionEffect::Durable(d) => Some(d),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Prepare, offer (ephemeral), answer and ready. Returns the attempt.
+fn ready_connection(book: &mut ConnectionBook, n: &str) -> AttemptId {
+    book.prepare(spec(n)).unwrap();
+    let a = attempt_of(&accepted(book.offer(request(n, false), 0).unwrap()));
+    applied(book.answered(&rid(&format!("core-{n}")), a, answer(1)));
+    applied(book.ready(&rid(&format!("core-{n}")), a, READY, 5));
+    a
+}
+
+#[test]
+fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
+    let mut book = ConnectionBook::new(8);
+    let mut all = Vec::new();
+
+    let prepared = book.prepare(spec("1")).unwrap();
+    assert!(durables(&prepared).is_empty(), "prepare is not durable");
+    assert!(matches!(prepared[..], [ConnectionEffect::Hint { .. }]));
+    all.extend(prepared);
+
+    let offered = accepted(book.offer(request("1", false), 0).unwrap());
+    let a = attempt_of(&offered);
+    assert!(matches!(
+        durables(&offered)[..],
+        [Durable::Accepted { deadline: 100, .. }]
+    ));
+    assert!(offered
+        .iter()
+        .any(|e| matches!(e, ConnectionEffect::Schedule { at: 100, .. })));
+    all.extend(offered);
+
+    let answered = applied(book.answered(&rid("core-1"), a, answer(1)));
+    assert!(answered.is_empty(), "an answer writes nothing");
+    assert_eq!(
+        book.status(&oid("op-1")).unwrap().phase,
+        OfferPhase::Answered
+    );
+
+    let ready = applied(book.ready(&rid("core-1"), a, READY, 7));
+    match durables(&ready)[..] {
+        [Durable::Finished {
+            outcome: OfferOutcome::Completed,
+            fact,
+            readiness: Some(r),
+            recipients,
+            ..
+        }] => {
+            assert_eq!(fact.state, ConnectionState::Ready);
+            assert_eq!(fact.generation, 1);
+            assert_eq!(fact.stream_revision, Some(1));
+            assert_eq!(r.streams, answer(1).streams);
+            assert_eq!(recipients, &book.recipients_of(&cid("c-1")));
+        }
+        ref other => panic!("{other:?}"),
+    }
+    all.extend(ready);
+    let view = book.get(&cid("c-1")).unwrap();
+    assert_eq!(view.fact.state, ConnectionState::Ready);
+    assert_eq!(view.observed_at, Some(7));
+    assert_eq!(view.attempt, Some(a), "ready keeps its physical binding");
+
+    let retiring = book.retire(&cid("c-1"), RetireCause::Ended).unwrap();
+    assert!(matches!(
+        retiring[..],
+        [ConnectionEffect::Release { generation: 1, .. }]
+    ));
+    assert_eq!(
+        book.get(&cid("c-1")).unwrap().fact.state,
+        ConnectionState::Retiring
+    );
+    assert!(durables(&retiring).is_empty(), "retiring is transient");
+    all.extend(retiring);
+
+    let retired = applied(book.released(&rid("core-1"), a));
+    match durables(&retired)[..] {
+        [Durable::Retired { fact, cause, .. }] => {
+            assert_eq!(*cause, RetireCause::Ended);
+            assert_eq!(fact.state, ConnectionState::Retired);
+            assert_eq!(fact.generation, 2, "retirement advances the generation");
+        }
+        ref other => panic!("{other:?}"),
+    }
+    all.extend(retired);
+
+    assert_eq!(durables(&all).len(), 3);
+    assert_eq!(
+        book.stats(),
+        BookStats {
+            resident: 1,
+            live: 0,
+            bound_attempts: 0,
+            retained_terminal: 1
+        }
+    );
+}
+
+#[test]
+fn durable_profile_negotiates_only_after_the_reservation_commits() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let offered = accepted(book.offer(request("1", true), 0).unwrap());
+    assert!(!offered
+        .iter()
+        .any(|e| matches!(e, ConnectionEffect::Negotiate { .. })));
+    assert_eq!(
+        book.status(&oid("op-1")).unwrap().phase,
+        OfferPhase::Reserving
+    );
+    assert_eq!(book.get(&cid("c-1")).unwrap().attempt, None);
+
+    let started = book.reserved(&oid("op-1")).unwrap();
+    attempt_of(&started);
+    assert!(
+        book.reserved(&oid("op-1")).unwrap().is_empty(),
+        "duplicate confirm"
+    );
+}
+
+#[test]
+fn a_failed_reservation_records_nothing_and_allows_a_new_offer() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    accepted(book.offer(request("1", true), 0).unwrap());
+    assert!(book.reservation_failed(&oid("op-1")).unwrap().is_empty());
+    assert_eq!(book.status(&oid("op-1")), None);
+    let again = accepted(book.offer(request("1", true), 0).unwrap());
+    assert_eq!(durables(&again).len(), 1);
+}
+
+#[test]
+fn replay_returns_status_and_another_digest_conflicts() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    accepted(book.offer(request("1", false), 0).unwrap());
+    match book.offer(request("1", false), 1).unwrap() {
+        OfferAdmit::Replay(s) => assert_eq!(s.phase, OfferPhase::Negotiating),
+        other => panic!("{other:?}"),
+    }
+    let mut other = request("1", false);
+    other.digest = "different".into();
+    assert_eq!(book.offer(other, 1), Err(ConnectionError::Conflict));
+    let mut foreign = request("1", false);
+    foreign.original = oid("op-someone-else");
+    assert_eq!(book.offer(foreign, 1), Err(ConnectionError::Conflict));
+}
+
+#[test]
+fn stale_and_foreign_reports_change_nothing() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    let wrong = AttemptId(a.0 + 99);
+    let before = book.get(&cid("c-1"));
+    assert_eq!(
+        book.answered(&rid("core-1"), wrong, answer(1)),
+        Observed::Stale
+    );
+    assert_eq!(book.ready(&rid("core-1"), wrong, READY, 1), Observed::Stale);
+    assert_eq!(book.released(&rid("core-1"), wrong), Observed::Stale);
+    assert_eq!(book.refused(&rid("core-unknown"), a), Observed::Stale);
+    assert_eq!(book.get(&cid("c-1")), before);
+}
+
+type Mutation = Box<dyn Fn(&mut Answer)>;
+
+#[test]
+fn answers_must_narrow_the_offer() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    let r = rid("core-1");
+    let bad: Vec<Mutation> = vec![
+        Box::new(|x| x.streams[0].connection_generation = 2),
+        Box::new(|x| x.streams[0].codec = "h264".into()),
+        Box::new(|x| x.streams[0].medium = Medium::Video),
+        Box::new(|x| x.streams[0].id = TrackId::new("screen").unwrap()),
+        Box::new(|x| x.streams[0].stream_generation = 0),
+        Box::new(|x| x.streams.clear()),
+        Box::new(|x| {
+            let dup = x.streams[0].clone();
+            x.streams.push(dup)
+        }),
+        // Offered send-only; an answer may not widen it to receive.
+        Box::new(|x| {
+            x.streams[0] = NegotiatedStream {
+                id: TrackId::new("video").unwrap(),
+                medium: Medium::Video,
+                direction: StreamDirection::SendRecv,
+                codec: "vp8".into(),
+                local_id: 2,
+                stream_generation: 1,
+                connection_generation: 1,
+            }
+        }),
+    ];
+    for mutate in bad {
+        let mut x = answer(1);
+        mutate(&mut x);
+        assert_eq!(book.answered(&r, a, x), Observed::Invalid);
+    }
+    assert_eq!(
+        book.ready(&r, a, READY, 1),
+        Observed::Invalid,
+        "ready before answer"
+    );
+    applied(book.answered(&r, a, answer(1)));
+    assert_eq!(book.answered(&r, a, answer(1)), Observed::Duplicate);
+    let mut changed = answer(1);
+    changed.streams[0].codec = "g.711-mu".into();
+    assert_eq!(book.answered(&r, a, changed), Observed::Invalid);
+    let zero = ReadyReport {
+        stream_revision: 0,
+        participant_revision: 1,
+    };
+    assert_eq!(book.ready(&r, a, zero, 1), Observed::Invalid);
+    applied(book.ready(&r, a, READY, 1));
+    assert_eq!(book.ready(&r, a, READY, 2), Observed::Duplicate);
+}
+
+#[test]
+fn cancel_before_attempt_finishes_and_retires_in_one_record() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    accepted(book.offer(request("1", true), 0).unwrap());
+    let effects = book.cancel(&oid("op-1")).unwrap();
+    match durables(&effects)[..] {
+        [Durable::Finished {
+            outcome: OfferOutcome::Cancelled,
+            fact,
+            readiness: None,
+            ..
+        }] => {
+            assert_eq!(fact.state, ConnectionState::Retired);
+            assert_eq!(fact.generation, 2);
+        }
+        ref other => panic!("{other:?}"),
+    }
+    assert_eq!(book.cancel(&oid("op-1")), Err(ConnectionError::Finished));
+    // A late confirmation of the reservation starts nothing.
+    assert!(book.reserved(&oid("op-1")).unwrap().is_empty());
+}
+
+#[test]
+fn cancel_during_negotiation_aborts_and_finishes_on_release() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    applied(book.answered(&rid("core-1"), a, answer(1)));
+    let effects = book.cancel(&oid("op-1")).unwrap();
+    assert!(matches!(effects[..], [ConnectionEffect::Abort { attempt, .. }] if attempt == a));
+    assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
+    // Late readiness from the aborted attempt never completes the original.
+    assert_eq!(book.ready(&rid("core-1"), a, READY, 3), Observed::Stale);
+    let done = applied(book.released(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&done)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Cancelled,
+            ..
+        }]
+    ));
+    assert_eq!(book.stats().bound_attempts, 0);
+    assert_eq!(book.released(&rid("core-1"), a), Observed::Stale);
+}
+
+#[test]
+fn the_deadline_expires_only_unfinished_originals() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    assert!(book.expire(&oid("op-1"), 99).is_empty(), "early wake");
+    let effects = book.expire(&oid("op-1"), 100);
+    assert!(matches!(effects[..], [ConnectionEffect::Abort { .. }]));
+    assert!(
+        book.expire(&oid("op-1"), 101).is_empty(),
+        "already aborting"
+    );
+    let done = applied(book.refused(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&done)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Expired,
+            ..
+        }]
+    ));
+
+    // A ready Connection ignores its old deadline.
+    let b = ready_connection(&mut book, "2");
+    assert!(book.expire(&oid("op-2"), 1_000).is_empty());
+    assert_eq!(book.get(&cid("c-2")).unwrap().attempt, Some(b));
+    assert!(book.expire(&oid("op-unknown"), 1_000).is_empty());
+}
+
+#[test]
+fn adapter_refusal_and_drop_are_distinct_outcomes() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    let refused = applied(book.refused(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&refused)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Refused,
+            ..
+        }]
+    ));
+
+    book.prepare(spec("2")).unwrap();
+    let b = attempt_of(&accepted(book.offer(request("2", false), 0).unwrap()));
+    let dropped = applied(book.released(&rid("core-2"), b));
+    assert!(matches!(
+        durables(&dropped)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Failed,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn uncertain_negotiation_finishes_unknown_and_retires_on_later_release() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    let unknown = applied(book.uncertain(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&unknown)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Unknown,
+            fact: ConnectionFact {
+                state: ConnectionState::Unknown,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert_eq!(book.uncertain(&rid("core-1"), a), Observed::Duplicate);
+    assert_eq!(
+        book.get(&cid("c-1")).unwrap().attempt,
+        Some(a),
+        "still bound"
+    );
+    // Cleanup asks once.
+    let release = book.retire(&cid("c-1"), RetireCause::Ended).unwrap();
+    assert!(matches!(release[..], [ConnectionEffect::Release { .. }]));
+    assert!(book
+        .retire(&cid("c-1"), RetireCause::Ended)
+        .unwrap()
+        .is_empty());
+    let retired = applied(book.released(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&retired)[..],
+        [Durable::Retired {
+            cause: RetireCause::Ended,
+            ..
+        }]
+    ));
+    assert_eq!(book.stats().bound_attempts, 0);
+}
+
+#[test]
+fn an_unrequested_release_of_a_ready_connection_is_lost() {
+    let mut book = ConnectionBook::new(8);
+    let a = ready_connection(&mut book, "1");
+    let retired = applied(book.released(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&retired)[..],
+        [Durable::Retired {
+            cause: RetireCause::Lost,
+            ..
+        }]
+    ));
+    assert!(book
+        .retire(&cid("c-1"), RetireCause::Ended)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn retiring_a_connection_that_was_never_offered_is_only_a_hint() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let effects = book.retire(&cid("c-1"), RetireCause::Revoked).unwrap();
+    assert!(matches!(effects[..], [ConnectionEffect::Hint { .. }]));
+    assert_eq!(
+        book.offer(request("1", false), 0),
+        Err(ConnectionError::WrongState)
+    );
+}
+
+#[test]
+fn retiring_during_negotiation_ends_the_original() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = attempt_of(&accepted(book.offer(request("1", false), 0).unwrap()));
+    let effects = book.retire(&cid("c-1"), RetireCause::Ended).unwrap();
+    assert!(matches!(effects[..], [ConnectionEffect::Abort { .. }]));
+    let done = applied(book.released(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&done)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Ended,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn prepare_rejects_duplicates_bad_offers_and_bad_lineage() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    assert_eq!(book.prepare(spec("1")), Err(ConnectionError::Exists));
+    let mut same_core = spec("2");
+    same_core.runtime_connection = rid("core-1");
+    assert_eq!(book.prepare(same_core), Err(ConnectionError::Exists));
+
+    let mut empty = spec("3");
+    empty.offer.streams.clear();
+    assert_eq!(book.prepare(empty), Err(ConnectionError::InvalidRequest));
+    let mut dup = spec("3");
+    dup.offer.streams.push(dup.offer.streams[0].clone());
+    assert_eq!(book.prepare(dup), Err(ConnectionError::InvalidRequest));
+    let mut zero = spec("3");
+    zero.generation = 0;
+    assert_eq!(book.prepare(zero), Err(ConnectionError::InvalidRequest));
+
+    let mut same_gen = spec("4");
+    same_gen.replaces = Some(cid("c-1"));
+    assert_eq!(book.prepare(same_gen), Err(ConnectionError::InvalidRequest));
+    let mut other_person = spec("4");
+    other_person.replaces = Some(cid("c-1"));
+    other_person.generation = 2;
+    other_person.participant = pid("bob");
+    assert_eq!(
+        book.prepare(other_person),
+        Err(ConnectionError::InvalidRequest)
+    );
+    let mut successor = spec("4");
+    successor.replaces = Some(cid("c-1"));
+    successor.generation = 2;
+    book.prepare(successor).unwrap();
+}
+
+#[test]
+fn offer_deadline_must_be_in_the_future() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    assert_eq!(
+        book.offer(request("1", false), 100),
+        Err(ConnectionError::Expired)
+    );
+}
+
+#[test]
+fn retained_terminal_entries_are_bounded() {
+    let mut book = ConnectionBook::new(2);
+    for n in 0..5 {
+        let n = n.to_string();
+        let a = ready_connection(&mut book, &n);
+        book.retire(&cid(&format!("c-{n}")), RetireCause::Ended)
+            .unwrap();
+        applied(book.released(&rid(&format!("core-{n}")), a));
+    }
+    let s = book.stats();
+    assert_eq!((s.resident, s.retained_terminal, s.live), (2, 2, 0));
+    assert_eq!(book.status(&oid("op-0")), None, "evicted from memory");
+    assert!(book.status(&oid("op-4")).is_some());
+    assert_eq!(book.resolve(&rid("core-0")), None);
+}
+
+#[test]
+fn effects_are_routed_to_the_host_lanes() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let effects = accepted(book.offer(request("1", false), 0).unwrap());
+    let lanes: Vec<Lane> = effects.iter().map(ConnectionEffect::lane).collect();
+    assert_eq!(lanes, vec![Lane::Store, Lane::Timer, Lane::Media]);
+}
+
+#[test]
+fn work_and_effects_do_not_depend_on_resident_connections() {
+    fn lifetime(book: &mut ConnectionBook) -> Vec<ConnectionEffect> {
+        let mut all = book.prepare(spec("probe")).unwrap();
+        let offered = accepted(book.offer(request("probe", false), 0).unwrap());
+        let a = attempt_of(&offered);
+        all.extend(offered);
+        all.extend(applied(book.answered(&rid("core-probe"), a, answer(1))));
+        all.extend(applied(book.ready(&rid("core-probe"), a, READY, 1)));
+        all.extend(book.retire(&cid("c-probe"), RetireCause::Ended).unwrap());
+        all.extend(applied(book.released(&rid("core-probe"), a)));
+        // Attempt IDs differ with history; compare everything else.
+        all.into_iter()
+            .map(|e| match e {
+                ConnectionEffect::Negotiate {
+                    attempt: _,
+                    original,
+                    connection,
+                    runtime_connection,
+                    generation,
+                    offer,
+                } => ConnectionEffect::Negotiate {
+                    attempt: AttemptId(0),
+                    original,
+                    connection,
+                    runtime_connection,
+                    generation,
+                    offer,
+                },
+                ConnectionEffect::Release {
+                    attempt: _,
+                    connection,
+                    runtime_connection,
+                    generation,
+                } => ConnectionEffect::Release {
+                    attempt: AttemptId(0),
+                    connection,
+                    runtime_connection,
+                    generation,
+                },
+                other => other,
+            })
+            .collect()
+    }
+    let mut empty = ConnectionBook::new(16);
+    let mut crowded = ConnectionBook::new(16);
+    for n in 0..10_000 {
+        let n = format!("bg{n}");
+        crowded.prepare(spec(&n)).unwrap();
+        if let OfferAdmit::Accepted(e) = crowded.offer(request(&n, false), 0).unwrap() {
+            let a = attempt_of(&e);
+            crowded.answered(&rid(&format!("core-{n}")), a, answer(1));
+        }
+    }
+    assert_eq!(lifetime(&mut empty), lifetime(&mut crowded));
+    assert_eq!(crowded.stats().live, 10_000);
+    assert_eq!(crowded.stats().bound_attempts, 10_000);
+}

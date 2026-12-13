@@ -13,6 +13,7 @@
 //! a later turn. Packets never enter this crate. [`Host`] routes effects so
 //! that media work never waits behind a durable write.
 
+pub mod connection;
 mod directory;
 mod host;
 mod ids;
