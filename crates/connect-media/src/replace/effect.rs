@@ -280,10 +280,6 @@ pub enum OwnerEvent {
         original: String,
         credential: String,
     },
-    /// Core's metadata try-lock was released (was C1 preparation's 20 ms
-    /// busy retry). A step refused with `ControlError::MetadataBusy` waits
-    /// for this, never for a timer.
-    CoreFree { original: String },
     /// The endpoint under preparation reported a media signal changing (was
     /// C1's per-audio-tick duplex re-ask). `on` is the signal's current
     /// state: duplex I/O, the decoder observation and remote audio delivery
@@ -322,7 +318,6 @@ impl OwnerEvent {
             | OwnerEvent::CoreAvailable { original }
             | OwnerEvent::Deadline { original }
             | OwnerEvent::RouteRevoked { original, .. }
-            | OwnerEvent::CoreFree { original }
             | OwnerEvent::EndpointMedia { original, .. } => original,
         }
     }

@@ -15,7 +15,7 @@ fn ev(p: &mut Preparation, event: OwnerEvent) -> Vec<Action> {
 fn core_free(p: &mut Preparation) -> Vec<Action> {
     ev(
         p,
-        OwnerEvent::CoreFree {
+        OwnerEvent::CoreAvailable {
             original: OP.into(),
         },
     )
@@ -347,7 +347,7 @@ fn a_retry_that_plans_a_full_activation_stops_uncertain() {
 }
 
 #[test]
-fn a_retry_that_runs_out_of_time_is_busy() {
+fn a_retry_that_runs_out_of_time_is_expired() {
     // Waiting for Core, re-planning, and re-reading.
     for progress in 0..3 {
         let mut p = muted_core();
@@ -362,7 +362,7 @@ fn a_retry_that_runs_out_of_time_is_busy() {
             deadline(&mut p),
             vec![
                 record(OP, Phase::Activate, false),
-                Action::Fail(LiveRefusal::Busy)
+                Action::Fail(LiveRefusal::Expired)
             ]
         );
     }
@@ -520,7 +520,7 @@ fn the_deadline_ends_every_wait() {
         deadline(&mut p),
         vec![
             Action::Probe { on: false },
-            Action::Fail(LiveRefusal::Stale)
+            Action::Fail(LiveRefusal::Expired)
         ]
     );
     // Waiting for a confirmation, and for Core during observation.
@@ -532,7 +532,7 @@ fn the_deadline_ends_every_wait() {
         } else {
             Ok(Confirmation::Pending)
         }));
-        assert_eq!(deadline(&mut p), vec![Action::Fail(LiveRefusal::Stale)]);
+        assert_eq!(deadline(&mut p), vec![Action::Fail(LiveRefusal::Expired)]);
     }
 }
 
@@ -545,7 +545,7 @@ fn a_deadline_while_a_result_is_outstanding_stops_the_next_wait() {
         p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
         vec![
             record(OP, Phase::Activate, false),
-            Action::Fail(LiveRefusal::Busy)
+            Action::Fail(LiveRefusal::Expired)
         ]
     );
     // A result that needs no wait does not go on either: nothing new
@@ -555,7 +555,7 @@ fn a_deadline_while_a_result_is_outstanding_stops_the_next_wait() {
     deadline(&mut p);
     assert_eq!(
         p.on(Report::Observed(Ok(Confirmation::NotRequired))),
-        vec![Action::Fail(LiveRefusal::Stale)]
+        vec![Action::Fail(LiveRefusal::Expired)]
     );
 }
 
@@ -573,7 +573,7 @@ fn a_deadline_during_the_activation_never_reaches_proceed() {
         p.on(Report::CoreActivated(Ok(revisions(&[("c1", 1, 2)])))),
         vec![
             record(OP, Phase::Activate, true),
-            Action::Fail(LiveRefusal::Stale)
+            Action::Fail(LiveRefusal::Expired)
         ]
     );
     assert!(matches!(p.activation(), Some(Capture::Applied { .. })));
@@ -643,7 +643,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
         (
             Preparation::new(OP),
             Input::Read(ReadFor::Attach, Ok(())),
-            vec![Action::Fail(LiveRefusal::Stale)],
+            vec![Action::Fail(LiveRefusal::Expired)],
         ),
         (
             attach_begun(),
@@ -653,7 +653,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             }),
             vec![
                 record(OP, Phase::Attach, false),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
         (
@@ -661,7 +661,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             Input::Read(ReadFor::Attach, Ok(())),
             vec![
                 record(OP, Phase::Attach, false),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
         (
@@ -669,13 +669,13 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             Input::Report(Report::CoreAttached(Ok(()))),
             vec![
                 record(OP, Phase::Attach, true),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
         (
             attached(),
             Input::Report(Report::Planned(Ok(FULL))),
-            vec![Action::Fail(LiveRefusal::Stale)],
+            vec![Action::Fail(LiveRefusal::Expired)],
         ),
         (
             activate_begun(),
@@ -685,7 +685,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             }),
             vec![
                 record(OP, Phase::Activate, false),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
         (
@@ -693,7 +693,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             Input::Report(Report::Prerolled(Ok(lease()))),
             vec![
                 Action::Live(MediaEffect::PreparationSnapshotRegistered { lease: lease() }),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
         (
@@ -704,7 +704,7 @@ fn after_the_deadline_each_outstanding_result_settles_and_stops() {
             }),
             vec![
                 record(OP, Phase::Readiness, true),
-                Action::Fail(LiveRefusal::Stale),
+                Action::Fail(LiveRefusal::Expired),
             ],
         ),
     ];
@@ -776,6 +776,23 @@ fn duplex_media_that_goes_away_sends_the_machine_back_to_wait() {
     lost(&mut p, EndpointSignal::DuplexIo);
     assert_eq!(
         p.on(Report::Observed(Ok(Confirmation::NotRequired))),
+        vec![readers(ReadFor::Signal)]
+    );
+}
+
+#[test]
+fn other_signals_during_the_confirmation_wait_do_not_re_ask_core() {
+    // While duplex media holds, only a confirmation change ends the wait:
+    // real remote audio arriving, or a ready signal repeated, does not.
+    let mut p = ready();
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    p.on(Report::Observed(Ok(Confirmation::Pending)));
+    assert_eq!(signal(&mut p, EndpointSignal::RemoteAudioDelivered), vec![]);
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(signal(&mut p, EndpointSignal::DecoderObserved), vec![]);
+    assert_eq!(lost(&mut p, EndpointSignal::RemoteAudioDelivered), vec![]);
+    assert_eq!(
+        signal(&mut p, EndpointSignal::ConfirmationChanged),
         vec![readers(ReadFor::Signal)]
     );
 }
@@ -1124,10 +1141,12 @@ fn a_read_without_the_scene_of_its_custody_refuses_missing() {
 }
 
 #[test]
-fn an_expired_continuation_or_a_revoked_lease_is_stale() {
+fn an_expired_continuation_is_expired_and_a_revoked_lease_is_stale() {
     assert_eq!(admit(100, true, 99), Ok(()));
-    assert_eq!(admit(100, true, 100), Err(LiveRefusal::Stale));
+    assert_eq!(admit(100, true, 100), Err(LiveRefusal::Expired));
     assert_eq!(admit(100, false, 99), Err(LiveRefusal::Stale));
+    // Expiry is reported as such even when the lease also moved.
+    assert_eq!(admit(100, false, 100), Err(LiveRefusal::Expired));
 }
 
 #[test]
@@ -1309,12 +1328,12 @@ mod snapshot {
     }
 
     #[test]
-    fn an_expired_continuation_refuses_stale() {
+    fn an_expired_continuation_refuses_expired() {
         let owner = LiveGenerations::default();
         let mut p = Preparation::new(OP);
         assert_eq!(
             p.read(ReadFor::Attach, &live(&owner, 10), 10),
-            vec![Action::Fail(LiveRefusal::Stale)]
+            vec![Action::Fail(LiveRefusal::Expired)]
         );
     }
 

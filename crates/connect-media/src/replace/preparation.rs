@@ -29,7 +29,7 @@
 //!   never answers [`Lane::Durable`](crate::replace::preparation::Lane::Durable).
 //! - **Events, no polling, no exceptions.** Both timer loops of the old path
 //!   are gone. A Core step refused with [`ControlError::MetadataBusy`] waits
-//!   for [`OwnerEvent::CoreFree`] (was the 20 ms retry). The duplex wait
+//!   for [`OwnerEvent::CoreAvailable`] (was the 20 ms retry). The duplex wait
 //!   waits for [`OwnerEvent::EndpointMedia`] signals (was the per-audio-tick
 //!   re-ask): it observes once duplex I/O and the decoder report are both in,
 //!   and observes again only when the confirmation changes. Each signal
@@ -41,7 +41,8 @@
 //! - **Deadline.** The owner's [`OwnerEvent::Deadline`] ends every wait at
 //!   once. If it lands while a Core call is outstanding, that result is
 //!   still taken and recorded, and then nothing new starts: no Core call,
-//!   read, begin or Proceed (D2: a deadline before the cut fails).
+//!   read, begin or Proceed (D2: a deadline before the cut fails
+//!   [`LiveRefusal::Expired`]).
 //! - **Probe.** While the endpoint has not shown duplex media and no real
 //!   remote audio arrives, the adapter keeps neutral preparation audio
 //!   flowing ([`Action::Probe`](crate::replace::preparation::Action::Probe)
@@ -361,8 +362,8 @@ impl Preparation {
 
     /// Feed the fresh owner snapshot an [`Action::Read`] asked for. `now` is
     /// Unix seconds: a continuation at or past its expiry is
-    /// [`LiveRefusal::Stale`], as is a snapshot where the preparation lease
-    /// is no longer current.
+    /// [`LiveRefusal::Expired`]; a snapshot where the preparation lease is no
+    /// longer current (cancelled or revoked) is [`LiveRefusal::Stale`].
     pub fn read(&mut self, purpose: ReadFor, live: &ReplaceLive, now: i64) -> Vec<Action> {
         let custody = match self.wanted() {
             Some(Action::Read {
@@ -389,7 +390,7 @@ impl Preparation {
             return Vec::new();
         }
         match event {
-            OwnerEvent::CoreFree { .. } => self.step(Input::CoreFree),
+            OwnerEvent::CoreAvailable { .. } => self.step(Input::CoreFree),
             OwnerEvent::EndpointMedia { signal, on, .. } => {
                 self.step(Input::Endpoint(*signal, *on))
             }
@@ -498,22 +499,20 @@ impl Preparation {
         }
     }
 
-    /// Fails a preparation whose deadline passed in `stage`, with the capture
-    /// it still owes: a phase that was begun and not recorded is recorded
-    /// uncertain. A muted activation that was waiting out a busy Core fails
-    /// `Busy`; everything else fails `Stale`, the crate's refusal for an
-    /// expired replace (the adapter reports it as `expired`).
+    /// Fails a preparation whose deadline passed in `stage` with
+    /// [`LiveRefusal::Expired`] (D2 `expired`), with the capture it still owes: a phase
+    /// that was begun and not recorded is recorded uncertain.
     fn expire(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
         match stage {
-            Stage::ActivateBusy { .. } | Stage::RetryPlan { .. } | Stage::RetryRead { .. } => {
-                self.activation_uncertain(LiveRefusal::Busy)
-            }
-            Stage::ActivateCore { .. } => self.activation_uncertain(LiveRefusal::Stale),
+            Stage::ActivateCore { .. }
+            | Stage::ActivateBusy { .. }
+            | Stage::RetryPlan { .. }
+            | Stage::RetryRead { .. } => self.activation_uncertain(LiveRefusal::Expired),
             Stage::AttachAdmit { .. } | Stage::AttachCore { .. } => fail(
-                LiveRefusal::Stale,
+                LiveRefusal::Expired,
                 vec![record(&self.original, Phase::Attach, false)],
             ),
-            _ => fail(LiveRefusal::Stale, vec![]),
+            _ => fail(LiveRefusal::Expired, vec![]),
         }
     }
 
@@ -745,10 +744,13 @@ fn audience(plan: Plan, revisions: Revisions) -> Audience {
     }
 }
 
-/// A continuation is usable while it has not expired and the preparation
-/// lease (once there is one) is still current.
+/// A continuation is usable while it has not expired (else `Expired`) and
+/// the preparation lease, once there is one, is still current (else
+/// `Stale`: a cancel or revocation moved it).
 fn admit(expires_at: i64, lease_current: bool, now: i64) -> ReadResult {
-    if expires_at <= now || !lease_current {
+    if expires_at <= now {
+        Err(LiveRefusal::Expired)
+    } else if !lease_current {
         Err(LiveRefusal::Stale)
     } else {
         Ok(())
