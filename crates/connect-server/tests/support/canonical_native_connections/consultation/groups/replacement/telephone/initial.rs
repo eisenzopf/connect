@@ -1028,3 +1028,125 @@ async fn refusal_case(mode: Refusal) {
         .await
         .expect("settled original resources and terminal replay drain cleanly");
 }
+
+/// How the callee ends an outbound call before answering.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UnansweredEnd {
+    Busy,
+    NoAnswer,
+    CancelWhileRinging,
+}
+// Ported from gate3_sip_media's
+// sdk_sip_busy_cancel_and_no_answer_have_stable_terminal_states, which dialled
+// through the refused legacy sip_dial and read sip_status. On the canonical
+// API the Invite completes at once; the phone leg is the caller's own child
+// connection.offer operation, read here with public operation.get. Busy and
+// no-answer end failed; cancel while ringing ends cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_telephone_busy_ends_failed_in_public_status() {
+    unanswered_public_status_case(UnansweredEnd::Busy).await;
+}
+async fn unanswered_public_status_case(mode: UnansweredEnd) {
+    let ConfiguredInitial { f, peer, .. } =
+        configured_initial(None, if mode == UnansweredEnd::NoAnswer { 3 } else { 30 }).await;
+    if mode == UnansweredEnd::Busy {
+        peer.reject_invite
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let mut input =
+        connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
+    input.tenant_id = Some("tnt_default".into());
+    let room = client
+        .create_conversation("unanswered-room", input)
+        .await
+        .unwrap();
+    let target = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == f.peer.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    let invite = connect_protocol::session_control::Request {
+        operation_id: "public-unanswered-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: None,
+        action: connect_protocol::session_control::Action::Invite {
+            participants: vec![target.clone()],
+            medium: "voice".into(),
+            intent: "call".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    };
+    client.session_command(invite).await.unwrap();
+    let scope = || CommandScope {
+        conversation_id: Some(room.id.clone()),
+        ..Default::default()
+    };
+    let parent = serde_json::to_value(
+        client
+            .operation_get("public-unanswered-invite", scope())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let parent_record = parent["record_id"].as_str().unwrap().to_owned();
+    let leg = format!(
+        "tinit_{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(format!("{parent_record}\0{target}")))
+    );
+    until(|| peer.unique() == 1).await;
+    if mode == UnansweredEnd::CancelWhileRinging {
+        let actor = f.server.store.authenticate(&f.client.credential).unwrap();
+        let view = f
+            .server
+            .store
+            .session_view(&actor.credential_id, &room.id, "native-session")
+            .unwrap();
+        client
+            .session_command(connect_protocol::session_control::Request {
+                operation_id: "public-unanswered-end".into(),
+                conversation_id: room.id.clone(),
+                session_id: "native-session".into(),
+                by_participant: None,
+                expected_revision: Some(view.topology_revision),
+                action: connect_protocol::session_control::Action::End {
+                    reason_code: 1000,
+                    reason: "cancel ringing".into(),
+                },
+            })
+            .await
+            .unwrap();
+    }
+    let expected = if mode == UnansweredEnd::CancelWhileRinging {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let settled = loop {
+        let value = serde_json::to_value(client.operation_get(&leg, scope()).await.unwrap())
+            .unwrap();
+        if matches!(
+            value["state"].as_str(),
+            Some("completed" | "failed" | "cancelled" | "unknown" | "interrupted")
+        ) {
+            break value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{mode:?} phone leg did not settle: {value}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(settled["state"], expected, "{mode:?}: {settled}");
+    // Stable: a later read reports the same terminal state.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let again = serde_json::to_value(client.operation_get(&leg, scope()).await.unwrap()).unwrap();
+    assert_eq!(again["state"], settled["state"], "{mode:?}");
+    assert_eq!(peer.unique(), 1, "{mode:?} redialled");
+    client.close();
+}

@@ -62,6 +62,8 @@ struct PeerSip {
     info_responses: Arc<Mutex<Vec<(u32, String)>>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
     reject_refresh: Arc<std::sync::atomic::AtomicBool>,
+    /// Answer the original INVITE 486 Busy Here.
+    reject_invite: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<Mutex<Option<std::path::PathBuf>>>,
     media: UdpSocket,
     media_target: Arc<Mutex<Option<std::net::SocketAddr>>>,
@@ -99,6 +101,8 @@ impl PeerSip {
         let seen = methods.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_refresh.clone();
+        let reject_invite = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy = reject_invite.clone();
         let task = tokio::spawn(async move {
             let mut data = [0; 16384];
             let mut original = None;
@@ -177,6 +181,10 @@ impl PeerSip {
                                 && reject.load(std::sync::atomic::Ordering::Acquire)
                             {
                                 StatusCode::NotAcceptableHere
+                            } else if request.to().and_then(|to| to.tag()).is_none()
+                                && busy.load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                StatusCode::BusyHere
                             } else if payload.is_some() {
                                 StatusCode::Ok
                             } else {
@@ -301,6 +309,7 @@ impl PeerSip {
             info_responses,
             reject_info,
             reject_refresh,
+            reject_invite,
             ledger,
             media,
             media_target,
