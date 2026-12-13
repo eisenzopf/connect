@@ -298,24 +298,27 @@ impl Rehold {
     }
 }
 
-/// The capacity entry of an unfinished operation after a restart.
+/// The capacity entry of an unfinished operation after a restart: the entry
+/// as accepted, with the operation's cancel flag, in the form
+/// [`Kind::at_restart`] gives (the one mapping, kept in capacity).
 fn restart_kind(kind: Reserved, cancel_requested: bool) -> Kind {
-    match kind {
+    let accepted = match kind {
         Reserved::Native { reserve } => Kind::Native {
             reserve,
             phase: Phase::InFlight {
-                unknown: true,
+                unknown: false,
                 cancel_requested,
             },
         },
         Reserved::Stream => Kind::Stream {
-            stage: StreamStage::Later,
+            stage: StreamStage::Accepted,
             cancel_requested,
         },
         Reserved::Operation => Kind::Operation,
         Reserved::DataWrite => Kind::DataWrite,
         Reserved::DtmfDelivery => Kind::DtmfDelivery,
-    }
+    };
+    accepted.at_restart()
 }
 
 /// The close-out decisions, in input order.
