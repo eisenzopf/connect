@@ -13,6 +13,7 @@ use rvoip_core::relationships::{
 };
 use rvoip_core::staged_streams::MediaSource;
 use rvoip_core::stream_lifecycle::{EndpointMediaCapabilities, MediaCapability, MediaFormat};
+use tokio_util::sync::CancellationToken;
 
 const PHONE: &str = "callee";
 const ATTACHMENT: &str = "conn-a";
@@ -420,4 +421,52 @@ fn participant_scope<'a>(
         mutation,
         connection_generation: None,
     }
+}
+
+#[tokio::test]
+async fn the_leg_controls_only_its_own_initial_stream_while_permitted() {
+    let p = principal();
+    let f = facts(&p);
+    let (runtime, slot, view) = gate(BOTH);
+    let policy = RuntimeLegPolicy::new(f.clone(), view.clone(), live());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let held = policy.invocation(CancellationToken::new(), deadline);
+    let scope = MediaScope {
+        conversation: &f.conversation,
+        session: &f.session,
+        connection: &f.connection,
+        principal: &p,
+        purpose: MediaPurpose::Control,
+    };
+    let desired = [RuntimeLegPolicy::desired()];
+    let none = BTreeSet::new();
+    let change = MediaControlIntent::Change {
+        expected: 0,
+        desired: &desired,
+        replace: &none,
+    };
+    assert!(policy
+        .current_control(&scope, &MediaControlIntent::Initialize, &held)
+        .is_ok());
+    assert!(policy.current_control(&scope, &change, &held).is_ok());
+    // Another leg's invocation, or a later change, is refused.
+    let other = RuntimeLegPolicy::new(f.clone(), view, live());
+    let foreign = other.invocation(CancellationToken::new(), deadline);
+    assert!(policy
+        .current_control(&scope, &MediaControlIntent::Initialize, &foreign)
+        .is_err());
+    let later = MediaControlIntent::Change {
+        expected: 1,
+        desired: &desired,
+        replace: &none,
+    };
+    assert!(policy.current_control(&scope, &later, &held).is_err());
+    // A revoked permit refuses control in the revoking turn.
+    let phone = connect_session_runtime::ParticipantId::new(PHONE).unwrap();
+    runtime
+        .turn(slot, 1, |s| s.permit_for_test(&phone, None))
+        .unwrap();
+    assert!(policy
+        .current_control(&scope, &MediaControlIntent::Initialize, &held)
+        .is_err());
 }

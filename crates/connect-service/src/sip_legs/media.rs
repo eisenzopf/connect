@@ -22,22 +22,24 @@
 //! Session takes from the endpoint (the phone sends), `send_media` is what
 //! the Session delivers to it (the phone receives).
 use connect_session_runtime::{RouteTable, RouteView};
+use rvoip_core::ids::StreamId;
 use rvoip_core::ids::{ConnectionId, ConversationId, SessionId};
 use rvoip_core::orchestrator::participant_control::{
     ParticipantAuthority, ParticipantControlError, ParticipantControlLease, ParticipantScope,
 };
 use rvoip_core::participant_transitions::ParticipantChange;
 use rvoip_core::staged_streams::{
-    reliable_data, ControlResult, MediaAuthorityLease, MediaOwner, MediaParticipantSource,
-    MediaPolicy, MediaPurpose, MediaScope, PacketEpoch, PreparedMediaObservation,
-    StreamControlError,
+    reliable_data, ControlResult, MediaAuthorityLease, MediaControl, MediaControlIntent,
+    MediaOwner, MediaParticipantSource, MediaPolicy, MediaPurpose, MediaScope, PacketEpoch,
+    PreparedMediaObservation, StreamControlError,
 };
-use rvoip_core::stream_lifecycle::{Medium, ReadyMediaBinding};
+use rvoip_core::stream_lifecycle::{DesiredStream, Medium, ReadyMediaBinding, StreamDirection};
 use rvoip_core::{AuthenticatedPrincipal, Transport};
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 const PENDING: u8 = 0;
 const LIVE: u8 = 1;
@@ -188,6 +190,29 @@ impl RuntimeLegPolicy {
             owner: self.owner(gate)?,
             epoch,
         })
+    }
+
+    /// The one audio stream a telephone leg carries.
+    pub(crate) fn desired() -> DesiredStream {
+        DesiredStream {
+            logical_id: StreamId::from_string("telephone-audio"),
+            medium: Medium::Audio,
+            direction: StreamDirection::Both,
+        }
+    }
+
+    /// The leg's own control invocation, held by Core across its initial
+    /// stream change (`prepare_media_controller`, `change_with_held`).
+    pub(crate) fn invocation(
+        self: &Arc<Self>,
+        cancel: CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> LegInvocation {
+        LegInvocation {
+            policy: self.clone(),
+            cancel,
+            deadline,
+        }
     }
 
     /// Participant control for the leg's own admission.
@@ -370,6 +395,37 @@ impl MediaPolicy for RuntimeLegPolicy {
         }))
     }
 
+    /// Control under the leg's own held invocation: only its initial
+    /// stream setup (initialize, then the one audio stream from nothing).
+    fn current_control(
+        &self,
+        scope: &MediaScope<'_>,
+        intent: &MediaControlIntent<'_>,
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<MediaControl> {
+        let invocation = held
+            .downcast_ref::<LegInvocation>()
+            .filter(|i| std::ptr::eq(self, Arc::as_ptr(&i.policy)))
+            .ok_or(StreamControlError::Authority)?;
+        let allowed = match intent {
+            MediaControlIntent::Initialize => true,
+            MediaControlIntent::Change {
+                expected,
+                desired,
+                replace,
+            } => *expected == 0 && **desired == [Self::desired()] && replace.is_empty(),
+            _ => false,
+        };
+        if !allowed {
+            return Err(StreamControlError::Authority);
+        }
+        MediaControl::new(
+            Box::new(self.lease(scope)?),
+            invocation.cancel.clone(),
+            invocation.deadline,
+        )
+    }
+
     /// A SIP leg has no reliable data channel.
     fn current_data(
         &self,
@@ -379,6 +435,14 @@ impl MediaPolicy for RuntimeLegPolicy {
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         Err(StreamControlError::Unsupported)
     }
+}
+
+/// The held invocation for a leg's own media control.
+#[derive(Clone)]
+pub(crate) struct LegInvocation {
+    policy: Arc<RuntimeLegPolicy>,
+    cancel: CancellationToken,
+    deadline: tokio::time::Instant,
 }
 
 /// Participant control for the leg's admission into the Core conference.
