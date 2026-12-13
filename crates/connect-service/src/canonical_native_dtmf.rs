@@ -1,6 +1,7 @@
 //! Original signed signal custody; queued work retains metadata, not readers.
 use rvoip_core::staged_streams::MediaActivation;
 mod gateways;
+mod runtime_gateways;
 use crate::canonical_native_streams::CapturedStreamOutcome;
 use crate::{
     canonical_media::Connection,
@@ -457,13 +458,19 @@ impl Runtime {
                         )
                     })
                     .await?;
-                if candidates.is_empty() && gateways.is_empty() {
+                // Runtime SIP legs in this Session: the runtime owns them, so
+                // their side comes from runtime state, not a Store selection.
+                let runtime_legs = self.media.runtime_legs_in(
+                    source.origin.conversation_id(),
+                    source.origin.session_id(),
+                );
+                if candidates.is_empty() && gateways.is_empty() && runtime_legs.is_empty() {
                     return Err(Error::new("not-recipient", "No current signal recipient"));
                 }
-                Ok((listeners, candidates, gateway_legs, gateways))
+                Ok((listeners, candidates, gateway_legs, gateways, runtime_legs))
             }
             .await;
-            let (listeners, candidates, gateway_legs, gateways) = match capture {
+            let (listeners, candidates, gateway_legs, gateways, runtime_legs) = match capture {
                 Ok(v) => v,
                 Err(e) => {
                     break 'prepared Err(lease.without_effect(e));
@@ -514,9 +521,9 @@ impl Runtime {
             };
             let batch = Arc::new(batch);
             drop(capture);
-            Ok((listeners, gateway_legs, observed, batch))
+            Ok((listeners, gateway_legs, observed, batch, runtime_legs))
         };
-        let (listeners, gateway_legs, observed, batch) = match prepared {
+        let (listeners, gateway_legs, observed, batch, runtime_legs) = match prepared {
             Ok(value) => value,
             Err(receipt) => {
                 let _ = tx.send(Ok(reply(started)));
@@ -577,6 +584,22 @@ impl Runtime {
                 signal_expires_at,
             ));
         }
+        // Runtime legs record no durable fact: their outcome does not hold
+        // back the native operation's settlement.
+        let mut runtime_deliveries = tokio::task::JoinSet::new();
+        tracing::debug!(target: "connect_service::sip_legs", legs = runtime_legs.len(),
+            targets = batch.targets().len(), gateways = batch.gateway_targets().len(), "Native DTMF batch");
+        for leg in runtime_legs {
+            runtime_deliveries.spawn(runtime_gateways::deliver(
+                self.clone(),
+                source.clone(),
+                leg,
+                observed.clone(),
+                batch.intent().operation_id.clone(),
+                signal_expires_at,
+            ));
+        }
+        while runtime_deliveries.join_next().await.is_some() {}
         // An uncertain/failed recipient must never abandon another recipient's
         // physical leases or captured outcome. Await every started worker before
         // settling; missing facts remain for the existing runtime recovery path.
