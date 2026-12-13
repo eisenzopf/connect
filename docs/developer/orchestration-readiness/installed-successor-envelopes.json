@@ -1,0 +1,27 @@
+{
+  "format": "connect-installed-successor-envelopes/1",
+  "purpose": "Production classification of negotiated successor envelopes installed after the CR-01 contract-bindings review. contract-bindings.json stays frozen under its CR-01 digest; each installed successor is classified here, and scripts/check-orchestration-entries.py requires the pinned patch that installs it to be in dependencies/source-lock.json and to register exactly this wire name.",
+  "contract": "contracts/connect-uctp.md",
+  "envelopes": {
+    "handoff.published": {
+      "entry_role": "attributed-observation-or-projection",
+      "rules": ["ORCH-NOTIFY", "BOUND-READ"],
+      "installed_by": "patches/rvoip/connect-negotiated-publication-receipt-wire.patch",
+      "note": "Server to original target only. notify.originalPublication emits it after the physical cut on the signed physical peer. It is never an entry and is not routed to the reducer; classified like the other server-emitted notices (session.ended, operation.updated, stream.opened)."
+    },
+    "handoff.received": {
+      "entry_role": "typed-command-or-native-readiness",
+      "rules": ["ORCH-NOTIFY"],
+      "normalized_event_source": "publication-receipt",
+      "installed_by": "patches/rvoip/connect-negotiated-publication-receipt-wire.patch",
+      "note": "Target to server on the same signed physical peer, in reply to the accepted notice envelope. Normalizes to publication-receipt (ORCH-NOTIFY/ack). It settles notice delivery only."
+    },
+    "handoff.presented": {
+      "entry_role": "typed-command-or-native-readiness",
+      "rules": ["ORCH-REPLACE"],
+      "normalized_event_source": "move.presented",
+      "installed_by": "patches/rvoip/connect-receiver-overlap-takeover-wire.patch",
+      "note": "Target to server takeover proof under connect/receiver-overlap/2. Normalizes to move.presented (ORCH-REPLACE/move.presented). It only ends the old receive-only drain."
+    }
+  }
+}
