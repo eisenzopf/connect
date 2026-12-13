@@ -1,0 +1,120 @@
+# Allowed dependencies between Connect workspace crates.
+#
+# Checked by `cargo test -p connect-layering` (tests/layering.rs) against
+# `cargo metadata`. A dependency between workspace crates, or on a crate named
+# in `restricted`, fails the test unless it is listed here under its kind
+# (normal, dev or build). Every restricted allowance needs a reason under
+# `why` ("kind:crate" = "reason"). A new workspace member fails until it gets
+# a [crate.<name>] entry.
+#
+# This file records the graph as it was on f55af5ec, with no edge removed.
+# Edges marked "exception" in `why` are not where the design wants to end up;
+# each says what removes it. Target layering: see
+# /mnt/project-files/crate-structure/crate-structure-proposal.html.
+#
+# Design rules this protects:
+# - connect-session-runtime holds live state in memory: no store, no durable,
+#   no SQLite.
+# - Only connect-durable (and connect-store until it is retired) talks to SQLite.
+# - connect-durable knows neither the runtime nor the Store.
+# - connect-service wires the runtime and durable storage together.
+
+# rusqlite is SQLite access; libsqlite3-sys is SQLite itself (rusqlite's
+# backend). Both need an explicit, reasoned allowance. deny.toml enforces the
+# same rule across the full graph with cargo-deny.
+restricted = ["rusqlite", "libsqlite3-sys"]
+
+# ---- L0 vocabulary ---------------------------------------------------------
+
+[crate.connect-protocol]
+# Wire types only; no workspace dependencies.
+
+[crate.connect-connector-api]
+
+[crate.connect-orchestration]
+# connect.yaml -> Rust at build time. Self dev-dependency enables test features.
+dev = ["connect-orchestration"]
+
+# ---- L1 core -----------------------------------------------------------------
+
+[crate.connect-session-runtime]
+# In-memory owner of live Sessions. Deliberately no storage dependency.
+dev = ["connect-session-runtime"]
+
+# ---- L2/L3 durable storage and adapters ---------------------------------------
+
+[crate.connect-durable]
+normal = ["rusqlite"]
+dev = ["connect-durable", "rusqlite"]
+[crate.connect-durable.why]
+"normal:rusqlite" = "connect-durable is the durable storage subsystem: results only, one writer module per table."
+"dev:rusqlite" = "Its tests open the file directly (tests/boundaries.rs, tests/op_index.rs) to check schema rules and indexes."
+
+[crate.connect-store]
+normal = ["connect-connector-api", "connect-orchestration", "connect-protocol", "rusqlite"]
+dev = ["connect-durable", "connect-session-runtime"]
+[crate.connect-store.why]
+"normal:rusqlite" = "Legacy persistence being retired by the migration (D6). Remove with the crate."
+"normal:connect-orchestration" = "exception: run-time use of the chart (transitions/handoff_model.rs); goes when the runtime generates transitions from connect.yaml and the Store handoff path is deleted."
+"dev:connect-durable" = "exception: tests/durable_shared_file.rs checks Store and durable sharing one file during the migration."
+"dev:connect-session-runtime" = "exception: the replacement runtime_parity test checks the Store and runtime agree during the migration."
+
+[crate.connect-connector-http]
+normal = ["connect-connector-api"]
+
+[crate.connect-connectors]
+normal = ["connect-connector-api", "connect-connector-http"]
+
+[crate.connect-media-conformance]
+normal = ["connect-connector-api"]
+
+# ---- L4 composition --------------------------------------------------------
+
+[crate.connect-service]
+normal = ["connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+dev = ["connect-session-runtime"]
+[crate.connect-service.why]
+"normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."
+"normal:connect-store" = "exception: legacy persistence; replaced by connect-durable as each command switches to the runtime."
+"normal:connect-session-runtime" = "The service hosts the runtime. Enables the store-projection feature (boundary-exceptions.md) until membership is wired."
+
+# ---- L5 edge ---------------------------------------------------------------
+
+[crate.connect-client]
+normal = ["connect-protocol"]
+
+[crate.connect-mcp]
+normal = ["connect-protocol", "connect-service"]
+dev = ["connect-store"]
+[crate.connect-mcp.why]
+"dev:connect-store" = "exception: tests build a Store-backed service directly."
+
+[crate.connect-server]
+normal = ["connect-client", "connect-connector-api", "connect-connectors", "connect-mcp", "connect-protocol", "connect-service", "connect-store"]
+dev = ["connect-client", "connect-connector-http", "connect-native-video", "connect-service", "connect-store", "rusqlite"]
+[crate.connect-server.why]
+"normal:connect-store" = "exception: the server opens the Store at startup and in CLI commands; goes when connect-durable replaces it."
+"normal:connect-client" = "The CLI and the Vapi bridge act as UCTP clients of the server."
+"dev:rusqlite" = "exception: about 177 integration tests open the SQLite file to read rows or inject triggers; deleted with the table-reading tests (D6)."
+"dev:connect-native-video" = "Integration tests drive the native-video example end to end."
+
+# ---- tests and examples ----------------------------------------------------
+
+[crate.connect-installation-conformance]
+dev = ["connect-client", "connect-orchestration", "connect-protocol", "connect-server", "connect-store", "rusqlite"]
+[crate.connect-installation-conformance.why]
+"dev:rusqlite" = "exception: three qualification tests read the installation's SQLite file; goes with table-reading tests (D6)."
+"dev:connect-store" = "exception: qualification tests seed state through the Store."
+
+[crate.connect-review-loop]
+normal = ["connect-client", "rusqlite"]
+dev = ["connect-connectors", "connect-server", "connect-store"]
+[crate.connect-review-loop.why]
+"normal:rusqlite" = "Example application with its own local SQLite file (examples/review-loop/src/store.rs); it never opens Connect's database."
+"dev:connect-store" = "exception: an example's tests reach the Store directly; examples should use the public client only (AGENTS.md)."
+
+[crate.connect-native-video]
+normal = ["connect-client", "connect-protocol"]
+
+[crate.connect-layering]
+# Hosts this check; no workspace dependencies.

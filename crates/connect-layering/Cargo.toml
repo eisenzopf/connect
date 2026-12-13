@@ -1,0 +1,19 @@
+[package]
+name = "connect-layering"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Checks every workspace crate's dependencies against allowed-dependencies.toml."
+
+# No dependencies: this crate only hosts the layering test.
+[dependencies]
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
