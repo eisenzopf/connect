@@ -277,19 +277,22 @@ fn durable_consult_waits_for_the_reservation_and_releases_a_late_one() {
     let fx = h2.cancel(&o("k2")).unwrap();
     assert_eq!(
         fx,
-        vec![
-            HandoffEffect::InspectReservation { original: o("k2") },
-            HandoffEffect::Settle {
-                original: o("k2"),
-                outcome: Outcome::Cancelled
-            }
-        ]
+        // No run-time read of durable state: only the outcome is emitted.
+        vec![HandoffEffect::Settle {
+            original: o("k2"),
+            outcome: Outcome::Cancelled
+        }]
     );
     assert_eq!(
         h2.reserved(&o("k2")),
         vec![HandoffEffect::ReleaseReservation { original: o("k2") }]
     );
     assert_eq!(h2.reserved(&o("k2")), vec![]);
+    // A reservation the writer reports as never committed is forgotten.
+    accepted(h2.consult(&s2, consult_request("k3", true)));
+    h2.cancel(&o("k3")).unwrap();
+    h2.reservation_absent(&o("k3"));
+    assert_eq!(h2.reserved(&o("k3")), vec![]);
     assert_eq!(h2.cancel(&o("k2")), Ok(vec![]));
     assert_eq!(h2.live_records(), 0);
     let _ = &mut s2;
@@ -563,6 +566,161 @@ fn plain_warm_handoff_goes_straight_to_the_executor() {
         HandoffEffect::RecordIntent { linked: None, .. }
     ));
     assert_eq!(h.live_records(), 0);
+}
+
+/// Admit the linked handoff and start its cut; the cut is left in flight.
+fn cut_in_flight(s: &mut Session, h: &mut Handoffs, disposition: Disposition) {
+    applied(s, h);
+    accepted(h.handoff(s, handoff_request("h1", disposition)));
+    let g = candidate_generation(s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    s.begin_cut(&o("h1"), 2).unwrap();
+}
+
+fn withdraw(s: &mut Session, h: &mut Handoffs, who: &str, what: Withdrawal) {
+    let epoch = s.epoch(&p(who)) + 1;
+    s.withdraw(&p(who), what, epoch);
+    h.withdrawn(s, &p(who));
+    h.observe_move(s, &o("h1"));
+}
+
+#[test]
+fn revocation_during_the_cut_is_not_undone_by_the_restoration() {
+    // The validator's case: the supervisor loses receive permission while
+    // the handoff cut is in flight.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "supervisor", Withdrawal::Receive);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(
+        !has(&s, "b", "x"),
+        "revoked receiver got the successor back"
+    );
+    assert!(has(&s, "b", "r") && has(&s, "r", "b"));
+    assert_eq!(h.live_records(), 0);
+
+    // The customer revoked during the cut: nothing is mapped to or from it.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "customer", Withdrawal::All);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("r") || x.receiver == c("r")));
+    assert!(has(&s, "b", "x"));
+
+    // The successor itself revoked during the cut: the executor fences it
+    // when the cut publishes, and no held route is mapped onto it.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "consultant", Withdrawal::All);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("b") || x.receiver == c("b")));
+    assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn revocation_before_the_cut_drops_the_mapped_route() {
+    // After the handoff is admitted and before its cut starts.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    withdraw(&mut s, &mut h, "supervisor", Withdrawal::Receive);
+    let g = candidate_generation(&s);
+    s.observe_ready(&o("h1"), &tx(), g);
+    s.begin_cut(&o("h1"), 2).unwrap();
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!has(&s, "b", "x"));
+    assert!(has(&s, "b", "r"));
+    // The observing agent loses receive permission before the cut: it keeps
+    // no restored receive route.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    let epoch = s.epoch(&p("agent")) + 1;
+    s.withdraw(&p("agent"), Withdrawal::Receive, epoch);
+    // The executor revokes a move whose party lost authority before the cut.
+    h.observe_move(&mut s, &o("h1"));
+    assert!(!has(&s, "r", "a"));
+    assert!(violation(&s, &h).is_none());
+}
+
+#[test]
+fn revocation_after_the_cut_is_the_executors_ordinary_withdrawal() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    commit(&mut s, &mut h, Disposition::Observe);
+    assert!(has(&s, "b", "x"));
+    let epoch = s.epoch(&p("supervisor")) + 1;
+    s.withdraw(&p("supervisor"), Withdrawal::Receive, epoch);
+    assert!(!s.edges().any(|x| x.receiver == c("x")));
+    assert!(has(&s, "b", "r"));
+}
+
+#[test]
+fn revocation_while_a_return_waits_drops_the_restored_route() {
+    let mut s = fixture();
+    s.attach(c("x2"), p("supervisor")).unwrap();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    s.admit(MoveRequest {
+        original: o("m1"),
+        digest: "d-m1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("supervisor"),
+            old: c("x"),
+            new: c("x2"),
+        },
+        required: vec![tx()],
+        deadline: 100,
+        drain: None,
+        durable: false,
+        successor_may_receive: set(&["r"]),
+    })
+    .unwrap();
+    let g = s.attachment(&c("x2")).unwrap().generation;
+    s.observe_ready(&o("m1"), &tx(), g);
+    s.begin_cut(&o("m1"), 2).unwrap();
+    accepted(h.return_to_retained(&mut s, return_request("ret1")));
+    assert_eq!(h.return_phase(&o("ret1")), Some(&ReturnPhase::Restoring));
+    // The customer is revoked while the return waits for the blocking cut.
+    let epoch = s.epoch(&p("customer")) + 1;
+    s.withdraw(&p("customer"), Withdrawal::All, epoch);
+    h.cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+        .unwrap();
+    assert!(!has(&s, "a", "r") && !has(&s, "r", "a"));
+    assert!(has(&s, "a", "x"));
+}
+
+#[test]
+fn a_lost_binding_revokes_only_an_unapplied_consultation() {
+    let s = fixture();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    let fx = h.binding_lost(&o("k1"));
+    assert!(fx.contains(&HandoffEffect::Settle {
+        original: o("k1"),
+        outcome: Outcome::Revoked
+    }));
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    assert!(h.binding_lost(&o("k1")).is_empty());
+    assert!(matches!(
+        h.phase(&o("k1")),
+        Some(ConsultPhase::Active { .. })
+    ));
 }
 
 // ---- return -------------------------------------------------------------

@@ -28,6 +28,22 @@
 //! Return is not a device replacement or a role transfer, so it does not use
 //! the move plan's variants; it has its own small typed phase.
 //!
+//! Permissions. Every route this module installs after a wait (the mapped
+//! routes after a handoff cut, the restored routes of a return) needs both
+//! ends still under the participant epochs recorded when the policy owner
+//! resolved the permission sets. A withdrawal before, during or after the
+//! cut therefore drops the route; it is never installed again from a stale
+//! grant.
+//!
+//! Durable boundary. The module emits intents and outcomes only and never
+//! asks to read durable state at run time: an abandoned durable reservation
+//! waits for the ordered writer's own report on its `RecordIntent`.
+//!
+//! Seams. Credential binding and the source lease come from the shared
+//! `binding` module ([`Handoffs::binding_lost`]). The private floor is
+//! enforced by [`Handoffs::admits`] until the Session's permitted-set gate
+//! carries it.
+//!
 //! [`Handoffs`] is per Session and sits beside its [`Session`]. Each method is
 //! one bounded synchronous step inside the caller's owner turn: no I/O, no
 //! clock, no storage. Work is proportional to the routes of the three named
@@ -236,8 +252,6 @@ pub enum HandoffEffect {
     },
     /// Durable: release the original's reservation.
     ReleaseReservation { original: OriginalId },
-    /// Durable: the reservation may still commit; report its outcome.
-    InspectReservation { original: OriginalId },
     /// Media: play the hold treatment to the retained remote.
     StartHold {
         original: OriginalId,
@@ -323,12 +337,16 @@ struct Link {
     successor_may_receive: BTreeSet<ConnectionId>,
     successor_audience: BTreeSet<ConnectionId>,
     observer_may_receive: BTreeSet<ConnectionId>,
+    /// Epochs when the policy owner resolved the sets above.
+    epochs: BTreeMap<ParticipantId, u64>,
 }
 
 #[derive(Clone, Debug)]
 struct Return {
     request: ReturnRequest,
     phase: ReturnPhase,
+    /// Epochs when the policy owner resolved `request.authorized`.
+    epochs: BTreeMap<ParticipantId, u64>,
 }
 
 /// Per-Session handoff state. Live records only: a consultation or return
@@ -394,6 +412,28 @@ fn set_programmes(
         }
     }
     Ok(effects)
+}
+
+/// The current epoch of each participant behind these connections.
+fn epochs_of<'a>(
+    s: &Session,
+    connections: impl IntoIterator<Item = &'a ConnectionId>,
+) -> BTreeMap<ParticipantId, u64> {
+    connections
+        .into_iter()
+        .filter_map(|c| s.attachment(c))
+        .map(|a| (a.participant.clone(), s.epoch(&a.participant)))
+        .collect()
+}
+
+/// Whether the connection's participant still holds the epoch recorded when
+/// the policy owner resolved the permissions. A withdrawal since then (before,
+/// during or after a cut) drops the route.
+fn still_permitted(s: &Session, recorded: &BTreeMap<ParticipantId, u64>, c: &ConnectionId) -> bool {
+    s.attachment(c).is_some_and(|a| {
+        a.state != AttachmentState::Retired
+            && recorded.get(&a.participant) == Some(&s.epoch(&a.participant))
+    })
 }
 
 fn session(effects: Vec<Effect>) -> impl Iterator<Item = HandoffEffect> {
@@ -733,13 +773,12 @@ impl Handoffs {
             outcome,
         };
         if k.phase == ConsultPhase::Reserving {
+            // Nothing was prepared. The ordered writer reports how the
+            // RecordIntent turned out: a reservation that lands later is
+            // released by `reserved`; one that never lands is reported to
+            // `reservation_absent`. No durable state is read at run time.
             self.abandoned_reservations.insert(original.clone());
-            return vec![
-                HandoffEffect::InspectReservation {
-                    original: original.clone(),
-                },
-                settle,
-            ];
+            return vec![settle];
         }
         vec![
             HandoffEffect::Discard {
@@ -806,7 +845,17 @@ impl Handoffs {
                 if request.from != k.participants[1] || request.to != k.participants[2] {
                     return Err(HandoffError::WrongParticipant);
                 }
+                // The epochs the audience sets were resolved under: every
+                // connection a mapped route can touch.
+                let epochs = epochs_of(
+                    s,
+                    k.held
+                        .iter()
+                        .flat_map(|e| [&e.source, &e.receiver])
+                        .chain([&k.request.primary, &k.request.candidate]),
+                );
                 Some(Link {
+                    epochs,
                     consultation: cid.clone(),
                     disposition: request.disposition,
                     successor_may_receive: request.successor_may_receive.clone(),
@@ -935,6 +984,9 @@ impl Handoffs {
         // The successor's connection may have ended while the cut was in
         // flight: then nothing is mapped onto it.
         let successor_live = live(s, successor);
+        // Each mapped route needs both ends still under the epochs recorded
+        // at admission: a withdrawal before, during or after the cut drops it.
+        let ok = |c: &ConnectionId| still_permitted(s, &link.epochs, c);
         let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
         let mut add =
             |s: &Session, receiver: &ConnectionId, source: &ConnectionId, track: &TrackId| {
@@ -948,21 +1000,22 @@ impl Handoffs {
                 let y = &edge.receiver;
                 if successor_live
                     && y != successor
-                    && live(s, y)
+                    && ok(y)
+                    && ok(successor)
                     && link.successor_audience.contains(y)
                 {
                     add(s, y, successor, &edge.track);
                 }
             } else {
                 let x = &edge.source;
-                if x == successor || !live(s, x) {
+                if x == successor || !ok(x) {
                     continue;
                 }
-                if successor_live && link.successor_may_receive.contains(x) {
+                if successor_live && ok(successor) && link.successor_may_receive.contains(x) {
                     add(s, successor, x, &edge.track);
                 }
                 if link.disposition == Disposition::Observe
-                    && live(s, primary)
+                    && ok(primary)
                     && link.observer_may_receive.contains(x)
                 {
                     add(s, primary, x, &edge.track);
@@ -1034,11 +1087,13 @@ impl Handoffs {
             verb: Verb::Return,
             linked: Some(request.consultation.clone()),
         }];
+        let epochs = epochs_of(s, k.held.iter().flat_map(|e| [&e.source, &e.receiver]));
         self.returns.insert(
             original.clone(),
             Return {
                 request,
                 phase: ReturnPhase::Restoring,
+                epochs,
             },
         );
         effects.extend(self.restore_for_return(s, &original));
@@ -1061,8 +1116,8 @@ impl Handoffs {
             changes.insert(primary.clone(), own);
         }
         for edge in &k.held {
-            if live(s, &edge.source)
-                && live(s, &edge.receiver)
+            if still_permitted(s, &r.epochs, &edge.source)
+                && still_permitted(s, &r.epochs, &edge.receiver)
                 && r.request
                     .authorized
                     .contains(&(edge.source.clone(), edge.receiver.clone()))
@@ -1188,6 +1243,19 @@ impl Handoffs {
         self.abandon(&cid, Outcome::Revoked)
     }
 
+    /// Seam for the shared `binding` module (credential binding and source
+    /// lease). When it reports that a consultation's credential was revoked
+    /// or its source lease ran out, call this. Before the audience applies
+    /// the consultation is revoked; after, the private floor stays until an
+    /// authorized return or handoff ends it, as for a departure. This module
+    /// does not model the binding itself.
+    pub fn binding_lost(&mut self, consultation: &OriginalId) -> Vec<HandoffEffect> {
+        match self.consultations.get(consultation) {
+            Some(k) if !k.phase.private_floor() => self.abandon(consultation, Outcome::Revoked),
+            _ => Vec::new(),
+        }
+    }
+
     /// A policy owner published a new epoch for `participant` (call after
     /// [`Session::withdraw`]). A consultation that has not applied and
     /// involves the participant is revoked; the executor already withdrew
@@ -1204,17 +1272,19 @@ impl Handoffs {
             })
             .map(|(o, _)| o.clone())
             .collect();
-        revoked
-            .iter()
-            .flat_map(|o| self.abandon(o, Outcome::Revoked))
-            .collect()
+        let mut effects = Vec::new();
+        for o in &revoked {
+            effects.extend(self.abandon(o, Outcome::Revoked));
+        }
+        effects
     }
 
     // ---- guards and reads ----------------------------------------------
 
-    /// Whether a new subscription may be installed. Every path that calls
-    /// [`Session::subscribe`] or [`Session::set_programme`] outside this
-    /// module must ask first: a candidate stays muted until its audience
+    /// Whether a new subscription may be installed. Until the Session's
+    /// permitted-set gate carries this private floor (see the report), every
+    /// path that calls [`Session::subscribe`] or [`Session::set_programme`]
+    /// outside this module must ask first: a candidate stays muted until its audience
     /// applies, and under the private floor a route touching the primary or
     /// the candidate stays inside the private set.
     pub fn admits(&self, edge: &Edge) -> bool {
