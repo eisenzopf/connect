@@ -398,7 +398,6 @@ async fn o8_a_kept_handle_survives_a_failed_finish_and_finishes_once() {
     );
 }
 
-
 /// The owning process's deadline is a legal live write: `finish` with
 /// `Expired` stores Failed/expired. Only `Interrupted` stays reserved for
 /// restart close-out.

@@ -69,6 +69,60 @@ async fn cost<R: Send + 'static>(
     (done.value, done.cost)
 }
 
+/// M3, the runtime-owned replace whose journal is connect-store's: the
+/// first accept in a conversation interns its address (+1, once); accept is
+/// then 1 statement; the finish is the UPDATE plus the owed-entries INSERT
+/// (2, was 1); clearing the owed row after the append is 1 statement in its
+/// own transaction (was 0: owed only in memory). A close-out owing an entry
+/// is likewise UPDATE + INSERT.
+#[tokio::test]
+async fn runtime_replace_owes_its_journal_in_the_finish() {
+    let durable = open(&db("budget-owed"));
+    let fx = fixture(&durable).await;
+    let (journal, first) = cost(&durable, move |tx| {
+        tx.journal_conversation(fx.tenant, "conv_budget")
+    })
+    .await;
+    exact("replace.journal_conversation (once)", first, 1, 120);
+    let mut measured = (Cost::default(), Cost::default(), Cost::default());
+    for round in 0..3 {
+        let id = format!("op-{round}").into_bytes();
+        let (handle, accept) = cost(&durable, move |tx| {
+            let mut intent = intent(fx, &id);
+            intent.journal = Some(journal);
+            tx.accept(intent).map(accepted)
+        })
+        .await;
+        let (op, finish) = cost(&durable, move |tx| {
+            let record = tx.finish_kept(&handle, Outcome::Cancelled(None))?;
+            tx.owe_journal(record.op, b"[{}]")?;
+            Ok(record.op)
+        })
+        .await;
+        let (_, paid) = cost(&durable, move |tx| tx.journal_paid(op)).await;
+        measured = (accept, finish, paid);
+    }
+    exact(
+        "replace.accept (journal known)",
+        measured.0,
+        1,
+        steps::REPLACE_ACCEPT,
+    );
+    exact(
+        "replace.finish_owing_journal",
+        measured.1,
+        2,
+        steps::FINISH + 80,
+    );
+    exact("replace.journal_paid", measured.2, 1, 80);
+    let owed = durable
+        .read(|r| r.owed_journal())
+        .await
+        .expect("read")
+        .value;
+    assert!(owed.is_empty(), "every owed row was cleared");
+}
+
 /// A native connection.replace: accept (1 statement), then finish with its
 /// journal fact (1 + 2). Four data statements in two transactions.
 #[tokio::test]

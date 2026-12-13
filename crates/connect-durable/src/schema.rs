@@ -5,7 +5,10 @@ use crate::check::{now_ms, storage};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension};
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/001_durable.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/001_durable.sql")),
+    (2, include_str!("../migrations/002_owed_journal.sql")),
+];
 
 /// Every table this crate owns. Each has exactly one writer module.
 /// Per-period journal tables are named by [`PERIOD_TABLES`] plus the
@@ -21,6 +24,8 @@ pub const TABLES: &[&str] = &[
     "durable_invitations",
     "durable_operations",
     "durable_operation_outcomes",
+    "durable_owed_journal",
+    "durable_journal_conversations",
     "durable_operation_purges",
     "durable_tenant_purges",
     "durable_journal_periods",

@@ -122,8 +122,8 @@ pub use membership::{
     MAX_PENDING_INVITATIONS,
 };
 pub use operations::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
-    Status,
+    Accept, AcceptIntent, Accepted, Close, JournalKey, OperationLink, OperationRecord, Outcome,
+    PurgeReport, Status,
 };
 pub use schema::{PERIOD_TABLES, TABLES};
 pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};

@@ -114,7 +114,15 @@ pub(crate) fn open_and_recover(
                     .enable_all()
                     .build()
                     .map_err(|_| durable::Error::Storage)?
-                    .block_on(recover_unfinished(&durable, now_ms()))
+                    .block_on(async {
+                        let recovered = recover_unfinished(&durable, now_ms()).await?;
+                        // Finished-but-unjournaled operations and close-outs.
+                        let paid = super::durable_binding::pay_owed(&durable, store).await?;
+                        if paid > 0 {
+                            tracing::info!(target: "connect_service::replace", paid, "Start-up replayed owed journal entries");
+                        }
+                        Ok::<_, durable::Error>(recovered)
+                    })
             })
             .join()
             .map_err(|_| durable::Error::Storage)?

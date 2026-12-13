@@ -24,7 +24,8 @@ use connect_protocol::{Error, Result};
 pub(crate) const MARKER: &str = "runtime_operation";
 
 /// One client-visible entry, with the values the runtime owner knew.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Serializable so connect-durable can hold it while owed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeJournalEntry {
     /// Stable across retries of the same finish.
     pub id: String,
@@ -109,10 +110,10 @@ impl crate::Store {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use rusqlite::params;
     use crate::{Scope, Store};
     use connect_protocol::events::{EventQuery, SnapshotQuery};
     use connect_protocol::{Limits, Operation, Outcome};
+    use rusqlite::params;
 
     fn fixture() -> (tempfile::TempDir, Store, String, String, String) {
         let dir = tempfile::tempdir().unwrap();

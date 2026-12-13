@@ -66,8 +66,11 @@ struct Open {
     begun: Option<String>,
 }
 
-/// A committed finish whose journal entries are not yet appended.
+/// A committed finish whose journal entries are not yet appended. The
+/// entries are also in `durable_owed_journal`, written by the finish
+/// transaction, so a crash before the append loses nothing.
 struct Owed {
+    op: durable::OpKey,
     record: DurableRecord,
     outcome: Finish,
     entries: Vec<RuntimeJournalEntry>,
@@ -79,6 +82,8 @@ pub(crate) struct DurableBinding {
     runtime: tokio::runtime::Handle,
     open: Mutex<HashMap<OperationKey, Open>>,
     owed: Mutex<HashMap<OperationKey, Owed>>,
+    /// Interned journal conversations, by tenant key and conversation ID.
+    journals: Mutex<HashMap<(i64, String), durable::JournalKey>>,
     spent: Mutex<durable::Cost>,
 }
 
@@ -94,6 +99,7 @@ impl DurableBinding {
             runtime,
             open: Mutex::new(HashMap::new()),
             owed: Mutex::new(HashMap::new()),
+            journals: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
         }
     }
@@ -162,7 +168,15 @@ impl DurableBinding {
             return Err(DurableError::NotOpen);
         };
         match self.journal.append(&owed.entries) {
-            Ok(()) => Ok(owed.record),
+            Ok(()) => {
+                // Clear the durable copy. If this write fails the row stays
+                // and start-up replays it; the append skips present IDs.
+                let op = owed.op;
+                if let Err(error) = self.write(move |tx| tx.journal_paid(op)) {
+                    tracing::warn!(target: "connect_service::replace", ?error, "Owed journal row left for start-up replay");
+                }
+                Ok(owed.record)
+            }
             Err(error) => {
                 self.owed().insert(key.clone(), owed);
                 Err(match error {
@@ -356,6 +370,71 @@ fn client_state(record: &DurableRecord) -> &'static str {
     }
 }
 
+/// Owed entries as `durable_owed_journal` holds them.
+pub(crate) fn encode_owed(entries: &[RuntimeJournalEntry]) -> durable::Result<Vec<u8>> {
+    serde_json::to_vec(entries).map_err(|_| durable::Error::Invalid("owed journal entries"))
+}
+
+pub(crate) fn decode_owed(bytes: &[u8]) -> Option<Vec<RuntimeJournalEntry>> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// The entry a restart close-out owes the operation's owner, from the row
+/// alone: same shape and ID scheme as a live finish's entry.
+pub(crate) fn closeout_entry(
+    record: &durable::OperationRecord,
+    record_id: &str,
+    recipient: &str,
+    conversation: &str,
+) -> RuntimeJournalEntry {
+    let (state, code) = match (record.state, record.code) {
+        (durable::OperationState::Unknown, _) => ("unknown", None),
+        (_, Some(durable::FailureCode::Expired)) => ("failed", Some("expired")),
+        (_, Some(durable::FailureCode::Interrupted)) => ("failed", Some("interrupted")),
+        _ => ("failed", None),
+    };
+    RuntimeJournalEntry {
+        id: format!("rt-{record_id}-{}-0", record.revision),
+        recipient: recipient.to_owned(),
+        conversation_id: conversation.to_owned(),
+        kind: "operation_updated".into(),
+        data_json: serde_json::json!({
+            "operation_id": String::from_utf8_lossy(&record.operation_id),
+            "record_id": record_id,
+            "command_type": "connection.replace",
+            "state": state,
+            "code": code,
+            "outcome": serde_json::Value::Null,
+        })
+        .to_string(),
+        resource_revision: record.revision,
+        membership: None,
+    }
+}
+
+/// Append every owed entry a finished operation left in connect-durable,
+/// then clear each row (start-up, before admission). Idempotent: the
+/// append skips entry IDs already present.
+pub(crate) async fn pay_owed(
+    durable: &durable::Durable,
+    journal: &dyn JournalWriter,
+) -> Result<usize, durable::Error> {
+    let owed = durable.read(|r| r.owed_journal()).await?.value;
+    let mut paid = 0;
+    for (op, bytes) in owed {
+        let Some(entries) = decode_owed(&bytes) else {
+            tracing::warn!(target: "connect_service::replace", "Unreadable owed journal row kept");
+            continue;
+        };
+        journal
+            .append(&entries)
+            .map_err(|_| durable::Error::Storage)?;
+        durable.write(move |tx| tx.journal_paid(op)).await?;
+        paid += 1;
+    }
+    Ok(paid)
+}
+
 /// The finish's journal entries, with IDs stable across retries.
 fn entries_of(
     record: &durable::OperationRecord,
@@ -403,7 +482,21 @@ impl DurableSink for DurableBinding {
         let digest = digest_bytes(&record.digest);
         let reserve = record.terminal_reserve;
         let expires_at = record.expires_at;
+        let address = (record.key.keys.tenant, record.conversation.clone());
+        let known = self
+            .journals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&address)
+            .copied();
+        let conversation = record.conversation.clone();
         let accepted = self.write(move |tx| {
+            // First replace in this conversation: intern its address (one
+            // statement, once); later accepts are one statement.
+            let journal = match known {
+                Some(key) => key,
+                None => tx.journal_conversation(owner.tenant(), &conversation)?,
+            };
             let accept = tx.accept(durable::AcceptIntent {
                 owner,
                 operation_id: operation.as_bytes(),
@@ -412,8 +505,16 @@ impl DurableSink for DurableBinding {
                 session: None,
                 terminal_reserve: Some(reserve),
                 expires_at,
+                journal: Some(journal),
             })?;
-            Ok(accept)
+            Ok((accept, journal))
+        });
+        let accepted = accepted.map(|(accept, journal)| {
+            self.journals
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(address, journal);
+            accept
         });
         match accepted {
             Ok(durable::Accept::New(handle)) => {
@@ -523,20 +624,31 @@ impl DurableSink for DurableBinding {
             return Err(DurableError::NotOpen);
         }
         let written = outcome.clone();
-        let finished = match self.write(move |tx| {
+        let (key, record_id, notes) = (
+            accepted.key.clone(),
+            accepted.record_id.clone(),
+            journal.to_vec(),
+        );
+        let (finished, view, entries) = match self.write(move |tx| {
             let handle = handle.lock().unwrap_or_else(|p| p.into_inner());
-            finish_in(tx, &handle, begun, &written)
+            let finished = finish_in(tx, &handle, begun, &written)?;
+            let view = record_of(&finished, &key, &record_id);
+            let entries = entries_of(&finished, &view, &conversation, &notes);
+            // M3: the owed entries commit with the finish.
+            if !entries.is_empty() {
+                tx.owe_journal(finished.op, &encode_owed(&entries)?)?;
+            }
+            Ok((finished, view, entries))
         }) {
-            Ok(finished) => finished,
+            Ok(done) => done,
             // The handle stays open: the caller retries this finish.
             Err(other) => return Err(error(other)),
         };
         self.lock().remove(&accepted.key);
-        let view = record_of(&finished, &accepted.key, &accepted.record_id);
-        let entries = entries_of(&finished, &view, &conversation, journal);
         self.owed().insert(
             accepted.key.clone(),
             Owed {
+                op: finished.op,
                 record: view,
                 outcome: outcome.clone(),
                 entries,

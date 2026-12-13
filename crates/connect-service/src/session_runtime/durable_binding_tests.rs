@@ -122,6 +122,15 @@ fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
 #[test]
 fn accept_is_one_statement_and_reads_nothing() {
     let f = fixture();
+    // M3: the first accept in a conversation (per process) interns its
+    // journal address: one more statement, once.
+    let before = f.sink.spent();
+    accept(&f.sink, "op-0");
+    assert_eq!(
+        f.sink.spent().data_statements() - before.data_statements(),
+        2,
+        "first accept in a conversation"
+    );
     let before = f.sink.spent();
     accept(&f.sink, "op-1");
     let spent = f.sink.spent();
@@ -164,12 +173,13 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.outcome, Some(done.clone()));
     let finish = f.sink.spent();
-    // One UPDATE plus the outcome row (the result has a payload) in
-    // connect-durable; the journal goes to connect-store's writer (boundary
-    // entry 6), never durable_journal.
+    // The finish transaction: the UPDATE, the outcome row (the result has a
+    // payload) and, M3, the owed entries (was 2 before M3); then one DELETE
+    // clearing them after connect-store's writer appended (boundary entry
+    // 6), never durable_journal.
     assert_eq!(
         finish.data_statements() - before.data_statements(),
-        2,
+        4,
         "finish statements"
     );
     // Finishing again with the same outcome answers from the record.

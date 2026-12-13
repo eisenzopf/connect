@@ -75,7 +75,13 @@ pub struct AcceptIntent<'a> {
     pub terminal_reserve: Option<u16>,
     /// Wall-clock deadline in Unix milliseconds, if the command has one.
     pub expires_at: Option<i64>,
+    /// Where its journal entries go ([`Tx::journal_conversation`]).
+    pub journal: Option<JournalKey>,
 }
+
+/// An interned connect-store conversation a runtime operation journals to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct JournalKey(pub i64);
 
 /// Proof that this process accepted an operation and has not finished it.
 /// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it. It carries
@@ -238,6 +244,8 @@ pub struct OperationRecord {
     pub expires_at: Option<i64>,
     pub accepted_at: i64,
     pub finished_at: Option<i64>,
+    /// The conversation its journal entries are addressed to.
+    pub journal: Option<JournalKey>,
     /// The stored answer, when the outcome had one.
     pub outcome: Option<Vec<u8>>,
 }
@@ -271,8 +279,8 @@ pub struct PurgeReport {
     pub cost: crate::Cost,
 }
 
-const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at";
-const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at";
+const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_k";
+const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_k";
 
 fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     Ok(OperationRecord {
@@ -293,13 +301,14 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
         expires_at: r.get(12)?,
         accepted_at: r.get(13)?,
         finished_at: r.get(14)?,
+        journal: r.get::<_, Option<i64>>(15)?.map(JournalKey),
         outcome: None,
     })
 }
 
 fn with_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     let mut found = record(r)?;
-    found.outcome = r.get(15)?;
+    found.outcome = r.get(16)?;
     Ok(found)
 }
 
@@ -400,7 +409,7 @@ impl Tx<'_> {
         let op = self.keys.op + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_k) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12) ON CONFLICT(operation_id,owner_k) DO NOTHING")
             .map_err(storage)?
             .execute(params![
                 op,
@@ -413,7 +422,8 @@ impl Tx<'_> {
                 self.epoch,
                 intent.terminal_reserve,
                 intent.expires_at,
-                now
+                now,
+                intent.journal.map(|j| j.0)
             ])
             .map_err(storage)?;
         if inserted == 1 {
@@ -537,6 +547,47 @@ impl Tx<'_> {
         self.bytes += 24;
         self.finished.push(closed.clone());
         Ok(closed)
+    }
+
+    /// The journal key of a connect-store conversation, interned once:
+    /// one statement (the existing row answers a repeat).
+    pub fn journal_conversation(
+        &mut self,
+        tenant: TenantKey,
+        conversation_id: &str,
+    ) -> Result<JournalKey> {
+        check::key_bytes(conversation_id.as_bytes(), "conversation_id")?;
+        let key: i64 = self
+            .sql
+            .prepare_cached("INSERT INTO durable_journal_conversations(tenant_k,conversation_id) VALUES(?1,?2) ON CONFLICT(tenant_k,conversation_id) DO UPDATE SET tenant_k=excluded.tenant_k RETURNING journal_k")
+            .map_err(storage)?
+            .query_row(params![tenant.get(), conversation_id], |r| r.get(0))
+            .map_err(storage)?;
+        self.bytes += 24 + conversation_id.len();
+        Ok(JournalKey(key))
+    }
+
+    /// Record the journal entries `op`'s finish or close-out owes, in the
+    /// same transaction as that write: one INSERT.
+    pub fn owe_journal(&mut self, op: OpKey, entries: &[u8]) -> Result<()> {
+        check::payload(Some(entries), check::MAX_OUTCOME, "owed journal")?;
+        self.sql
+            .prepare_cached("INSERT INTO durable_owed_journal(op_k,entries) VALUES(?1,?2) ON CONFLICT(op_k) DO UPDATE SET entries=excluded.entries")
+            .map_err(storage)?
+            .execute(params![op.0, entries])
+            .map_err(storage)?;
+        self.bytes += 16 + entries.len();
+        Ok(())
+    }
+
+    /// The owed entries were appended: one DELETE (none left is fine).
+    pub fn journal_paid(&mut self, op: OpKey) -> Result<()> {
+        self.sql
+            .prepare_cached("DELETE FROM durable_owed_journal WHERE op_k=?1")
+            .map_err(storage)?
+            .execute(params![op.0])
+            .map_err(storage)?;
+        Ok(())
     }
 
     /// Rule O11: settle an Unknown operation once reconciliation knows the
@@ -743,6 +794,29 @@ impl Reads<'_> {
 
     pub fn operation_by_key(&self, op: OpKey) -> Result<Option<OperationRecord>> {
         read_by_key(self.sql, op.0)
+    }
+
+    /// Every finished operation whose journal entries are still owed.
+    pub fn owed_journal(&self) -> Result<Vec<(OpKey, Vec<u8>)>> {
+        self.sql
+            .prepare_cached("SELECT op_k,entries FROM durable_owed_journal ORDER BY op_k")
+            .map_err(storage)?
+            .query_map([], |r| Ok((OpKey(r.get(0)?), r.get(1)?)))
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)
+    }
+
+    /// The connect-store conversation a journal key names.
+    pub fn journal_conversation(&self, key: JournalKey) -> Result<Option<String>> {
+        self.sql
+            .prepare_cached(
+                "SELECT conversation_id FROM durable_journal_conversations WHERE journal_k=?1",
+            )
+            .map_err(storage)?
+            .query_row(params![key.0], |r| r.get(0))
+            .optional()
+            .map_err(storage)
     }
 
     /// Rows restart recovery judges: Accepted, Committing and Unknown, every

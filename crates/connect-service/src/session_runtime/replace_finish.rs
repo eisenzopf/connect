@@ -185,6 +185,7 @@ mod tests {
             session: None,
             terminal_reserve: Some(2),
             expires_at: None,
+            journal: None,
         }
     }
 

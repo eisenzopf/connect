@@ -188,3 +188,130 @@ fn recovery_leaves_the_current_process_alone() {
         (durable::OperationState::Accepted, None)
     );
 }
+
+/// Journal writer that records what it appended (skipping present IDs, as
+/// connect-store does) and can fail its next append.
+#[derive(Default)]
+struct Recorded {
+    entries: std::sync::Mutex<Vec<connect_store::RuntimeJournalEntry>>,
+    fail_next: std::sync::Mutex<bool>,
+}
+impl JournalWriter for Recorded {
+    fn append(&self, entries: &[connect_store::RuntimeJournalEntry]) -> Result<(), DurableError> {
+        if std::mem::take(&mut *self.fail_next.lock().unwrap()) {
+            return Err(DurableError::Unknown);
+        }
+        let mut stored = self.entries.lock().unwrap();
+        for entry in entries {
+            if !stored.iter().any(|e| e.id == entry.id) {
+                stored.push(entry.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// M3: the process dies after the finish committed and before its journal
+/// append. The entries were owed in the finish transaction, so the next
+/// start-up delivers them, exactly once, and a later start-up has nothing
+/// left to replay.
+#[test]
+fn an_entry_owed_when_the_process_died_is_delivered_once_after_restart() {
+    use crate::session_runtime::durable_sink::{Finish, JournalNote};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let runtime = runtime();
+    {
+        let durable = open(&path, 1);
+        crate::session_runtime::durable_open::test_provision(&durable, &runtime);
+        let journal = Arc::new(Recorded::default());
+        let sink = DurableBinding::new(durable.clone(), journal.clone(), runtime.handle().clone());
+        let accepted = accept(&sink, "op-owed", None);
+        // The append never happens: the process is gone before it.
+        *journal.fail_next.lock().unwrap() = true;
+        let note = JournalNote {
+            recipient: "idn".into(),
+            kind: "operation_updated",
+            body_json: "{}".into(),
+            membership: None,
+        };
+        assert_eq!(
+            sink.finish(&accepted, &Finish::Cancelled, &[note]),
+            Err(DurableError::Unknown)
+        );
+        assert!(journal.entries.lock().unwrap().is_empty());
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
+    }
+    let durable = open(&path, 2);
+    let journal = Recorded::default();
+    runtime
+        .block_on(recover_unfinished(&durable, now_ms()))
+        .unwrap();
+    let paid = runtime
+        .block_on(crate::session_runtime::durable_binding::pay_owed(
+            &durable, &journal,
+        ))
+        .unwrap();
+    assert_eq!(paid, 1);
+    let entries = journal.entries.lock().unwrap().clone();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].conversation_id, "cnv");
+    assert!(entries[0].data_json.contains("\"cancelled\""));
+    // Replayed and cleared: nothing is delivered twice.
+    let again = runtime
+        .block_on(crate::session_runtime::durable_binding::pay_owed(
+            &durable, &journal,
+        ))
+        .unwrap();
+    assert_eq!(again, 0);
+    assert_eq!(journal.entries.lock().unwrap().len(), 1);
+}
+
+/// M3: a restart close-out journals its terminal entry to the owner, in the
+/// conversation the accept recorded, with nothing but the durable row.
+#[test]
+fn a_restart_close_out_is_journaled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let runtime = runtime();
+    {
+        let durable = open(&path, 1);
+        crate::session_runtime::durable_open::test_provision(&durable, &runtime);
+        let sink = DurableBinding::new(
+            durable.clone(),
+            Arc::new(NoJournal),
+            runtime.handle().clone(),
+        );
+        accept(&sink, "op-cut-short", None);
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
+    }
+    let durable = open(&path, 2);
+    let journal = Recorded::default();
+    let recovered = runtime
+        .block_on(recover_unfinished(&durable, now_ms()))
+        .unwrap();
+    assert_eq!(recovered.closed.len(), 1);
+    runtime
+        .block_on(crate::session_runtime::durable_binding::pay_owed(
+            &durable, &journal,
+        ))
+        .unwrap();
+    let entries = journal.entries.lock().unwrap().clone();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].recipient, "idn");
+    assert_eq!(entries[0].conversation_id, "cnv");
+    let data: serde_json::Value = serde_json::from_str(&entries[0].data_json).unwrap();
+    assert_eq!(data["operation_id"], "op-cut-short");
+    assert_eq!(data["state"], "failed");
+    assert_eq!(data["code"], "interrupted");
+}

@@ -71,6 +71,7 @@ pub(crate) async fn recover_unfinished(
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
     let current = durable.owner_epoch().to_string();
+    let ids = durable.ids().clone();
     durable
         .write(move |tx| {
             let (operations, effects) = {
@@ -133,7 +134,31 @@ pub(crate) async fn recover_unfinished(
                 if record.state == durable::OperationState::Failed {
                     continue;
                 }
-                closed.push(tx.close_operation(record.op, record.state, record.revision, close)?);
+                let done = tx.close_operation(record.op, record.state, record.revision, close)?;
+                // M3: a close-out journals too, owed in the same transaction
+                // and paid by `pay_owed` before admission.
+                if let Some(journal) = done.journal {
+                    let (recipient, conversation) = {
+                        let reads = tx.reads();
+                        (
+                            reads.principal_id(done.owner)?,
+                            reads.journal_conversation(journal)?,
+                        )
+                    };
+                    if let (Some(recipient), Some(conversation)) = (recipient, conversation) {
+                        let entry = super::durable_binding::closeout_entry(
+                            &done,
+                            &ids.encode(done.op),
+                            &recipient,
+                            &conversation,
+                        );
+                        tx.owe_journal(
+                            done.op,
+                            &super::durable_binding::encode_owed(std::slice::from_ref(&entry))?,
+                        )?;
+                    }
+                }
+                closed.push(done);
             }
             let mut closed_effects = 0;
             for decision in &plan.effects {
