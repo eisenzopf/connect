@@ -28,6 +28,7 @@ pub mod recovery;
 mod routes;
 mod session;
 mod slab;
+pub mod telephony;
 
 pub use directory::{Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef};
 pub use host::{route, Dispatch, Host, Lane};
