@@ -1,11 +1,17 @@
 //! C1: the decisions of connect-service
 //! `canonical_replacement/preparation.rs::prepare_replacement_media`, with no
-//! I/O, no clock, no Store and no rvoip type.
+//! I/O, no clock, no timer, no Store and no rvoip type.
 //!
-//! [`Preparation`](crate::replace::preparation::Preparation) is a step machine. The connect-service adapter performs
-//! each [`Action`](crate::replace::preparation::Action) (a fresh owner snapshot, a Core call, a wait) and feeds the
-//! result back: a snapshot through [`Preparation::read`](crate::replace::preparation::Preparation::read), everything else as a
-//! [`Report`](crate::replace::preparation::Report) through [`Preparation::on`](crate::replace::preparation::Preparation::on).
+//! [`Preparation`](crate::replace::preparation::Preparation) is a step
+//! machine. The connect-service adapter performs each
+//! [`Action`](crate::replace::preparation::Action) (a fresh owner snapshot, a
+//! Core call, a probe on or off) and feeds the result back: a snapshot through
+//! [`Preparation::read`](crate::replace::preparation::Preparation::read), a
+//! Core result as a [`Report`](crate::replace::preparation::Report) through
+//! [`Preparation::on`](crate::replace::preparation::Preparation::on), and
+//! anything that happened outside as an [`OwnerEvent`] through
+//! [`Preparation::event`](crate::replace::preparation::Preparation::event).
+//! An empty action list means: wait for the next event.
 //!
 //! - **Reads.** The three scene reads are [`continuation()`] over the owner's
 //!   [`ReplaceLive`], with the custody rule of `continuation_read_once`
@@ -18,32 +24,31 @@
 //!   `begin_native_replacement_candidate_activation`,
 //!   `record_native_replacement_media_phase`, `try_prepare_replacement_preparation`)
 //!   are live progress (D6): they leave as [`MediaEffect`]s inside
-//!   [`Action::Live`](crate::replace::preparation::Action::Live), for the owner's memory only. For a replace only the
-//!   accept, the begin of the physical cut and the finish are durable, and
-//!   none of them is a preparation step, so [`Action::lane`](crate::replace::preparation::Action::lane) never answers
-//!   [`Lane::Durable`](crate::replace::preparation::Lane::Durable).
-//! - **No polling.** The one retry left is the muted activation waiting out
-//!   Core's metadata try-lock before publication (old 20 ms retry, bounded by
-//!   the deadline); the adapter waits and re-plans. The duplex wait is driven
-//!   by the audio clock the adapter already runs ([`duplex_tick`](crate::replace::preparation::duplex_tick)).
-//!
-//! Crate-local types stand in front of the rvoip types the decisions used:
-//!
-//! | rvoip type (old file) | here |
-//! |---|---|
-//! | `ManagedAudioDeviceReplacementPlan::is_muted_endpoint_preparation` | [`Plan::muted_only`](crate::replace::preparation::Plan::muted_only) |
-//! | `ParticipantControlError` + `is_core_metadata_busy` | [`ControlError`](crate::replace::preparation::ControlError) |
-//! | `commit().revisions_for(controller)` per connection | [`Revisions`](crate::replace::preparation::Revisions) |
-//! | `EndpointConfirmationObservation` | [`Confirmation`](crate::replace::preparation::Confirmation) |
-//! | `NativeReplacementMediaPhase` | [`Phase`](crate::replace::preparation::Phase) |
-//! | `NativeReplacementMediaAttempt::{applied, uncertain}` | [`Capture`](crate::replace::preparation::Capture) |
+//!   [`Action::Live`](crate::replace::preparation::Action::Live), for the
+//!   owner's memory only, and [`Action::lane`](crate::replace::preparation::Action::lane)
+//!   never answers [`Lane::Durable`](crate::replace::preparation::Lane::Durable).
+//! - **Events, no polling, no exceptions.** Both timer loops of the old path
+//!   are gone. A Core step refused with [`ControlError::MetadataBusy`] waits
+//!   for [`OwnerEvent::CoreFree`] (was the 20 ms retry). The duplex wait
+//!   waits for [`OwnerEvent::EndpointMedia`] signals (was the per-audio-tick
+//!   re-ask): it observes once duplex I/O and the decoder report are both in,
+//!   and observes again only when the confirmation changes. The owner's
+//!   [`OwnerEvent::Deadline`] bounds every wait.
+//! - **Probe.** While the endpoint has not shown duplex media and no real
+//!   remote audio arrives, the adapter keeps neutral preparation audio
+//!   flowing ([`Action::Probe`](crate::replace::preparation::Action::Probe)
+//!   on); it stops at once when real audio is delivered or both signals are
+//!   in. That is a media stream on the adapter's audio clock, switched on
+//!   and off by events, not a loop that re-asks anything.
 use crate::replace::continuation::{continuation, Custody};
-use crate::replace::effect::MediaEffect;
+use crate::replace::control::{Confirmation, ControlError, Plan, Revisions};
+use crate::replace::effect::{EndpointSignal, MediaEffect, OwnerEvent};
 use crate::replace::lease::Lease;
 use crate::replace::live::{LiveRefusal, ReplaceLive};
 use std::collections::BTreeMap;
 
-/// The three media phases of a replacement's private preparation.
+/// The three media phases of a replacement's private preparation (was
+/// `NativeReplacementMediaPhase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Phase {
     Attach,
@@ -83,32 +88,8 @@ fn custody(purpose: ReadFor, plan: Option<Plan>) -> Custody {
     Custody::of(mutation, false)
 }
 
-/// A Core activation plan, reduced to the one fact preparation decides on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Plan {
-    /// Core's strict muted-endpoint preparation singleton: advances only the
-    /// dormant candidate and may be retried while Core's metadata is busy.
-    pub muted_only: bool,
-}
-
-/// A refused Core call, reduced to what preparation decides on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlError {
-    /// Core's metadata try-lock was busy. Before publication this is safe to
-    /// retry with fresh authority.
-    MetadataBusy,
-    /// Anything else. The label is for diagnostics only.
-    Refused(&'static str),
-}
-
-/// Revisions Core reported for each connection the activation committed:
-/// (before, after) per runtime connection ID.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Revisions {
-    pub by_connection: BTreeMap<String, (u64, u64)>,
-}
-
-/// The outcome of a phase, as the owner keeps it.
+/// The outcome of a phase, as the owner keeps it (was
+/// `NativeReplacementMediaAttempt::{applied, uncertain}`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capture {
     /// Core applied the phase against the generation the begin reserved.
@@ -138,27 +119,26 @@ pub enum Action {
     /// Apply to the owner's live state (memory only; never connect-durable),
     /// then report [`Report::Begun`] for a begin.
     Live(MediaEffect),
-    /// Core: attach the staged replacement under the current read.
+    /// Core: attach the staged replacement under the current read
+    /// (`ParticipantControl::attach`).
     CoreAttach,
-    /// Core: plan the staged replacement's activation (no read held).
+    /// Core: plan the staged replacement's activation, no read held
+    /// (`ParticipantControl::plan`).
     PlanActivation,
-    /// Core: run the plan from the last [`Report::Planned`].
+    /// Core: run the plan from the last [`Report::Planned`]
+    /// (`ParticipantControl::activate`).
     CoreActivate,
-    /// Release every read, wait this long (bounded by the deadline), then
-    /// plan the activation again.
-    RetryActivationAfter { millis: u64 },
-    /// First half of the straight-line middle: audience observation, public
-    /// video reservation, private video and audio prerolls, and the owner's
+    /// Audience observation, public video reservation, private video and
+    /// audio prerolls (`ParticipantControl::preroll`), and the owner's
     /// preparation lease. Report [`Report::Prerolled`].
     PrepareEndpoint,
-    /// Second half: start the private lifecycle and prepare the endpoint
-    /// decoder. Report [`Report::Prepared`].
+    /// Start the private lifecycle and prepare the endpoint decoder. Report
+    /// [`Report::Prepared`].
     StartEndpoint,
-    /// Start the duplex wait: drive [`duplex_tick`] on each audio clock tick
-    /// and call [`Preparation::observe_now`] when it answers
-    /// [`Tick::Observe`].
-    AwaitDuplex,
-    /// Core: capture and observe the media-observed endpoint event.
+    /// Turn the neutral preparation probe on or off.
+    Probe { on: bool },
+    /// Core: capture and observe the media-observed endpoint event
+    /// (`ParticipantControl::observe`).
     CoreObserve,
     /// Public video cut, then managed movement. Preparation is done.
     Proceed,
@@ -175,7 +155,7 @@ pub enum Lane {
     Media,
     /// connect-durable. Preparation never asks for it.
     Durable,
-    /// The adapter's own sequencing: waits, handing over, stopping.
+    /// The adapter's own sequencing: handing over, stopping.
     Adapter,
 }
 
@@ -188,17 +168,15 @@ impl Action {
             | Action::CoreActivate
             | Action::PrepareEndpoint
             | Action::StartEndpoint
+            | Action::Probe { .. }
             | Action::CoreObserve => Lane::Media,
-            Action::RetryActivationAfter { .. }
-            | Action::AwaitDuplex
-            | Action::Proceed
-            | Action::Fail(_) => Lane::Adapter,
+            Action::Proceed | Action::Fail(_) => Lane::Adapter,
         }
     }
 }
 
-/// What the adapter learned. Snapshot reads go through
-/// [`Preparation::read`] instead.
+/// A Core or owner result. Snapshot reads go through [`Preparation::read`],
+/// events through [`Preparation::event`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
     /// Core planned the activation (or refused to).
@@ -216,22 +194,11 @@ pub enum Report {
     /// Core activated but a connection's revision tuple could not be read
     /// (old `muted-revision-*` refusals).
     RevisionsUnreadable,
-    /// The bounded wait for a fresh activation ran out.
-    RetryDeadline,
     /// The prerolls are in place and the owner issued this preparation lease
     /// (or they were refused).
     Prerolled(Result<Lease, LiveRefusal>),
     Prepared(Result<(), LiveRefusal>),
     Observed(Result<Confirmation, ControlError>),
-}
-
-/// The endpoint confirmation Core reports for the media-observed event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Confirmation {
-    /// Nothing more is required: the endpoint decoded this challenge's media.
-    NotRequired,
-    /// Still pending; keep waiting.
-    Pending,
 }
 
 /// A snapshot read, reduced to the step machine's input.
@@ -241,40 +208,101 @@ type ReadResult = Result<(), LiveRefusal>;
 enum Stage {
     AttachRead,
     AttachBegin,
-    AttachAdmit { expected: u64 },
-    AttachCore { expected: u64 },
+    AttachAdmit {
+        expected: u64,
+    },
+    AttachCore {
+        expected: u64,
+    },
     ActivatePlan,
-    ActivateRead { plan: Plan },
-    ActivateBegin { plan: Plan },
-    ActivateCore { plan: Plan, expected: u64 },
-    RetryPlan { expected: u64 },
-    RetryRead { plan: Plan, expected: u64 },
+    ActivateRead {
+        plan: Plan,
+    },
+    ActivateBegin {
+        plan: Plan,
+    },
+    ActivateCore {
+        plan: Plan,
+        expected: u64,
+    },
+    /// The muted activation was refused busy: wait for Core to be free.
+    ActivateBusy {
+        expected: u64,
+    },
+    RetryPlan {
+        expected: u64,
+    },
+    RetryRead {
+        plan: Plan,
+        expected: u64,
+    },
     Preroll,
     Prepare,
+    /// Waiting for duplex I/O and the decoder report.
     Duplex,
+    ObserveRead,
     Observing,
+    /// Observed Pending: wait for the confirmation to change.
+    ConfirmWait,
+    /// Observation refused busy: wait for Core to be free.
+    ObserveBusy,
     SignalRead,
     SignalBegin,
     Done,
     Failed(LiveRefusal),
 }
 
+impl Stage {
+    /// Stages that wait for an event, not for a result.
+    fn waits(&self) -> bool {
+        matches!(
+            self,
+            Stage::ActivateBusy { .. } | Stage::Duplex | Stage::ConfirmWait | Stage::ObserveBusy
+        )
+    }
+}
+
 #[derive(Clone)]
 enum Input {
     Read(ReadFor, ReadResult),
     Report(Report),
+    CoreFree,
+    Endpoint(EndpointSignal),
+    Deadline,
 }
 
-/// One replacement's preparation. Feed it results in order; it returns the
+/// What the endpoint has shown so far (events, kept so none is lost).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Signals {
+    duplex_io: bool,
+    decoder_observed: bool,
+    remote_audio: bool,
+    /// The confirmation changed since the last observation was issued.
+    confirmation_changed: bool,
+    /// Core was freed since the last Core call that can be refused busy.
+    core_free: bool,
+}
+
+impl Signals {
+    fn duplex_ready(&self) -> bool {
+        self.duplex_io && self.decoder_observed
+    }
+}
+
+/// One replacement's preparation. Feed it results and events; it returns the
 /// next actions. A result that does not fit the current stage is a bug in the
 /// adapter or a stale result, and fails the preparation with
-/// [`LiveRefusal::Forbidden`] (no capture is invented).
+/// [`LiveRefusal::Forbidden`] (no capture is invented). An event that does not
+/// concern the current stage is kept or ignored, never a failure.
 #[derive(Clone, Debug)]
 pub struct Preparation {
     original: String,
     stage: Stage,
     lease: Option<Lease>,
     activation: Option<Capture>,
+    signals: Signals,
+    probing: bool,
+    deadline_passed: bool,
 }
 
 impl Preparation {
@@ -285,6 +313,9 @@ impl Preparation {
             stage: Stage::AttachRead,
             lease: None,
             activation: None,
+            signals: Signals::default(),
+            probing: false,
+            deadline_passed: false,
         }
     }
 
@@ -325,15 +356,23 @@ impl Preparation {
         self.step(Input::Read(purpose, result))
     }
 
-    /// Feed any other result.
+    /// Feed a Core or owner result.
     pub fn on(&mut self, report: Report) -> Vec<Action> {
         self.step(Input::Report(report))
     }
 
-    /// The duplex wait wants the signal: call this when [`duplex_tick`]
-    /// answers [`Tick::Observe`].
-    pub fn observe_now(&self) -> Option<Action> {
-        (self.stage == Stage::Duplex).then(|| read(ReadFor::Signal, None))
+    /// Feed an owner event. Events for another replace, and kinds that
+    /// preparation does not use, are ignored.
+    pub fn event(&mut self, event: &OwnerEvent) -> Vec<Action> {
+        if event.original() != self.original {
+            return Vec::new();
+        }
+        match event {
+            OwnerEvent::CoreFree { .. } => self.step(Input::CoreFree),
+            OwnerEvent::EndpointMedia { signal, .. } => self.step(Input::Endpoint(*signal)),
+            OwnerEvent::Deadline { .. } => self.step(Input::Deadline),
+            _ => Vec::new(),
+        }
     }
 
     /// The read the current stage waits for, if any.
@@ -343,18 +382,109 @@ impl Preparation {
             Stage::ActivateRead { plan } | Stage::RetryRead { plan, .. } => {
                 Some(read(ReadFor::Activate, Some(*plan)))
             }
-            Stage::Duplex | Stage::SignalRead => Some(read(ReadFor::Signal, None)),
+            Stage::ObserveRead | Stage::SignalRead => Some(read(ReadFor::Signal, None)),
             _ => None,
         }
     }
 
     fn step(&mut self, input: Input) -> Vec<Action> {
+        let stage = std::mem::replace(&mut self.stage, Stage::Failed(LiveRefusal::Forbidden));
+        let (next, mut actions) = match input {
+            Input::Read(..) | Input::Report(_) => self.result(stage, input),
+            Input::CoreFree => self.core_free(stage),
+            Input::Endpoint(signal) => self.endpoint(stage, signal),
+            Input::Deadline => self.deadline(stage),
+        };
+        // A deadline that passed while a result was outstanding stops the
+        // first wait it would otherwise start.
+        let next = if self.deadline_passed && next.waits() {
+            let (stage, owed) = self.deadline(next);
+            actions.extend(owed);
+            stage
+        } else {
+            next
+        };
+        self.stage = next;
+        self.probe(actions)
+    }
+
+    /// Prepends a probe switch when the stage or the signals changed what the
+    /// probe should be doing.
+    fn probe(&mut self, actions: Vec<Action>) -> Vec<Action> {
+        let wanted = self.stage == Stage::Duplex
+            && !self.signals.duplex_ready()
+            && !self.signals.remote_audio;
+        if wanted == self.probing {
+            return actions;
+        }
+        self.probing = wanted;
+        let mut all = vec![Action::Probe { on: wanted }];
+        all.extend(actions);
+        all
+    }
+
+    fn core_free(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
+        match stage {
+            Stage::ActivateBusy { expected } => {
+                (Stage::RetryPlan { expected }, vec![Action::PlanActivation])
+            }
+            Stage::ObserveBusy => (Stage::ObserveRead, vec![read(ReadFor::Signal, None)]),
+            // Freed while a call is outstanding: keep it, so a busy answer
+            // that crossed this event does not wait for a second one.
+            other => {
+                self.signals.core_free = true;
+                (other, vec![])
+            }
+        }
+    }
+
+    fn endpoint(&mut self, stage: Stage, signal: EndpointSignal) -> (Stage, Vec<Action>) {
+        match signal {
+            EndpointSignal::DuplexIo => self.signals.duplex_io = true,
+            EndpointSignal::DecoderObserved => self.signals.decoder_observed = true,
+            EndpointSignal::RemoteAudioDelivered => self.signals.remote_audio = true,
+            EndpointSignal::ConfirmationChanged => self.signals.confirmation_changed = true,
+        }
+        match stage {
+            Stage::Duplex => self.duplex(),
+            Stage::ConfirmWait if self.signals.confirmation_changed => {
+                (Stage::ObserveRead, vec![read(ReadFor::Signal, None)])
+            }
+            other => (other, vec![]),
+        }
+    }
+
+    fn deadline(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
+        self.deadline_passed = true;
+        match stage {
+            // Core stayed busy until the deadline: the muted attempt stays
+            // reserved, so record it uncertain.
+            Stage::ActivateBusy { .. } | Stage::RetryPlan { .. } | Stage::RetryRead { .. } => {
+                self.activation_uncertain(LiveRefusal::Busy)
+            }
+            Stage::Duplex | Stage::ConfirmWait | Stage::ObserveBusy => {
+                fail(LiveRefusal::Stale, vec![])
+            }
+            // A result is outstanding: it is taken, and the next wait stops.
+            other => (other, vec![]),
+        }
+    }
+
+    /// The duplex wait: observe once duplex I/O and the decoder report are in.
+    fn duplex(&mut self) -> (Stage, Vec<Action>) {
+        if self.signals.duplex_ready() {
+            (Stage::ObserveRead, vec![read(ReadFor::Signal, None)])
+        } else {
+            (Stage::Duplex, vec![])
+        }
+    }
+
+    fn result(&mut self, stage: Stage, input: Input) -> (Stage, Vec<Action>) {
         use Input::{Read as Rd, Report as R};
         use Report as P;
         use Stage as S;
-        let stage = std::mem::replace(&mut self.stage, S::Failed(LiveRefusal::Forbidden));
         let o = self.original.clone();
-        let (next, actions) = match (stage, input) {
+        match (stage, input) {
             // ---- attach -----------------------------------------------
             (S::AttachRead, Rd(ReadFor::Attach, Ok(()))) => {
                 (S::AttachBegin, vec![begin(&o, Phase::Attach)])
@@ -415,10 +545,13 @@ impl Preparation {
                     phase: Phase::Activate,
                     expected,
                 }),
-            ) => (
-                S::ActivateCore { plan, expected },
-                vec![Action::CoreActivate],
-            ),
+            ) => {
+                self.signals.core_free = false;
+                (
+                    S::ActivateCore { plan, expected },
+                    vec![Action::CoreActivate],
+                )
+            }
             (S::ActivateBegin { .. }, R(P::BeginRefused(Phase::Activate))) => {
                 fail(LiveRefusal::Forbidden, vec![])
             }
@@ -436,15 +569,18 @@ impl Preparation {
                 self.activation_uncertain(LiveRefusal::Forbidden)
             }
             // Only the muted singleton may wait out Core's metadata lock: it
-            // precedes publication, keeps the same attempt and releases every
-            // read before waiting.
+            // precedes publication and keeps the same attempt. It waits for
+            // Core to be free, never for a timer.
             (
                 S::ActivateCore { plan, expected },
                 R(P::CoreActivated(Err(ControlError::MetadataBusy))),
-            ) if plan.muted_only => (
-                S::RetryPlan { expected },
-                vec![Action::RetryActivationAfter { millis: 20 }],
-            ),
+            ) if plan.muted_only => {
+                if std::mem::take(&mut self.signals.core_free) {
+                    (S::RetryPlan { expected }, vec![Action::PlanActivation])
+                } else {
+                    (S::ActivateBusy { expected }, vec![])
+                }
+            }
             (S::ActivateCore { .. }, R(P::CoreActivated(Err(_)))) => {
                 self.activation_uncertain(LiveRefusal::Forbidden)
             }
@@ -459,12 +595,12 @@ impl Preparation {
             }
             (S::RetryPlan { .. }, R(P::Planned(Err(e))))
             | (S::RetryRead { .. }, Rd(ReadFor::Activate, Err(e))) => self.activation_uncertain(e),
-            (S::RetryRead { plan, expected }, Rd(ReadFor::Activate, Ok(()))) => (
-                S::ActivateCore { plan, expected },
-                vec![Action::CoreActivate],
-            ),
-            (S::RetryPlan { .. } | S::RetryRead { .. }, R(P::RetryDeadline)) => {
-                self.activation_uncertain(LiveRefusal::Busy)
+            (S::RetryRead { plan, expected }, Rd(ReadFor::Activate, Ok(()))) => {
+                self.signals.core_free = false;
+                (
+                    S::ActivateCore { plan, expected },
+                    vec![Action::CoreActivate],
+                )
             }
 
             // ---- endpoint preparation and duplex ----------------------
@@ -479,15 +615,36 @@ impl Preparation {
                 )
             }
             (S::Preroll, R(P::Prerolled(Err(e)))) => fail(e, vec![]),
-            (S::Prepare, R(P::Prepared(Ok(())))) => (S::Duplex, vec![Action::AwaitDuplex]),
+            (S::Prepare, R(P::Prepared(Ok(())))) => self.duplex(),
             (S::Prepare, R(P::Prepared(Err(e)))) => fail(e, vec![]),
-            (S::Duplex, Rd(ReadFor::Signal, Ok(()))) => (S::Observing, vec![Action::CoreObserve]),
-            (S::Duplex, Rd(ReadFor::Signal, Err(e))) => fail(e, vec![]),
-            (S::Observing, R(P::Observed(result))) => match observation(result) {
-                Observation::KeepWaiting => (S::Duplex, vec![Action::AwaitDuplex]),
-                Observation::Record => (S::SignalRead, vec![read(ReadFor::Signal, None)]),
-                Observation::Refuse => fail(LiveRefusal::Forbidden, vec![]),
-            },
+            (S::ObserveRead, Rd(ReadFor::Signal, Ok(()))) => {
+                self.signals.confirmation_changed = false;
+                self.signals.core_free = false;
+                (S::Observing, vec![Action::CoreObserve])
+            }
+            (S::ObserveRead, Rd(ReadFor::Signal, Err(e))) => fail(e, vec![]),
+            // Readiness uses try-locks while holding connection fences: on
+            // busy, wait for Core to be free. Nothing was recorded.
+            (S::Observing, R(P::Observed(Err(ControlError::MetadataBusy)))) => {
+                if std::mem::take(&mut self.signals.core_free) {
+                    (S::ObserveRead, vec![read(ReadFor::Signal, None)])
+                } else {
+                    (S::ObserveBusy, vec![])
+                }
+            }
+            (S::Observing, R(P::Observed(Err(ControlError::Refused(_))))) => {
+                fail(LiveRefusal::Forbidden, vec![])
+            }
+            (S::Observing, R(P::Observed(Ok(Confirmation::Pending)))) => {
+                if self.signals.confirmation_changed {
+                    (S::ObserveRead, vec![read(ReadFor::Signal, None)])
+                } else {
+                    (S::ConfirmWait, vec![])
+                }
+            }
+            (S::Observing, R(P::Observed(Ok(Confirmation::NotRequired)))) => {
+                (S::SignalRead, vec![read(ReadFor::Signal, None)])
+            }
             (S::SignalRead, Rd(ReadFor::Signal, Ok(()))) => {
                 (S::SignalBegin, vec![begin(&o, Phase::Readiness)])
             }
@@ -508,9 +665,7 @@ impl Preparation {
 
             // A result that does not fit: adapter bug or a stale result.
             (_, _) => fail(LiveRefusal::Forbidden, vec![]),
-        };
-        self.stage = next;
-        actions
+        }
     }
 
     fn activation_uncertain(&mut self, refusal: LiveRefusal) -> (Stage, Vec<Action>) {
@@ -519,23 +674,6 @@ impl Preparation {
             refusal,
             vec![record(&self.original, Phase::Activate, false)],
         )
-    }
-}
-
-enum Observation {
-    KeepWaiting,
-    Record,
-    Refuse,
-}
-
-fn observation(result: Result<Confirmation, ControlError>) -> Observation {
-    match result {
-        // Readiness uses try-locks while holding connection fences: release
-        // and capture a fresh event on the next tick. Nothing was recorded.
-        Err(ControlError::MetadataBusy) => Observation::KeepWaiting,
-        Err(ControlError::Refused(_)) => Observation::Refuse,
-        Ok(Confirmation::Pending) => Observation::KeepWaiting,
-        Ok(Confirmation::NotRequired) => Observation::Record,
     }
 }
 
@@ -588,45 +726,6 @@ fn record(original: &str, phase: Phase, ok: bool) -> Action {
 fn fail(refusal: LiveRefusal, mut owed: Vec<Action>) -> (Stage, Vec<Action>) {
     owed.push(Action::Fail(refusal.clone()));
     (Stage::Failed(refusal), owed)
-}
-
-// ---- the duplex wait ------------------------------------------------------
-
-/// What the adapter knows at one audio clock tick of the duplex wait.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DuplexInputs {
-    /// Core reports duplex I/O on the prepared endpoint.
-    pub duplex_io: bool,
-    /// The peer reported decoded media for this challenge.
-    pub decoder_observed: bool,
-    /// The receiver's guarded writer already delivered real remote audio.
-    pub remote_audio_delivered: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tick {
-    /// Queue one purpose-scoped silence frame at this tick's RTP timestamp.
-    Silence,
-    /// Keep waiting; send nothing.
-    Wait,
-    /// Read and observe the media-observed signal.
-    Observe,
-}
-
-/// Old loop body: while duplex I/O or the decoder report is missing, keep
-/// purpose-scoped preparation audio flowing (a neutral probe), unless the
-/// receiver's real remote mix already arrives, which a probe must never
-/// compete with. Once both hold, observe.
-pub fn duplex_tick(inputs: DuplexInputs) -> Tick {
-    if !inputs.duplex_io || !inputs.decoder_observed {
-        if inputs.remote_audio_delivered {
-            Tick::Wait
-        } else {
-            Tick::Silence
-        }
-    } else {
-        Tick::Observe
-    }
 }
 
 #[cfg(test)]
