@@ -436,6 +436,20 @@ pub async fn appearance(f: &Fixture, cid: &str, pid: &str) -> Option<String> {
     })
 }
 
+/// (connection ID, state) of every Connection of the Session in the snapshot.
+pub async fn connections(f: &Fixture, cid: &str) -> Vec<(String, String)> {
+    let mut out: Vec<_> = items(f, cid)
+        .await
+        .into_iter()
+        .filter_map(|item| match item {
+            SnapshotItem::Connection(c) if c.session_id == SID => Some((c.connection_id, c.state)),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 async fn items(f: &Fixture, cid: &str) -> Vec<SnapshotItem> {
     let mut http = http_source(f).await;
     http.conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
