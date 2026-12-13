@@ -544,6 +544,15 @@ impl SipLegs {
         })
     }
 
+    /// The legs whose media is admitted, for the conversation snapshot's
+    /// live Connection state (the runtime is the owner of a switched leg).
+    pub fn connected_legs(&self) -> impl Iterator<Item = &LegSpec> + '_ {
+        self.legs
+            .values()
+            .filter(|leg| leg.phase == LegPhase::Connected)
+            .map(|leg| &leg.spec)
+    }
+
     /// The Call-ID carried by a Connection's SIP transport.
     pub fn call_of(&self, connection: &ConnectionId) -> Option<&CallId> {
         self.by_connection.get(connection)

@@ -164,6 +164,9 @@ impl ParticipantPolicy for Policy {
         scope: &ParticipantScope<'_>,
         held: &(dyn Any + Send + Sync),
     ) -> ParticipantResult<ParticipantControl> {
+        if let Some(i) = held.downcast_ref::<crate::sip_legs::media::LegAdmission>() {
+            return i.control(scope);
+        }
         if let Some(i) = held.downcast_ref::<crate::initial_telephone::policy::DialInvocation>() {
             if !std::ptr::eq(
                 self,

@@ -78,6 +78,7 @@ mod session_runtime;
 // selected until review.
 #[allow(dead_code)]
 mod sip_legs;
+mod durable_open;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
@@ -170,6 +171,8 @@ pub struct Service {
     changed: tokio::sync::Notify,
     commits: store_commits::StoreCommits,
     runtime: connect_store::DiscoveryRuntime,
+    /// The one connect-durable writer ([`Service::durable`]).
+    pub(crate) durable: durable_open::DurableSlot,
     #[cfg(test)]
     wait_boundary: Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>,
     #[cfg(test)]
@@ -201,6 +204,7 @@ impl Service {
             store,
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
+            durable: Default::default(),
             changed: tokio::sync::Notify::new(),
             commits: Default::default(),
             readiness,
@@ -1533,6 +1537,7 @@ mod tests {
             control_owners: Default::default(),
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
+            durable: Default::default(),
             changed: tokio::sync::Notify::new(),
             commits: Default::default(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),

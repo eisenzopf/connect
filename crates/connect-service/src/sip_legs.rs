@@ -512,6 +512,51 @@ impl SipLegHost {
         legs.get(call_id)
     }
 
+    /// Add the live Connection state of this host's connected legs to a
+    /// conversation snapshot page (ruling 2026-12-12, option B): a switched
+    /// leg's connection is owned here, in memory, and has no Store row. Only
+    /// Sessions already on the page are projected, so the Store's own
+    /// visibility decision for the reader stands.
+    pub(crate) fn project_snapshot(&self, page: &mut connect_protocol::events::SnapshotPage) {
+        use connect_protocol::events::{ConnectionState, SnapshotItem};
+        let sessions: Vec<String> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SnapshotItem::Session(session) => Some(session.id.clone()),
+                _ => None,
+            })
+            .collect();
+        if sessions.is_empty() {
+            return;
+        }
+        let held: Vec<(SessionKey, Legs)> = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .filter(|(key, _)| sessions.iter().any(|id| id == key.session.as_str()))
+                .map(|(key, legs)| (key.clone(), legs.clone()))
+                .collect()
+        };
+        for (key, legs) in held {
+            let legs = legs.lock().unwrap_or_else(|e| e.into_inner());
+            for spec in legs.connected_legs() {
+                page.items.push(SnapshotItem::Connection(ConnectionState {
+                    connection_id: spec.connection.to_string(),
+                    session_id: key.session.to_string(),
+                    participant_id: spec.participant.to_string(),
+                    membership_epoch: 0,
+                    endpoint_id: spec.endpoint.to_string(),
+                    device_id: String::new(),
+                    generation: 1,
+                    revision: 0,
+                    stream_revision: None,
+                    state: "ready".into(),
+                    replaces: None,
+                }));
+            }
+        }
+    }
+
     /// Live legs across every Session (shutdown and capacity checks).
     pub(crate) fn live(&self) -> usize {
         self.index.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -590,6 +635,9 @@ async fn store_worker(
         }
     }
 }
+
+#[path = "sip_legs/durable.rs"]
+pub(crate) mod durable;
 
 #[path = "sip_legs/media.rs"]
 pub(crate) mod media;

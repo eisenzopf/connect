@@ -112,6 +112,8 @@ pub(crate) struct Runtime {
         Mutex<std::collections::BTreeMap<String, Weak<crate::canonical_native_dtmf::Listener>>>,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
+    /// The runtime SIP leg host, when `TelephonyPath::Runtime` is installed.
+    pub(crate) sip_legs: std::sync::OnceLock<Arc<crate::sip_legs::SipLegHost>>,
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
@@ -388,6 +390,7 @@ impl Runtime {
             dtmf_listeners: Mutex::new(Default::default()),
             telephone: Mutex::new(None),
             initial_telephone_host: std::sync::OnceLock::new(),
+            sip_legs: std::sync::OnceLock::new(),
             media: crate::canonical_media::Policy::new(store.clone(), limits.connections),
             physical: Mutex::new(vec![]),
             capacity: limits.connections,

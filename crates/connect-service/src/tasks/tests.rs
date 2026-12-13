@@ -82,6 +82,7 @@ impl Fixture {
             control_owners: Default::default(),
             canonical_runtime: Default::default(),
             record_references: Default::default(),
+            durable: Default::default(),
             store,
             readiness: Arc::default(),
             changed: Default::default(),

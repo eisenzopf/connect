@@ -20,6 +20,7 @@ arc-swap.workspace = true
 rvoip-infra-common = { path = "../../.deps/rvoip/crates/foundation/infra-common", optional = true }
 connect-protocol.workspace = true
 connect-store.workspace = true
+connect-durable.workspace = true
 rvoip-core.workspace = true
 rvoip-webrtc.workspace = true
 rvoip-sip.workspace = true

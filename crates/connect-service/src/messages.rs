@@ -134,6 +134,10 @@ impl Service {
         authority: Option<crate::StoreInvocationAuthority>,
     ) -> Result<Outcome> {
         let store = self.store.clone();
+        let legs = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.sip_legs.get().cloned());
         tokio::task::spawn_blocking(move || {
             let _authority = authority;
             store
@@ -143,7 +147,12 @@ impl Service {
                     query,
                     _authority.as_ref().and_then(|a| a.peer_guard()),
                 )
-                .map(Outcome::ConversationSnapshot)
+                .map(|mut page| {
+                    if let Some(legs) = legs {
+                        legs.project_snapshot(&mut page);
+                    }
+                    Outcome::ConversationSnapshot(page)
+                })
         })
         .await
         .map_err(|_| Error::storage())?

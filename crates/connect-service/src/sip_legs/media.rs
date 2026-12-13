@@ -25,7 +25,8 @@ use connect_session_runtime::{RouteTable, RouteView};
 use rvoip_core::ids::StreamId;
 use rvoip_core::ids::{ConnectionId, ConversationId, SessionId};
 use rvoip_core::orchestrator::participant_control::{
-    ParticipantAuthority, ParticipantControlError, ParticipantControlLease, ParticipantScope,
+    ParticipantAuthority, ParticipantControl, ParticipantControlError, ParticipantControlLease,
+    ParticipantScope,
 };
 use rvoip_core::participant_transitions::ParticipantChange;
 use rvoip_core::staged_streams::{
@@ -487,6 +488,31 @@ impl ParticipantControlLease for LegControl {
             confirmation_required: false,
             confirmed_generation: None,
         })
+    }
+}
+
+/// The held invocation for a leg's admission into the Core conference
+/// (`activate_initial_participant_with_held`,
+/// `commit_staged_participant_with_held`), dispatched by the canonical
+/// participant policy.
+#[derive(Clone)]
+pub(crate) struct LegAdmission {
+    pub(crate) control: LegControl,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) deadline: tokio::time::Instant,
+}
+
+impl LegAdmission {
+    pub(crate) fn control(
+        &self,
+        scope: &ParticipantScope<'_>,
+    ) -> Result<ParticipantControl, ParticipantControlError> {
+        self.control.current(scope)?;
+        ParticipantControl::new(
+            Box::new(self.control.clone()),
+            self.cancel.clone(),
+            self.deadline,
+        )
     }
 }
 
