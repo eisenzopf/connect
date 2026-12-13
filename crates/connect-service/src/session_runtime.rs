@@ -288,7 +288,7 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let (value, effects) = self.runtime.turn(slot, f)?;
+        let (value, effects) = self.runtime.turn(slot, self.now(), f)?;
         route(&self.lanes, slot, effects);
         Ok(value)
     }

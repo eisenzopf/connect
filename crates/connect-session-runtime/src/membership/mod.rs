@@ -101,6 +101,8 @@ pub struct Role(Box<str>);
 
 impl Role {
     pub const OBSERVER: &'static str = "observer";
+    /// May remove other members (not the conversation's owner).
+    pub const MANAGER: &'static str = "manager";
 
     /// Same bound as the protocol's role check: 1 to 64 bytes, no control
     /// characters.
@@ -118,6 +120,14 @@ impl Role {
 
     pub fn observer() -> Self {
         Self(Self::OBSERVER.into())
+    }
+
+    pub fn manager() -> Self {
+        Self(Self::MANAGER.into())
+    }
+
+    pub fn is_manager(&self) -> bool {
+        &*self.0 == Self::MANAGER
     }
 
     pub fn as_str(&self) -> &str {

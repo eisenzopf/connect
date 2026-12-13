@@ -21,7 +21,7 @@ impl AdmitForTest for Session {
         participant: ParticipantId,
     ) -> Result<u64, MoveError> {
         if self.permit_of(&participant).is_none() {
-            self.permit(
+            self.permit_for_test(
                 &participant,
                 Some(Permit {
                     epoch: 1,
@@ -67,7 +67,7 @@ fn session() -> (Runtime, SlotRef, Arc<RouteView>) {
         })
         .unwrap();
     let view = runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.admit_attachment(c("laptop"), p("alice")).unwrap();
             s.admit_attachment(c("bob"), p("bob")).unwrap();
             s.admit_attachment(c("phone"), p("alice")).unwrap();
@@ -101,7 +101,7 @@ fn replace(drain: Option<u64>) -> MoveRequest {
 
 fn cut_in_flight(runtime: &Runtime, slot: SlotRef, drain: Option<u64>) -> CutPlan {
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             let AdmitOutcome::Accepted(effects) = s.admit(replace(drain)).unwrap() else {
                 panic!("accepted")
             };
@@ -136,10 +136,10 @@ fn routes_are_readable_without_the_owner_and_fences_apply_in_the_deciding_turn()
     );
     let before = view.current().version;
     runtime.read(slot, |s| s.edges().count()).unwrap();
-    runtime.turn(slot, |_| ()).unwrap();
+    runtime.turn(slot, 0, |_| ()).unwrap();
     assert_eq!(view.current().version, before, "no change, no publication");
 
-    runtime.turn(slot, |s| s.detach(&c("bob"))).unwrap();
+    runtime.turn(slot, 0, |s| s.detach(&c("bob"))).unwrap();
     assert!(!admits(&view, "laptop", "bob"));
     assert!(!admits(&view, "bob", "laptop"));
     assert_eq!(view.current().version, before + 1);
@@ -159,7 +159,7 @@ fn a_cut_in_flight_publishes_the_post_cut_table_and_completion_makes_it_current(
     assert!(!pending.sends(&c("laptop")));
 
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.complete_cut(&o("r1"), CutOutcome::Published, 20)
         })
         .unwrap()
@@ -183,7 +183,7 @@ fn a_drain_keeps_the_old_device_receiving_in_both_tables() {
     assert!(pending.admits(&c("bob"), &c("laptop"), &t("audio")));
     assert!(!pending.sends(&c("laptop")));
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.complete_cut(&o("r1"), CutOutcome::Published, 20)
         })
         .unwrap()
@@ -197,7 +197,7 @@ fn an_unpublished_cut_withdraws_its_pending_table() {
     let (runtime, slot, view) = session();
     cut_in_flight(&runtime, slot, None);
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.complete_cut(&o("r1"), CutOutcome::Unpublished, 20)
         })
         .unwrap()
@@ -214,7 +214,7 @@ fn a_revocation_while_the_cut_is_in_flight_withdraws_the_pending_table_at_once()
     let (runtime, slot, view) = session();
     cut_in_flight(&runtime, slot, None);
     runtime
-        .turn(slot, |s| s.withdraw(&p("alice"), Withdrawal::Send, 1))
+        .turn(slot, 0, |s| s.withdraw(&p("alice"), Withdrawal::Send, 1))
         .unwrap();
     assert!(
         view.pending(&o("r1")).is_none(),
@@ -243,7 +243,7 @@ fn fences_name_only_attachments_the_owner_knows() {
     assert!(pending.fences_send("laptop") && pending.fences_receive("laptop"));
     assert!(!pending.fences_send("phone") && !pending.fences_receive("phone"));
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.complete_cut(&o("r1"), CutOutcome::Published, 20)
         })
         .unwrap()
@@ -266,7 +266,7 @@ fn a_draining_device_is_fenced_for_sending_only() {
     let (runtime, slot, view) = session();
     cut_in_flight(&runtime, slot, Some(500));
     runtime
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             s.complete_cut(&o("r1"), CutOutcome::Published, 20)
         })
         .unwrap()

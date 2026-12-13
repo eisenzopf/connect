@@ -12,5 +12,13 @@ description = "In-memory owner of live Connect Sessions. No storage, clocks, I/O
 # Lock-free route publication for media readers; no I/O.
 arc-swap.workspace = true
 
+[features]
+# Exposes `Session::permit_for_test` to integration tests only. Production
+# builds never enable it: the membership owner is the only caller of
+# `Session::permit`.
+test-support = []
+
 [dev-dependencies]
 serde_json.workspace = true
+# The crate's own integration tests build with the test-only helpers.
+connect-session-runtime = { path = ".", features = ["test-support"] }

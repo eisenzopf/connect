@@ -29,7 +29,7 @@ impl AdmitForTest for Session {
         participant: ParticipantId,
     ) -> Result<u64, MoveError> {
         if self.permit_of(&participant).is_none() {
-            self.permit(
+            self.permit_for_test(
                 &participant,
                 Some(Permit {
                     epoch: 1,

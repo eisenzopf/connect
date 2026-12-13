@@ -20,7 +20,7 @@ impl AdmitForTest for Session {
         participant: ParticipantId,
     ) -> Result<u64, MoveError> {
         if self.permit_of(&participant).is_none() {
-            self.permit(
+            self.permit_for_test(
                 &participant,
                 Some(Permit {
                     epoch: 1,
@@ -241,7 +241,7 @@ fn drain_deadline_retires_with_its_own_reason_through_the_directory() {
         session: SessionId::new("s").unwrap(),
     };
     let slot = rt.open(key.clone()).unwrap();
-    rt.turn(slot, |s| {
+    rt.turn(slot, 0, |s| {
         *s = two_party();
         prepared(s, replace("r1", Some(500)));
         s.begin_cut(&o("r1"), 10).unwrap();
@@ -547,7 +547,7 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
     let first = rt.open(key(0)).unwrap();
     assert_eq!(rt.open(key(0)), Err(RuntimeError::AlreadyOpen));
     rt.close(first).unwrap();
-    assert_eq!(rt.turn(first, |_| ()), Err(RuntimeError::Stale));
+    assert_eq!(rt.turn(first, 0, |_| ()), Err(RuntimeError::Stale));
     for i in 0..20_000 {
         rt.open(key(i)).unwrap();
     }
@@ -556,7 +556,7 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
     let slot = rt.resolve(&key(12_345)).unwrap();
     assert_eq!(rt.stats().directory_lookups - before, 1);
     let work = rt
-        .turn(slot, |s| {
+        .turn(slot, 0, |s| {
             *s = two_party();
             prepared(s, replace("r1", None));
             s.begin_cut(&o("r1"), 1).unwrap();
@@ -756,4 +756,36 @@ fn the_successor_receives_only_the_sources_its_grant_names() {
     s.complete_cut(&o("g1"), CutOutcome::Published, 20).unwrap();
     assert!(!edges(&s).contains(&trip("carol", "phone", "audio")));
     assert!(edges(&s).contains(&trip("phone", "carol", "audio")));
+}
+
+#[test]
+fn the_turn_tick_refuses_a_passed_lease_at_every_install_site() {
+    // The host passes `now` to the turn; no install call can run on an
+    // older clock than the turn's.
+    let rt = Runtime::new(4, 64);
+    let key = SessionKey {
+        tenant: TenantId::new("t").unwrap(),
+        session: SessionId::new("s").unwrap(),
+    };
+    let slot = rt.open(key).unwrap();
+    rt.turn(slot, 10, |s| {
+        s.admit_attachment(c("bob"), p("bob")).unwrap();
+        s.admit_attachment(c("phone"), p("alice")).unwrap();
+        s.lease(&c("phone"), 50);
+        s.subscribe(e("bob", "phone", "audio")).unwrap();
+    })
+    .unwrap();
+    rt.turn(slot, 50, |s| {
+        assert_eq!(
+            s.subscribe(e("phone", "bob", "audio")),
+            Err(MoveError::NotPermitted)
+        );
+        s.set_programme(&c("bob"), &[(c("phone"), t("audio"))])
+            .unwrap();
+        assert!(!s.edges().any(|x| x.source == c("phone")));
+    })
+    .unwrap();
+    let table = rt.read(slot, |s| s.route_view().current()).unwrap();
+    assert!(table.fences_receive("phone") && table.fences_send("phone"));
+    assert!(!table.admits(&c("bob"), &c("phone"), &t("audio")));
 }

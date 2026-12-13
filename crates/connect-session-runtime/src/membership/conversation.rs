@@ -333,6 +333,28 @@ impl Conversation {
         actor.admin || actor.identity == self.owner
     }
 
+    /// The removal rule (Jonathan's decision, 2026-12-13): anyone may leave
+    /// (removing yourself is leaving); removing someone else needs the
+    /// manager role (the owner and administrators hold it); only an
+    /// administrator can remove the conversation's owner.
+    fn may_remove(&self, actor: &Actor, target: &ParticipantId) -> bool {
+        let Some(member) = self.members.get(target) else {
+            return false;
+        };
+        if member.identity == actor.identity {
+            return true;
+        }
+        if member.identity == self.owner {
+            return actor.admin;
+        }
+        actor.admin
+            || actor.identity == self.owner
+            || self
+                .active_participant(&actor.identity)
+                .and_then(|p| self.members.get(p))
+                .is_some_and(|m| m.role.is_manager())
+    }
+
     fn active_participant(&self, identity: &IdentityId) -> Option<&ParticipantId> {
         self.by_identity
             .get(identity)
@@ -669,7 +691,8 @@ impl Conversation {
         Ok(self.depart(original, participant, Departure::Left))
     }
 
-    /// A manager removes `participant`; their epoch closes.
+    /// Remove `participant` under the removal rule (`may_remove`); their
+    /// epoch closes.
     pub fn remove(
         &mut self,
         original: &Original,
@@ -681,7 +704,10 @@ impl Conversation {
         if let Some(revision) = self.begin(original, expected)? {
             return Ok(Answer::Replay { revision });
         }
-        if !self.is_manager(actor) {
+        if !self.members.get(participant).is_some_and(|m| m.active) {
+            return Err(Refusal::UnknownParticipant);
+        }
+        if !self.may_remove(actor, participant) {
             return Err(Refusal::Forbidden);
         }
         if reason
@@ -690,8 +716,12 @@ impl Conversation {
         {
             return Err(Refusal::InvalidRequest);
         }
-        if !self.members.get(participant).is_some_and(|m| m.active) {
-            return Err(Refusal::UnknownParticipant);
+        let own = self
+            .members
+            .get(participant)
+            .is_some_and(|m| m.identity == actor.identity);
+        if own {
+            return Ok(self.depart(original, participant.clone(), Departure::Left));
         }
         Ok(self.depart(
             original,
@@ -954,6 +984,93 @@ mod tests {
             Ok(Answer::Applied(d)) => *d,
             other => panic!("expected applied, got {other:?}"),
         }
+    }
+
+    /// The owner, a manager and two plain members (revision 3).
+    fn staffed() -> Conversation {
+        let mut c = conv();
+        let owner = a("owner");
+        for (i, (who, role)) in [
+            ("mgr", Role::manager()),
+            ("bob", Role::participant()),
+            ("carol", Role::participant()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            applied(c.add(
+                &orig(&format!("add-{who}")),
+                &owner,
+                i as u64,
+                ident(who),
+                p(&format!("p-{who}")),
+                role,
+            ));
+        }
+        c
+    }
+
+    #[test]
+    fn removal_rule_leave_self_manager_others_admin_owner() {
+        // A plain member cannot remove another member.
+        let mut c = staffed();
+        let r = c.remove(&orig("x1"), &a("bob"), 3, &p("p-carol"), None);
+        assert_eq!(r.unwrap_err(), Refusal::Forbidden);
+        assert!(c.member(&p("p-carol")).unwrap().active);
+        // Anyone may leave: removing yourself is leaving.
+        let d = applied(c.remove(&orig("x2"), &a("bob"), 3, &p("p-bob"), None));
+        assert!(matches!(
+            d.intent.as_ref().map(|i| &i.fact),
+            Some(Fact::MemberDeparted {
+                departure: Departure::Left,
+                ..
+            })
+        ));
+        // A manager removes another member.
+        let d = applied(c.remove(&orig("x3"), &a("mgr"), 4, &p("p-carol"), None));
+        assert!(matches!(
+            d.intent.as_ref().map(|i| &i.fact),
+            Some(Fact::MemberDeparted {
+                departure: Departure::Removed { .. },
+                ..
+            })
+        ));
+        // Not even a manager removes the owner; an administrator does.
+        let r = c.remove(&orig("x4"), &a("mgr"), 5, &p("p-owner"), None);
+        assert_eq!(r.unwrap_err(), Refusal::Forbidden);
+        assert!(c.member(&p("p-owner")).unwrap().active);
+        applied(c.remove(&orig("x5"), &admin("root"), 5, &p("p-owner"), None));
+        assert!(!c.member(&p("p-owner")).unwrap().active);
+    }
+
+    #[test]
+    fn the_owner_removes_others_and_a_demoted_manager_cannot() {
+        let mut c = staffed();
+        applied(c.remove(&orig("x1"), &a("owner"), 3, &p("p-bob"), None));
+        // The manager role is read at the command: once demoted, refused.
+        applied(c.update_role(
+            &orig("r1"),
+            &a("owner"),
+            4,
+            &p("p-mgr"),
+            Role::participant(),
+        ));
+        let r = c.remove(&orig("x2"), &a("mgr"), 5, &p("p-carol"), None);
+        assert_eq!(r.unwrap_err(), Refusal::Forbidden);
+        // A manager who left holds no role any more.
+        let mut c = staffed();
+        applied(c.leave(&orig("l1"), &a("mgr"), 3));
+        let r = c.remove(&orig("x3"), &a("mgr"), 4, &p("p-carol"), None);
+        assert_eq!(r.unwrap_err(), Refusal::Forbidden);
+        // The priority lane applies the same rule.
+        let r = c.apply_priority(PriorityCommand::Remove {
+            original: orig("x4"),
+            actor: a("bob"),
+            expected: 4,
+            participant: p("p-carol"),
+            reason: None,
+        });
+        assert_eq!(r.unwrap_err(), Refusal::Forbidden);
     }
 
     #[test]

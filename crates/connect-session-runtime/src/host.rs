@@ -100,9 +100,10 @@ impl<D: Dispatch> Host<D> {
     pub fn turn<T>(
         &self,
         slot: SlotRef,
+        now: u64,
         f: impl FnOnce(&mut Session) -> (T, Vec<Effect>),
     ) -> Result<T, RuntimeError> {
-        let (value, effects) = self.runtime.turn(slot, f)?;
+        let (value, effects) = self.runtime.turn(slot, now, f)?;
         route(&self.dispatch, slot, effects);
         Ok(value)
     }

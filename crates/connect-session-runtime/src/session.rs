@@ -393,10 +393,17 @@ impl Session {
     /// untouched. Losing the permit entirely withdraws every route and send
     /// gate of the participant, as a revocation does. A cut in flight keeps
     /// the move executor's rules (`withdraw`).
-    pub fn permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
+    pub(crate) fn permit(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+    ) -> Vec<Effect> {
         let before = self.permits.get(participant).copied();
+        // A new epoch clears policy withdrawals; a send gate one of them
+        // closed reopens below if the new permit allows sending.
+        let mut send_reopens = false;
         if permit.map(|p| p.epoch) != before.map(|p| p.epoch) {
-            self.withdrawn.remove(participant);
+            send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
         }
         match permit {
             Some(p) => self.permits.insert(participant.clone(), p),
@@ -421,10 +428,21 @@ impl Session {
             }
             None => Vec::new(),
         };
-        if may_send && !could_send {
+        if may_send && (!could_send || send_reopens) {
             effects.extend(self.enable_sending(participant));
         }
         effects
+    }
+
+    /// Integration-test fixtures only (feature `test-support`, never on in
+    /// production): publish a permit as the membership owner would.
+    #[cfg(feature = "test-support")]
+    pub fn permit_for_test(
+        &mut self,
+        participant: &ParticipantId,
+        permit: Option<Permit>,
+    ) -> Vec<Effect> {
+        self.permit(participant, permit)
     }
 
     pub fn permit_of(&self, participant: &ParticipantId) -> Option<Permit> {
@@ -502,11 +520,12 @@ impl Session {
         }
     }
 
-    /// The host's clock for this turn: pass the turn's tick before calling
-    /// any install site (`attach`, `subscribe`, `set_programme`, `admit`).
-    /// `begin_cut`, `complete_cut` and `expire` take it as well. The clock
-    /// never moves backwards.
-    pub fn at(&mut self, now: u64) {
+    /// The owner's clock for this turn. `Runtime::turn` (and `fire_due`
+    /// through `expire`) sets it before the turn runs, so a host cannot
+    /// forget it; `begin_cut` and `complete_cut` also take it. Install sites
+    /// (`attach`, `subscribe`, `set_programme`, `admit`) check lease
+    /// deadlines against it. It never moves backwards.
+    pub(crate) fn at(&mut self, now: u64) {
         self.now = self.now.max(now);
     }
 
@@ -552,6 +571,11 @@ impl Session {
             .into_iter()
             .filter(|e| &e.receiver == connection)
             .collect();
+        // Delivery already stops through the receive gate (`receivers`);
+        // the effect tells the adapter which listed routes went.
+        if removed.is_empty() {
+            return Vec::new();
+        }
         for edge in &removed {
             self.remove_edge(edge);
         }
@@ -1245,12 +1269,21 @@ impl Session {
     }
 
     fn publish(&mut self, original: &OriginalId, route_generation: u64, now: u64) -> Vec<Effect> {
-        // A successor whose connection was fenced, or whose receiving was
-        // revoked, while the cut was in flight never gets routes. A send-only
-        // withdrawal keeps the published cut and fences the sender after it
-        // (reference trace M03).
-        let successor = self.moves[original].request.variant.successor().clone();
-        if !self.connection_authorized(&successor) || !self.may_receive(&successor) {
+        // A successor whose connection was fenced while the cut was in
+        // flight never gets routes, nor one whose receiving was revoked when
+        // the move gives it receive routes. Otherwise the cut publishes and
+        // the withdrawal fences by direction after it (a send-only loss:
+        // reference trace M03; a receive-only loss with no receive routes in
+        // the plan keeps the successor speaking).
+        let m = &self.moves[original];
+        let successor = m.request.variant.successor().clone();
+        let gets_receive = m
+            .plan
+            .as_ref()
+            .is_some_and(|plan| !plan.add_receivers.is_empty());
+        if !self.connection_authorized(&successor)
+            || (gets_receive && !self.may_receive(&successor))
+        {
             return self.publish_revoked(original);
         }
         let m = self.moves.get_mut(original).expect("caller checked");
@@ -1919,6 +1952,33 @@ mod gate_tests {
     }
 
     #[test]
+    fn a_send_withdrawal_holds_at_the_gate_whatever_the_permit_says() {
+        let mut s = session();
+        s.subscribe(e("r", "a")).unwrap();
+        let next = s.epoch(&p("customer")) + 1;
+        s.withdraw(&p("customer"), Withdrawal::Send, next);
+        assert!(s.edges().next().is_none());
+        // Membership republishes the same epoch (a role refresh): the
+        // policy withdrawal still wins, no send gate reopens.
+        s.permit(&p("customer"), full(1));
+        assert!(!s.attachment(&c("r")).unwrap().sends);
+        assert_eq!(s.subscribe(e("r", "a")), Err(MoveError::NotPermitted));
+        // A new attachment of the customer starts muted and cannot route.
+        s.attach(c("r2"), p("customer")).unwrap();
+        // The gate itself refuses, even with the send gate forced open.
+        s.attachments.get_mut(&c("r2")).unwrap().sends = true;
+        assert_eq!(s.subscribe(e("r2", "a")), Err(MoveError::NotPermitted));
+        s.set_programme(&c("a"), &[(c("r2"), TrackId::new("audio").unwrap())])
+            .unwrap();
+        assert!(s.edges().next().is_none(), "programme clipped");
+        // The customer still hears: only send was withdrawn.
+        s.subscribe(e("a", "r")).unwrap();
+        // A new epoch opens it again.
+        s.permit(&p("customer"), full(2));
+        s.subscribe(e("r", "x")).unwrap();
+    }
+
+    #[test]
     fn floors_mute_and_seal_against_any_caller() {
         let mut s = session();
         let k = o("k1");
@@ -2045,6 +2105,12 @@ mod gate_tests {
     /// A transfer from the agent to the consultant is cut in flight; the
     /// adapter already holds the post-cut table.
     fn transfer_cut_in_flight() -> (Session, std::sync::Arc<crate::routes::RouteView>) {
+        transfer_cut_with(BTreeSet::from([c("r")]))
+    }
+
+    fn transfer_cut_with(
+        successor_may_receive: BTreeSet<ConnectionId>,
+    ) -> (Session, std::sync::Arc<crate::routes::RouteView>) {
         use crate::session::{Direction, TrackKey};
         let mut s = session();
         let view = s.route_view();
@@ -2069,7 +2135,7 @@ mod gate_tests {
             deadline: 100,
             drain: None,
             durable: false,
-            successor_may_receive: BTreeSet::from([c("r")]),
+            successor_may_receive: successor_may_receive.clone(),
         };
         let AdmitOutcome::Accepted(effects) = s.admit(request).unwrap() else {
             panic!("accepted")
@@ -2089,7 +2155,10 @@ mod gate_tests {
         s.begin_cut(&o("h1"), 1).unwrap();
         s.publish_routes();
         let pending = view.pending(&o("h1")).expect("post-cut table");
-        assert!(pending.admits(&c("r"), &c("b"), &TrackId::new("audio").unwrap()));
+        assert_eq!(
+            pending.admits(&c("r"), &c("b"), &TrackId::new("audio").unwrap()),
+            !successor_may_receive.is_empty()
+        );
         (s, view)
     }
 
@@ -2151,6 +2220,47 @@ mod gate_tests {
         assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
         s.publish_routes();
         no_media_reaches(&view, "b");
+    }
+
+    #[test]
+    fn a_receive_only_loss_without_receive_routes_publishes_and_fences_by_direction() {
+        // The move gives the consultant no receive routes: losing receive
+        // during the cut does not undo the transfer. The consultant speaks
+        // to the customer and hears nothing.
+        let (mut s, view) = transfer_cut_with(BTreeSet::new());
+        let next = s.epoch(&p("consultant")) + 1;
+        s.withdraw(&p("consultant"), Withdrawal::Receive, next);
+        s.publish_routes();
+        no_media_reaches(&view, "b");
+        s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+        assert!(matches!(
+            s.receipt(&o("h1")).unwrap().state,
+            ReceiptState::Published { .. }
+        ));
+        s.publish_routes();
+        no_media_reaches(&view, "b");
+        let audio = TrackId::new("audio").unwrap();
+        assert!(view.current().admits(&c("b"), &c("r"), &audio));
+    }
+
+    #[test]
+    fn a_binding_fence_during_the_cut_withdraws_the_routes_into_the_successor() {
+        let (mut s, view) = transfer_cut_in_flight();
+        let effects = s.fence_connection(&c("b"));
+        assert!(effects
+            .iter()
+            .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
+                if removed.contains(&e("x", "b")))));
+        s.publish_routes();
+        no_media_reaches(&view, "b");
+        s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+        assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
+        s.publish_routes();
+        no_media_reaches(&view, "b");
+        assert_eq!(
+            s.attachment(&c("b")).map(|a| &a.state),
+            Some(&AttachmentState::Retired)
+        );
     }
 
     #[test]

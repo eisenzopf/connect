@@ -542,6 +542,9 @@ fn revoked_before_the_cut_the_move_is_revoked_and_the_successor_never_gets_a_rou
 fn revoked_during_the_cut_the_successor_stops_sending_and_receiving_in_the_revoking_turn() {
     let (mut s, mut ix) = fixture();
     let view = s.route_view();
+    // The phone already listens to the laptop, so the receive fence has a
+    // listed route to withdraw in the revoking turn.
+    s.subscribe(e("laptop", "phone")).unwrap();
     prepare(&mut s);
     let plan = s.begin_cut(&o("r1"), 10).unwrap();
     assert!(!plan.add_receivers.is_empty());
@@ -557,6 +560,14 @@ fn revoked_during_the_cut_the_successor_stops_sending_and_receiving_in_the_revok
         }),
         "the successor's send gate closes in the revoking turn, cut or no cut"
     );
+    assert!(
+        effects
+            .iter()
+            .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
+            if removed.contains(&e("laptop", "phone")))),
+        "the routes into the successor are withdrawn in the revoking turn"
+    );
+    assert!(!touches(&s, "phone"));
     s.publish_routes();
     // End of the revoking turn: no table the media path can read delivers
     // to or from the revoked device.

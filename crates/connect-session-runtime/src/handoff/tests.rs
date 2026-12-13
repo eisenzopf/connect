@@ -1047,7 +1047,7 @@ fn revoking_the_submitter_does_not_stop_the_operation() {
     // replay) leaves the admitted operation to finish: here the consultation
     // applies and a return settles, so nothing stays Accepted.
     let mut s = fixture();
-    s.attach(c("ctl"), p("controller")).unwrap();
+    s.admit_attachment(c("ctl"), p("controller")).unwrap();
     let mut h = Handoffs::new(16);
     accepted(h.consult(&s, consult_request("k1", false)));
     assert!(h.binding_lost(&mut s, &o("k1"), &c("ctl")).is_empty());
