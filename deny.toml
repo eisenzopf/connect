@@ -1,4 +1,5 @@
 # cargo-deny configuration. Run: cargo deny check bans
+# CI: .github/workflows/layering.yml runs it on every push and pull request.
 #
 # Only the bans check is configured; the other checks keep cargo-deny's
 # defaults and are not part of this rule. The same layering rule, for
@@ -29,4 +30,8 @@ deny = [
     ], reason = "SQLite access is confined to connect-durable (and connect-store until retired)" },
     # SQLite itself may only be reached through rusqlite.
     { crate = "libsqlite3-sys", wrappers = ["rusqlite"], reason = "SQLite is reached only through rusqlite" },
+    # Alternative SQLite bindings: not used anywhere; adding one needs review.
+    { crate = "sqlite", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
+    { crate = "sqlite3-sys", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
+    { crate = "libsql", reason = "Connect reaches SQLite only through rusqlite in connect-durable" },
 ]

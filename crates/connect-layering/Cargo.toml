@@ -15,5 +15,10 @@ serde = { workspace = true }
 serde_json.workspace = true
 toml.workspace = true
 
+[features]
+# Lets the test read CONNECT_LAYERING_MANIFEST / CONNECT_LAYERING_RULES, to
+# demonstrate failures on a scratch copy. Never enabled by default.
+demo-overrides = []
+
 [lints]
 workspace = true

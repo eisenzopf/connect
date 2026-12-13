@@ -5,8 +5,14 @@
 //! any target, optional or not) whose package is another workspace member or a
 //! restricted external crate. Unknown members fail too, so a new crate has to
 //! declare its allowed dependencies on day one. Entries the manifests no longer
-//! use are reported as warnings, not failures, so deleting an edge during the
-//! migration never breaks this test.
+//! use are reported as warnings, so deleting an ordinary edge during the
+//! migration never breaks this test; a stale SQLite allowance or "exception"
+//! entry fails, so the list stays exact where it matters.
+//!
+//! On top of the list, `CLOSURE_RULES` are hard-coded design rules over the
+//! whole linked dependency closure, which the list cannot override: the
+//! runtime never links the Store, durable storage or SQLite, and durable
+//! storage never links the runtime or the Store.
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +56,29 @@ impl CrateRule {
 struct Metadata {
     packages: Vec<Package>,
     workspace_members: Vec<String>,
+    resolve: Resolve,
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    deps: Vec<NodeDep>,
+}
+
+#[derive(Deserialize)]
+struct NodeDep {
+    pkg: String,
+    dep_kinds: Vec<DepKind>,
+}
+
+#[derive(Deserialize)]
+struct DepKind {
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,8 +111,9 @@ fn metadata(manifest: &Path) -> Metadata {
             "metadata",
             "--format-version",
             "1",
-            "--no-deps",
-            "--offline",
+            "--all-features",
+            "--locked",
+            
         ])
         .arg("--manifest-path")
         .arg(manifest)
@@ -156,10 +186,21 @@ fn check(meta: &Metadata, rules: &Rules) -> (Vec<String>, Vec<String>) {
                     ));
                 }
                 if !used.contains(&(kind.to_string(), dep.clone())) {
-                    warnings.push(format!(
+                    let message = format!(
                         "{}: allowed {kind} dependency on {dep} is no longer used; remove it from the list",
                         package.name
-                    ));
+                    );
+                    // A stale SQLite allowance or exception would let the edge
+                    // come back unreviewed, so those fail; other stale entries warn.
+                    let exception = rule
+                        .why
+                        .get(&format!("{kind}:{dep}"))
+                        .is_some_and(|why| why.starts_with("exception"));
+                    if restricted.contains(dep.as_str()) || exception {
+                        errors.push(message);
+                    } else {
+                        warnings.push(message);
+                    }
                 }
             }
         }
@@ -167,16 +208,110 @@ fn check(meta: &Metadata, rules: &Rules) -> (Vec<String>, Vec<String>) {
     (errors, warnings)
 }
 
+/// Design rules that the allowed list cannot override: for each crate, packages
+/// that must not appear anywhere in its normal (linked) dependency closure,
+/// however they are reached.
+const CLOSURE_RULES: &[(&str, &[&str])] = &[
+    (
+        "connect-session-runtime",
+        &[
+            "connect-store",
+            "connect-durable",
+            "rusqlite",
+            "libsqlite3-sys",
+            "sqlite",
+            "sqlite3-sys",
+            "libsql",
+        ],
+    ),
+    (
+        "connect-durable",
+        &["connect-session-runtime", "connect-store"],
+    ),
+];
+
+/// Violations of [`CLOSURE_RULES`], each with the path that reaches the package.
+fn check_closures(meta: &Metadata) -> Vec<String> {
+    let names: BTreeMap<&str, &str> = meta
+        .packages
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+    let normal: BTreeMap<&str, Vec<&str>> = meta
+        .resolve
+        .nodes
+        .iter()
+        .map(|node| {
+            let deps = node
+                .deps
+                .iter()
+                .filter(|d| d.dep_kinds.iter().any(|k| k.kind.is_none()))
+                .map(|d| d.pkg.as_str())
+                .collect();
+            (node.id.as_str(), deps)
+        })
+        .collect();
+    let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
+    let mut errors = Vec::new();
+    for (root_name, forbidden) in CLOSURE_RULES {
+        let root = meta
+            .packages
+            .iter()
+            .find(|p| p.name == *root_name && members.contains(p.id.as_str()))
+            .unwrap_or_else(|| panic!("{root_name} is not a workspace member"));
+        // Breadth-first walk keeping the first path to each package.
+        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::from([root.id.as_str()]);
+        let mut seen = BTreeSet::from([root.id.as_str()]);
+        while let Some(id) = queue.pop_front() {
+            for dep in normal.get(id).into_iter().flatten() {
+                if seen.insert(dep) {
+                    parent.insert(dep, id);
+                    queue.push_back(dep);
+                }
+            }
+        }
+        for id in &seen {
+            let name = names.get(id).copied().unwrap_or(id);
+            if !forbidden.contains(&name) {
+                continue;
+            }
+            let mut path = vec![name];
+            let mut at = *id;
+            while let Some(up) = parent.get(at) {
+                path.push(names.get(up).copied().unwrap_or(up));
+                at = up;
+            }
+            path.reverse();
+            errors.push(format!(
+                "{root_name} must not link {name}, reached through {}",
+                path.join(" -> ")
+            ));
+        }
+    }
+    errors
+}
+
+/// The workspace manifest and rules file to check. The scratch-copy overrides
+/// are compiled in only with the `demo-overrides` feature, so a stray
+/// environment variable cannot point the real check somewhere else.
+fn inputs() -> (PathBuf, PathBuf) {
+    let manifest = crate_dir().join("../../Cargo.toml");
+    let rules = crate_dir().join("allowed-dependencies.toml");
+    #[cfg(feature = "demo-overrides")]
+    let (manifest, rules) = (
+        std::env::var_os("CONNECT_LAYERING_MANIFEST").map_or(manifest, PathBuf::from),
+        std::env::var_os("CONNECT_LAYERING_RULES").map_or(rules, PathBuf::from),
+    );
+    (manifest, rules)
+}
+
 #[test]
 fn workspace_dependencies_follow_the_layering_rule() {
-    // Overrides exist so the failure cases can be demonstrated on a scratch copy.
-    let manifest = std::env::var_os("CONNECT_LAYERING_MANIFEST")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate_dir().join("../../Cargo.toml"));
-    let rules_path = std::env::var_os("CONNECT_LAYERING_RULES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate_dir().join("allowed-dependencies.toml"));
-    let (errors, warnings) = check(&metadata(&manifest), &rules_at(&rules_path));
+    let (manifest, rules_path) = inputs();
+    let meta = metadata(&manifest);
+    let (mut errors, warnings) = check(&meta, &rules_at(&rules_path));
+    errors.extend(check_closures(&meta));
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
