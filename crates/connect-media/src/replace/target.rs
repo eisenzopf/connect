@@ -237,8 +237,11 @@ pub fn begin_allocation(
     offer: &TargetOffer<'_>,
 ) -> Result<AllocationStep> {
     let preparation = ReplaceLive::need(&live.preparation, "preparation")?;
-    if offer.cancelled || offer.now >= offer.deadline {
+    if offer.cancelled {
         return Err(Refusal::forbidden());
+    }
+    if offer.now >= offer.deadline {
+        return Err(LiveRefusal::Expired.into());
     }
     let allocation = ReplaceLive::need(&live.allocation, "allocation")?;
     current_member(
@@ -418,7 +421,7 @@ pub fn begin_start(
         &[target.expires_at, credential.expires_at],
     );
     if offer.now >= until {
-        return Err(Refusal::forbidden());
+        return Err(LiveRefusal::Expired.into());
     }
     let lease = owner.issue(LeaseKind::Start, &live.original);
     state.start = Some(Phase::Pending {

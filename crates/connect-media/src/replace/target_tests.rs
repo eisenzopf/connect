@@ -613,7 +613,18 @@ fn an_allocation_needs_preparation_time_and_a_live_reservation() {
     };
     assert_eq!(
         alloc(&mut state, &mut owner, &late),
-        Err(Refusal::forbidden())
+        Err(LiveRefusal::Expired.into()),
+        "past the deadline is expired, not forbidden"
+    );
+    let cancelled_and_late = TargetOffer {
+        cancelled: true,
+        now: DEADLINE + 5,
+        ..offer(&i)
+    };
+    assert_eq!(
+        alloc(&mut state, &mut owner, &cancelled_and_late),
+        Err(Refusal::forbidden()),
+        "a cancelled reservation stays forbidden after its deadline"
     );
     let last = TargetOffer {
         now: DEADLINE - 1,
@@ -897,8 +908,18 @@ fn the_start_bound_is_the_earliest_expiry_never_before_now() {
     let i = intent("s-1");
     assert_eq!(
         begin_start(&mut state, &mut owner, &expired, &start_offer(&i)),
-        Err(Refusal::forbidden())
+        Err(LiveRefusal::Expired.into())
     );
+    let late = StartOffer {
+        now: DEADLINE,
+        ..start_offer(&i)
+    };
+    assert_eq!(
+        start(&mut state, &mut owner, &late),
+        Err(LiveRefusal::Expired.into()),
+        "the reservation deadline passed"
+    );
+    assert!(!state.started());
     let mut short = live(&owner);
     if let Some(c) = short.credential.as_mut() {
         c.expires_at = NOW + 5;
