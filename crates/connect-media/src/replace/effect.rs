@@ -279,6 +279,31 @@ pub enum OwnerEvent {
         original: String,
         credential: String,
     },
+    /// Core's metadata try-lock was released (was C1 preparation's 20 ms
+    /// busy retry). A step refused with `ControlError::MetadataBusy` waits
+    /// for this, never for a timer.
+    CoreFree { original: String },
+    /// The endpoint under preparation reported media progress (was C1's
+    /// per-audio-tick duplex re-ask).
+    EndpointMedia {
+        original: String,
+        connection: String,
+        signal: EndpointSignal,
+    },
+}
+
+/// What the endpoint under preparation reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointSignal {
+    /// Core reports duplex I/O on the prepared endpoint.
+    DuplexIo,
+    /// The peer reported decoded media for this challenge.
+    DecoderObserved,
+    /// The receiver's guarded writer delivered real remote audio, so a
+    /// preparation probe must stop competing with it.
+    RemoteAudioDelivered,
+    /// Core's endpoint confirmation for the media-observed event changed.
+    ConfirmationChanged,
 }
 
 impl OwnerEvent {
@@ -291,7 +316,9 @@ impl OwnerEvent {
             | OwnerEvent::TargetLost { original, .. }
             | OwnerEvent::CoreAvailable { original }
             | OwnerEvent::Deadline { original }
-            | OwnerEvent::RouteRevoked { original, .. } => original,
+            | OwnerEvent::RouteRevoked { original, .. }
+            | OwnerEvent::CoreFree { original }
+            | OwnerEvent::EndpointMedia { original, .. } => original,
         }
     }
 }

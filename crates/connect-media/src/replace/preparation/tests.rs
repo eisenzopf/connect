@@ -8,6 +8,39 @@ fn rd(p: &mut Preparation, purpose: ReadFor, result: ReadResult) -> Vec<Action> 
     p.step(Input::Read(purpose, result))
 }
 
+fn ev(p: &mut Preparation, event: OwnerEvent) -> Vec<Action> {
+    p.event(&event)
+}
+
+fn core_free(p: &mut Preparation) -> Vec<Action> {
+    ev(
+        p,
+        OwnerEvent::CoreFree {
+            original: OP.into(),
+        },
+    )
+}
+
+fn signal(p: &mut Preparation, signal: EndpointSignal) -> Vec<Action> {
+    ev(
+        p,
+        OwnerEvent::EndpointMedia {
+            original: OP.into(),
+            connection: "phone".into(),
+            signal,
+        },
+    )
+}
+
+fn deadline(p: &mut Preparation) -> Vec<Action> {
+    ev(
+        p,
+        OwnerEvent::Deadline {
+            original: OP.into(),
+        },
+    )
+}
+
 fn revisions(pairs: &[(&str, u64, u64)]) -> Revisions {
     Revisions {
         by_connection: pairs
@@ -96,7 +129,23 @@ fn prepared() -> Preparation {
             Action::StartEndpoint
         ]
     );
-    assert_eq!(p.on(Report::Prepared(Ok(()))), vec![Action::AwaitDuplex]);
+    // The duplex wait starts with the probe on: nothing shown yet.
+    assert_eq!(
+        p.on(Report::Prepared(Ok(()))),
+        vec![Action::Probe { on: true }]
+    );
+    p
+}
+
+/// Prepared, and the endpoint has shown duplex I/O and decoded media: the
+/// probe stops and the signal read is asked for.
+fn ready() -> Preparation {
+    let mut p = prepared();
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(
+        signal(&mut p, EndpointSignal::DecoderObserved),
+        vec![Action::Probe { on: false }, readers(ReadFor::Signal)]
+    );
     p
 }
 
@@ -214,8 +263,10 @@ fn a_busy_muted_activation_retries_under_the_same_attempt() {
     let mut p = muted_core();
     assert_eq!(
         p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
-        vec![Action::RetryActivationAfter { millis: 20 }]
+        vec![],
+        "a busy Core is waited out by event, not by a timer"
     );
+    assert_eq!(core_free(&mut p), vec![Action::PlanActivation]);
     assert_eq!(
         p.on(Report::Planned(Ok(MUTED))),
         vec![readers(ReadFor::Activate)]
@@ -240,6 +291,21 @@ fn a_busy_muted_activation_retries_under_the_same_attempt() {
 }
 
 #[test]
+fn a_retry_refused_busy_again_waits_for_a_new_core_free() {
+    let mut p = muted_core();
+    p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
+    core_free(&mut p);
+    p.on(Report::Planned(Ok(MUTED)));
+    rd(&mut p, ReadFor::Activate, Ok(()));
+    assert_eq!(
+        p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
+        vec![],
+        "the Core-free event that started this retry is spent"
+    );
+    assert_eq!(core_free(&mut p), vec![Action::PlanActivation]);
+}
+
+#[test]
 fn a_busy_full_activation_is_not_retried() {
     let mut p = attached();
     p.on(Report::Planned(Ok(FULL)));
@@ -261,6 +327,7 @@ fn a_busy_full_activation_is_not_retried() {
 fn a_retry_that_plans_a_full_activation_stops_uncertain() {
     let mut p = muted_core();
     p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
+    core_free(&mut p);
     assert_eq!(
         p.on(Report::Planned(Ok(FULL))),
         vec![
@@ -272,14 +339,18 @@ fn a_retry_that_plans_a_full_activation_stops_uncertain() {
 
 #[test]
 fn a_retry_that_runs_out_of_time_is_busy() {
-    for after_plan in [false, true] {
+    // Waiting for Core, re-planning, and re-reading.
+    for progress in 0..3 {
         let mut p = muted_core();
         p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
-        if after_plan {
+        if progress > 0 {
+            core_free(&mut p);
+        }
+        if progress > 1 {
             p.on(Report::Planned(Ok(MUTED)));
         }
         assert_eq!(
-            p.on(Report::RetryDeadline),
+            deadline(&mut p),
             vec![
                 record(OP, Phase::Activate, false),
                 Action::Fail(LiveRefusal::Busy)
@@ -292,6 +363,7 @@ fn a_retry_that_runs_out_of_time_is_busy() {
 fn a_refused_retry_read_is_recorded_uncertain() {
     let mut p = muted_core();
     p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
+    core_free(&mut p);
     p.on(Report::Planned(Ok(MUTED)));
     assert_eq!(
         rd(&mut p, ReadFor::Activate, Err(LiveRefusal::Stale)),
@@ -315,41 +387,261 @@ fn unreadable_revisions_are_recorded_uncertain() {
 }
 
 #[test]
-fn the_duplex_wait_probes_only_when_no_real_audio_arrives() {
-    let tick = |duplex_io, decoder_observed, remote_audio_delivered| {
-        duplex_tick(DuplexInputs {
-            duplex_io,
-            decoder_observed,
-            remote_audio_delivered,
-        })
-    };
-    assert_eq!(tick(false, false, false), Tick::Silence);
-    assert_eq!(tick(true, false, false), Tick::Silence);
-    assert_eq!(tick(false, true, false), Tick::Silence);
-    assert_eq!(tick(false, false, true), Tick::Wait);
-    assert_eq!(tick(true, false, true), Tick::Wait);
-    assert_eq!(tick(true, true, false), Tick::Observe);
-    assert_eq!(tick(true, true, true), Tick::Observe);
+fn the_probe_runs_only_until_real_audio_or_duplex_media() {
+    // Real remote audio stops the probe at once; the wait goes on.
+    let mut p = prepared();
+    assert_eq!(
+        signal(&mut p, EndpointSignal::RemoteAudioDelivered),
+        vec![Action::Probe { on: false }]
+    );
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(
+        signal(&mut p, EndpointSignal::DecoderObserved),
+        vec![readers(ReadFor::Signal)]
+    );
+    // Duplex I/O alone, or the decoder report alone, is not enough.
+    let mut p = prepared();
+    assert_eq!(signal(&mut p, EndpointSignal::DecoderObserved), vec![]);
+    assert_eq!(signal(&mut p, EndpointSignal::DecoderObserved), vec![]);
+    assert_eq!(
+        signal(&mut p, EndpointSignal::DuplexIo),
+        vec![Action::Probe { on: false }, readers(ReadFor::Signal)]
+    );
 }
 
 #[test]
-fn observation_busy_or_pending_returns_to_the_wait() {
-    for result in [Err(ControlError::MetadataBusy), Ok(Confirmation::Pending)] {
-        let mut p = prepared();
-        assert_eq!(p.observe_now(), Some(readers(ReadFor::Signal)));
-        assert_eq!(
-            rd(&mut p, ReadFor::Signal, Ok(())),
-            vec![Action::CoreObserve]
-        );
-        assert_eq!(p.observe_now(), None);
-        assert_eq!(p.on(Report::Observed(result)), vec![Action::AwaitDuplex]);
-        assert!(!p.finished());
+fn signals_that_came_before_the_wait_are_kept() {
+    let mut p = muted_core();
+    p.on(Report::CoreActivated(Ok(Revisions::default())));
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(signal(&mut p, EndpointSignal::DecoderObserved), vec![]);
+    p.on(Report::Prerolled(Ok(lease())));
+    // No probe, straight to the signal read.
+    assert_eq!(
+        p.on(Report::Prepared(Ok(()))),
+        vec![readers(ReadFor::Signal)]
+    );
+}
+
+#[test]
+fn a_pending_confirmation_waits_for_it_to_change() {
+    let mut p = ready();
+    assert_eq!(
+        rd(&mut p, ReadFor::Signal, Ok(())),
+        vec![Action::CoreObserve]
+    );
+    assert_eq!(p.on(Report::Observed(Ok(Confirmation::Pending))), vec![]);
+    // Other signals and a Core-free event do not re-ask.
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(core_free(&mut p), vec![]);
+    assert_eq!(
+        signal(&mut p, EndpointSignal::ConfirmationChanged),
+        vec![readers(ReadFor::Signal)]
+    );
+    assert_eq!(
+        rd(&mut p, ReadFor::Signal, Ok(())),
+        vec![Action::CoreObserve]
+    );
+    assert!(!p.finished());
+}
+
+#[test]
+fn a_busy_observation_waits_for_core_to_be_free() {
+    let mut p = ready();
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    assert_eq!(
+        p.on(Report::Observed(Err(ControlError::MetadataBusy))),
+        vec![]
+    );
+    assert_eq!(signal(&mut p, EndpointSignal::ConfirmationChanged), vec![]);
+    assert_eq!(core_free(&mut p), vec![readers(ReadFor::Signal)]);
+}
+
+#[test]
+fn an_event_that_crossed_a_busy_answer_is_not_lost() {
+    // Core freed while the activation was outstanding.
+    let mut p = muted_core();
+    assert_eq!(core_free(&mut p), vec![]);
+    assert_eq!(
+        p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
+        vec![Action::PlanActivation]
+    );
+    // A Core-free event from before the call does not count for it.
+    let mut p = attached();
+    p.on(Report::Planned(Ok(MUTED)));
+    core_free(&mut p);
+    rd(&mut p, ReadFor::Activate, Ok(()));
+    p.on(Report::Begun {
+        phase: Phase::Activate,
+        expected: 8,
+    });
+    assert_eq!(
+        p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
+        vec![]
+    );
+    // The same for the observation and a confirmation change.
+    let mut p = ready();
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    core_free(&mut p);
+    signal(&mut p, EndpointSignal::ConfirmationChanged);
+    assert_eq!(
+        p.on(Report::Observed(Err(ControlError::MetadataBusy))),
+        vec![readers(ReadFor::Signal)]
+    );
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    signal(&mut p, EndpointSignal::ConfirmationChanged);
+    assert_eq!(
+        p.on(Report::Observed(Ok(Confirmation::Pending))),
+        vec![readers(ReadFor::Signal)]
+    );
+    // A change from before the observation does not count for it.
+    let mut p = prepared();
+    signal(&mut p, EndpointSignal::ConfirmationChanged);
+    signal(&mut p, EndpointSignal::DuplexIo);
+    signal(&mut p, EndpointSignal::DecoderObserved);
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    assert_eq!(p.on(Report::Observed(Ok(Confirmation::Pending))), vec![]);
+}
+
+#[test]
+fn the_deadline_ends_every_wait() {
+    // The duplex wait: the probe stops before the failure.
+    let mut p = prepared();
+    assert_eq!(
+        deadline(&mut p),
+        vec![
+            Action::Probe { on: false },
+            Action::Fail(LiveRefusal::Stale)
+        ]
+    );
+    // Waiting for a confirmation, and for Core during observation.
+    for busy in [false, true] {
+        let mut p = ready();
+        rd(&mut p, ReadFor::Signal, Ok(()));
+        p.on(Report::Observed(if busy {
+            Err(ControlError::MetadataBusy)
+        } else {
+            Ok(Confirmation::Pending)
+        }));
+        assert_eq!(deadline(&mut p), vec![Action::Fail(LiveRefusal::Stale)]);
     }
 }
 
 #[test]
-fn a_refused_observation_fails_without_a_record() {
+fn a_deadline_while_a_result_is_outstanding_stops_the_next_wait() {
+    // The result is taken; the wait it would start ends at once.
+    let mut p = muted_core();
+    assert_eq!(deadline(&mut p), vec![]);
+    assert_eq!(
+        p.on(Report::CoreActivated(Err(ControlError::MetadataBusy))),
+        vec![
+            record(OP, Phase::Activate, false),
+            Action::Fail(LiveRefusal::Busy)
+        ]
+    );
+    // A result that needs no wait still goes on.
+    let mut p = ready();
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    deadline(&mut p);
+    assert_eq!(
+        p.on(Report::Observed(Ok(Confirmation::NotRequired))),
+        vec![readers(ReadFor::Signal)]
+    );
+}
+
+#[test]
+fn events_for_another_replace_or_after_the_end_change_nothing() {
     let mut p = prepared();
+    for event in [
+        OwnerEvent::Deadline {
+            original: "op-2".into(),
+        },
+        OwnerEvent::EndpointMedia {
+            original: "op-2".into(),
+            connection: "phone".into(),
+            signal: EndpointSignal::RemoteAudioDelivered,
+        },
+        OwnerEvent::TargetLost {
+            original: OP.into(),
+            connection: "phone".into(),
+        },
+    ] {
+        assert_eq!(p.event(&event), vec![]);
+    }
+    assert!(!p.finished());
+    deadline(&mut p);
+    assert!(p.finished());
+    assert_eq!(core_free(&mut p), vec![]);
+    assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
+    assert_eq!(deadline(&mut p), vec![]);
+}
+
+#[test]
+fn phase_effects_carry_the_old_phase_names() {
+    let names = |actions: &[Action]| -> Vec<(String, String)> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Live(MediaEffect::MediaPhaseBegun { original, phase }) => {
+                    Some((format!("begun {original}"), phase.clone()))
+                }
+                Action::Live(MediaEffect::MediaPhaseRecorded {
+                    original, phase, ..
+                }) => Some((format!("recorded {original}"), phase.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut seen = Vec::new();
+    let mut p = Preparation::new(OP);
+    seen.extend(names(&rd(&mut p, ReadFor::Attach, Ok(()))));
+    p.on(Report::Begun {
+        phase: Phase::Attach,
+        expected: 1,
+    });
+    rd(&mut p, ReadFor::Attach, Ok(()));
+    seen.extend(names(&p.on(Report::CoreAttached(Ok(())))));
+    p.on(Report::Planned(Ok(FULL)));
+    seen.extend(names(&rd(&mut p, ReadFor::Activate, Ok(()))));
+    p.on(Report::Begun {
+        phase: Phase::Activate,
+        expected: 2,
+    });
+    seen.extend(names(
+        &p.on(Report::CoreActivated(Ok(Revisions::default()))),
+    ));
+    p.on(Report::Prerolled(Ok(lease())));
+    p.on(Report::Prepared(Ok(())));
+    signal(&mut p, EndpointSignal::DuplexIo);
+    signal(&mut p, EndpointSignal::DecoderObserved);
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    p.on(Report::Observed(Ok(Confirmation::NotRequired)));
+    seen.extend(names(&rd(&mut p, ReadFor::Signal, Ok(()))));
+    seen.extend(names(&p.on(Report::Begun {
+        phase: Phase::Readiness,
+        expected: 3,
+    })));
+    let expect = |what: &str, phase: &str| (format!("{what} op-1"), phase.to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            expect("begun", "attach"),
+            expect("recorded", "attach"),
+            expect("begun", "activate"),
+            expect("recorded", "activate"),
+            expect("begun", "readiness"),
+            expect("recorded", "readiness"),
+        ]
+    );
+    assert_eq!(
+        [Phase::Attach, Phase::Activate, Phase::Readiness].map(Phase::name),
+        ["attach", "activate", "readiness"]
+    );
+}
+
+#[test]
+fn a_refused_observation_fails_without_a_record() {
+    let mut p = ready();
     rd(&mut p, ReadFor::Signal, Ok(()));
     assert_eq!(
         p.on(Report::Observed(Err(ControlError::Refused("gone")))),
@@ -359,7 +651,7 @@ fn a_refused_observation_fails_without_a_record() {
 
 #[test]
 fn a_confirmed_endpoint_records_readiness_then_proceeds() {
-    let mut p = prepared();
+    let mut p = ready();
     rd(&mut p, ReadFor::Signal, Ok(()));
     assert_eq!(
         p.on(Report::Observed(Ok(Confirmation::NotRequired))),
@@ -409,10 +701,7 @@ fn a_report_out_of_order_fails_forbidden_and_invents_no_capture() {
             }),
         ),
         (muted_core(), Input::Read(ReadFor::Signal, Ok(()))),
-        (
-            prepared(),
-            R(Report::Observed(Ok(Confirmation::NotRequired))),
-        ),
+        (ready(), R(Report::Observed(Ok(Confirmation::NotRequired)))),
         (Preparation::new(OP), Input::Read(ReadFor::Activate, Ok(()))),
     ];
     for (mut p, input) in cases {
@@ -481,7 +770,6 @@ fn every_input() -> Vec<Input> {
             Report::CoreActivated(Err(ControlError::MetadataBusy)),
             Report::CoreActivated(Err(ControlError::Refused("x"))),
             Report::RevisionsUnreadable,
-            Report::RetryDeadline,
             Report::Prerolled(Ok(lease())),
             Report::Prerolled(Err(LiveRefusal::Stale)),
             Report::Prepared(Ok(())),
@@ -493,42 +781,47 @@ fn every_input() -> Vec<Input> {
         ]
         .map(Input::Report),
     );
+    inputs.extend([Input::CoreFree, Input::Deadline]);
+    for signal in [
+        EndpointSignal::DuplexIo,
+        EndpointSignal::DecoderObserved,
+        EndpointSignal::RemoteAudioDelivered,
+        EndpointSignal::ConfirmationChanged,
+    ] {
+        inputs.push(Input::Endpoint(signal));
+    }
     inputs
 }
 
 #[test]
 fn no_preparation_step_reaches_the_durable_sink() {
-    // Breadth-first over every report sequence that keeps the preparation
-    // alive, deep enough to reach Proceed through a retry and a pending
-    // observation. Every action on every path is routed by lane.
+    // Breadth-first over every reachable state and every input (results,
+    // reads and events), until no new state appears. Every action on every
+    // path is routed by lane.
     let inputs = every_input();
     let mut durable = FakeDurable::default();
     let mut frontier = vec![Preparation::new(OP)];
     route(&mut durable, &frontier[0].start());
     let (mut proceeded, mut steps) = (false, 0usize);
-    for _depth in 0..20 {
+    let mut seen = std::collections::BTreeSet::new();
+    for _depth in 0..40 {
         let mut next = Vec::new();
         for state in &frontier {
-            if let Some(action) = state.observe_now() {
-                route(&mut durable, &[action]);
-            }
             for input in &inputs {
                 let mut p = state.clone();
                 let actions = p.step(input.clone());
                 steps += 1;
                 route(&mut durable, &actions);
                 proceeded |= actions.contains(&Action::Proceed);
-                // Keep only the live, on-script branches (others fail at
-                // once and are covered above); cap the frontier.
-                if !p.finished() && !actions.iter().any(|a| matches!(a, Action::Fail(_))) {
+                // Every state reached once, until none is new.
+                if !p.finished() && seen.insert(format!("{p:?}")) {
                     next.push(p);
                 }
             }
         }
-        next.dedup_by(|a, b| format!("{a:?}") == format!("{b:?}"));
-        next.truncate(64);
         frontier = next;
     }
+    assert!(frontier.is_empty(), "the walk did not cover every state");
     assert!(proceeded, "the walk never reached Proceed");
     assert!(steps > 1000, "only {steps} steps");
     assert!(durable.writes.is_empty());
@@ -733,6 +1026,8 @@ mod snapshot {
         let lease = owner.issue(LeaseKind::Preparation, OP);
         p.on(Report::Prerolled(Ok(lease)));
         p.on(Report::Prepared(Ok(())));
+        signal(&mut p, EndpointSignal::DuplexIo);
+        signal(&mut p, EndpointSignal::DecoderObserved);
         assert_eq!(
             p.read(ReadFor::Signal, &live(&owner, 1_000), 10),
             vec![Action::CoreObserve]
@@ -770,6 +1065,8 @@ mod snapshot {
         p.on(Report::CoreActivated(Ok(Revisions::default())));
         p.on(Report::Prerolled(Ok(lease)));
         p.on(Report::Prepared(Ok(())));
+        signal(&mut p, EndpointSignal::DuplexIo);
+        signal(&mut p, EndpointSignal::DecoderObserved);
         p
     }
 }
