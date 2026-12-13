@@ -811,3 +811,214 @@ fn the_binding_seam_carries_the_binding_modules_value_until_eviction() {
     book.retire(&cid("c-2"), RetireCause::Ended).unwrap();
     assert_eq!(book.binding(&cid("c-1")), None, "dropped with the entry");
 }
+
+// ---- gaps found by the 2026-12-13 mutation sweep -------------------------
+
+#[test]
+fn directions_narrow_and_never_widen() {
+    use StreamDirection::*;
+    let all = [SendRecv, SendOnly, RecvOnly, Inactive];
+    let allowed = |offered: StreamDirection| -> Vec<StreamDirection> {
+        all.into_iter().filter(|a| offered.permits(*a)).collect()
+    };
+    assert_eq!(
+        allowed(SendRecv),
+        vec![SendRecv, SendOnly, RecvOnly, Inactive]
+    );
+    assert_eq!(allowed(SendOnly), vec![SendOnly, Inactive]);
+    assert_eq!(allowed(RecvOnly), vec![RecvOnly, Inactive]);
+    assert_eq!(allowed(Inactive), vec![Inactive]);
+}
+
+#[test]
+fn an_answer_cannot_make_an_inactive_stream_send_or_receive() {
+    let mut s = spec("1");
+    s.offer.streams[0].direction = StreamDirection::Inactive;
+    let mut book = ConnectionBook::new(8);
+    book.prepare(s).unwrap();
+    let a = negotiating(&mut book, "1");
+    let r = rid("core-1");
+    for widened in [
+        StreamDirection::SendRecv,
+        StreamDirection::SendOnly,
+        StreamDirection::RecvOnly,
+    ] {
+        let mut x = answer(1);
+        x.streams[0].direction = widened;
+        assert_eq!(book.answered(&r, a, x), Observed::Invalid, "{widened:?}");
+    }
+    assert_eq!(book.get(&cid("c-1")).unwrap().answer, None);
+    let mut inactive = answer(1);
+    inactive.streams[0].direction = StreamDirection::Inactive;
+    applied(book.answered(&r, a, inactive));
+}
+
+#[test]
+fn a_successor_must_be_newer_than_the_retired_predecessor_was_while_live() {
+    // The predecessor lived at generation 1 and retired at 2.
+    let mut book = ConnectionBook::new(8);
+    let a = ready_connection(&mut book, "1");
+    book.retire(&cid("c-1"), RetireCause::Replaced).unwrap();
+    applied(book.released(&rid("core-1"), a));
+    assert_eq!(book.get(&cid("c-1")).unwrap().fact.generation, 2);
+
+    let successor = |generation| {
+        let mut s = spec("2");
+        s.replaces = Some(cid("c-1"));
+        s.generation = generation;
+        s
+    };
+    assert_eq!(
+        book.prepare(successor(1)),
+        Err(ConnectionError::InvalidRequest),
+        "not newer than the live generation"
+    );
+    // Generation 2 is newer than every generation the predecessor served
+    // media at; its retirement bump is not a live generation.
+    book.prepare(successor(2)).unwrap();
+}
+
+#[test]
+fn a_successor_of_a_retired_higher_generation_predecessor() {
+    // Predecessor live at 5, retired at 6: 5 is refused, 6 is accepted.
+    let mut book = ConnectionBook::new(8);
+    let mut s = spec("1");
+    s.generation = 5;
+    book.prepare(s).unwrap();
+    book.retire(&cid("c-1"), RetireCause::Replaced).unwrap();
+    assert_eq!(book.get(&cid("c-1")).unwrap().fact.generation, 6);
+    let successor = |generation| {
+        let mut s = spec("2");
+        s.replaces = Some(cid("c-1"));
+        s.generation = generation;
+        s
+    };
+    assert_eq!(
+        book.prepare(successor(5)),
+        Err(ConnectionError::InvalidRequest)
+    );
+    book.prepare(successor(6)).unwrap();
+}
+
+#[test]
+fn uncertainty_during_an_abort_finishes_unknown_and_keeps_the_abort_reason() {
+    let mut book = ConnectionBook::new(8);
+    book.prepare(spec("1")).unwrap();
+    let a = negotiating(&mut book, "1");
+    assert!(matches!(
+        book.cancel(&oid("op-1")).unwrap()[..],
+        [ConnectionEffect::Abort { .. }]
+    ));
+    let unknown = applied(book.uncertain(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&unknown)[..],
+        [Durable::Finished {
+            outcome: OfferOutcome::Unknown,
+            fact: ConnectionFact {
+                state: ConnectionState::Unknown,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert_eq!(
+        book.status(&oid("op-1")).unwrap().phase,
+        OfferPhase::Finished(OfferOutcome::Unknown)
+    );
+    assert_eq!(
+        book.get(&cid("c-1")).unwrap().attempt,
+        Some(a),
+        "still bound"
+    );
+    // The adapter later confirms release: the retirement keeps why it was
+    // being aborted.
+    let retired = applied(book.released(&rid("core-1"), a));
+    assert!(matches!(
+        durables(&retired)[..],
+        [Durable::Retired {
+            cause: RetireCause::Unestablished(OfferOutcome::Cancelled),
+            ..
+        }]
+    ));
+}
+
+fn streams(n: usize) -> Offer {
+    Offer {
+        streams: (0..n)
+            .map(|i| OfferedStream {
+                id: TrackId::new(format!("s{i}")).unwrap(),
+                medium: Medium::Audio,
+                direction: StreamDirection::SendRecv,
+                codecs: vec!["opus".into()],
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn offers_hold_at_most_max_streams() {
+    let mut book = ConnectionBook::new(8);
+    let mut over = spec("1");
+    over.offer = streams(MAX_STREAMS + 1);
+    assert_eq!(book.prepare(over), Err(ConnectionError::InvalidRequest));
+    let mut full = spec("1");
+    full.offer = streams(MAX_STREAMS);
+    book.prepare(full).unwrap();
+}
+
+#[test]
+fn answers_hold_at_most_max_streams() {
+    let negotiated = |i: usize| NegotiatedStream {
+        id: TrackId::new(format!("s{i}")).unwrap(),
+        medium: Medium::Audio,
+        direction: StreamDirection::SendRecv,
+        codec: "opus".into(),
+        local_id: i as u16,
+        stream_generation: 1,
+        connection_generation: 1,
+    };
+    let mut book = ConnectionBook::new(8);
+    let mut full = spec("1");
+    full.offer = streams(MAX_STREAMS);
+    book.prepare(full).unwrap();
+    let a = negotiating(&mut book, "1");
+    let r = rid("core-1");
+    // One over the limit (the extra stream repeats an ID, as any 33rd must).
+    let mut over: Vec<_> = (0..MAX_STREAMS).map(negotiated).collect();
+    over.push(NegotiatedStream {
+        local_id: 999,
+        ..negotiated(0)
+    });
+    assert_eq!(
+        book.answered(&r, a, Answer { streams: over }),
+        Observed::Invalid
+    );
+    let all = Answer {
+        streams: (0..MAX_STREAMS).map(negotiated).collect(),
+    };
+    applied(book.answered(&r, a, all));
+}
+
+#[test]
+fn state_names_match_the_public_connection_states() {
+    let names: Vec<&str> = [
+        ConnectionState::Preparing,
+        ConnectionState::Ready,
+        ConnectionState::Retiring,
+        ConnectionState::Retired,
+        ConnectionState::Unknown,
+    ]
+    .into_iter()
+    .map(ConnectionState::as_str)
+    .collect();
+    assert_eq!(
+        names,
+        ["preparing", "ready", "retiring", "retired", "unknown"]
+    );
+}
+
+#[test]
+fn errors_display_their_name() {
+    assert_eq!(ConnectionError::WrongState.to_string(), "WrongState");
+    assert_eq!(ConnectionError::Conflict.to_string(), "Conflict");
+}
