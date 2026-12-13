@@ -40,7 +40,30 @@ EXTRA_METHODS = [
     ("std::io::stdin", "process I/O"),
     ("std::io::stdout", "process I/O"),
     ("std::io::stderr", "process I/O"),
+    # No clocks: callers pass monotonic ticks in.
+    ("std::time::Instant::now", "clock reads (callers pass ticks)"),
+    ("std::time::SystemTime::now", "clock reads (callers pass ticks)"),
+    # No threads, sleeping or polling: one bounded turn at a time.
+    ("std::thread::spawn", "thread spawning"),
+    ("std::thread::Builder::spawn", "thread spawning"),
+    ("std::thread::Builder::spawn_scoped", "thread spawning"),
+    ("std::thread::scope", "thread spawning"),
+    ("std::thread::sleep", "sleeping or polling"),
+    ("std::thread::sleep_ms", "sleeping or polling"),
+    ("std::thread::park_timeout", "sleeping or polling"),
+    ("std::thread::park_timeout_ms", "sleeping or polling"),
+    # No environment: configuration comes from the caller.
+    ("std::env::var", "environment reads"),
+    ("std::env::var_os", "environment reads"),
+    ("std::env::vars", "environment reads"),
+    ("std::env::vars_os", "environment reads"),
+    ("std::env::args", "environment reads"),
+    ("std::env::args_os", "environment reads"),
+    ("std::env::set_var", "environment writes"),
+    ("std::env::remove_var", "environment writes"),
 ]
+# Output to the process's streams.
+MACROS = ["std::println", "std::print", "std::eprintln", "std::eprint", "std::dbg"]
 
 def main(all_html):
     html = open(all_html, encoding="utf-8").read()
@@ -63,7 +86,8 @@ def main(all_html):
         "# `cargo clippy -p connect-session-runtime --lib --all-features -- -D warnings`.",
         "# Every public item of std::" + ", std::".join(m.replace("/", "::") for m in MODULES),
         "# is refused (clippy takes items, not modules), plus the I/O methods on",
-        "# Path, ToSocketAddrs, std::env and std::io listed in the script.",
+        "# Path, ToSocketAddrs, std::env and std::io, clock reads, thread spawning,",
+        "# sleeping and environment access listed in the script, and the print macros.",
         "# Use core::net for address values. connect-layering's source scan",
         "# refuses the same modules by path under any spelling, and its",
         "# runtime_clippy_config_catches_bypasses test proves this file bites.",
@@ -77,6 +101,9 @@ def main(all_html):
         out.append(f'    {{ path = "{m}", reason = "the runtime does no I/O", allow-invalid = true }},')
     for m, why in EXTRA_METHODS:
         out.append(f'    {{ path = "{m}", reason = "the runtime does no {why}", allow-invalid = true }},')
+    out += ["]", "disallowed-macros = ["]
+    for m in MACROS:
+        out.append(f'    {{ path = "{m}", reason = "the runtime does no process I/O" }},')
     out.append("]")
     sys.stdout.write("\n".join(out) + "\n")
 

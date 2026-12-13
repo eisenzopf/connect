@@ -87,6 +87,7 @@ struct Package {
     id: String,
     name: String,
     version: String,
+    manifest_path: String,
     dependencies: Vec<Dependency>,
 }
 
@@ -428,7 +429,7 @@ fn forbidden_std_uses(text: &str) -> Vec<String> {
     // Collapse whitespace to single spaces, then drop spaces around path and
     // group punctuation, keeping word boundaries elsewhere.
     let mut squashed = code.split_whitespace().collect::<Vec<_>>().join(" ");
-    for punct in ["::", "{", "}", ","] {
+    for punct in ["::", "{", "}", ",", "#", "[", "!", "("] {
         squashed = squashed
             .replace(&format!(" {punct}"), punct)
             .replace(&format!("{punct} "), punct);
@@ -500,12 +501,54 @@ fn top_level_entries(group: &str) -> Vec<String> {
     entries
 }
 
+/// Ways to reach native code or the linker without naming std: FFI blocks,
+/// link attributes, inline assembly, exported symbols and build-script link
+/// directives (system SQLite could come in through any of them).
+const RUNTIME_FORBIDDEN_NATIVE: &[&str] = &[
+    "extern \"",
+    "extern\"",
+    "extern{",
+    "#[link",
+    "#![link",
+    "asm!",
+    "#[no_mangle",
+    "#[export_name",
+    "#[unsafe(",
+    "rustc-link-lib",
+    "rustc-link-search",
+    "rustc-link-arg",
+];
+
+/// Offending native-code constructs in one source text (same normalization as
+/// [`forbidden_std_uses`]; `global_asm!` and `naked_asm!` match `asm!`).
+fn forbidden_native_uses(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut squashed = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    for punct in ["{", "#", "[", "!", "("] {
+        squashed = squashed
+            .replace(&format!(" {punct}"), punct)
+            .replace(&format!("{punct} "), punct);
+    }
+    RUNTIME_FORBIDDEN_NATIVE
+        .iter()
+        .filter(|needle| squashed.contains(*needle))
+        .map(|needle| format!("native code: `{needle}`"))
+        .collect()
+}
+
 #[test]
 fn runtime_library_code_does_no_io() {
     let mut errors = Vec::new();
     for path in runtime_sources() {
         let text = std::fs::read_to_string(&path).expect("read runtime source");
-        for found in forbidden_std_uses(&text) {
+        for found in forbidden_std_uses(&text)
+            .into_iter()
+            .chain(forbidden_native_uses(&text))
+        {
             errors.push(format!("{}: {found}", path.display()));
         }
     }
@@ -553,6 +596,86 @@ fn forbidden_std_scan_catches_spellings() {
 
 /// Builds `fixtures/runtime_io_bypasses.rs` as a scratch crate with the
 /// runtime's clippy.toml and checks clippy refuses every line marked BYPASS.
+#[test]
+fn forbidden_native_scan_catches_spellings() {
+    for bad in [
+        "extern \"C\" { fn open(p: *const u8, f: i32) -> i32; }",
+        "extern { fn write(); }",
+        "#[link(name = \"sqlite3\")] extern \"C\" {}",
+        "# [ link ( name = \"sqlite3\" ) ]",
+        "core::arch::asm!(\"syscall\");",
+        "global_asm!(\"\");",
+        "#[no_mangle] pub fn f() {}",
+        "#[unsafe(no_mangle)] pub fn f() {}",
+        "println!(\"cargo:rustc-link-lib=sqlite3\");",
+    ] {
+        assert!(!forbidden_native_uses(bad).is_empty(), "missed: {bad}");
+    }
+    for fine in [
+        "extern crate alloc;",
+        "// extern \"C\" in a comment",
+        "let external = 1;",
+    ] {
+        assert!(
+            forbidden_native_uses(fine).is_empty(),
+            "false positive: {fine}"
+        );
+    }
+}
+
+/// Crates whose `[lints] workspace = true` is landing from the builder's
+/// branch (2026-12-13). A listed crate that already opts in only warns, so
+/// either merge order passes; delete the entry once it does.
+const LINTS_PENDING: &[&str] = &["connect-orchestration", "connect-session-runtime"];
+
+/// Every workspace crate opts into the workspace lints, and those forbid
+/// unsafe code, so no crate can declare FFI or raw syscalls unnoticed.
+#[test]
+fn every_crate_uses_the_workspace_lints() {
+    let root = crate_dir().join("../..");
+    let workspace: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("Cargo.toml")).expect("root manifest"))
+            .expect("root manifest TOML");
+    assert_eq!(
+        workspace["workspace"]["lints"]["rust"]["unsafe_code"].as_str(),
+        Some("forbid"),
+        "the workspace lints must set unsafe_code = \"forbid\""
+    );
+    let meta = metadata(&root.join("Cargo.toml"));
+    let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
+    let mut errors = Vec::new();
+    for package in meta
+        .packages
+        .iter()
+        .filter(|p| members.contains(p.id.as_str()))
+    {
+        let text = std::fs::read_to_string(&package.manifest_path).expect("member manifest");
+        let manifest: toml::Value = toml::from_str(&text).expect("member manifest TOML");
+        let opted_in = manifest
+            .get("lints")
+            .and_then(|l| l.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        let pending = LINTS_PENDING.contains(&package.name.as_str());
+        match (opted_in, pending) {
+            (true, true) => eprintln!(
+                "warning: {} now uses the workspace lints; remove it from LINTS_PENDING",
+                package.name
+            ),
+            (false, false) => errors.push(format!(
+                "{} lacks `[lints] workspace = true` in {}",
+                package.name, package.manifest_path
+            )),
+            _ => {}
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "crates outside the workspace lints (unsafe_code = forbid):\n  {}",
+        errors.join("\n  ")
+    );
+}
+
 #[test]
 fn runtime_clippy_config_catches_bypasses() {
     let fixture = crate_dir().join("fixtures/runtime_io_bypasses.rs");

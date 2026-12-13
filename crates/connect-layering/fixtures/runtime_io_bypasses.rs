@@ -3,7 +3,7 @@
 // with that clippy.toml and fails unless clippy reports a disallowed type or
 // method on every line marked BYPASS. Not part of any build.
 #![allow(dead_code, unused_imports, unused_must_use, clippy::all)]
-#![warn(clippy::disallowed_methods, clippy::disallowed_types)]
+#![warn(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
 use std::net::ToSocketAddrs;
 use std::path::Path;
@@ -56,4 +56,28 @@ fn files_sockets_processes() {
 macro_rules! via_macro { ($m:ident) => { std::$m::read("x") }; }
 fn macro_module() {
     via_macro!(fs); // BYPASS
+}
+
+fn process_streams() {
+    println!("x"); // BYPASS
+    eprintln!("x"); // BYPASS
+    print!("x"); // BYPASS
+    dbg!(1); // BYPASS
+}
+
+fn clocks() {
+    std::time::Instant::now(); // BYPASS
+    std::time::SystemTime::now(); // BYPASS
+}
+
+fn threads_and_sleep() {
+    std::thread::spawn(|| ()); // BYPASS
+    std::thread::sleep(std::time::Duration::from_millis(1)); // BYPASS
+    std::thread::park_timeout(std::time::Duration::from_millis(1)); // BYPASS
+}
+
+fn environment() {
+    std::env::var("X"); // BYPASS
+    std::env::args(); // BYPASS
+    std::env::vars(); // BYPASS
 }
