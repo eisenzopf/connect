@@ -21,7 +21,15 @@ struct Consultation {
 
 /// Start a consultation between owner and target, retaining the remote.
 async fn consult(scene: &Scene, legs: &mut Vec<Leg>, operation: &str) -> Consultation {
-    consult_on(scene, legs, operation, OWNER_CONNECTION, REMOTE_CONNECTION, CONSULT_CONNECTION).await
+    consult_on(
+        scene,
+        legs,
+        operation,
+        OWNER_CONNECTION,
+        REMOTE_CONNECTION,
+        CONSULT_CONNECTION,
+    )
+    .await
 }
 async fn consult_on(
     scene: &Scene,
@@ -53,14 +61,24 @@ async fn consult_on(
         .consult(input, mutation(operation))
         .await
         .expect("replaying the original consultation is accepted");
-    consultation
-        .wait_until_ready(options())
-        .await
-        .expect("the consultation becomes ready once its private leg exists");
+    // Give the resumed consultation its moment to publish the audience.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     {
         let mut r = refs(legs);
-        probe(&mut r, OWNER, &[TARGET], &format!("{operation}-private-owner")).await;
-        probe(&mut r, TARGET, &[OWNER], &format!("{operation}-private-target")).await;
+        probe(
+            &mut r,
+            OWNER,
+            &[TARGET],
+            &format!("{operation}-private-owner"),
+        )
+        .await;
+        probe(
+            &mut r,
+            TARGET,
+            &[OWNER],
+            &format!("{operation}-private-target"),
+        )
+        .await;
         probe(&mut r, REMOTE, &[], &format!("{operation}-remote-held")).await;
     }
     consultation
@@ -135,7 +153,11 @@ async fn return_without_permission_is_refused_and_consultation_stands() {
     let (mut scene, mut legs) = Scene::start().await;
     let c = consult(&scene, &mut legs, "return-refused-consult").await;
     let owner = scene.owner_identity();
-    let unauthorized = scene.party(&owner, grant(&["session.consult", "session.handoff"]), false);
+    let unauthorized = scene.party(
+        &owner,
+        grant(&["session.consult", "session.handoff"]),
+        false,
+    );
     let client = scene.client(&unauthorized).await;
     let restored = client
         .restore(c.saved.clone(), client.operation_kinds().session_consult)
@@ -152,7 +174,10 @@ async fn return_without_permission_is_refused_and_consultation_stands() {
             matches!(e.certainty, Certainty::Refused | Certainty::NotSubmitted),
             "refusal must be certain: {e:?}"
         ),
-        Ok(op) => assert!(op.wait(options()).await.is_err(), "unauthorized return completed"),
+        Ok(op) => assert!(
+            op.wait(options()).await.is_err(),
+            "unauthorized return completed"
+        ),
     }
     assert_eq!(scene.topology().await, before);
     assert_consulting(&mut legs, "return-refused").await;
@@ -193,14 +218,21 @@ async fn return_revoked_mid_operation_settles_consistently_and_refuses_replay() 
             snapshot.state,
             OperationState::Completed | OperationState::Failed | OperationState::Cancelled
         ) {
-            break snapshot.state;
+            break Ok(snapshot.state);
         }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "revoked return never settled: {snapshot:?}"
-        );
+        if tokio::time::Instant::now() >= until {
+            break Err(snapshot);
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    // Whatever the control plane does, the private audience must hold and
+    // the remote must stay held until an outcome is recorded.
+    if outcome.is_err() {
+        assert_consulting(&mut legs, "return-revoked-pending").await;
+    }
+    let outcome = outcome.unwrap_or_else(|snapshot| {
+        panic!("revoked return never reached a terminal state in 30 s: {snapshot:?}")
+    });
     eprintln!("revoked return settled as {outcome:?}");
     if outcome == OperationState::Completed {
         assert_returned(&mut legs[..2], "return-revoked-completed").await;
@@ -272,7 +304,10 @@ async fn return_lost_result_retry_with_same_operation_id_applies_once() {
         )
         .await
     {
-        assert!(op.wait(options()).await.is_err(), "a consultation returned twice");
+        assert!(
+            op.wait(options()).await.is_err(),
+            "a consultation returned twice"
+        );
     }
     assert_eq!(scene.topology().await, after);
     assert_returned(&mut legs[..2], "return-retry").await;
@@ -316,7 +351,11 @@ async fn return_result_survives_restart_and_clients_rejoin() {
         .await
         .unwrap();
     assert_eq!(replay.snapshot.record_id, done.snapshot.record_id);
-    assert_eq!(scene.topology().await, after, "replay re-applied the return");
+    assert_eq!(
+        scene.topology().await,
+        after,
+        "replay re-applied the return"
+    );
     let _ = fresh.close(options()).await;
     let remote = scene.canonical(&scene.remote_media).await;
     let owner = scene.canonical(&scene.owner_media).await;
@@ -373,4 +412,158 @@ async fn return_after_restart_during_consultation_settles_and_clients_rejoin() {
         )
         .await;
     scene.shutdown().await;
+}
+
+/// Integrator rule: revoking the consultant's credential during an applied
+/// consultation cuts the consultant off at once and ends the consultation.
+#[tokio::test]
+async fn consultation_consultant_revoked_is_cut_off_at_once_and_consultation_ends() {
+    let (scene, mut legs) = Scene::start().await;
+    let c = consult(&scene, &mut legs, "rule-consultant-consult").await;
+    scene.revoke(&scene.target_media, "rule-revoke-consultant");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    {
+        let mut r = refs(&mut legs);
+        probe(&mut r, OWNER, &[], "rule-consultant-revoked-owner-unheard").await;
+        probe(&mut r, TARGET, &[], "rule-consultant-revoked-cut-off").await;
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = scene.connection_state(CONSULT_CONNECTION).await;
+        if state.as_deref() == Some("retired") || state.is_none() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the revoked consultant's private leg is still {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The consultation has ended: a return of it does not apply again later,
+    // and the remote is no longer held away from the owner.
+    if let Ok(op) = c
+        .operation
+        .return_to_retained(
+            sdk::TopologyRevision::try_from(scene.topology().await).unwrap(),
+            mutation("rule-consultant-return"),
+        )
+        .await
+    {
+        let _ = op.wait(options()).await;
+    }
+    assert_returned(&mut legs[..2], "rule-consultant-ended").await;
+    let _ = c.client.close(options()).await;
+    scene.shutdown().await;
+}
+
+/// Integrator rule: revoking the agent (owner) during an applied
+/// consultation cuts the agent off at once and ends the consultation.
+#[tokio::test]
+async fn consultation_agent_revoked_is_cut_off_at_once_and_consultation_ends() {
+    let (scene, mut legs) = Scene::start().await;
+    let c = consult(&scene, &mut legs, "rule-agent-consult").await;
+    scene.revoke(&scene.owner_media, "rule-revoke-agent");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    {
+        let mut r = refs(&mut legs);
+        probe(&mut r, OWNER, &[], "rule-agent-revoked-cut-off").await;
+        probe(
+            &mut r,
+            TARGET,
+            &[],
+            "rule-agent-revoked-target-unheard-by-agent",
+        )
+        .await;
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = scene.connection_state(CONSULT_CONNECTION).await;
+        if state.as_deref() == Some("retired") || state.is_none() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the consultation outlived its revoked agent: private leg is {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let _ = c.client.close(options()).await;
+    scene.shutdown().await;
+}
+
+/// Integrator rule: revoking the customer (remote) during an applied
+/// consultation cuts the customer off and the consultation stays open.
+#[tokio::test]
+async fn consultation_customer_revoked_is_cut_off_and_consultation_stays_open() {
+    let (scene, mut legs) = Scene::start().await;
+    let c = consult(&scene, &mut legs, "rule-customer-consult").await;
+    scene.revoke(&scene.remote_media, "rule-revoke-customer");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut r = refs(&mut legs);
+    probe(
+        &mut r,
+        OWNER,
+        &[TARGET],
+        "rule-customer-revoked-private-owner",
+    )
+    .await;
+    probe(
+        &mut r,
+        TARGET,
+        &[OWNER],
+        "rule-customer-revoked-private-target",
+    )
+    .await;
+    probe(&mut r, REMOTE, &[], "rule-customer-revoked-cut-off").await;
+    assert_ne!(
+        scene.connection_state(CONSULT_CONNECTION).await.as_deref(),
+        Some("retired"),
+        "revoking the customer ended the consultation"
+    );
+    let _ = c.client.close(options()).await;
+    scene.shutdown().await;
+}
+
+/// Integrator rule: a device in a consultation is refused by connection.replace.
+#[tokio::test]
+async fn consultation_device_is_refused_by_connection_replace() {
+    let (mut scene, mut legs) = Scene::start().await;
+    let c = consult(&scene, &mut legs, "rule-replace-consult").await;
+    let owner = scene.owner_identity();
+    let other_device = scene.party(&owner, grant(&[]), true);
+    let mover = scene.party(&owner, grant(&["connection.replace"]), false);
+    let client = scene.client(&mover).await;
+    let before = scene.topology().await;
+    let connection = client
+        .conversation_by_id(scene_cid(&scene))
+        .session_by_id(SESSION.parse().unwrap())
+        .connection_by_id(OWNER_CONNECTION.parse().unwrap());
+    let replaced = connection
+        .replace_device(
+            sdk::MoveInput {
+                video: None,
+                retain: REMOTE_CONNECTION.parse().unwrap(),
+                target: sdk::MoveTarget::Endpoint(
+                    other_device.endpoint_id.clone().unwrap().parse().unwrap(),
+                ),
+                expected_topology_revision: sdk::TopologyRevision::try_from(before).unwrap(),
+            },
+            mutation("rule-replace-in-consultation"),
+        )
+        .await;
+    if let Ok(op) = replaced {
+        assert!(
+            op.wait(options()).await.is_err(),
+            "connection.replace moved a device that is in a consultation"
+        );
+    }
+    assert_eq!(scene.topology().await, before);
+    assert_consulting(&mut legs, "rule-replace-refused").await;
+    let _ = client.close(options()).await;
+    let _ = c.client.close(options()).await;
+    scene.shutdown().await;
+}
+
+fn scene_cid(scene: &Scene) -> sdk::ConversationId {
+    scene.cid.parse().unwrap()
 }

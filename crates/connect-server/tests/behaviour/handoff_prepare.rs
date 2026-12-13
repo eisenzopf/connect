@@ -27,7 +27,12 @@ async fn assert_isolated(legs: &mut [Leg], label: &str) {
 async fn commit_and_hear(scene: &Scene, legs: &mut [Leg], candidate: &str, policy: &str, op: &str) {
     let controller = scene.client(&scene.controller).await;
     let input = scene
-        .handoff_input(Outgoing::Observe, Some(candidate), OWNER_CONNECTION, REMOTE_CONNECTION)
+        .handoff_input(
+            Outgoing::Observe,
+            Some(candidate),
+            OWNER_CONNECTION,
+            REMOTE_CONNECTION,
+        )
         .await;
     let done = scene
         .session(&controller)
@@ -75,7 +80,14 @@ async fn prepare_creates_muted_isolated_candidate_without_disturbing_the_call() 
     let policy = prepared.policy_record_id().to_owned();
     legs.push(Leg::Prepared(prepared));
     assert_isolated(&mut legs, "prepare-ok").await;
-    commit_and_hear(&scene, &mut legs, CANDIDATE_CONNECTION, &policy, "prepare-ok-commit").await;
+    commit_and_hear(
+        &scene,
+        &mut legs,
+        CANDIDATE_CONNECTION,
+        &policy,
+        "prepare-ok-commit",
+    )
+    .await;
     scene.shutdown().await;
 }
 
@@ -95,8 +107,14 @@ async fn prepare_without_target_handoff_permission_is_refused() {
         scene.prepare_target(&unauthorized, "prepare-refused-voice", "prepare-refused"),
     )
     .await;
-    assert!(refused.is_err(), "preparation without session.handoff succeeded");
-    assert!(delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS), "{delivery:?}");
+    assert!(
+        refused.is_err(),
+        "preparation without session.handoff succeeded"
+    );
+    assert!(
+        delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS),
+        "{delivery:?}"
+    );
     assert!(
         !matches!(scene.connection_state("prepare-refused-voice").await.as_deref(), Some(s) if s != "retired"),
         "a refused preparation left a live connection"
@@ -116,7 +134,10 @@ async fn prepare_without_target_handoff_permission_is_refused() {
     let before = input.expected_topology_revision.get();
     if let Ok(op) = scene
         .session(&controller)
-        .handoff(input, Scene::commit_options("prepare-refused-commit", "none"))
+        .handoff(
+            input,
+            Scene::commit_options("prepare-refused-commit", "none"),
+        )
         .await
     {
         assert!(op.wait(options()).await.is_err());
@@ -167,7 +188,10 @@ async fn prepare_revoked_before_commit_ends_candidate_and_blocks_commit() {
     let before = input.expected_topology_revision.get();
     if let Ok(op) = scene
         .session(&controller)
-        .handoff(input, Scene::commit_options("prepare-revoked-commit", &policy))
+        .handoff(
+            input,
+            Scene::commit_options("prepare-revoked-commit", &policy),
+        )
         .await
     {
         assert!(
@@ -222,7 +246,14 @@ async fn prepare_lost_result_retry_with_same_operation_id_never_duplicates_candi
     };
     legs.push(Leg::Prepared(leg));
     assert_isolated(&mut legs, "prepare-retry").await;
-    commit_and_hear(&scene, &mut legs, &candidate, &policy, "prepare-retry-commit").await;
+    commit_and_hear(
+        &scene,
+        &mut legs,
+        &candidate,
+        &policy,
+        "prepare-retry-commit",
+    )
+    .await;
     scene.shutdown().await;
 }
 
@@ -261,15 +292,26 @@ async fn prepare_does_not_survive_restart_and_target_prepares_again_after_rejoin
     // The stale candidate cannot be committed.
     let controller = scene.client(&scene.controller).await;
     let stale = scene
-        .handoff_input(Outgoing::Observe, Some(CANDIDATE_CONNECTION), &owner_id, &remote_id)
+        .handoff_input(
+            Outgoing::Observe,
+            Some(CANDIDATE_CONNECTION),
+            &owner_id,
+            &remote_id,
+        )
         .await;
     let before = stale.expected_topology_revision.get();
     if let Ok(op) = scene
         .session(&controller)
-        .handoff(stale, Scene::commit_options("prepare-restart-stale", &stale_policy))
+        .handoff(
+            stale,
+            Scene::commit_options("prepare-restart-stale", &stale_policy),
+        )
         .await
     {
-        assert!(op.wait(options()).await.is_err(), "committed a pre-restart candidate");
+        assert!(
+            op.wait(options()).await.is_err(),
+            "committed a pre-restart candidate"
+        );
     }
     assert_eq!(scene.topology().await, before);
 
@@ -291,7 +333,10 @@ async fn prepare_does_not_survive_restart_and_target_prepares_again_after_rejoin
         .await;
     scene
         .session(&controller)
-        .handoff(input, Scene::commit_options("prepare-after-restart-commit", &policy))
+        .handoff(
+            input,
+            Scene::commit_options("prepare-after-restart-commit", &policy),
+        )
         .await
         .unwrap()
         .wait(options())
@@ -299,8 +344,20 @@ async fn prepare_does_not_survive_restart_and_target_prepares_again_after_rejoin
         .expect("handoff after rejoin commits");
     {
         let mut r = refs(&mut legs);
-        probe(&mut r, REMOTE, &[OWNER, TARGET], "prepare-after-restart-remote").await;
-        probe(&mut r, TARGET, &[REMOTE, OWNER], "prepare-after-restart-target").await;
+        probe(
+            &mut r,
+            REMOTE,
+            &[OWNER, TARGET],
+            "prepare-after-restart-remote",
+        )
+        .await;
+        probe(
+            &mut r,
+            TARGET,
+            &[REMOTE, OWNER],
+            "prepare-after-restart-target",
+        )
+        .await;
     }
     let _ = controller.close(options()).await;
     scene.shutdown().await;
