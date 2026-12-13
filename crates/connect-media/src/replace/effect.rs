@@ -239,6 +239,8 @@ pub trait MediaReports: Send + Sync + 'static {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnerEvent {
     /// A track's readiness on a connection changed (was the readiness tick).
+    /// C1's duplex wait reacts to this per direction instead of asking Core
+    /// on every audio tick.
     ReadinessChanged {
         original: String,
         connection: String,
@@ -262,6 +264,10 @@ pub enum OwnerEvent {
         original: String,
         connection: String,
     },
+    /// Core's metadata lock that refused a call as busy was released (was
+    /// C1's 20 ms try-lock retry). The path retries that call once, with a
+    /// fresh snapshot.
+    CoreAvailable { original: String },
     /// The replace's deadline passed in the owner (was the path checking
     /// `expires_at` itself). A telephone leg cancels its dial or tears it
     /// down; nothing is retried.
@@ -283,6 +289,7 @@ impl OwnerEvent {
             | OwnerEvent::RoleChanged { original, .. }
             | OwnerEvent::CutResult { original, .. }
             | OwnerEvent::TargetLost { original, .. }
+            | OwnerEvent::CoreAvailable { original }
             | OwnerEvent::Deadline { original }
             | OwnerEvent::RouteRevoked { original, .. } => original,
         }
@@ -347,6 +354,10 @@ mod tests {
             credential: "route-credential".into(),
         };
         assert_eq!(deadline.original(), "op-1");
+        let available = OwnerEvent::CoreAvailable {
+            original: "op-3".into(),
+        };
+        assert_eq!(available.original(), "op-3");
         assert_eq!(revoked.original(), "op-2");
         assert!(matches!(
             revoked,

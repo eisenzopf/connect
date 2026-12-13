@@ -23,8 +23,8 @@
 //!   [`continuation()`] takes the snapshot and a [`Custody`] and returns a
 //!   [`Continuation`]. C1–C4 call it; none of them edits it.
 //! - **Events, no polling.** Readiness per track, role changes, cut
-//!   results, target loss, the owner's deadline and route-credential
-//!   revocation arrive as [`OwnerEvent`]s, delivered by the
+//!   results, target loss, Core becoming available after a busy refusal,
+//!   the owner's deadline and route-credential revocation arrive as [`OwnerEvent`]s, delivered by the
 //!   connect-service adapter from rvoip callbacks ([`OwnerEvents`]) and
 //!   handled by [`ReplaceMedia::event`]. They replace the Store-driven
 //!   path's 50 ms readiness tick, 100 ms role re-read with 25 ms sleeps and
@@ -72,5 +72,5 @@ pub use control::{
 };
 pub use effect::{FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
 pub use lease::{Lease, LeaseKind, LiveGenerations};
-pub use live::{LiveRefusal, ReplaceLive};
+pub use live::{CurrentMembership, LiveRefusal, ReplaceLive};
 pub use media::ReplaceMedia;

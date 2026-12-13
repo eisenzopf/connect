@@ -409,9 +409,39 @@ pub struct ReplaceLive {
     pub telephone_replacement: Option<Arc<TelephoneReplacement>>,
     pub telephone_media: Option<Arc<TelephoneMedia>>,
     pub route: Option<LiveRoute>,
+    /// The moving participant's membership as the owner holds it now, not
+    /// as it was at admission ([`ReplaceContext::membership_epoch`]).
+    pub membership: Option<CurrentMembership>,
+}
+
+/// The participant's current membership (was `current_member` plus
+/// `binding.require_current(member, presence)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentMembership {
+    pub participant_id: String,
+    pub membership_epoch: u64,
+    /// The presence role the participant holds now.
+    pub presence: String,
+    /// Still a current member of the conversation.
+    pub current: bool,
 }
 
 impl ReplaceLive {
+    /// The participant's membership if it is still current at `epoch`:
+    /// Missing when the owner has not filled it, Forbidden when the
+    /// participant left, is another participant, or its epoch moved.
+    pub fn current_member(
+        &self,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<&CurrentMembership, LiveRefusal> {
+        let m = Self::need(&self.membership, "membership")?;
+        if !m.current || m.participant_id != participant || m.membership_epoch != epoch {
+            return Err(LiveRefusal::Forbidden);
+        }
+        Ok(m)
+    }
+
     /// Whether an owner-issued lease is still current in this snapshot.
     pub fn current(&self, lease: &Lease) -> bool {
         lease.original == self.original
@@ -472,6 +502,39 @@ mod tests {
             ..route
         };
         assert!(!other_ref.authorizes_transfer());
+    }
+
+    #[test]
+    fn membership_refuses_unless_the_same_participant_is_current_at_the_epoch() {
+        let mut live = ReplaceLive::default();
+        assert_eq!(
+            live.current_member("alice", 2).err(),
+            Some(LiveRefusal::Missing("membership"))
+        );
+        let member = CurrentMembership {
+            participant_id: "alice".into(),
+            membership_epoch: 2,
+            presence: "speaker".into(),
+            current: true,
+        };
+        live.membership = Some(member.clone());
+        assert_eq!(live.current_member("alice", 2), Ok(&member));
+        assert_eq!(
+            live.current_member("alice", 3).err(),
+            Some(LiveRefusal::Forbidden)
+        );
+        assert_eq!(
+            live.current_member("bob", 2).err(),
+            Some(LiveRefusal::Forbidden)
+        );
+        live.membership = Some(CurrentMembership {
+            current: false,
+            ..member
+        });
+        assert_eq!(
+            live.current_member("alice", 2).err(),
+            Some(LiveRefusal::Forbidden)
+        );
     }
 
     #[test]
