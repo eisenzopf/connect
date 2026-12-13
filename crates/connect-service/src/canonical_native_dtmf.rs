@@ -51,6 +51,23 @@ fn reply(record: connect_protocol::transitions::OperationRecord) -> crate::canon
         answered: false,
     }
 }
+fn source_observation(
+    observed: &NativeDtmfObservation,
+) -> std::result::Result<SourceObservation, DispatchError> {
+    Ok(SourceObservation {
+        envelope_id: observed.observation_id().into(),
+        received_at: observed.received_at(),
+        stream_revision: observed.stream_revision(),
+        credential_revision: observed.credential_revision(),
+        signing_key_id: observed.signing_key_id().into(),
+        signing_algorithm: match observed.signing_algorithm() {
+            rvoip_uctp::v2::payloads::SignatureAlg::EdDSA => "EdDSA",
+            rvoip_uctp::v2::payloads::SignatureAlg::ES256 => "ES256",
+            _ => return Err(DispatchError::Authority),
+        }
+        .into(),
+    })
+}
 struct Capture {
     store: Arc<connect_store::Store>,
     source: Arc<Connection>,
@@ -59,6 +76,10 @@ struct Capture {
     candidates: Vec<NativeDtmfRecipient>,
     gateways: Vec<connect_store::NativeDtmfGatewayRecipient>,
     batch: Mutex<Option<NativeDtmfBatch>>,
+    /// Runtime SIP legs among the recipients; when they are the only ones
+    /// the capture goes to the runtime path and the Store never sees them.
+    runtime: usize,
+    runtime_batch: Mutex<Option<connect_store::NativeRuntimeDtmfBatch>>,
 }
 impl NativeDtmfPolicy for Capture {
     fn authorize(
@@ -98,6 +119,29 @@ impl NativeDtmfSink for Capture {
         if !current.current() {
             return Err(DispatchError::Authority);
         }
+        if self.candidates.is_empty() && self.gateways.is_empty() && self.runtime > 0 {
+            let batch = self
+                .store
+                .prepare_native_runtime_dtmf_with_peer(
+                    &self.lease,
+                    self.source.origin.clone(),
+                    proof(&self.authorized).map_err(|_| DispatchError::Authority)?,
+                    source_observation(observed)?,
+                    self.runtime,
+                )
+                .map_err(|e| {
+                    if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") {
+                        DispatchError::StorageUnavailable
+                    } else {
+                        DispatchError::Authority
+                    }
+                })?;
+            *self
+                .runtime_batch
+                .lock()
+                .map_err(|_| DispatchError::StorageUnavailable)? = Some(batch);
+            return Ok(());
+        }
         // A failed SQL freeze has accepted no observation and started no IO.
         // Reuse only these original registrations on bounded source retries.
         let candidates = self
@@ -122,19 +166,7 @@ impl NativeDtmfSink for Capture {
                     })
                     .collect(),
                 proof(&self.authorized).map_err(|_| DispatchError::Authority)?,
-                SourceObservation {
-                    envelope_id: observed.observation_id().into(),
-                    received_at: observed.received_at(),
-                    stream_revision: observed.stream_revision(),
-                    credential_revision: observed.credential_revision(),
-                    signing_key_id: observed.signing_key_id().into(),
-                    signing_algorithm: match observed.signing_algorithm() {
-                        rvoip_uctp::v2::payloads::SignatureAlg::EdDSA => "EdDSA",
-                        rvoip_uctp::v2::payloads::SignatureAlg::ES256 => "ES256",
-                        _ => return Err(DispatchError::Authority),
-                    }
-                    .into(),
-                },
+                source_observation(observed)?,
             )
             .map_err(|e| {
                 if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") {
@@ -460,10 +492,9 @@ impl Runtime {
                     .await?;
                 // Runtime SIP legs in this Session: the runtime owns them, so
                 // their side comes from runtime state, not a Store selection.
-                let runtime_legs = self.media.runtime_legs_in(
-                    source.origin.conversation_id(),
-                    source.origin.session_id(),
-                );
+                let runtime_legs = self
+                    .media
+                    .runtime_legs_in(source.origin.conversation_id(), source.origin.session_id());
                 if candidates.is_empty() && gateways.is_empty() && runtime_legs.is_empty() {
                     return Err(Error::new("not-recipient", "No current signal recipient"));
                 }
@@ -484,6 +515,8 @@ impl Runtime {
                 candidates,
                 gateways,
                 batch: Mutex::new(None),
+                runtime: runtime_legs.len(),
+                runtime_batch: Mutex::new(None),
             };
             let observed = match self
                 .native_preflight(&a, preparation_deadline, || {
@@ -515,6 +548,23 @@ impl Runtime {
                     break 'prepared Err(capture.lease.without_effect(e));
                 }
             };
+            if let Some(runtime_batch) =
+                capture.runtime_batch.lock().ok().and_then(|mut b| b.take())
+            {
+                drop(capture);
+                drop(a);
+                drop(credential);
+                let _ = tx.send(Ok(reply(started)));
+                self.settle_runtime_dtmf(
+                    source,
+                    observed,
+                    runtime_batch,
+                    runtime_legs,
+                    signal_expires_at,
+                )
+                .await;
+                return;
+            }
             let Some(batch) = capture.batch.lock().ok().and_then(|mut b| b.take()) else {
                 let _ = tx.send(Err(Error::storage()));
                 return;
@@ -615,6 +665,49 @@ impl Runtime {
                 Err(e) if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") => (),
                 Err(e) => {
                     tracing::debug!(code=%e.code,"Native DTMF settlement awaits runtime recovery");
+                    return;
+                }
+            }
+            tokio::select! {_=self.stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(10))=>{}}
+        }
+    }
+    /// Deliver a runtime-only native DTMF to its runtime legs and settle the
+    /// native source's operation from those results (boundary entry 14 (e)).
+    async fn settle_runtime_dtmf(
+        self: &Arc<Self>,
+        source: Arc<Connection>,
+        observed: NativeDtmfObservation,
+        batch: connect_store::NativeRuntimeDtmfBatch,
+        legs: Vec<Arc<crate::sip_legs::media::RuntimeLegPolicy>>,
+        expires_at: i64,
+    ) {
+        let mut deliveries = tokio::task::JoinSet::new();
+        for leg in legs {
+            deliveries.spawn(runtime_gateways::deliver(
+                self.clone(),
+                source.clone(),
+                leg,
+                observed.clone(),
+                batch.intent().operation_id.clone(),
+                expires_at,
+            ));
+        }
+        let (mut submitted, mut unknown) = (0u64, 0u64);
+        while let Some(result) = deliveries.join_next().await {
+            match result {
+                Ok(SubmissionDisposition::LocalSubmitted) => submitted += 1,
+                Ok(SubmissionDisposition::OutcomeUnknown) | Err(_) => unknown += 1,
+                Ok(_) => {}
+            }
+        }
+        let store = self.media.store.clone();
+        loop {
+            match store.finish_native_runtime_dtmf(&batch, submitted, unknown) {
+                Ok(_) => return,
+                Err(e) if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy") => (),
+                Err(e) => {
+                    tracing::debug!(target: "connect_service::sip_legs", code=%e.code,
+                        "Runtime DTMF settlement awaits runtime recovery");
                     return;
                 }
             }

@@ -73,6 +73,52 @@ async fn dtmf_crosses_an_outbound_call_both_ways_beside_a_native_audio_connectio
     line.shutdown().await;
 }
 
+/// Counter-test: after the route credential is revoked the phone leg is
+/// gone, and a native DTMF toward it is refused and never reaches the phone.
+#[tokio::test]
+async fn dtmf_toward_a_revoked_phone_leg_is_refused() {
+    let mut phone = Phone::start().await;
+    let mut line = Line::start(&phone).await;
+    line.client
+        .session_command(line.invite(INVITE))
+        .await
+        .unwrap();
+    let call = phone.next_answered().await;
+    assert_eq!(line.settled(INVITE).await, OperationState::Completed);
+    line.phone_connected(SESSION).await;
+    line.native_audio().await;
+    line.revoke_route();
+    let ended = tokio::time::timeout(Duration::from_secs(20), call.wait_for_end(None)).await;
+    assert!(
+        ended.is_ok() || !call.is_active().await,
+        "revoking ends the call"
+    );
+    let sent = line
+        .client
+        .send_native_dtmf(
+            line.scope(Some(NATIVE), "behaviour-dtmf-revoked"),
+            "9",
+            100,
+            "rfc4733",
+        )
+        .await;
+    if let Ok(record) = sent {
+        assert_ne!(record.state, OperationState::Completed);
+        assert_ne!(
+            line.settled("behaviour-dtmf-revoked").await,
+            OperationState::Completed,
+            "a DTMF to a revoked phone leg never completes"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1500), phone.next_digit())
+            .await
+            .map_or(true, |digit| digit.is_none()),
+        "the revoked phone hears no digit"
+    );
+    line.shutdown().await;
+}
+
 /// Frames of each kind in a received window.
 fn count(heard: &[(tokio::time::Instant, Heard)], kind: Heard) -> usize {
     heard.iter().filter(|(_, h)| *h == kind).count()

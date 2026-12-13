@@ -108,7 +108,7 @@ impl DtmfRoutePolicy for Policy {
     }
 }
 
-/// Deliver the captured digits to one runtime leg. True when written.
+/// Deliver the captured digits to one runtime leg.
 pub(super) async fn deliver(
     runtime: Arc<Runtime>,
     source: Arc<Connection>,
@@ -116,7 +116,7 @@ pub(super) async fn deliver(
     observed: NativeDtmfObservation,
     operation_id: String,
     expires_at: i64,
-) -> bool {
+) -> SubmissionDisposition {
     let recipient = leg.facts().connection.clone();
     let policy = Arc::new(Policy {
         runtime: Arc::downgrade(&runtime).into(),
@@ -150,5 +150,10 @@ pub(super) async fn deliver(
         tracing::debug!(target: "connect_service::sip_legs", ?error,
             touched = policy.touched.load(Ordering::Acquire), "Runtime leg DTMF delivery stopped");
     }
-    result.is_ok()
+    match result {
+        Ok(()) => SubmissionDisposition::LocalSubmitted,
+        Err(DtmfWriteError::OutcomeUnknown) => SubmissionDisposition::OutcomeUnknown,
+        Err(_) if policy.touched.load(Ordering::Acquire) => SubmissionDisposition::OutcomeUnknown,
+        Err(_) => SubmissionDisposition::NotStarted,
+    }
 }

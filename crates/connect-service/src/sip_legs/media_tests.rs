@@ -470,3 +470,35 @@ async fn the_leg_controls_only_its_own_initial_stream_while_permitted() {
         .current_control(&scope, &MediaControlIntent::Initialize, &held)
         .is_err());
 }
+
+/// Counter-test (round 9): a DTMF batch to a runtime leg whose credential
+/// was revoked is refused. The runtime DTMF write asks `may_receive` before
+/// any fence or IO; the revocation fence closes it, and the leg drops out
+/// of the owner snapshot so a consult plan naming it is refused too.
+#[test]
+fn a_dtmf_write_to_a_revoked_runtime_leg_is_refused() {
+    let p = principal();
+    let f = facts(&p);
+    let (runtime, slot, view) = gate(BOTH);
+    let policy = RuntimeLegPolicy::new(f.clone(), view, live());
+    assert!(
+        policy.may_receive(),
+        "a live permitted leg may receive DTMF"
+    );
+    assert!(policy.in_owner_snapshot());
+    runtime
+        .turn(slot, 1, |s| s.fence_connection(&f.attachment))
+        .unwrap();
+    assert!(
+        !policy.may_receive(),
+        "the revoked leg refuses the DTMF write"
+    );
+    assert!(
+        !policy.in_owner_snapshot(),
+        "the revoked leg leaves the owner snapshot"
+    );
+    assert!(
+        policy.controller().is_none(),
+        "no controller was committed for it"
+    );
+}
