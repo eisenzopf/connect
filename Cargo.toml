@@ -83,6 +83,12 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 unwrap_used = "warn"
 
+# Build bundled SQLite optimized in dev and test builds too. Statement and
+# timing budgets measure Connect's SQL, not an unoptimized C library.
+# Test builds use the dev profile's per-package settings.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 # Reproducibly prepared registry source with recorded DTLS retransmission repair.
 [patch.crates-io]
 rtc-dtls = { path = ".deps/rtc-dtls" }
