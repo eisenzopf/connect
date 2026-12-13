@@ -146,8 +146,13 @@ pub(super) fn bindings(event: crate::EventId, row: &crate::compiler::Transition)
 }
 
 macro_rules! check_group {
-    ($group:ident) => {{
-        use super::$group::{step, Event, Script, State};
+    ($group:ident) => {
+        check_group!($group, super::$group::step)
+    };
+    // `$step` is the group's step function, or a deliberately broken one in
+    // the mutant tests below.
+    ($group:ident, $step:expr) => {{
+        use super::$group::{Event, Script, State};
         use super::Refusal;
         let model = production_model();
         let mut cases = 0u64;
@@ -155,9 +160,12 @@ macro_rules! check_group {
         let mut covered = std::collections::BTreeSet::new();
         // Every event in every combination of the regions its rows read or
         // write. The group's other regions take no part in row selection and
-        // are copied unchanged, so they are held at two backgrounds (every
-        // region initial, every region at its last state) rather than
-        // enumerated; the next-state check below proves they pass through.
+        // are copied unchanged. Rather than their product, each is stepped
+        // through every one of its states in turn while the rest stay at a
+        // background (every region initial, or every region at its last
+        // state), so a step that depends on any single value of an untouched
+        // region is caught; the next-state check below proves they pass
+        // through.
         // Where a row matches, run it under a binding that passes every guard
         // and one that fails each guard in turn, and require the interpreter
         // and the typed step to agree on the row, its effects, the next state
@@ -201,7 +209,21 @@ macro_rules! check_group {
             }
             let mut seen = std::collections::HashSet::new();
             let mut states = Vec::new();
-            for background in [State::default(), last] {
+            let untouched: Vec<&'static str> = super::$group::REGIONS
+                .iter()
+                .copied()
+                .filter(|region| !touched.contains(region))
+                .collect();
+            let mut backgrounds = Vec::new();
+            for base in [State::default(), last] {
+                backgrounds.push(base);
+                for region in &untouched {
+                    for value in states_of(region) {
+                        backgrounds.push(base.with(region, value).expect("chart state"));
+                    }
+                }
+            }
+            for background in backgrounds {
                 let mut partial = vec![background];
                 for region in &touched {
                     partial = partial
@@ -237,7 +259,7 @@ macro_rules! check_group {
                         Outcome::OutOfState,
                         "{event:?} {names:?}"
                     );
-                    assert_eq!(step(state, event, &Script(&[])), Err(Refusal::OutOfState));
+                    assert_eq!($step(state, event, &Script(&[])), Err(Refusal::OutOfState));
                     cases += 1;
                     continue;
                 };
@@ -247,7 +269,7 @@ macro_rules! check_group {
                     let interpreted = model
                         .decide_runtime(&reference, event.id(), &binding.args, &binding.facts)
                         .unwrap_or_else(|e| panic!("{}: {e}", row.id));
-                    let typed = step(state, event, &Script(&binding.falses));
+                    let typed = $step(state, event, &Script(&binding.falses));
                     cases += 1;
                     match (interpreted.outcome, typed) {
                         (Outcome::Transition(id), Ok((next, step))) => {
@@ -279,7 +301,7 @@ macro_rules! check_group {
                 let guards: Vec<&'static str> = row.guards.iter().map(|g| g.name).collect();
                 for (i, guard) in guards.iter().enumerate() {
                     assert_eq!(
-                        step(state, event, &Script(&guards[i..])),
+                        $step(state, event, &Script(&guards[i..])),
                         Err(Refusal::GuardRejected(guard)),
                         "{} {names:?}",
                         row.id
@@ -403,4 +425,60 @@ fn typed_steps_leave_out_every_superseded_v2_row() {
             assert!(!events.contains(gone), "{gone}");
         }
     }
+}
+
+/// Run one group's conformance check against `step`; true if it failed.
+macro_rules! check_fails {
+    ($group:ident, $step:expr) => {{
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let failed = std::panic::catch_unwind(|| {
+            check_group!($group, $step);
+        })
+        .is_err();
+        std::panic::set_hook(hook);
+        failed
+    }};
+}
+
+/// The adversarial validator's mutant: ORCH-RENEGOTIATE/ad refuses while
+/// Capacity.hold (a region capability.advertise never names) is held, a
+/// middle state that neither background holds.
+#[test]
+fn mutant_renegotiate_ad_refusing_while_capacity_is_held_is_caught() {
+    use super::connection_selection::{step, CapacityHold, Event, Guards, State};
+    fn mutant(
+        state: State,
+        event: Event,
+        guards: &impl Guards,
+    ) -> Result<(State, super::Step), super::Refusal> {
+        if event == Event::CapabilityAdvertise && state.capacity_hold == CapacityHold::Held {
+            return Err(super::Refusal::OutOfState);
+        }
+        step(state, event, guards)
+    }
+    assert!(!check_fails!(connection_selection, step));
+    assert!(check_fails!(connection_selection, mutant));
+}
+
+/// The adversarial validator's mutant: ORCH-MEMBER/add refuses while
+/// Participant.invitation (which conversation.participant.add never names)
+/// is pending.
+#[test]
+fn mutant_member_add_refusing_while_an_invitation_is_pending_is_caught() {
+    use super::participant_membership::{step, Event, Guards, ParticipantInvitation, State};
+    fn mutant(
+        state: State,
+        event: Event,
+        guards: &impl Guards,
+    ) -> Result<(State, super::Step), super::Refusal> {
+        if event == Event::ConversationParticipantAdd
+            && state.participant_invitation == ParticipantInvitation::Pending
+        {
+            return Err(super::Refusal::OutOfState);
+        }
+        step(state, event, guards)
+    }
+    assert!(!check_fails!(participant_membership, step));
+    assert!(check_fails!(participant_membership, mutant));
 }
