@@ -88,8 +88,10 @@ finish UPDATE).
 
 ## Retention: periods dropped whole
 
-`durable.close_period()` (called by the service on its retention schedule,
-never by a timer) closes the current journal period: it writes each
+With `Config::period_rows` set, the worker closes the current journal
+period right after the commit that brings it to that many rows (events
+plus deliveries); no clock is involved. `durable.close_period()` closes it
+explicitly. Closing it writes each
 tenant's totals for the period once, records the period's bounds and opens
 the next period's tables. `durable.drop_period(p)` drops the oldest closed
 period's tables whole. `durable.purge_operations(..)` and
