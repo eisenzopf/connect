@@ -1265,6 +1265,9 @@ async fn one_call_statements_and_release() {
     let mut phone = Phone::start().await;
     let mut line = Line::start(&phone).await;
     let pilot = PilotRun::start();
+    let store = line.f.server.store.clone();
+    store.start_vm_steps_for_test().unwrap();
+    let durable_before = connect_service::telephone_durable_cost_for_test();
     let before = sql();
     line.client
         .session_command(line.invite(INVITE))
@@ -1273,6 +1276,8 @@ async fn one_call_statements_and_release() {
     let call = phone.next_answered().await;
     line.phone_connected(SESSION).await;
     let setup = sql().since(before);
+    let store_vm_steps = store.finish_vm_steps_for_test().unwrap();
+    let durable_after = connect_service::telephone_durable_cost_for_test();
     let start = std::time::Instant::now();
     call.hangup().await.unwrap();
     let callee = line.callee.clone();
@@ -1286,10 +1291,13 @@ async fn one_call_statements_and_release() {
     }
     let release = start.elapsed();
     println!(
-        "MEASURE path={} store_statements_setup={} store_dml_setup={} release_ms={:.1}",
+        "MEASURE path={} store_statements_setup={} store_dml_setup={} store_vm_steps_setup={} durable_statements_setup={} durable_vm_steps_setup={} release_ms={:.1}",
         std::env::var("CONNECT_TELEPHONY_PATH").unwrap_or_else(|_| "old".into()),
         setup.statements,
         setup.dml,
+        store_vm_steps,
+        durable_after.0 - durable_before.0,
+        durable_after.1 - durable_before.1,
         release.as_secs_f64() * 1000.0
     );
     drop(pilot);

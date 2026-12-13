@@ -152,6 +152,21 @@ fn take(tx: &mut Tx<'_>, allocator: &mut KeyAllocator) -> connect_durable::Resul
     allocator.take().ok_or(DurableError::Storage)
 }
 
+/// Process-wide durable cost of telephone writes (data statements, VM
+/// steps), for per-call measurements in tests.
+#[cfg(feature = "test-support")]
+static TEST_COST: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64) = (
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+);
+
+/// Durable telephone writes so far: (data statements, VM steps).
+#[cfg(feature = "test-support")]
+pub fn telephone_durable_cost_for_test() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (TEST_COST.0.load(Relaxed), TEST_COST.1.load(Relaxed))
+}
+
 /// The v3 binding of both traits.
 pub(crate) struct DurableTelephone {
     durable: Arc<Durable>,
@@ -187,6 +202,12 @@ impl DurableTelephone {
     fn count(&self, cost: connect_durable::Cost) {
         self.statements
             .fetch_add(cost.data_statements(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            TEST_COST.0.fetch_add(cost.data_statements(), Relaxed);
+            TEST_COST.1.fetch_add(cost.vm_steps, Relaxed);
+        }
     }
 
     /// Run one write job from the ordered store worker's blocking thread.

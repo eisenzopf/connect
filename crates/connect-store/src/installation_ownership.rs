@@ -429,7 +429,30 @@ impl DerefMut for ConnectionGuard<'_> {
         &mut self.connection
     }
 }
+#[cfg(feature = "test-support")]
+static VM_STEPS_FOR_TEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 impl Store {
+    /// Count every SQLite VM instruction the primary connection runs from
+    /// now (trigger programs included; reader-pool connections are not).
+    #[cfg(feature = "test-support")]
+    pub fn start_vm_steps_for_test(&self) -> Result<()> {
+        VM_STEPS_FOR_TEST.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.connection()?.progress_handler(
+            1,
+            Some(|| {
+                VM_STEPS_FOR_TEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        );
+        Ok(())
+    }
+    /// Stop counting; the instructions counted since the start.
+    #[cfg(feature = "test-support")]
+    pub fn finish_vm_steps_for_test(&self) -> Result<u64> {
+        self.connection()?
+            .progress_handler(0, None::<fn() -> bool>);
+        Ok(VM_STEPS_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed))
+    }
     /// Isolated contention fixture. No SQL handle, credentials or authority
     /// leave this callback; production builds do not expose this seam.
     #[cfg(feature = "test-support")]

@@ -78,6 +78,8 @@ mod session_runtime;
 // selected until review.
 #[allow(dead_code)]
 mod sip_legs;
+#[cfg(feature = "test-support")]
+pub use sip_legs::durable::telephone_durable_cost_for_test;
 mod durable_open;
 pub use durable_open::{provision_id_secret, ID_SECRET_FILE};
 #[cfg(test)]
