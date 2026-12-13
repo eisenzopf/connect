@@ -57,6 +57,13 @@ fn records(effects: &[TelephonyEffect]) -> Vec<&Record> {
         .collect()
 }
 
+fn ended(effects: &[TelephonyEffect]) -> Option<EndCause> {
+    effects.iter().find_map(|e| match e {
+        TelephonyEffect::Ended { cause, .. } => Some(*cause),
+        _ => None,
+    })
+}
+
 fn invites(effects: &[TelephonyEffect]) -> usize {
     effects
         .iter()
@@ -68,7 +75,10 @@ fn invites(effects: &[TelephonyEffect]) -> usize {
 fn signalling(legs: &mut SipLegs, spec: LegSpec) -> CallId {
     let id = spec.call_id.clone();
     legs.place(spec, 0).unwrap();
-    assert_eq!(invites(&applied(legs.begun(id.as_str(), true, 1))), 1);
+    assert_eq!(
+        invites(&applied(legs.begun(id.as_str(), Begin::Committed, 1))),
+        1
+    );
     id
 }
 
@@ -87,18 +97,23 @@ fn the_invite_waits_for_its_committed_effect_and_is_sent_once() {
         .iter()
         .any(|e| matches!(e, TelephonyEffect::Schedule { at: 100, .. })));
     assert_eq!(legs.get("a").unwrap().phase, LegPhase::Reserving);
-    let sent = applied(legs.begun("a", true, 1));
+    let sent = applied(legs.begun("a", Begin::Committed, 1));
     assert_eq!(invites(&sent), 1);
     assert!(sent.iter().all(|e| e.lane() == Lane::Media));
-    assert_eq!(legs.begun("a", true, 1), Report::Duplicate);
+    assert_eq!(legs.begun("a", Begin::Committed, 1), Report::Duplicate);
 }
 
 #[test]
 fn a_refused_effect_sends_nothing_and_records_nothing() {
     let mut legs = SipLegs::new(8);
     legs.place(invitation("a"), 0).unwrap();
-    let out = applied(legs.begun("a", false, 1));
-    assert!(out.is_empty());
+    let out = applied(legs.begun("a", Begin::Refused, 1));
+    assert!(records(&out).is_empty());
+    assert_eq!(
+        ended(&out),
+        Some(EndCause::Refused),
+        "the caller learns now"
+    );
     let view = legs.get("a").unwrap();
     assert_eq!(view.phase, LegPhase::Ended(EndCause::Refused));
     assert!(!view.call_ended && view.answer.is_none());
@@ -109,7 +124,7 @@ fn a_stop_before_the_commit_is_held_then_settles_without_sending() {
     let mut legs = SipLegs::new(8);
     legs.place(invitation("a"), 0).unwrap();
     assert!(legs.hang_up("a", EndCause::Local).unwrap().is_empty());
-    let out = applied(legs.begun("a", true, 1));
+    let out = applied(legs.begun("a", Begin::Committed, 1));
     assert_eq!(invites(&out), 0, "a held stop never sends the INVITE");
     assert!(matches!(
         records(&out)[..],
@@ -303,7 +318,7 @@ fn a_consult_candidate_is_a_sip_leg_linked_to_its_parent_call() {
         },
     );
     assert_eq!(legs.place(second, 0), Err(LegError::Exists));
-    applied(legs.begun("private", true, 11));
+    applied(legs.begun("private", Begin::Committed, 11));
     let answered = applied(legs.answered("private", "pcmu", 12));
     assert!(matches!(
         records(&answered)[..],
@@ -348,7 +363,9 @@ fn inbound_admission_is_memory_only_and_absorbs_retransmits() {
 fn an_unanswered_inbound_cancel_records_nothing() {
     let mut legs = SipLegs::new(8);
     legs.admit(inbound("in")).unwrap();
-    assert!(applied(legs.remote_ended("in", 2)).is_empty());
+    let out = applied(legs.remote_ended("in", 2));
+    assert!(records(&out).is_empty());
+    assert_eq!(ended(&out), Some(EndCause::Remote));
 }
 
 #[test]
@@ -393,7 +410,7 @@ fn every_step_returns_a_bounded_number_of_effects_whatever_is_resident() {
         let spec = invitation(&format!("bulk-{n}"));
         assert!(legs.place(spec, 0).unwrap().len() <= 2);
     }
-    let out = applied(legs.begun("bulk-1999", true, 1));
+    let out = applied(legs.begun("bulk-1999", Begin::Committed, 1));
     assert_eq!(out.len(), 1);
     assert_eq!(legs.stats().live, 2000);
 }
@@ -417,4 +434,41 @@ fn the_call_index_routes_a_call_id_to_its_session_in_one_lookup() {
     );
     assert_eq!(index.remove("a"), Some((7, conn)));
     assert_eq!(index.len(), 1);
+}
+
+#[test]
+fn an_unknown_begin_sends_nothing_fails_the_attempt_now_and_leaves_the_row_for_recovery() {
+    let mut legs = SipLegs::new(8);
+    legs.place(invitation("a"), 0).unwrap();
+    let out = applied(legs.begun("a", Begin::Unknown, 1));
+    assert_eq!(invites(&out), 0);
+    assert!(
+        records(&out).is_empty(),
+        "no settlement: recovery closes it"
+    );
+    assert_eq!(ended(&out), Some(EndCause::Unknown));
+    assert!(out.iter().any(|e| e.lane() == Lane::Notice));
+    let view = legs.get("a").unwrap();
+    assert!(!view.effect_settled);
+    assert_eq!(legs.stats().live, 0);
+    assert_eq!(legs.begun("a", Begin::Committed, 2), Report::Duplicate);
+}
+
+#[test]
+fn every_ending_tells_the_caller_once() {
+    let mut legs = SipLegs::new(8);
+    signalling(&mut legs, invitation("a"));
+    applied(legs.answered("a", "pcmu", 2));
+    let out = applied(legs.remote_ended("a", 3));
+    assert_eq!(ended(&out), Some(EndCause::Remote));
+    assert!(matches!(
+        out.iter()
+            .find(|e| matches!(e, TelephonyEffect::Ended { .. })),
+        Some(TelephonyEffect::Ended {
+            answered: true,
+            original: Some(_),
+            ..
+        })
+    ));
+    assert_eq!(legs.remote_ended("a", 4), Report::Duplicate);
 }

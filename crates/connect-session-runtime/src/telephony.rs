@@ -229,6 +229,16 @@ pub struct LegAnswer {
     pub connected_at: Option<i64>,
 }
 
+/// The durable store's answer to [`Record::EffectBegun`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begin {
+    Committed,
+    /// Definitely not recorded.
+    Refused,
+    /// May have committed. Nothing is sent; restart recovery closes the row.
+    Unknown,
+}
+
 /// The effect row's final answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
@@ -307,6 +317,15 @@ pub enum TelephonyEffect {
     },
     /// Wake [`SipLegs::expire`] for this leg at this tick.
     Schedule { call_id: CallId, at: u64 },
+    /// The leg ended: tell the operation that placed it (and the Session's
+    /// participants) now, so a caller never waits on a leg that is gone.
+    Ended {
+        connection: ConnectionId,
+        call_id: CallId,
+        original: Option<OriginalId>,
+        cause: EndCause,
+        answered: bool,
+    },
 }
 
 impl TelephonyEffect {
@@ -316,6 +335,7 @@ impl TelephonyEffect {
             Self::Durable(_) => Lane::Store,
             Self::Invite { .. } | Self::Accept { .. } | Self::Hangup { .. } => Lane::Media,
             Self::Schedule { .. } => Lane::Timer,
+            Self::Ended { .. } => Lane::Notice,
         }
     }
 }
@@ -458,6 +478,17 @@ impl Leg {
             self.settle(Settlement::Failed, out);
         }
         self.phase = LegPhase::Ended(cause);
+        self.notify_end(cause, out);
+    }
+
+    fn notify_end(&self, cause: EndCause, out: &mut Effects) {
+        out.push(TelephonyEffect::Ended {
+            connection: self.spec.connection.clone(),
+            call_id: self.spec.call_id.clone(),
+            original: self.spec.parent.original().cloned(),
+            cause,
+            answered: self.answer.is_some(),
+        });
     }
 }
 
@@ -602,7 +633,7 @@ impl SipLegs {
     /// The store's answer to `EffectBegun`. Committed: the INVITE goes out,
     /// unless a stop arrived meanwhile (then the row is settled as failed and
     /// nothing is sent). Refused: nothing was recorded and nothing is sent.
-    pub fn begun(&mut self, call_id: &str, committed: bool, at: i64) -> Report {
+    pub fn begun(&mut self, call_id: &str, begin: Begin, at: i64) -> Report {
         let Some(leg) = self.legs.get_mut(call_id) else {
             return Report::Stale;
         };
@@ -610,22 +641,31 @@ impl SipLegs {
             return Report::Duplicate;
         }
         let mut out = Vec::new();
-        if !committed {
+        match (begin, leg.held_stop.take()) {
+            (Begin::Committed, None) => {
+                leg.phase = LegPhase::Signalling;
+                out.push(TelephonyEffect::Invite {
+                    connection: leg.spec.connection.clone(),
+                    runtime_connection: leg.spec.runtime_connection.clone(),
+                    call_id: leg.spec.call_id.clone(),
+                    endpoint: leg.spec.endpoint.clone(),
+                    to_uri: leg.spec.to_uri.clone(),
+                });
+                return Report::Applied(out);
+            }
+            (Begin::Committed, Some(cause)) => leg.end(cause, at, &mut out),
             // No row exists, so there is nothing to settle.
-            leg.effect_settled = true;
-            leg.phase = LegPhase::Ended(EndCause::Refused);
-        } else if let Some(cause) = leg.held_stop.take() {
-            leg.end(cause, at, &mut out);
-        } else {
-            leg.phase = LegPhase::Signalling;
-            out.push(TelephonyEffect::Invite {
-                connection: leg.spec.connection.clone(),
-                runtime_connection: leg.spec.runtime_connection.clone(),
-                call_id: leg.spec.call_id.clone(),
-                endpoint: leg.spec.endpoint.clone(),
-                to_uri: leg.spec.to_uri.clone(),
-            });
-            return Report::Applied(out);
+            (Begin::Refused, _) => {
+                leg.effect_settled = true;
+                leg.phase = LegPhase::Ended(EndCause::Refused);
+                leg.notify_end(EndCause::Refused, &mut out);
+            }
+            // The row may exist as submitting: it stays for restart recovery.
+            // The caller learns now that the attempt failed.
+            (Begin::Unknown, _) => {
+                leg.phase = LegPhase::Ended(EndCause::Unknown);
+                leg.notify_end(EndCause::Unknown, &mut out);
+            }
         }
         self.retire(call_id);
         Report::Applied(out)

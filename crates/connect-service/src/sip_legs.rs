@@ -17,12 +17,20 @@
 //!   write other than its own begin;
 //! - a peer's BYE is a confirmed absence in every phase: the leg ends and its
 //!   records settle once, so a peer-terminated leg never fails shutdown.
+//!
+//! Authority and capacity are held in memory beside the legs: each leg binds
+//! its endpoint (and route) credential in one runtime
+//! [`BindingIndex`], so a revocation hangs up exactly the legs it touches
+//! with [`EndCause::Revoked`], and each leg holds one
+//! [`CapacityLedger`] reservation from placement until it ends.
 use crate::session_runtime::DurableOutcome;
+use connect_session_runtime::binding::{BindError, Binding, BindingIndex, Subject};
+use connect_session_runtime::capacity::{CapacityLedger, Kind, Limits, Refused, Units};
 use connect_session_runtime::telephony::{
-    CallId, CallIndex, EndCause, InboundAdmit, LegError, LegPhase, LegSpec, LegView, Record,
+    Begin, CallId, CallIndex, EndCause, InboundAdmit, LegError, LegPhase, LegSpec, LegView, Record,
     Report, SipLegs, TelephonyEffect,
 };
-use connect_session_runtime::SessionKey;
+use connect_session_runtime::{SessionKey, TenantId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -60,7 +68,55 @@ pub(crate) trait CallRecords: Send + Sync + 'static {
 /// host's report methods.
 pub(crate) trait SipSignal: Send + Sync + 'static {
     fn signal(&self, session: &SessionKey, effect: TelephonyEffect);
+    /// A leg ended ([`TelephonyEffect::Ended`]): settle the caller's
+    /// operation and tell the Session now. Must enqueue and return.
+    fn ended(&self, session: &SessionKey, effect: TelephonyEffect);
 }
+
+/// Which credential of a leg a binding stands for. Revoking either one ends
+/// the leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Authority {
+    /// The phone endpoint's credential.
+    Endpoint,
+    /// The SIP route credential that dials (outbound) or admits (inbound).
+    Route,
+}
+
+/// What admitted a leg: its tenant and the bindings whose revocation or
+/// lease expiry must end it.
+#[derive(Clone, Debug)]
+pub(crate) struct LegAuthority {
+    pub(crate) tenant: TenantId,
+    pub(crate) endpoint: Binding,
+    pub(crate) route: Option<Binding>,
+}
+
+impl LegAuthority {
+    fn bindings(&self) -> impl Iterator<Item = (Authority, &Binding)> {
+        std::iter::once((Authority::Endpoint, &self.endpoint))
+            .chain(self.route.iter().map(|b| (Authority::Route, b)))
+    }
+}
+
+/// Why a leg was not placed or admitted. Nothing is held after a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Leg(LegError),
+    /// A credential was revoked, expired, or is already bound.
+    Authority(BindError),
+    Capacity(Refused),
+}
+
+impl From<LegError> for Admission {
+    fn from(error: LegError) -> Self {
+        Self::Leg(error)
+    }
+}
+
+/// A SIP leg's reservation: its terminal facts (effect settlement, call end,
+/// the caller's result) must always be writable.
+const LEG_RESERVE: u16 = 1;
 
 const DURABLE_UNKNOWN_RETRIES: u32 = 3;
 const DURABLE_RETRY_DELAY: Duration = Duration::from_millis(20);
@@ -72,6 +128,9 @@ type Legs = Arc<Mutex<SipLegs>>;
 pub(crate) struct SipLegHost {
     sessions: Mutex<HashMap<SessionKey, Legs>>,
     index: Mutex<CallIndex<SessionKey>>,
+    bindings: Mutex<BindingIndex<(CallId, Authority)>>,
+    capacity: Mutex<CapacityLedger<CallId>>,
+    limits: Limits,
     store: UnboundedSender<(SessionKey, Record)>,
     signal: Arc<dyn SipSignal>,
     epoch: Instant,
@@ -84,12 +143,16 @@ impl SipLegHost {
         records: Arc<dyn CallRecords>,
         signal: Arc<dyn SipSignal>,
         capacity: usize,
+        limits: Limits,
         stop: CancellationToken,
     ) -> Arc<Self> {
         let (store, rx) = unbounded_channel();
         let host = Arc::new_cyclic(|me| Self {
             sessions: Mutex::new(HashMap::new()),
             index: Mutex::new(CallIndex::new(capacity)),
+            bindings: Mutex::new(BindingIndex::new()),
+            capacity: Mutex::new(CapacityLedger::new()),
+            limits,
             store,
             signal,
             epoch: Instant::now(),
@@ -141,6 +204,7 @@ impl SipLegHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(call_id);
+            self.unhold(call_id);
         }
         self.dispatch(session, effects);
         value
@@ -150,9 +214,14 @@ impl SipLegHost {
         for effect in effects {
             match effect {
                 TelephonyEffect::Durable(record) => {
+                    if let Record::CallAnswered { call_id, .. } = &record {
+                        // Answered: the leg holds what a live call needs.
+                        let _ = self.capacity().live(call_id);
+                    }
                     let _ = self.store.send((session.clone(), record));
                 }
                 TelephonyEffect::Schedule { call_id, at } => self.schedule(session, call_id, at),
+                ended @ TelephonyEffect::Ended { .. } => self.signal.ended(session, ended),
                 signal => self.signal.signal(session, signal),
             }
         }
@@ -195,9 +264,140 @@ impl SipLegHost {
         )
     }
 
+    fn capacity(&self) -> std::sync::MutexGuard<'_, CapacityLedger<CallId>> {
+        self.capacity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn binding_index(&self) -> std::sync::MutexGuard<'_, BindingIndex<(CallId, Authority)>> {
+        self.bindings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Index, reserve and bind a new leg, all or nothing. A Call-ID that is
+    /// already indexed is refused before anything is held, so a refusal
+    /// never releases another leg's index entry or reservation.
+    fn hold(
+        &self,
+        session: &SessionKey,
+        spec: &LegSpec,
+        authority: &LegAuthority,
+    ) -> Result<(), Admission> {
+        if self.session_of(spec.call_id.as_str()).is_some() {
+            return Err(LegError::Exists.into());
+        }
+        self.index(session, spec)?;
+        let call_id = spec.call_id.clone();
+        // Each guard is dropped before any refusal path takes it again.
+        let reserved = self.capacity().admit_within(
+            call_id.clone(),
+            authority.tenant.clone(),
+            Kind::native(LEG_RESERVE),
+            Units::default(),
+            self.limits,
+            None,
+        );
+        if let Err(refused) = reserved {
+            self.forget(call_id.as_str());
+            return Err(Admission::Capacity(refused));
+        }
+        let now = self.now();
+        let mut deadline = None;
+        for (kind, binding) in authority.bindings() {
+            let bound = self
+                .binding_index()
+                .bind((call_id.clone(), kind), binding.clone(), now);
+            match bound {
+                Ok(moved) => deadline = moved.or(deadline),
+                Err(error) => {
+                    self.forget(call_id.as_str());
+                    return Err(Admission::Authority(error));
+                }
+            }
+        }
+        if let Some(at) = deadline {
+            self.arm_lease(at);
+        }
+        Ok(())
+    }
+
+    /// Release everything [`Self::hold`] took for a Call-ID.
+    fn forget(&self, call_id: &str) {
+        self.index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(call_id);
+        self.unhold(call_id);
+    }
+
+    /// The leg ended (or was never placed): drop its bindings and release
+    /// its reservation. Repeating it changes nothing.
+    fn unhold(&self, call_id: &str) {
+        let Ok(id) = CallId::new(call_id) else { return };
+        {
+            let mut bindings = self.binding_index();
+            bindings.release(&(id.clone(), Authority::Endpoint));
+            bindings.release(&(id.clone(), Authority::Route));
+        }
+        self.capacity().release(&id);
+    }
+
+    /// Wake the lease fence at the index's earliest source expiry.
+    fn arm_lease(&self, at: u64) {
+        let wait = Duration::from_millis(at.saturating_sub(self.now()));
+        let (me, stop) = (self.me.clone(), self.stop.clone());
+        tokio::spawn(async move {
+            tokio::select! { biased;
+                _ = stop.cancelled() => {}
+                _ = tokio::time::sleep(wait) => {
+                    if let Some(host) = me.upgrade() {
+                        host.fence_expired();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Hang up every leg whose credential lease has passed.
+    fn fence_expired(&self) {
+        let (fences, next) = self.binding_index().expire(self.now());
+        for fence in fences {
+            let _ = self.hang_up(fence.holder.0.as_str(), EndCause::Revoked);
+        }
+        if let Some(at) = next {
+            self.arm_lease(at);
+        }
+    }
+
+    /// A credential, key, device or identity was revoked. Every leg bound to
+    /// it hangs up with [`EndCause::Revoked`]; work is proportional to those
+    /// legs. Later placements bound to it are refused until `refuse_until`.
+    /// Returns how many legs were told to end.
+    pub(crate) fn revoke(&self, subject: Subject, refuse_until: u64) -> usize {
+        let revocation = self
+            .binding_index()
+            .revoke(subject, refuse_until, self.now());
+        let mut ended = 0;
+        for fence in revocation.fences {
+            let call_id = fence.holder.0;
+            if self.hang_up(call_id.as_str(), EndCause::Revoked).is_ok() {
+                ended += 1;
+            }
+        }
+        ended
+    }
+
+    /// Bindings and reservations held, for checks that nothing outlives a leg.
+    pub(crate) fn held(&self) -> (usize, usize) {
+        (self.binding_index().len(), self.capacity().len())
+    }
+
     /// Place an outbound leg (invitation, consultation or replacement).
-    pub(crate) fn place(&self, session: &SessionKey, spec: LegSpec) -> Result<(), LegError> {
-        self.index(session, &spec)?;
+    pub(crate) fn place(
+        &self,
+        session: &SessionKey,
+        spec: LegSpec,
+        authority: &LegAuthority,
+    ) -> Result<(), Admission> {
+        self.hold(session, &spec, authority)?;
         let call_id = spec.call_id.clone();
         let now = self.now();
         let placed = self.turn(session, call_id.as_str(), |legs| {
@@ -207,12 +407,9 @@ impl SipLegHost {
             }
         });
         if placed.is_err() {
-            self.index
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(call_id.as_str());
+            self.forget(call_id.as_str());
         }
-        placed
+        Ok(placed?)
     }
 
     /// Admit an inbound INVITE; retransmits are absorbed by Call-ID.
@@ -220,7 +417,8 @@ impl SipLegHost {
         &self,
         session: &SessionKey,
         spec: LegSpec,
-    ) -> Result<InboundAdmit, LegError> {
+        authority: &LegAuthority,
+    ) -> Result<InboundAdmit, Admission> {
         if let Some(known) = self.session_of(spec.call_id.as_str()) {
             let legs = self.legs(&known);
             let legs = legs.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,18 +426,15 @@ impl SipLegHost {
                 return Ok(InboundAdmit::Retransmit(view.spec.connection));
             }
         }
-        self.index(session, &spec)?;
+        self.hold(session, &spec, authority)?;
         let call_id = spec.call_id.clone();
         let admitted = self.turn(session, call_id.as_str(), |legs| {
             (legs.admit(spec), Vec::new())
         });
         if admitted.is_err() {
-            self.index
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(call_id.as_str());
+            self.forget(call_id.as_str());
         }
-        admitted
+        Ok(admitted?)
     }
 
     pub(crate) fn accept(&self, call_id: &str) -> Result<(), LegError> {
@@ -292,10 +487,10 @@ impl SipLegHost {
     }
 
     /// The store's answer to an effect begin, as a later turn.
-    fn begun(&self, session: &SessionKey, call_id: &CallId, committed: bool) {
+    fn begun(&self, session: &SessionKey, call_id: &CallId, begin: Begin) {
         let at = Self::wall();
         self.turn(session, call_id.as_str(), |legs| {
-            match legs.begun(call_id.as_str(), committed, at) {
+            match legs.begun(call_id.as_str(), begin, at) {
                 Report::Applied(effects) => ((), effects),
                 _ => ((), Vec::new()),
             }
@@ -347,13 +542,14 @@ async fn store_worker(
             } => {
                 let Some(host) = host.upgrade() else { return };
                 // Only a committed begin sends. An unknown begin may have
-                // committed: restart recovery closes it as unknown, and the
-                // INVITE is never sent unrecorded.
-                host.begun(
-                    &session,
-                    idempotency_key,
-                    outcome == DurableOutcome::Committed,
-                );
+                // committed: nothing is sent, the caller learns now that the
+                // attempt failed, and restart recovery closes the row.
+                let begin = match outcome {
+                    DurableOutcome::Committed => Begin::Committed,
+                    DurableOutcome::Refused => Begin::Refused,
+                    DurableOutcome::Unknown => Begin::Unknown,
+                };
+                host.begun(&session, idempotency_key, begin);
             }
             _ if outcome != DurableOutcome::Committed => {
                 tracing::warn!(target: "connect_service::sip_legs",
