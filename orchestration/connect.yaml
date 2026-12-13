@@ -1748,7 +1748,8 @@
       "origin": "normalized",
       "source": "session.permit",
       "fields": {
-        "revision": "u64"
+        "revision": "u64",
+        "epoch": "u64"
       }
     },
     "session.permit-withdrawn": {
@@ -8521,12 +8522,36 @@
       "from": {
         "Session.permit": [
           "absent",
-          "permitted",
-          "withdrawn"
+          "permitted"
         ]
       },
       "guards": [
         "currentRevision"
+      ],
+      "assign": {
+        "Session.permit": "permitted"
+      },
+      "emit": [
+        "authority.installRoleDelta"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md"
+      ],
+      "proof": "COS-T05"
+    },
+    {
+      "id": "ORCH-SESSION-UPDATE/permit-renewed",
+      "family": "ORCH-SESSION-UPDATE",
+      "on": "session.permit",
+      "from": {
+        "Session.permit": [
+          "withdrawn"
+        ]
+      },
+      "guards": [
+        "currentRevision",
+        "newerEpoch"
       ],
       "assign": {
         "Session.permit": "permitted"

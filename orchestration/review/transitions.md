@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec`
+Model SHA-256 `50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -218,7 +218,8 @@ Model SHA-256 `f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec`
 | ORCH-MEMBER/binding-release | binding.release | Binding.lease ∈ {bound} | currentBinding | Binding.lease = absent |  | contracts/connect-audiences.md, contracts/connect-events.md | COS-T03 |
 | ORCH-MEMBER/binding-revoke | binding.revoke | Binding.lease ∈ {bound} | currentBinding | Binding.lease = absent | authority.fenceBindingHolders, notify.membershipFact | contracts/connect-audiences.md, contracts/connect-events.md | COS-T03 |
 | ORCH-MEMBER/binding-expire | binding.lease-expiry | Binding.lease ∈ {bound} | leaseTimerMatches, leaseExpired | Binding.lease = absent | authority.fenceBindingHolders | contracts/connect-audiences.md, contracts/connect-events.md | COS-T03 |
-| ORCH-SESSION-UPDATE/permit | session.permit | Session.permit ∈ {absent, permitted, withdrawn} | currentRevision | Session.permit = permitted | authority.installRoleDelta | contracts/connect-transitions.md, contracts/connect-events.md | COS-T05 |
+| ORCH-SESSION-UPDATE/permit | session.permit | Session.permit ∈ {absent, permitted} | currentRevision | Session.permit = permitted | authority.installRoleDelta | contracts/connect-transitions.md, contracts/connect-events.md | COS-T05 |
+| ORCH-SESSION-UPDATE/permit-renewed | session.permit | Session.permit ∈ {withdrawn} | currentRevision, newerEpoch | Session.permit = permitted | authority.installRoleDelta | contracts/connect-transitions.md, contracts/connect-events.md | COS-T05 |
 | ORCH-SESSION-UPDATE/permit-withdrawn | session.permit-withdrawn | Session.permit ∈ {permitted} | newerEpoch | Session.permit = withdrawn | authority.withdrawSessionPermit | contracts/connect-transitions.md, contracts/connect-events.md | COS-T03 |
 | ORCH-CONNECTION-PREPARE/connection.prepare | connection.prepare | Connection.transport ∈ {absent} | currentAuthority, currentBinding, currentRevision | Connection.transport = declared |  | contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md | COS-T07 |
 | ORCH-CONNECTION-PREPARE/offer-reserve | connection.offer:reserve | Connection.transport ∈ {declared}; Operation.effect ∈ {pending} | currentAuthority, currentRevision, finiteCapacity, compatible, effectInTime | Connection.transport = reserving | journal.reserveOriginalOffer | contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md | COS-T07 |

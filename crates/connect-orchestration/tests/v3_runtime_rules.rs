@@ -1,5 +1,6 @@
 //! Model V3 rules the validator required: a terminal Unknown never changes,
-//! and the runtime groups exclude every V2 row an approved rule replaced.
+//! a withdrawn permit returns only under a strictly newer epoch, and the
+//! runtime groups exclude every V2 row an approved rule replaced.
 use std::collections::BTreeMap;
 
 use connect_orchestration::{
@@ -220,6 +221,78 @@ fn unknown_close_out_is_terminal_and_re_held_once() {
     );
     assert_eq!(again.state.get("Operation.effect"), Some("unknown"));
     assert!(again.effects.is_empty());
+}
+
+#[test]
+fn a_withdrawn_permit_returns_only_under_a_newer_epoch() {
+    let chart = chart();
+    let model = production_model();
+    let permit = event("session.permit");
+    let at = |state: &str| {
+        model
+            .state_with(BTreeMap::from([(
+                "Session.permit".to_owned(),
+                state.to_owned(),
+            )]))
+            .unwrap()
+    };
+    let payload = |epoch: u64| {
+        let (mut arguments, mut facts) = inputs(&chart, "session.permit", 1, 1);
+        arguments.insert("revision".to_owned(), Value::U64(7));
+        arguments.insert("epoch".to_owned(), Value::U64(epoch));
+        facts.insert("revision".to_owned(), Value::U64(7));
+        facts.insert("epoch".to_owned(), Value::U64(4));
+        (arguments, facts)
+    };
+
+    let withdrawn = at("withdrawn");
+    for epoch in [3, 4] {
+        let (arguments, facts) = payload(epoch);
+        let refused = model
+            .decide_typed(&withdrawn, permit, &arguments, &facts)
+            .unwrap();
+        assert_eq!(refused.outcome, Outcome::GuardRejected("newerEpoch"));
+        assert_eq!(refused.state.get("Session.permit"), Some("withdrawn"));
+        assert!(refused.effects.is_empty());
+    }
+    let (arguments, facts) = payload(5);
+    let renewed = model
+        .decide_typed(&withdrawn, permit, &arguments, &facts)
+        .unwrap();
+    assert_eq!(
+        renewed.outcome,
+        Outcome::Transition("ORCH-SESSION-UPDATE/permit-renewed")
+    );
+    assert_eq!(renewed.state.get("Session.permit"), Some("permitted"));
+
+    // A permit that was never withdrawn changes within its epoch.
+    for from in ["absent", "permitted"] {
+        let (arguments, facts) = payload(4);
+        let granted = model
+            .decide_typed(&at(from), permit, &arguments, &facts)
+            .unwrap();
+        assert_eq!(
+            granted.outcome,
+            Outcome::Transition("ORCH-SESSION-UPDATE/permit")
+        );
+    }
+
+    // The chart states the guard: no row moves withdrawn -> permitted without it.
+    for row in chart["transitions"].as_array().unwrap() {
+        let reads = row["from"]["Session.permit"]
+            .as_array()
+            .is_some_and(|s| s.contains(&Json::from("withdrawn")));
+        if reads && row["assign"]["Session.permit"] == "permitted" {
+            assert!(
+                row["guards"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&Json::from("newerEpoch")),
+                "{}",
+                row["id"]
+            );
+        }
+    }
 }
 
 #[test]

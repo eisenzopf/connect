@@ -1,4 +1,4 @@
-%% Model SHA-256 f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec
+%% Model SHA-256 50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -454,7 +454,7 @@ flowchart TD
     r17s2["withdrawn"]
     r17s0 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
     r17s1 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
-    r17s2 -->|"ORCH-SESSION-UPDATE/permit"| r17s1
+    r17s2 -->|"ORCH-SESSION-UPDATE/permit-renewed"| r17s1
     r17s1 -->|"ORCH-SESSION-UPDATE/permit-withdrawn"| r17s2
   end
   subgraph r18["Session.update"]

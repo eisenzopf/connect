@@ -1904,6 +1904,7 @@
     },
     "session.permit": {
       "fields": {
+        "epoch": "u64",
         "revision": "u64"
       },
       "origin": "normalized",
@@ -2480,7 +2481,7 @@
       "right": null
     }
   },
-  "model_sha256": "f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec",
+  "model_sha256": "50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -8573,14 +8574,38 @@
       "from": {
         "Session.permit": [
           "absent",
-          "permitted",
-          "withdrawn"
+          "permitted"
         ]
       },
       "guards": [
         "currentRevision"
       ],
       "id": "ORCH-SESSION-UPDATE/permit",
+      "on": "session.permit",
+      "proof": "COS-T05"
+    },
+    {
+      "assign": {
+        "Session.permit": "permitted"
+      },
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md"
+      ],
+      "emit": [
+        "authority.installRoleDelta"
+      ],
+      "family": "ORCH-SESSION-UPDATE",
+      "from": {
+        "Session.permit": [
+          "withdrawn"
+        ]
+      },
+      "guards": [
+        "currentRevision",
+        "newerEpoch"
+      ],
+      "id": "ORCH-SESSION-UPDATE/permit-renewed",
       "on": "session.permit",
       "proof": "COS-T05"
     },
