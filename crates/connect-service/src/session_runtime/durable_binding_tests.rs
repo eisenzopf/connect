@@ -350,19 +350,28 @@ fn a_failed_journal_append_is_owed_and_appended_once_on_retry() {
     assert_eq!(f.journal.entries().len(), 1);
 }
 
-/// G5b, one mapping: a live deadline after an attempt is Failed/expired
-/// (not Unknown), a revoked credential reads back as credential-revoked,
+/// G5b, one mapping: a deadline after an attempt is Unknown unless the
+/// teardown proved nothing took effect, a revoked credential reads back as credential-revoked,
 /// and a live finish never writes Interrupted.
 #[test]
 fn finishes_use_the_one_typed_mapping() {
     use connect_media::replace::FinishProblem;
     let f = fixture();
+    // A plain deadline after an attempt was sent stays Unknown.
     let late = accept(&f.sink, "op-g1");
     f.sink.begin_external(&late, &takeover("op-g1")).unwrap();
     let record = f.sink.finish(&late, &Finish::expired(), &[]).unwrap();
+    assert_eq!(record.state, DurableState::Unknown);
+    // After a proven teardown (C4) it is Failed/expired.
+    let torn = accept(&f.sink, "op-g4");
+    f.sink.begin_external(&torn, &takeover("op-g4")).unwrap();
+    let record = f
+        .sink
+        .finish(&torn, &Finish::ExpiredAfterTeardown, &[])
+        .unwrap();
     assert_eq!(record.state, DurableState::Failed);
     assert_eq!(
-        stored(&f, "op-g1").code,
+        stored(&f, "op-g4").code,
         Some(durable::FailureCode::Expired)
     );
 

@@ -290,9 +290,19 @@ fn finish_in(
         Finish::Completed { result_json } => FinishOutcome::Committed {
             result_json: result_json.clone(),
         },
+        // A plain deadline after an attempt was sent may have taken
+        // effect: Unknown. Expired from Committing only after a proven
+        // teardown.
+        Finish::Failed {
+            problem: connect_media::replace::FinishProblem::Expired,
+        } if begun => FinishOutcome::Unknown,
         Finish::Failed { problem } => FinishOutcome::Failed {
             stage: String::new(),
             problem: *problem,
+        },
+        Finish::ExpiredAfterTeardown => FinishOutcome::Failed {
+            stage: String::new(),
+            problem: connect_media::replace::FinishProblem::Expired,
         },
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
@@ -486,7 +496,13 @@ impl DurableSink for DurableBinding {
                 .read_stored(&accepted.key)?
                 .ok_or(DurableError::NotOpen)?;
             return match (&stored.outcome, stored.state.is_final()) {
-                (Some(done), true) if done == outcome && stored.accepted == *accepted => Ok(stored),
+                (Some(done), true)
+                    if (done == outcome
+                        || (done.code().is_some() && done.code() == outcome.code()))
+                        && stored.accepted == *accepted =>
+                {
+                    Ok(stored)
+                }
                 _ => Err(DurableError::NotOpen),
             };
         };

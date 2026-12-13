@@ -409,6 +409,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     },
                     // The problem code is what the record carries; the
                     // stage is diagnostic.
+                    // An expired finish from the path follows its proven
+                    // teardown (C4): nothing took effect.
+                    FinishOutcome::Failed {
+                        problem: connect_media::replace::FinishProblem::Expired,
+                        ..
+                    } => Finish::ExpiredAfterTeardown,
                     FinishOutcome::Failed { problem, .. } => Finish::Failed { problem: *problem },
                     FinishOutcome::Cancelled => Finish::Cancelled,
                     // Interrupted is only ever written by restart close-out.
@@ -499,6 +505,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let body = match &outcome {
             Finish::Completed { result_json } => result_json.clone(),
             Finish::Failed { problem } => serde_json::json!({ "code": problem.code() }).to_string(),
+            Finish::ExpiredAfterTeardown => serde_json::json!({ "code": "expired" }).to_string(),
             Finish::Cancelled | Finish::Unknown => "{}".into(),
         };
         let journal: Vec<JournalNote> = recipients

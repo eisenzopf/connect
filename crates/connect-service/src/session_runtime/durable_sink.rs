@@ -91,6 +91,10 @@ pub(crate) enum Finish {
     Cancelled,
     /// An external attempt's outcome could not be established.
     Unknown,
+    /// The deadline passed after an attempt was sent and the media path
+    /// (C4) proved by its teardown that nothing took effect: stored
+    /// Failed/expired. A plain deadline after an attempt stays Unknown.
+    ExpiredAfterTeardown,
 }
 
 impl Finish {
@@ -104,6 +108,9 @@ impl Finish {
     pub(crate) fn code(&self) -> Option<&'static str> {
         match self {
             Self::Failed { problem } => Some(problem.code()),
+            Self::ExpiredAfterTeardown => {
+                Some(connect_media::replace::FinishProblem::Expired.code())
+            }
             _ => None,
         }
     }
@@ -111,7 +118,7 @@ impl Finish {
     fn state(&self) -> DurableState {
         match self {
             Self::Completed { .. } => DurableState::Completed,
-            Self::Failed { .. } => DurableState::Failed,
+            Self::Failed { .. } | Self::ExpiredAfterTeardown => DurableState::Failed,
             Self::Cancelled => DurableState::Cancelled,
             Self::Unknown => DurableState::Unknown,
         }
