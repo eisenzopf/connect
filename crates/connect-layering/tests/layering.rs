@@ -115,7 +115,6 @@ fn metadata(manifest: &Path) -> Metadata {
             "1",
             "--all-features",
             "--locked",
-            
         ])
         .arg("--manifest-path")
         .arg(manifest)
@@ -435,7 +434,15 @@ fn forbidden_std_uses(text: &str) -> Vec<String> {
             .replace(&format!("{punct} "), punct);
     }
     let mut found = Vec::new();
-    if squashed.contains("extern crate std as") || squashed.contains("use std as") {
+    // `std` renamed as a whole: `extern crate std as s`, `use std as s`,
+    // `use ::std as s`.
+    let renamed = squashed.match_indices("std as ").any(|(at, _)| {
+        !squashed[..at]
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    });
+    if renamed {
         found.push("renames std".to_string());
     }
     let mut rest = squashed.as_str();
@@ -447,25 +454,50 @@ fn forbidden_std_uses(text: &str) -> Vec<String> {
         if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
             continue;
         }
-        let names: Vec<&str> = if let Some(group) = after.strip_prefix('{') {
-            let end = group.find('}').unwrap_or(group.len());
-            group[..end]
-                .split(',')
-                .map(|n| n.split("::").next().unwrap_or(""))
-                .collect()
-        } else {
-            vec![after
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .next()
-                .unwrap_or("")]
+        let entries = match after.strip_prefix('{') {
+            Some(group) => top_level_entries(group),
+            None => vec![after.to_string()],
         };
-        for name in names {
-            if RUNTIME_FORBIDDEN_STD.contains(&name) {
-                found.push(format!("std::{name}"));
+        for entry in entries {
+            let first: String = entry
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$' || *c == '*')
+                .collect();
+            if first == "self" {
+                found.push("renames std (`self` in a std group)".to_string());
+            } else if first.starts_with('$') {
+                found.push(format!("std::{first} (module chosen by a macro)"));
+            } else if first.starts_with('*') {
+                found.push("glob import of std".to_string());
+            } else if RUNTIME_FORBIDDEN_STD.contains(&first.as_str()) {
+                found.push(format!("std::{first}"));
             }
         }
     }
     found
+}
+
+/// Top-level comma-separated entries of a `{ ... }` group whose opening brace
+/// has been stripped, stopping at its matching closing brace.
+fn top_level_entries(group: &str) -> Vec<String> {
+    let mut entries = vec![String::new()];
+    let mut depth = 0usize;
+    for c in group.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                entries.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = entries.last_mut() {
+            last.push(c);
+        }
+    }
+    entries
 }
 
 #[test]
@@ -493,6 +525,14 @@ fn forbidden_std_scan_catches_spellings() {
         "use std::{io, process::Command};",
         "std::os::unix::net::UnixStream::connect(p)",
         "extern crate std as s;",
+        "use std::{fs as f};",
+        "use std::{self as s};",
+        "use std::{io::{self, Read}, net::TcpStream};",
+        "use std::{io, fs as f, fmt};",
+        "use std::*;",
+        "use ::std as s;",
+        "macro_rules! m { ($m:ident) => { std::$m::read(p) } }",
+        "use std::os::unix::net::UnixStream;",
     ] {
         assert!(!forbidden_std_uses(bad).is_empty(), "missed: {bad}");
     }
@@ -501,10 +541,105 @@ fn forbidden_std_scan_catches_spellings() {
         "use std::{collections::BTreeMap, fmt};",
         "// std::fs is mentioned in a comment",
         "use my_std::fs;",
+        "use std::{io::{self, Read}, fmt};",
+        "use std::net_ok_name_is_not_net;",
     ] {
         assert!(
             forbidden_std_uses(fine).is_empty(),
             "false positive: {fine}"
         );
     }
+}
+
+/// Builds `fixtures/runtime_io_bypasses.rs` as a scratch crate with the
+/// runtime's clippy.toml and checks clippy refuses every line marked BYPASS.
+#[test]
+fn runtime_clippy_config_catches_bypasses() {
+    let fixture = crate_dir().join("fixtures/runtime_io_bypasses.rs");
+    let source = std::fs::read_to_string(&fixture).expect("fixture");
+    let marked: BTreeSet<usize> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_end().ends_with("// BYPASS"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    assert!(!marked.is_empty());
+
+    let scratch =
+        std::env::temp_dir().join(format!("connect-layering-clippy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("src")).expect("scratch dir");
+    std::fs::write(
+        scratch.join("Cargo.toml"),
+        "[package]\nname = \"runtime-io-bypasses\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n[workspace]\n",
+    )
+    .expect("scratch manifest");
+    std::fs::copy(&fixture, scratch.join("src/lib.rs")).expect("fixture copy");
+    std::fs::copy(
+        crate_dir().join("../connect-session-runtime/clippy.toml"),
+        scratch.join("clippy.toml"),
+    )
+    .expect("runtime clippy.toml");
+    std::fs::copy(
+        crate_dir().join("../../rust-toolchain.toml"),
+        scratch.join("rust-toolchain.toml"),
+    )
+    .expect("toolchain file");
+
+    // `cargo` from PATH so rustup honours the copied rust-toolchain.toml.
+    let out = Command::new("cargo")
+        .current_dir(&scratch)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("CARGO_TARGET_DIR")
+        .args(["clippy", "--quiet", "--message-format=json"])
+        .output()
+        .expect("cargo clippy runs");
+    let mut reported = BTreeSet::new();
+    let mut lints = BTreeSet::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let code = msg["message"]["code"]["code"].as_str().unwrap_or("");
+        if !code.starts_with("clippy::disallowed_") {
+            continue;
+        }
+        lints.insert(code.to_string());
+        for span in msg["message"]["spans"].as_array().into_iter().flatten() {
+            // Spans inside a macro point at its definition; follow the
+            // expansion back to the invocation.
+            let mut at = span;
+            while let Some(parent) = at.get("expansion").and_then(|e| e.get("span")) {
+                if parent.is_null() {
+                    break;
+                }
+                at = parent;
+            }
+            for s in [span, at] {
+                if let Some(n) = s["line_start"].as_u64() {
+                    reported.insert(n as usize);
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let missed: Vec<String> = marked
+        .difference(&reported)
+        .map(|n| {
+            format!(
+                "line {n}: {}",
+                source.lines().nth(n - 1).unwrap_or("").trim()
+            )
+        })
+        .collect();
+    assert!(
+        !lints.is_empty(),
+        "clippy reported no disallowed_* lints; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        missed.is_empty(),
+        "connect-session-runtime/clippy.toml lets these I/O bypasses through:\n  {}",
+        missed.join("\n  ")
+    );
 }
