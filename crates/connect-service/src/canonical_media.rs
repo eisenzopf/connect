@@ -1021,7 +1021,7 @@ impl Policy {
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
-        self.project_attach(&connection, &read.target().session.actor.role);
+        self.project_attach(&connection, &read.target().presence_role);
         Ok(connection)
     }
     /// Shadow projection only: the Store path still decides every move.

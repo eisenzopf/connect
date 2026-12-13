@@ -1424,6 +1424,35 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let _ = self.owner.complete_cut(slot, original, outcome);
     }
 
+    /// The authorized Session role of the participant behind `connection`
+    /// changed (for example a demotion to observer). The owner's projection
+    /// takes it, and every live replace moving that attachment is told
+    /// through [`OwnerEvent::RoleChanged`]; its next snapshot carries the
+    /// new role. An unattached connection projects nothing.
+    pub(crate) fn role_changed(&self, connection: &ConnectionId, role: &str) {
+        if self.owner.owner_of(connection).is_none() {
+            return;
+        }
+        self.owner.project_role(connection.clone(), role);
+        let moving: Vec<(OriginalId, SlotRef, ParticipantId)> = self
+            .carriers
+            .lock()
+            .iter()
+            .filter(|(_, l)| &l.old == connection && l.finished.is_none())
+            .map(|(o, l)| (o.clone(), l.slot, l.participant.clone()))
+            .collect();
+        for (original, slot, participant) in moving {
+            self.carriers.deliver(
+                slot,
+                OwnerEvent::RoleChanged {
+                    original: original.as_str().to_owned(),
+                    participant: participant.as_str().to_owned(),
+                    role: role.to_owned(),
+                },
+            );
+        }
+    }
+
     /// The target device left or lost its authority before or after the cut.
     pub(crate) fn target_lost(&self, slot: SlotRef, connection: &ConnectionId) {
         // The target memory goes with it: a later readiness or start finds

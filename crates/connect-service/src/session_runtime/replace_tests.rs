@@ -107,6 +107,8 @@ struct Media {
     sent: Mutex<Vec<connect_media::replace::Begun>>,
     /// Every begin record outcome the path was told.
     begins: Mutex<Vec<(connect_media::replace::Begun, bool)>>,
+    /// Role changes delivered as owner events, with the snapshot's role.
+    roles: Mutex<Vec<(String, Option<String>)>>,
 }
 impl ReplaceMedia for Media {
     fn media(&self, _slot: SlotRef, effect: Effect, live: &ReplaceLive) -> Vec<MediaEffect> {
@@ -136,7 +138,13 @@ impl ReplaceMedia for Media {
     fn notice(&self, _slot: SlotRef, _effect: Effect, _live: &ReplaceLive) -> Vec<MediaEffect> {
         Vec::new()
     }
-    fn event(&self, _slot: SlotRef, event: OwnerEvent, _live: &ReplaceLive) -> Vec<MediaEffect> {
+    fn event(&self, _slot: SlotRef, event: OwnerEvent, live: &ReplaceLive) -> Vec<MediaEffect> {
+        if let OwnerEvent::RoleChanged { role, .. } = &event {
+            self.roles
+                .lock()
+                .unwrap()
+                .push((role.clone(), live.context.as_ref().map(|c| c.role.clone())));
+        }
         if let OwnerEvent::BeginRecorded {
             begun, recorded, ..
         } = event
@@ -1443,5 +1451,42 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
     let credential = live.credential.unwrap();
     assert!(credential.scopes.is_empty());
     assert_eq!(credential.expires_at, i64::MIN);
+    r.stop.cancel();
+}
+
+/// E-c fix (validator, security): a demotion to observer during a replace
+/// takes effect. The role change reaches the owner's projection and the
+/// replace as OwnerEvent::RoleChanged carrying the Session role, and the
+/// phone may no longer send audio.
+#[tokio::test]
+async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_the_phone() {
+    let r = rig();
+    let owner = r.replacer.owner().clone();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    r.replacer
+        .submit(r.slot, &grant(), scoped("op-demote"))
+        .unwrap();
+    let original = o("op-demote");
+    assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
+    let before = r.carriers.snapshot(Some(&original)).context.unwrap();
+    assert_eq!(before.role, "speaker");
+    assert!(phone_may_send_audio(&before));
+
+    r.replacer.role_changed(&c("laptop"), "observer");
+    assert_eq!(
+        r.media.roles.lock().unwrap().as_slice(),
+        &[("observer".to_owned(), Some("observer".to_owned()))],
+        "the event carries the Session role and the snapshot already has it"
+    );
+    let after = r.carriers.snapshot(Some(&original)).context.unwrap();
+    assert_eq!(after.role, "observer");
+    assert!(!phone_may_send_audio(&after), "demoted: no audio");
+
+    // Counter: a change for a connection the owner has not projected
+    // reaches no replace and projects nothing.
+    r.replacer.role_changed(&c("stranger"), "speaker");
+    assert_eq!(r.media.roles.lock().unwrap().len(), 1);
+    assert_eq!(owner.role_of(&c("stranger")), None);
     r.stop.cancel();
 }

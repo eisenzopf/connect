@@ -279,8 +279,10 @@ impl Runtime {
                 return false;
             }
             entry.enrollment.invalidate();
-            self.try_enroll_selected_media_routes(&session, id, &entry.enrollment).is_ok()
-        }).await;
+            self.try_enroll_selected_media_routes(&session, id, &entry.enrollment)
+                .is_ok()
+        })
+        .await;
     }
     pub(crate) async fn reconcile_connection_role(&self, id: &ConnectionId) {
         let _ = self.try_reconcile_connection_role(id).await;
@@ -309,7 +311,16 @@ impl Runtime {
             if !read.current() {
                 return false;
             }
-            (serial, native_facts(read.target()))
+            let facts = native_facts(read.target());
+            // The Session owner holds the authorized role too: a live
+            // replace's snapshot follows it (OwnerEvent::RoleChanged).
+            if let (Some(replacer), Ok(connection)) = (
+                self.replacer.get(),
+                connect_session_runtime::ConnectionId::new(id.as_str()),
+            ) {
+                replacer.role_changed(&connection, &facts.role);
+            }
+            (serial, facts)
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {
                 return false;
