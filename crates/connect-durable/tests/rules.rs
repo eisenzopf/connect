@@ -123,7 +123,7 @@ fn o2_capacity_kind_is_one_table_derived_from_what_each_command_writes() {
     use CapacityKind::*;
     let pinned: &[(Command, &[CapacityKind])] = &[
         (Command::ConnectionOffer, &[Native]),
-        (Command::ConnectionReplace, &[Native, Operation]),
+        (Command::ConnectionReplace, &[Native]),
         (Command::ConnectionUpdate, &[Stream]),
         (Command::ConnectionEnd, &[Stream]),
         (Command::SessionInvite, &[]),
@@ -175,6 +175,13 @@ fn o2_capacity_kind_is_one_table_derived_from_what_each_command_writes() {
         );
         assert_eq!(Command::from_code(command.code()), Ok(*command));
     }
+    // Ruling: connection.replace is Native only. Its one operation row is
+    // covered by the native reserve (finish and receipt); it is never also
+    // counted as an Operation term.
+    let replace = Command::ConnectionReplace.capacity();
+    assert_eq!(replace.kind, Some(Native));
+    assert_eq!(replace.terms, &[Native][..]);
+    assert!(!replace.terms.contains(&Operation));
     // Native is not assumed for handoff or consult: they write only their
     // ledger-version-1 operation row.
     for command in [

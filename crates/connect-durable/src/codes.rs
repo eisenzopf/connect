@@ -142,12 +142,17 @@ use CapacityKind as K;
 /// | `native_data_writes` | stream `message.send`, per target |
 /// | `native_dtmf_deliveries` | stream `dtmf.send`, per target |
 ///
+/// Ruling (December 2026): `connection.replace` counts as Native only. v3
+/// keeps one operation row for it, and the native reserve covers its finish
+/// and receipt, so it is not also an Operation term (connect-store's
+/// `budget.rs` counts it in both; the runtime capacity module holds Native).
+///
 /// Every other command (ledger version 0, no native row) writes no term.
 /// `tests/rules.rs` pins this table and checks every command code against
 /// it exactly once.
 pub const CAPACITY: &[(Command, &[CapacityKind])] = &[
     (Command::ConnectionOffer, &[K::Native]),
-    (Command::ConnectionReplace, &[K::Native, K::Operation]),
+    (Command::ConnectionReplace, &[K::Native]),
     (Command::ConnectionUpdate, &[K::Stream]),
     (Command::ConnectionEnd, &[K::Stream]),
     (Command::SessionInvite, &[]),
