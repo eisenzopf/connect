@@ -726,6 +726,7 @@ pub(crate) mod durable_sink;
 pub(crate) mod replace;
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
+pub(crate) mod replace_media_policy;
 pub(crate) mod replace_participant_control;
 pub(crate) mod replace_preparation;
 pub(crate) mod replace_probe;
