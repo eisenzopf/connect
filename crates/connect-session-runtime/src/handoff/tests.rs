@@ -1035,6 +1035,139 @@ fn revoking_the_submitter_does_not_stop_the_operation() {
     assert!(h.receipt(&o("ret1")).unwrap().state.is_terminal());
 }
 
+#[test]
+fn every_consult_input_check_refuses() {
+    let s = fixture();
+    let mut h = Handoffs::new(16);
+    type Change = Box<dyn Fn(&mut ConsultRequest)>;
+    let cases: Vec<(&str, Change, HandoffError)> = vec![
+        (
+            "empty digest",
+            Box::new(|r| r.digest.clear()),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "no required track",
+            Box::new(|r| r.required.clear()),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "no primary track",
+            Box::new(|r| r.primary_tracks.clear()),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "no candidate track",
+            Box::new(|r| r.candidate_tracks.clear()),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "remote named as primary",
+            Box::new(|r| r.primary = c("r")),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "primary named as candidate",
+            Box::new(|r| r.candidate = c("a")),
+            HandoffError::InvalidRequest,
+        ),
+        (
+            "remote named as candidate",
+            Box::new(|r| r.candidate = c("r")),
+            HandoffError::InvalidRequest,
+        ),
+    ];
+    for (label, change, want) in cases {
+        let mut req = consult_request("k1", false);
+        change(&mut req);
+        assert_eq!(h.consult(&s, req), Err(want), "{label}");
+    }
+    // Nothing was admitted by any refused request.
+    assert_eq!(h.live_records(), 0);
+    assert!(h.receipt(&o("k1")).is_none());
+}
+
+#[test]
+fn the_same_participant_cannot_fill_two_roles() {
+    let mut s = fixture();
+    // A second device of the agent as candidate: same participant twice in
+    // the private set.
+    s.attach(c("a2"), p("agent")).unwrap();
+    let mut h = Handoffs::new(16);
+    let mut req = consult_request("k1", false);
+    req.candidate = c("a2");
+    assert_eq!(h.consult(&s, req), Err(HandoffError::WrongParticipant));
+    // The customer's second device as primary: the remote's participant
+    // inside the private set.
+    s.attach(c("r2"), p("customer")).unwrap();
+    let mut req = consult_request("k1", false);
+    req.primary = c("r2");
+    assert_eq!(h.consult(&s, req), Err(HandoffError::WrongParticipant));
+    assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn a_party_that_is_not_active_is_refused() {
+    // A retired candidate.
+    let mut s = fixture();
+    s.detach(&c("b"));
+    let mut h = Handoffs::new(16);
+    assert_eq!(
+        h.consult(&s, consult_request("k1", false)),
+        Err(HandoffError::Busy)
+    );
+    // A primary that is the candidate of another move.
+    let mut s = fixture();
+    s.attach(c("a2"), p("agent")).unwrap();
+    s.admit(MoveRequest {
+        original: o("m1"),
+        digest: "d-m1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("agent"),
+            old: c("a2"),
+            new: c("a"),
+        },
+        required: vec![tx()],
+        deadline: 100,
+        drain: None,
+        durable: false,
+        successor_may_receive: set(&["r"]),
+    })
+    .unwrap();
+    assert!(matches!(
+        s.attachment(&c("a")).unwrap().state,
+        AttachmentState::Candidate(_)
+    ));
+    let mut h = Handoffs::new(16);
+    assert_eq!(
+        h.consult(&s, consult_request("k1", false)),
+        Err(HandoffError::Busy)
+    );
+    assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn an_unreported_change_after_a_reported_withdrawal_still_fails_closed() {
+    // The customer's receive withdrawal is reported; a later send withdrawal
+    // is not. The reported one must not explain the newer epoch: every route
+    // touching the customer is dropped.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "customer", Withdrawal::Receive);
+    let epoch = s.epoch(&p("customer")) + 1;
+    s.withdraw(&p("customer"), Withdrawal::Send, epoch);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(
+        !has(&s, "r", "b"),
+        "a stale withdrawal explained a newer change"
+    );
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("r") || x.receiver == c("r")));
+}
+
 // ---- return -------------------------------------------------------------
 
 #[test]
