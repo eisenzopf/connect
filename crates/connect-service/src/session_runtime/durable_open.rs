@@ -1,0 +1,156 @@
+//! The service's one `Durable::open` (boundary entry 8 and the client-reads
+//! ruling): every switched command family takes the handle opened here,
+//! through [`crate::Service::durable`], so a process has exactly one ordered
+//! durable writer. Start-up recovery is each family's next step, before any
+//! admission.
+//!
+//! The installation file (installation ID and ID secret) has exactly one
+//! implementation, private to this module and reached only through [`open`]
+//! (integrator ruling 3). FOR INTEGRATION: the assistant (`durable_open.rs`
+//! in the C1 copy) and SIP (`provision_id_secret` in the p3 copy) open paths
+//! merge into this function; their secret files go.
+use connect_durable as durable;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+/// Bytes of the installation file: the 16-byte installation ID (prefix of
+/// provider idempotency keys) and the 32-byte ID secret.
+const INSTALLATION_BYTES: usize = 48;
+
+fn installation_file(state: &Path) -> PathBuf {
+    let mut name = state.as_os_str().to_owned();
+    name.push(".durable-installation");
+    PathBuf::from(name)
+}
+
+/// The installation ID and ID secret, created once beside the state file
+/// (mode 0600, never in the database, never logged).
+fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
+    let path = installation_file(state);
+    let mut bytes = Vec::with_capacity(INSTALLATION_BYTES);
+    match std::fs::File::open(&path) {
+        Ok(mut file) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if file.metadata()?.permissions().mode() & 0o077 != 0 {
+                    return Err(std::io::Error::other(
+                        "durable installation file is readable by others",
+                    ));
+                }
+            }
+            file.read_to_end(&mut bytes)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            for _ in 0..3 {
+                bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&path)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        Err(error) => return Err(error),
+    }
+    if bytes.len() != INSTALLATION_BYTES {
+        return Err(std::io::Error::other("durable installation file"));
+    }
+    let mut id = [0u8; 16];
+    let mut secret = [0u8; 32];
+    id.copy_from_slice(&bytes[..16]);
+    secret.copy_from_slice(&bytes[16..]);
+    if secret == [0; 32] {
+        return Err(std::io::Error::other("durable ID secret is all zero"));
+    }
+    Ok((id, secret))
+}
+
+/// Open connect-durable on the Store's file with this process's owner epoch.
+// First called through Service::durable by the switched assistant path.
+#[allow(dead_code)]
+pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durable> {
+    let (installation_id, id_secret) = installation(state).map_err(|_| durable::Error::Storage)?;
+    durable::Durable::open(
+        state,
+        durable::Config {
+            meter,
+            installation_id,
+            id_secret,
+            ..durable::Config::default()
+        },
+    )
+}
+
+/// The process's one durable handle, opened on first use.
+#[derive(Default)]
+pub(crate) struct DurableSlot(std::sync::Mutex<Option<std::sync::Arc<durable::Durable>>>);
+
+impl crate::Service {
+    /// The one connect-durable writer, opened on the Store's file the first
+    /// time a switched command family asks. A failed open is not remembered:
+    /// the next caller tries again. Start-up recovery is the caller's.
+    // First called by the switched assistant path.
+    #[allow(dead_code)]
+    pub(crate) fn durable(&self) -> connect_protocol::Result<std::sync::Arc<durable::Durable>> {
+        let mut slot = self
+            .durable
+            .0
+            .lock()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        if let Some(handle) = slot.as_ref() {
+            return Ok(handle.clone());
+        }
+        let handle = std::sync::Arc::new(
+            open(self.store.path(), false).map_err(|_| connect_protocol::Error::storage())?,
+        );
+        *slot = Some(handle.clone());
+        Ok(handle)
+    }
+}
+
+/// A test configuration: fixed installation, the given owner epoch, metered.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
+    durable::Config {
+        meter: true,
+        owner_epoch,
+        installation_id: [7; 16],
+        id_secret: [9; 32],
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..durable::Config::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_installation_is_created_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.sqlite3");
+        let first = super::installation(&state).unwrap();
+        assert_eq!(super::installation(&state).unwrap(), first);
+        assert_ne!(first.0, [0; 16]);
+        // Counter: a truncated file is refused, never padded.
+        let file = super::installation_file(&state);
+        std::fs::write(&file, [1u8; 10]).unwrap();
+        assert!(super::installation(&state).is_err());
+        // Counter: an all-zero secret is refused.
+        let mut zero = vec![1u8; 16];
+        zero.extend_from_slice(&[0u8; 32]);
+        std::fs::write(&file, &zero).unwrap();
+        assert!(super::installation(&state).is_err());
+        // Counter: a file others can read is refused.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&file, [1u8; 48]).unwrap();
+            assert!(super::installation(&state).is_ok());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(super::installation(&state).is_err());
+        }
+    }
+}
