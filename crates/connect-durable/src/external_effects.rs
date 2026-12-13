@@ -105,8 +105,9 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
 }
 
 impl Tx<'_> {
-    /// Rules E1 to E3: write the attempt as Submitting and mark the
-    /// operation Committing (two statements). The handle follows the new
+    /// Rules E1 to E3: write the attempt as Submitting and, for the
+    /// attempt's first effect, mark the operation Committing (two
+    /// statements; one for a later effect). The handle follows the new
     /// revision. Commit before sending, with [`idempotency_key`].
     pub fn begin_effect(
         &mut self,
@@ -123,8 +124,12 @@ impl Tx<'_> {
         if !matches!(inserted, Ok(1)) {
             return Err(Error::Storage);
         }
-        if let Err(error) = operations::mark_committing(self, operation) {
-            return self.poison(error);
+        // The first effect of an attempt marks it Committing; a later one
+        // (the cut after the dial) writes only its row.
+        if !operation.committing {
+            if let Err(error) = operations::mark_committing(self, operation) {
+                return self.poison(error);
+            }
         }
         self.keys.effect = key;
         self.bytes += 48 + effect.provider_ref.map_or(0, str::len);

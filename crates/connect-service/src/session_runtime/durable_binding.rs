@@ -85,6 +85,11 @@ pub(crate) struct DurableBinding {
     /// Interned journal conversations, by tenant key and conversation ID.
     journals: Mutex<HashMap<(i64, String), durable::JournalKey>>,
     spent: Mutex<durable::Cost>,
+    /// Operations whose owed journal rows were appended to the journal but
+    /// not yet cleared: the next write clears them in its own job (one
+    /// DELETE for the batch, no transaction of its own). Rows left at a
+    /// stop are replayed idempotently at start-up and cleared there.
+    paid: Mutex<Vec<durable::OpKey>>,
 }
 
 impl DurableBinding {
@@ -101,6 +106,7 @@ impl DurableBinding {
             owed: Mutex::new(HashMap::new()),
             journals: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
+            paid: Mutex::new(Vec::new()),
         }
     }
 
@@ -134,9 +140,23 @@ impl DurableBinding {
         F: for<'t, 'c> FnOnce(&'t mut durable::Tx<'c>) -> durable::Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        self.runtime
-            .block_on(self.durable.write(body))
-            .map(|done| self.charge(done))
+        let paid = std::mem::take(&mut *self.paid.lock().unwrap_or_else(|p| p.into_inner()));
+        let carried = paid.clone();
+        let written = self
+            .runtime
+            .block_on(self.durable.write(move |tx| {
+                tx.journal_paid_all(&carried)?;
+                body(tx)
+            }))
+            .map(|done| self.charge(done));
+        if written.is_err() && !paid.is_empty() {
+            // Rolled back with the job: clear them with a later write.
+            self.paid
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extend(paid);
+        }
+        written
     }
 
     fn record_id(&self, op: durable::OpKey) -> String {
@@ -169,12 +189,12 @@ impl DurableBinding {
         };
         match self.journal.append(&owed.entries) {
             Ok(()) => {
-                // Clear the durable copy. If this write fails the row stays
-                // and start-up replays it; the append skips present IDs.
-                let op = owed.op;
-                if let Err(error) = self.write(move |tx| tx.journal_paid(op)) {
-                    tracing::warn!(target: "connect_service::replace", ?error, "Owed journal row left for start-up replay");
-                }
+                // The durable copy is cleared by the next write; until then
+                // a restart replays it and the append skips present IDs.
+                self.paid
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(owed.op);
                 Ok(owed.record)
             }
             Err(error) => {
@@ -570,8 +590,10 @@ impl DurableSink for DurableBinding {
             _ => return Err(DurableError::NotOpen),
         };
         let provider_ref = provider_ref_of(attempt);
-        self.write(move |tx| {
-            let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
+        let mark = handle.lock().unwrap_or_else(|p| p.into_inner()).mark();
+        let held = Arc::clone(&handle);
+        if let Err(failed) = self.write(move |tx| {
+            let mut handle = held.lock().unwrap_or_else(|p| p.into_inner());
             tx.begin_effect(
                 &mut handle,
                 durable::EffectIntent {
@@ -580,8 +602,14 @@ impl DurableSink for DurableBinding {
                 },
             )
             .map(|_| ())
-        })
-        .map_err(error)?;
+        }) {
+            // Nothing committed: the next begin marks Committing again.
+            handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .rolled_back(mark);
+            return Err(error(failed));
+        }
         if let Some(open) = self.lock().get_mut(&accepted.key) {
             open.begun = Some(attempt.id.clone());
         }

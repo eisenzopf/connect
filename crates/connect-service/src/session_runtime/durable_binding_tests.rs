@@ -174,13 +174,19 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
     assert_eq!(record.outcome, Some(done.clone()));
     let finish = f.sink.spent();
     // The finish transaction: the UPDATE, the outcome row (the result has a
-    // payload) and, M3, the owed entries (was 2 before M3); then one DELETE
-    // clearing them after connect-store's writer appended (boundary entry
-    // 6), never durable_journal.
+    // payload) and, M3, the owed entries, in one transaction. The DELETE
+    // clearing the owed row after connect-store's writer appended
+    // (boundary entry 6) rides the next write, never a transaction of its
+    // own, and never durable_journal.
     assert_eq!(
         finish.data_statements() - before.data_statements(),
-        4,
+        3,
         "finish statements"
+    );
+    assert_eq!(
+        finish.control_statements - before.control_statements,
+        2,
+        "one transaction"
     );
     // Finishing again with the same outcome answers from the record.
     assert_eq!(
@@ -481,7 +487,14 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
         provider: "telephone-cut",
         idempotency_key: "op-dial:5".into(),
     };
+    let before = f.sink.spent();
     f.sink.begin_external(&accepted, &cut).unwrap();
+    let spent = f.sink.spent();
+    assert_eq!(
+        spent.data_statements() - before.data_statements(),
+        1,
+        "already Committing: only the effect row"
+    );
     let effects = f
         ._runtime
         .block_on(f.durable.read(|r| r.unfinished_effects()))
@@ -503,4 +516,32 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     );
     assert_eq!(refused, Err(DurableError::Refused));
     assert_eq!(f.sink.spent().statements, before.statements);
+
+    // The finish: its operations UPDATE and the owed journal row, in one
+    // transaction; the journal append is connect-store's. No transaction
+    // follows to clear the owed row: the next write carries that DELETE.
+    let before = f.sink.spent();
+    f.sink
+        .finish(&accepted, &Finish::Cancelled, &[note("idn-a")])
+        .unwrap();
+    let spent = f.sink.spent();
+    assert_eq!(spent.data_statements() - before.data_statements(), 2);
+    assert_eq!(spent.control_statements - before.control_statements, 2);
+    assert_eq!(f.journal.entries().len(), 1);
+    let owed = |f: &Fixture| {
+        f._runtime
+            .block_on(f.durable.read(|r| r.owed_journal()))
+            .unwrap()
+            .value
+            .len()
+    };
+    assert_eq!(owed(&f), 1, "cleared by the next write");
+    let before = f.sink.spent();
+    accept(&f.sink, "op-next");
+    assert_eq!(
+        f.sink.spent().data_statements() - before.data_statements(),
+        2,
+        "the accept and the batched clear"
+    );
+    assert_eq!(owed(&f), 0);
 }

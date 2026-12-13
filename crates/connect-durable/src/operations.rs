@@ -93,9 +93,32 @@ pub struct Accepted {
     pub(crate) revision: u64,
     pub(crate) epoch: i64,
     pub(crate) operation_id: Vec<u8>,
+    /// This handle already marked the operation Committing: a later effect
+    /// of the same attempt writes only its own row.
+    pub(crate) committing: bool,
+}
+
+/// What a write may advance in an [`Accepted`] handle, so a caller whose
+/// transaction rolled back can put the handle back as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandleMark {
+    revision: u64,
+    committing: bool,
 }
 
 impl Accepted {
+    /// The handle's state before a write.
+    pub fn mark(&self) -> HandleMark {
+        HandleMark {
+            revision: self.revision,
+            committing: self.committing,
+        }
+    }
+    /// The write that followed `mark` did not commit: undo what it advanced.
+    pub fn rolled_back(&mut self, mark: HandleMark) {
+        self.revision = mark.revision;
+        self.committing = mark.committing;
+    }
     pub fn op(&self) -> OpKey {
         OpKey(self.op)
     }
@@ -435,6 +458,7 @@ impl Tx<'_> {
                 revision: 1,
                 epoch: self.epoch,
                 operation_id: intent.operation_id.to_vec(),
+                committing: false,
             }));
         }
         let existing =
@@ -463,6 +487,7 @@ impl Tx<'_> {
             revision,
             epoch: self.epoch,
             operation_id: existing.operation_id,
+            committing: false,
         }))
     }
 
@@ -590,6 +615,24 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Owed entries of these operations were appended: one DELETE for the
+    /// batch, carried by a later write instead of a transaction of its own.
+    pub fn journal_paid_all(&mut self, ops: &[OpKey]) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let keys = serde_json::to_string(&ops.iter().map(|o| o.0).collect::<Vec<_>>())
+            .map_err(|_| Error::Invalid("owed keys"))?;
+        self.sql
+            .prepare_cached(
+                "DELETE FROM durable_owed_journal WHERE op_k IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(storage)?
+            .execute(params![keys])
+            .map_err(storage)?;
+        Ok(())
+    }
+
     /// Rule O11: settle an Unknown operation once reconciliation knows the
     /// outcome, conditional on the revision read.
     pub fn reconcile_operation(
@@ -636,6 +679,7 @@ pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Resul
         return Err(Error::Conflict("operation attempt is no longer open"));
     }
     accepted.revision += 1;
+    accepted.committing = true;
     tx.bytes += 16;
     Ok(())
 }
