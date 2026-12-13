@@ -1,6 +1,8 @@
 //! SQLite owns the durable journal, original operations, and recovery. An enrolled
 //! native Session owns its live handoff state in Rust.
 mod artifact_links;
+mod identity_durable_keys;
+pub use identity_durable_keys::IdentityDurableKeys;
 mod artifacts;
 mod availability;
 mod connector_observations;
@@ -237,7 +239,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 143;
+pub const SCHEMA_VERSION: u32 = 146;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -797,6 +799,8 @@ impl Store {
         tx.execute_batch(include_str!("../migrations/140_external_effects.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/143_journal_append_alone.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/146_identity_durable_keys.sql"))
             .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
