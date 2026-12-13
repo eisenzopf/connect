@@ -148,7 +148,8 @@
         "cancelled",
         "failed",
         "cancelling",
-        "expiring"
+        "expiring",
+        "unknown"
       ],
       "scope": "OperationId/effectId/attempt"
     },
@@ -6789,7 +6790,7 @@
         "correlated"
       ],
       "assign": {
-        "Operation.effect": "uncertain"
+        "Operation.effect": "unknown"
       },
       "emit": [
         "journal.finishOriginalOperation"
@@ -6875,7 +6876,7 @@
         "possibleSubmission"
       ],
       "assign": {
-        "Operation.effect": "uncertain",
+        "Operation.effect": "unknown",
         "Capacity.hold": "unknown"
       },
       "emit": [
@@ -6893,7 +6894,8 @@
       "on": "operation.restart:unknown",
       "from": {
         "Operation.effect": [
-          "uncertain"
+          "uncertain",
+          "unknown"
         ],
         "Capacity.hold": [
           "absent"

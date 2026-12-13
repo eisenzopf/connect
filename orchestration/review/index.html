@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>9af343ca6e66ac7ed0ad91a58bf651d9972501d9bc7b316b0e07886aa6d3c566</code></p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec</code></p>
 <p>20 regions, 200 input events, 228 transitions and 86 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
@@ -1262,7 +1262,7 @@
 <dt>Input</dt><dd>effect-completion:unknown</dd>
 <dt>Required states</dt><dd>Operation.effect ∈ {cancelling, expiring}</dd>
 <dt>Guards in evaluation order</dt><dd>correlated</dd>
-<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = unknown</dd>
 <dt>Effects in declaration order</dt><dd>journal.finishOriginalOperation</dd>
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>
@@ -1289,14 +1289,14 @@
 <dt>Input</dt><dd>operation.restart:unknown</dd>
 <dt>Required states</dt><dd>Capacity.hold ∈ {absent}; Operation.effect ∈ {pending, cancelling, expiring}</dd>
 <dt>Guards in evaluation order</dt><dd>correlated, possibleSubmission</dd>
-<dt>Atomic assignments</dt><dd>Capacity.hold = unknown; Operation.effect = uncertain</dd>
+<dt>Atomic assignments</dt><dd>Capacity.hold = unknown; Operation.effect = unknown</dd>
 <dt>Effects in declaration order</dt><dd>journal.finishOriginalOperation</dd>
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>
 </dl></article>
 <article><h3>ORCH-OPERATION/restart-unknown-kept</h3><dl>
 <dt>Input</dt><dd>operation.restart:unknown</dd>
-<dt>Required states</dt><dd>Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain}</dd>
+<dt>Required states</dt><dd>Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain, unknown}</dd>
 <dt>Guards in evaluation order</dt><dd>correlated</dd>
 <dt>Atomic assignments</dt><dd>Capacity.hold = unknown</dd>
 <dt>Effects in declaration order</dt><dd>None</dd>

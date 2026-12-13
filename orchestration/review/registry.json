@@ -2480,7 +2480,7 @@
       "right": null
     }
   },
-  "model_sha256": "9af343ca6e66ac7ed0ad91a58bf651d9972501d9bc7b316b0e07886aa6d3c566",
+  "model_sha256": "f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -2588,7 +2588,8 @@
         "cancelled",
         "failed",
         "cancelling",
-        "expiring"
+        "expiring",
+        "unknown"
       ]
     },
     "Operation.notice": {
@@ -6821,7 +6822,7 @@
     },
     {
       "assign": {
-        "Operation.effect": "uncertain"
+        "Operation.effect": "unknown"
       },
       "contract_paths": [
         "contracts/connect-operations.md",
@@ -6903,7 +6904,7 @@
     {
       "assign": {
         "Capacity.hold": "unknown",
-        "Operation.effect": "uncertain"
+        "Operation.effect": "unknown"
       },
       "contract_paths": [
         "contracts/connect-operations.md",
@@ -6946,7 +6947,8 @@
           "absent"
         ],
         "Operation.effect": [
-          "uncertain"
+          "uncertain",
+          "unknown"
         ]
       },
       "guards": [

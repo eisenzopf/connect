@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `9af343ca6e66ac7ed0ad91a58bf651d9972501d9bc7b316b0e07886aa6d3c566`
+Model SHA-256 `f623dce0cd065f2db9ee4d1edc9b8edde7f968a5362c7d634c7643b2eb6858ec`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -155,11 +155,11 @@ Model SHA-256 `9af343ca6e66ac7ed0ad91a58bf651d9972501d9bc7b316b0e07886aa6d3c566`
 | ORCH-OPERATION/deadline-abort | effect-deadline:abort | Operation.effect ∈ {pending} | correlated, effectTimerMatches, effectExpired, possibleSubmission | Operation.effect = expiring | adapter.abortOriginal | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/cancel-confirmed | effect-completion:not-applied | Operation.effect ∈ {cancelling} | correlated, notApplied | Operation.effect = cancelled | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/expiry-confirmed | effect-completion:not-applied | Operation.effect ∈ {expiring} | correlated, notApplied | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
-| ORCH-OPERATION/abort-unknown | effect-completion:unknown | Operation.effect ∈ {cancelling, expiring} | correlated | Operation.effect = uncertain | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/abort-unknown | effect-completion:unknown | Operation.effect ∈ {cancelling, expiring} | correlated | Operation.effect = unknown | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-interrupted | operation.restart:interrupted | Operation.effect ∈ {pending, cancelling, expiring} | correlated, noSubmission, effectInTime | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-expired | operation.restart:expired | Operation.effect ∈ {pending, cancelling, expiring} | correlated, noSubmission, effectExpired | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
-| ORCH-OPERATION/restart-unknown | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {pending, cancelling, expiring} | correlated, possibleSubmission | Capacity.hold = unknown; Operation.effect = uncertain | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
-| ORCH-OPERATION/restart-unknown-kept | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain} | correlated | Capacity.hold = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-unknown | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {pending, cancelling, expiring} | correlated, possibleSubmission | Capacity.hold = unknown; Operation.effect = unknown | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-unknown-kept | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain, unknown} | correlated | Capacity.hold = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-effect-unknown | effect.restart:unknown | Operation.effect ∈ {pending} | correlated, possibleSubmission | Operation.effect = uncertain | journal.closeOriginalAttempt | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-effect-lost | effect.restart:lost-with-process | Operation.effect ∈ {pending} | correlated, noSubmission | Operation.effect = failed | journal.closeOriginalAttempt | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/capacity-admit | capacity.admit | Capacity.hold ∈ {absent} | finiteCapacity | Capacity.hold = held |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |

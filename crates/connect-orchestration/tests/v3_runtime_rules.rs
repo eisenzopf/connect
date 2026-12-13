@@ -1,5 +1,5 @@
-//! Model V3 rules the validator required: the runtime groups exclude every
-//! V2 row an approved rule replaced.
+//! Model V3 rules the validator required: a terminal Unknown never changes,
+//! and the runtime groups exclude every V2 row an approved rule replaced.
 use std::collections::BTreeMap;
 
 use connect_orchestration::{
@@ -58,6 +58,168 @@ fn source_state(row: &Json, overrides: &[(&str, &str)]) -> State {
 
 fn event(name: &str) -> EventId {
     EventId::parse(name).unwrap()
+}
+
+#[test]
+fn no_transition_leaves_the_terminal_unknown_operation() {
+    let chart = chart();
+    let states = chart["regions"]["Operation.effect"]["states"]
+        .as_array()
+        .unwrap();
+    assert!(states.contains(&Json::from("unknown")));
+    let v2: Json =
+        serde_json::from_str(include_str!("../../../orchestration/history/v2.yaml")).unwrap();
+    assert!(!v2["regions"]["Operation.effect"]["states"]
+        .as_array()
+        .unwrap()
+        .contains(&Json::from("unknown")));
+
+    // Structure: only V3 rows enter `unknown`, and no row that reads it
+    // assigns another Operation.effect. The only reader is the D7 re-hold,
+    // which changes Capacity.hold alone.
+    let mut readers = Vec::new();
+    for row in chart["transitions"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let reads = row["from"]["Operation.effect"]
+            .as_array()
+            .is_some_and(|s| s.contains(&Json::from("unknown")));
+        let writes = row["assign"]["Operation.effect"].as_str();
+        if writes == Some("unknown") {
+            assert!(
+                v2["transitions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["id"] != id),
+                "{id} is a V2 row"
+            );
+        }
+        if reads {
+            readers.push(id);
+            assert!(
+                matches!(writes, None | Some("unknown")),
+                "{id} leaves the terminal unknown state"
+            );
+        }
+    }
+    assert_eq!(readers, ["ORCH-OPERATION/restart-unknown-kept"]);
+
+    // Behavior: every row of every event whose source names Operation.effect,
+    // fired from `unknown` with every guard satisfiable, leaves it unknown.
+    let model = production_model();
+    for row in chart["transitions"].as_array().unwrap() {
+        if row["from"]["Operation.effect"].is_null() {
+            continue;
+        }
+        let name = row["on"].as_str().unwrap();
+        let state = source_state(row, &[("Operation.effect", "unknown")]);
+        for (event_u64, fact_u64) in [(1, 1), (2, 1), (1, 2)] {
+            let (arguments, facts) = inputs(&chart, name, event_u64, fact_u64);
+            let decision = model
+                .decide_typed(&state, event(name), &arguments, &facts)
+                .unwrap();
+            assert_eq!(
+                decision.state.get("Operation.effect"),
+                Some("unknown"),
+                "{name} from unknown: {:?}",
+                decision.outcome
+            );
+        }
+    }
+
+    // The events the validator named are refused outright from unknown.
+    let state = model
+        .state_with(BTreeMap::from([(
+            "Operation.effect".to_owned(),
+            "unknown".to_owned(),
+        )]))
+        .unwrap();
+    for name in [
+        "effect-completion:applied",
+        "effect-completion:not-applied",
+        "effect-completion:unknown",
+        "operation.reconcile",
+        "operation.cancel",
+        "operation.cancel-request",
+        "effect-deadline",
+    ] {
+        let (arguments, facts) = inputs(&chart, name, 1, 1);
+        let decision = model
+            .decide_typed(&state, event(name), &arguments, &facts)
+            .unwrap();
+        assert_eq!(decision.outcome, Outcome::OutOfState, "{name}");
+    }
+}
+
+#[test]
+fn unknown_close_out_is_terminal_and_re_held_once() {
+    let chart = chart();
+    let model = production_model();
+    let custody = |name: &str| inputs(&chart, name, 1, 1);
+    for from in ["cancelling", "expiring"] {
+        let state = model
+            .state_with(BTreeMap::from([(
+                "Operation.effect".to_owned(),
+                from.to_owned(),
+            )]))
+            .unwrap();
+        let (arguments, facts) = custody("effect-completion:unknown");
+        let closed = model
+            .decide_typed(
+                &state,
+                event("effect-completion:unknown"),
+                &arguments,
+                &facts,
+            )
+            .unwrap();
+        assert_eq!(
+            closed.outcome,
+            Outcome::Transition("ORCH-OPERATION/abort-unknown")
+        );
+        assert_eq!(closed.state.get("Operation.effect"), Some("unknown"));
+    }
+    let state = model
+        .state_with(BTreeMap::from([(
+            "Operation.effect".to_owned(),
+            "pending".to_owned(),
+        )]))
+        .unwrap();
+    let (arguments, facts) = custody("operation.restart:unknown");
+    let closed = model
+        .decide_typed(
+            &state,
+            event("operation.restart:unknown"),
+            &arguments,
+            &facts,
+        )
+        .unwrap();
+    assert_eq!(
+        closed.outcome,
+        Outcome::Transition("ORCH-OPERATION/restart-unknown")
+    );
+    assert_eq!(closed.state.get("Operation.effect"), Some("unknown"));
+    assert_eq!(closed.state.get("Capacity.hold"), Some("unknown"));
+    // A later restart re-holds a released reservation and changes nothing else.
+    let released = model
+        .state_with(BTreeMap::from([(
+            "Operation.effect".to_owned(),
+            "unknown".to_owned(),
+        )]))
+        .unwrap();
+    let again = model
+        .decide_typed(
+            &released,
+            event("operation.restart:unknown"),
+            &arguments,
+            &facts,
+        )
+        .unwrap();
+    assert_eq!(
+        again.outcome,
+        Outcome::Transition("ORCH-OPERATION/restart-unknown-kept")
+    );
+    assert_eq!(again.state.get("Operation.effect"), Some("unknown"));
+    assert!(again.effects.is_empty());
 }
 
 #[test]
