@@ -77,9 +77,6 @@ impl DurableSink for Sink {
         }
         self.memory.finish(a, outcome, journal)
     }
-    fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
-        self.memory.unfinished()
-    }
 }
 
 #[derive(Default)]
@@ -190,7 +187,6 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         digest: format!("digest-{operation}"),
         conversation: "cnv".into(),
         session: "ses".into(),
-        intent_json: "{}".into(),
         participant: p("alice"),
         old: c("laptop"),
         new: c("phone"),
@@ -471,7 +467,7 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         digest: "digest-op-old".into(),
         conversation: "cnv".into(),
         session: "ses".into(),
-        intent_json: "{}".into(),
+        terminal_reserve: 1,
         expires_at: None,
     };
     let Accept::New(accepted) = r.sink.accept(&record).unwrap() else {

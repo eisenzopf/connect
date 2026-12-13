@@ -80,7 +80,6 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) digest: String,
     pub(crate) conversation: String,
     pub(crate) session: String,
-    pub(crate) intent_json: String,
     pub(crate) participant: ParticipantId,
     pub(crate) old: ConnectionId,
     pub(crate) new: ConnectionId,
@@ -190,6 +189,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             capacity.rehold(entry.original.clone(), entry.tenant.clone(), entry.kind)?;
         }
         Ok(())
+    }
+
+    /// Whether `original` is a replace this path admitted and still owns.
+    pub(crate) fn owns(&self, original: &OriginalId) -> bool {
+        self.lock().contains_key(original)
     }
 
     /// Units the replace's in-flight reservation holds, if any.
@@ -436,15 +440,6 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     }
 }
 
-/// The accepted intent as written: the command and the terminal reserve the
-/// admission took, so a restart can hold the same reservation again.
-/// (Schema v2 writes the reserve in its own column.)
-pub(crate) fn accepted_intent(intent_json: &str, reserve: u16) -> String {
-    let intent: serde_json::Value =
-        serde_json::from_str(intent_json).unwrap_or(serde_json::Value::Null);
-    serde_json::json!({ "intent": intent, TERMINAL_RESERVE: reserve }).to_string()
-}
-
 /// Wall time in Unix milliseconds, for the durable deadline.
 fn wall_ms() -> Option<u64> {
     std::time::SystemTime::now()
@@ -452,9 +447,6 @@ fn wall_ms() -> Option<u64> {
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
 }
-
-/// The accepted intent's terminal reserve field.
-pub(crate) const TERMINAL_RESERVE: &str = "terminal_reserve";
 
 /// The service's entry points for runtime-owned replaces.
 pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
@@ -533,7 +525,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             digest: submit.digest.clone(),
                             conversation: submit.conversation.clone(),
                             session: submit.session.clone(),
-                            intent_json: accepted_intent(&submit.intent_json, reserve),
+                            terminal_reserve: reserve,
                             expires_at: wall_ms()
                                 .and_then(|now| now.checked_add(submit.within))
                                 .and_then(|at| i64::try_from(at).ok()),

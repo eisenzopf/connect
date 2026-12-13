@@ -20,10 +20,16 @@
 //! Methods block on the worker; they run on the service's durable lane
 //! (`spawn_blocking`), never in an owner turn or on a media path.
 //!
-//! Durable states (schema v1): a deadline is Failed with code `expired`
-//! (Unknown if an attempt was already sent); a cancel is Failed with code
-//! [`CANCELLED`], because v1 has no Cancelled state. Schema v2 adds a
-//! `cancelled` state: only [`finish_in`] and [`record_of`] change.
+//! Durable states (schema v3): a deadline is the close-out Failed `expired`
+//! (Unknown if an attempt was already sent); a cancel is `cancelled`. The
+//! client failure code travels in the outcome payload (`{"code": ..}`) beside
+//! the coarse stored [`durable::FailureCode`].
+//!
+//! Keys: the tenant and owner are provisioned (`durable_tenants`,
+//! `durable_principals`) inside the accept transaction the first time they
+//! are seen, and read by ID there afterwards, until the credential binding
+//! carries the integer keys (the SIP switch does the same). The client record
+//! ID is the keyed-permutation encoding of `op_k`.
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableRecord, DurableSink, DurableState,
     ExternalAttempt, Finish, JournalNote, OperationKey,
@@ -33,9 +39,18 @@ use connect_store::RuntimeJournalEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Failure code of a cancelled command (schema v1 has no Cancelled state: a
-/// cancel is a failed outcome with this code; v2 writes `cancelled`).
-pub(crate) const CANCELLED: &str = "cancelled";
+/// Coarse code stored beside the client code (which rides in the payload).
+fn failure_code(code: &str) -> durable::FailureCode {
+    use durable::FailureCode as F;
+    match code {
+        "forbidden" | "revoked" | "unauthorized" => F::Forbidden,
+        "conflict" | "already_exists" => F::Conflict,
+        "invalid_request" | "invalid" => F::Invalid,
+        "timeout" | "deadline_exceeded" => F::Timeout,
+        "unavailable" | "target_lost" | "capacity" => F::Unavailable,
+        _ => F::Refused,
+    }
+}
 
 /// connect-store's single journal writer, as the binding uses it.
 pub(crate) trait JournalWriter: Send + Sync + 'static {
@@ -55,13 +70,17 @@ impl JournalWriter for connect_store::Store {
 }
 
 struct Open {
-    handle: Arc<durable::Accepted>,
+    /// Shared with the worker job that uses it; locked only inside a job.
+    handle: Arc<Mutex<durable::Accepted>>,
+    op: durable::OpKey,
     conversation: String,
+    /// The external attempt already recorded, so a repeat is idempotent.
+    begun: Option<String>,
 }
 
 /// A committed finish whose journal entries are not yet appended.
 struct Owed {
-    record: durable::OperationRecord,
+    record: DurableRecord,
     outcome: Finish,
     entries: Vec<RuntimeJournalEntry>,
 }
@@ -126,13 +145,38 @@ impl DurableBinding {
             .map(|done| self.charge(done))
     }
 
+    fn record_id(&self, op: durable::OpKey) -> String {
+        self.durable.ids().encode(op)
+    }
+
+    /// The stored record of `key` (status and replay after this process
+    /// finished it, or after a restart): one read on the unique key.
+    pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+        let (tenant, owner, operation) =
+            (key.tenant.clone(), key.owner.clone(), key.operation.clone());
+        let found = self
+            .runtime
+            .block_on(self.durable.read(move |r| {
+                let Some(tenant) = r.tenant_by_id(&tenant)? else {
+                    return Ok(None);
+                };
+                let Some(owner) = r.principal_by_id(tenant, &owner)? else {
+                    return Ok(None);
+                };
+                r.operation(owner, operation.as_bytes())
+            }))
+            .map(|done| self.charge(done))
+            .map_err(error)?;
+        Ok(found.map(|record| record_of(&record, key, &self.record_id(record.op))))
+    }
+
     /// Append what a committed finish owes the journal; keep it owed on error.
     fn pay(&self, key: &OperationKey) -> Result<DurableRecord, DurableError> {
         let Some(owed) = self.owed().remove(key) else {
             return Err(DurableError::NotOpen);
         };
         match self.journal.append(&owed.entries) {
-            Ok(()) => Ok(record_of(&owed.record)),
+            Ok(()) => Ok(owed.record),
             Err(error) => {
                 self.owed().insert(key.clone(), owed);
                 Err(match error {
@@ -144,8 +188,31 @@ impl DurableBinding {
     }
 }
 
-fn key_of(key: &OperationKey) -> durable::OperationKey {
-    durable::OperationKey::new(&key.tenant, &key.owner, &key.operation)
+/// The digest as stored: a hex SHA-256 is decoded; anything else is hashed.
+pub(crate) fn digest_bytes(digest: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    match hex::decode(digest) {
+        Ok(bytes) if bytes.len() == 32 => out.copy_from_slice(&bytes),
+        _ => {
+            use sha2::Digest;
+            out.copy_from_slice(&sha2::Sha256::digest(digest.as_bytes()));
+        }
+    }
+    out
+}
+
+fn command_of(command_type: &str) -> Option<durable::Command> {
+    match command_type {
+        "connection.replace" => Some(durable::Command::ConnectionReplace),
+        _ => None,
+    }
+}
+
+fn provider_of(provider: &str) -> Option<durable::Provider> {
+    match provider {
+        "device-takeover" => Some(durable::Provider::DeviceSignal),
+        _ => None,
+    }
 }
 
 fn error(error: durable::Error) -> DurableError {
@@ -157,12 +224,43 @@ fn error(error: durable::Error) -> DurableError {
         durable::Error::Conflict(_) => DurableError::NotOpen,
         durable::Error::Invalid(_)
         | durable::Error::Forbidden(_)
+        | durable::Error::Stale { .. }
         | durable::Error::Busy
         | durable::Error::Closed => DurableError::Refused,
     }
 }
 
-fn record_of(record: &durable::OperationRecord) -> DurableRecord {
+/// The client code of a failed record: the payload's `code`, else the stored
+/// coarse code's name.
+fn client_code(record: &durable::OperationRecord) -> String {
+    use durable::FailureCode as F;
+    if let Some(code) = record
+        .outcome
+        .as_deref()
+        .and_then(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
+        .and_then(|v| v["code"].as_str().map(str::to_owned))
+    {
+        return code;
+    }
+    match record.code {
+        Some(F::Interrupted) => "interrupted",
+        Some(F::Expired) => "expired",
+        Some(F::Forbidden) => "forbidden",
+        Some(F::Conflict) => "conflict",
+        Some(F::Invalid) => "invalid_request",
+        Some(F::Unavailable) => "unavailable",
+        Some(F::ProviderFailed) => "provider_failed",
+        Some(F::Timeout) => "timeout",
+        Some(F::Refused) | None => "refused",
+    }
+    .to_owned()
+}
+
+fn record_of(
+    record: &durable::OperationRecord,
+    key: &OperationKey,
+    record_id: &str,
+) -> DurableRecord {
     use durable::OperationState as S;
     let (state, outcome) = match record.state {
         S::Accepted => (DurableState::Accepted, None),
@@ -170,40 +268,38 @@ fn record_of(record: &durable::OperationRecord) -> DurableRecord {
         S::Succeeded => (
             DurableState::Completed,
             Some(Finish::Completed {
-                result_json: record.outcome_json.clone().unwrap_or_else(|| "{}".into()),
+                result_json: record
+                    .outcome
+                    .as_deref()
+                    .and_then(|p| std::str::from_utf8(p).ok())
+                    .unwrap_or("{}")
+                    .to_owned(),
             }),
         ),
-        S::Failed if record.code.as_deref() == Some(CANCELLED) => {
-            (DurableState::Cancelled, Some(Finish::Cancelled))
-        }
+        S::Cancelled => (DurableState::Cancelled, Some(Finish::Cancelled)),
         S::Failed => (
             DurableState::Failed,
             Some(Finish::Failed {
-                code: record.code.clone().unwrap_or_default(),
+                code: client_code(record),
             }),
         ),
         S::Unknown => (DurableState::Unknown, Some(Finish::Unknown)),
     };
     DurableRecord {
         accepted: AcceptedRef {
-            key: OperationKey {
-                tenant: record.key.tenant_id.clone(),
-                owner: record.key.owner_id.clone(),
-                operation: record.key.operation_id.clone(),
-            },
-            record_id: record.record_id.to_string(),
+            key: key.clone(),
+            record_id: record_id.to_owned(),
         },
-        digest: record.digest.clone(),
+        digest: hex::encode(record.digest),
         state,
         outcome,
         attempts: Vec::new(),
     }
 }
 
-/// Finish an open attempt with `outcome`, keeping the handle. `expired` and
-/// an unknown result after an attempt are restart-style close-outs in schema
-/// v1, so they are applied conditionally on the revision read in the same
-/// transaction.
+/// Finish an open attempt with `outcome`, keeping the handle. A deadline and
+/// an unknown result after an attempt are close-outs, applied conditionally
+/// on the handle's revision in the same transaction.
 fn finish_in(
     tx: &mut durable::Tx<'_>,
     handle: &durable::Accepted,
@@ -213,40 +309,36 @@ fn finish_in(
     let close = |tx: &mut durable::Tx<'_>, close: Close| {
         let current = tx
             .reads()
-            .operation(handle.key())?
+            .operation_by_key(handle.op())?
             .ok_or(durable::Error::NotFound)?;
-        if current.attempt != handle.attempt() {
+        if current.revision != handle.revision() {
             return Err(durable::Error::Conflict(
                 "operation attempt is no longer open",
             ));
         }
-        let from = current.state;
-        let close = match (from, close) {
+        let close = match (current.state, close) {
             // An expired command that already sent an attempt is unknown.
             (S::Committing, Close::Expired) => Close::Unknown,
             (_, close) => close,
         };
-        tx.close_operation(current.record_id, from, current.revision, close)
+        tx.close_operation(current.op, current.state, current.revision, close)
     };
     match outcome {
         Finish::Completed { result_json } => {
-            tx.finish_kept(handle, Outcome::Succeeded(Some(result_json)))
+            tx.finish_kept(handle, Outcome::Succeeded(Some(result_json.as_bytes())))
         }
-        Finish::Failed { code } if code == durable::EXPIRED => close(tx, Close::Expired),
-        Finish::Failed { code } => tx.finish_kept(
-            handle,
-            Outcome::Failed {
-                code,
-                outcome_json: None,
-            },
-        ),
-        Finish::Cancelled => tx.finish_kept(
-            handle,
-            Outcome::Failed {
-                code: CANCELLED,
-                outcome_json: None,
-            },
-        ),
+        Finish::Failed { code } if code == "expired" => close(tx, Close::Expired),
+        Finish::Failed { code } => {
+            let payload = serde_json::json!({ "code": code }).to_string();
+            tx.finish_kept(
+                handle,
+                Outcome::Failed {
+                    code: failure_code(code),
+                    payload: Some(payload.as_bytes()),
+                },
+            )
+        }
+        Finish::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None)),
         Finish::Unknown => close(tx, Close::Unknown),
     }
 }
@@ -266,10 +358,14 @@ fn client_state(record: &DurableRecord) -> &'static str {
 /// The finish's journal entries, with IDs stable across retries.
 fn entries_of(
     record: &durable::OperationRecord,
+    view: &DurableRecord,
     conversation: &str,
     journal: &[JournalNote],
 ) -> Vec<RuntimeJournalEntry> {
-    let view = record_of(record);
+    let code = match &view.outcome {
+        Some(Finish::Failed { code }) => Some(code.clone()),
+        _ => None,
+    };
     journal
         .iter()
         .enumerate()
@@ -277,19 +373,16 @@ fn entries_of(
             let outcome: serde_json::Value =
                 serde_json::from_str(&note.body_json).unwrap_or(serde_json::Value::Null);
             RuntimeJournalEntry {
-                id: format!(
-                    "rt-{}-{}-{}-{n}",
-                    record.record_id, record.attempt, record.revision
-                ),
+                id: format!("rt-{}-{}-{n}", view.accepted.record_id, record.revision),
                 recipient: note.recipient.clone(),
                 conversation_id: conversation.to_owned(),
                 kind: note.kind.to_owned(),
                 data_json: serde_json::json!({
-                    "operation_id": record.key.operation_id,
-                    "record_id": record.record_id.to_string(),
-                    "command_type": record.command_type,
-                    "state": client_state(&view),
-                    "code": record.code,
+                    "operation_id": view.accepted.key.operation,
+                    "record_id": view.accepted.record_id,
+                    "command_type": "connection.replace",
+                    "state": client_state(view),
+                    "code": code,
                     "outcome": outcome,
                 })
                 .to_string(),
@@ -302,40 +395,55 @@ fn entries_of(
 
 impl DurableSink for DurableBinding {
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
-        let key = key_of(&record.key);
-        let command_type = record.command_type;
-        let digest = record.digest.clone();
-        let conversation = record.conversation.clone();
-        let session = record.session.clone();
-        let intent = record.intent_json.clone();
+        let command = command_of(record.command_type).ok_or(DurableError::Refused)?;
+        let (tenant_id, owner_id) = (record.key.tenant.clone(), record.key.owner.clone());
+        let operation = record.key.operation.clone();
+        let digest = digest_bytes(&record.digest);
+        let reserve = record.terminal_reserve;
         let expires_at = record.expires_at;
         let accepted = self.write(move |tx| {
-            tx.accept(durable::AcceptIntent {
-                key: &key,
-                command_type,
+            let tenant = match tx.reads().tenant_by_id(&tenant_id)? {
+                Some(tenant) => tenant,
+                None => tx.provision_tenant(&tenant_id)?,
+            };
+            let owner = match tx.reads().principal_by_id(tenant, &owner_id)? {
+                Some(owner) => owner,
+                None => tx.provision_principal(tenant, &owner_id)?,
+            };
+            let accept = tx.accept(durable::AcceptIntent {
+                owner,
+                operation_id: operation.as_bytes(),
+                command,
                 digest: &digest,
-                conversation_id: Some(&conversation),
-                session_id: Some(&session),
-                intent_json: Some(&intent),
+                session: None,
+                terminal_reserve: Some(reserve),
                 expires_at,
-            })
+            })?;
+            Ok(accept)
         });
         match accepted {
             Ok(durable::Accept::New(handle)) => {
+                let op = handle.op();
                 let accepted = AcceptedRef {
                     key: record.key.clone(),
-                    record_id: handle.record_id().to_string(),
+                    record_id: self.record_id(op),
                 };
                 self.lock().insert(
                     record.key.clone(),
                     Open {
-                        handle: Arc::new(handle),
+                        handle: Arc::new(Mutex::new(handle)),
+                        op,
                         conversation: record.conversation.clone(),
+                        begun: None,
                     },
                 );
                 Ok(Accept::New(accepted))
             }
-            Ok(durable::Accept::Replay(existing)) => Ok(Accept::Replay(record_of(&existing))),
+            Ok(durable::Accept::Replay(existing)) => Ok(Accept::Replay(record_of(
+                &existing,
+                &record.key,
+                &self.record_id(existing.op),
+            ))),
             Err(durable::Error::Conflict(_)) => Ok(Accept::Conflict),
             Err(other) => Err(error(other)),
         }
@@ -346,30 +454,33 @@ impl DurableSink for DurableBinding {
         accepted: &AcceptedRef,
         attempt: &ExternalAttempt,
     ) -> Result<(), DurableError> {
+        let provider = provider_of(attempt.provider).ok_or(DurableError::Refused)?;
         let handle = match self.lock().get(&accepted.key) {
-            Some(open) if open.handle.record_id().to_string() == accepted.record_id => {
+            Some(open) if self.record_id(open.op) == accepted.record_id => {
+                if open.begun.as_deref() == Some(attempt.id.as_str()) {
+                    // The same attempt was recorded before: idempotent.
+                    return Ok(());
+                }
                 open.handle.clone()
             }
             _ => return Err(DurableError::NotOpen),
         };
-        let attempt = attempt.clone();
         self.write(move |tx| {
-            let result = tx.begin_effect(
-                &handle,
+            let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
+            tx.begin_effect(
+                &mut handle,
                 durable::EffectIntent {
-                    id: &attempt.id,
-                    provider: attempt.provider,
-                    idempotency_key: &attempt.idempotency_key,
+                    provider,
                     provider_ref: None,
                 },
-            );
-            match result {
-                // The same attempt was recorded before: idempotent.
-                Ok(()) | Err(durable::Error::Conflict(_)) => Ok(()),
-                Err(other) => Err(other),
-            }
+            )
+            .map(|_| ())
         })
-        .map_err(error)
+        .map_err(error)?;
+        if let Some(open) = self.lock().get_mut(&accepted.key) {
+            open.begun = Some(attempt.id.clone());
+        }
+        Ok(())
     }
 
     fn finish(
@@ -382,7 +493,7 @@ impl DurableSink for DurableBinding {
         let owed = self
             .owed()
             .get(&accepted.key)
-            .map(|o| (o.record.record_id.to_string(), o.outcome.clone()));
+            .map(|o| (o.record.accepted.record_id.clone(), o.outcome.clone()));
         if let Some((record_id, done)) = owed {
             if record_id != accepted.record_id || done != *outcome {
                 return Err(DurableError::NotOpen);
@@ -392,53 +503,40 @@ impl DurableSink for DurableBinding {
         let open = self
             .lock()
             .get(&accepted.key)
-            .map(|o| (o.handle.clone(), o.conversation.clone()));
-        let Some((handle, conversation)) = open else {
+            .map(|o| (o.handle.clone(), o.op, o.conversation.clone()));
+        let Some((handle, op, conversation)) = open else {
             // Already finished by this process: idempotent for the same
             // outcome, refused otherwise.
-            let key = key_of(&accepted.key);
-            let stored = self
-                .runtime
-                .block_on(self.durable.read(move |r| r.operation(&key)))
-                .map(|done| self.charge(done))
-                .map_err(error)?
-                .ok_or(DurableError::NotOpen)?;
-            let stored = record_of(&stored);
+            let stored = self.stored(&accepted.key)?.ok_or(DurableError::NotOpen)?;
             return match (&stored.outcome, stored.state.is_final()) {
                 (Some(done), true) if done == outcome && stored.accepted == *accepted => Ok(stored),
                 _ => Err(DurableError::NotOpen),
             };
         };
-        if handle.record_id().to_string() != accepted.record_id {
+        if self.record_id(op) != accepted.record_id {
             return Err(DurableError::NotOpen);
         }
         let written = outcome.clone();
-        let kept = handle.clone();
-        let finished = match self.write(move |tx| finish_in(tx, &kept, &written)) {
+        let finished = match self.write(move |tx| {
+            let handle = handle.lock().unwrap_or_else(|p| p.into_inner());
+            finish_in(tx, &handle, &written)
+        }) {
             Ok(finished) => finished,
             // The handle stays open: the caller retries this finish.
             Err(other) => return Err(error(other)),
         };
         self.lock().remove(&accepted.key);
-        let entries = entries_of(&finished, &conversation, journal);
+        let view = record_of(&finished, &accepted.key, &accepted.record_id);
+        let entries = entries_of(&finished, &view, &conversation, journal);
         self.owed().insert(
             accepted.key.clone(),
             Owed {
-                record: finished,
+                record: view,
                 outcome: outcome.clone(),
                 entries,
             },
         );
         self.pay(&accepted.key)
-    }
-
-    fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
-        let rows = self
-            .runtime
-            .block_on(self.durable.read(|r| r.unfinished_operations()))
-            .map(|done| self.charge(done))
-            .map_err(error)?;
-        Ok(rows.iter().map(record_of).collect())
     }
 }
 

@@ -6,7 +6,6 @@ use crate::session_runtime::durable_binding::{DurableBinding, JournalWriter};
 use crate::session_runtime::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableSink, ExternalAttempt, OperationKey,
 };
-use crate::session_runtime::replace::accepted_intent;
 use connect_session_runtime::capacity::{CapacityLedger, Units};
 use std::sync::Arc;
 
@@ -19,14 +18,11 @@ impl JournalWriter for NoJournal {
     }
 }
 
-fn open(path: &std::path::Path, epoch: &str) -> Arc<durable::Durable> {
+fn open(path: &std::path::Path, epoch: u64) -> Arc<durable::Durable> {
     Arc::new(
         durable::Durable::open(
             path,
-            durable::Config {
-                owner_epoch: epoch.into(),
-                ..durable::Config::default()
-            },
+            crate::session_runtime::durable_open::test_config(epoch),
         )
         .unwrap(),
     )
@@ -50,7 +46,7 @@ fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> Ac
         digest: DIGEST.into(),
         conversation: "cnv".into(),
         session: "ses".into(),
-        intent_json: accepted_intent("{}", 3),
+        terminal_reserve: 3,
         expires_at,
     };
     match sink.accept(&record).unwrap() {
@@ -63,13 +59,8 @@ fn state(
     durable: &durable::Durable,
     runtime: &tokio::runtime::Runtime,
     op: &str,
-) -> (durable::OperationState, Option<String>) {
-    let key = durable::OperationKey::new("tnt", "idn", op);
-    let record = runtime
-        .block_on(durable.read(move |r| r.operation(&key)))
-        .unwrap()
-        .value
-        .unwrap();
+) -> (durable::OperationState, Option<durable::FailureCode>) {
+    let record = crate::session_runtime::durable_open::test_stored(durable, runtime, op);
     (record.state, record.code)
 }
 
@@ -85,7 +76,7 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     // The first process: one replace still preparing, one whose takeover was
     // sent, one past its deadline.
     {
-        let durable = open(&path, "epoch-a");
+        let durable = open(&path, 1);
         let sink = DurableBinding::new(
             durable.clone(),
             Arc::new(NoJournal),
@@ -103,9 +94,11 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
         )
         .unwrap();
         accept(&sink, "op-late", Some(1));
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
     }
     // The next process recovers before it admits anything.
-    let durable = open(&path, "epoch-b");
+    let durable = open(&path, 2);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, now_ms()))
         .unwrap();
@@ -114,7 +107,10 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     assert_eq!(recovered.skipped, 0);
     assert_eq!(
         state(&durable, &runtime, "op-preparing"),
-        (durable::OperationState::Failed, Some("interrupted".into()))
+        (
+            durable::OperationState::Failed,
+            Some(durable::FailureCode::Interrupted)
+        )
     );
     assert_eq!(
         state(&durable, &runtime, "op-sent"),
@@ -122,7 +118,10 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     );
     assert_eq!(
         state(&durable, &runtime, "op-late"),
-        (durable::OperationState::Failed, Some("expired".into()))
+        (
+            durable::OperationState::Failed,
+            Some(durable::FailureCode::Expired)
+        )
     );
     // Unknown and Interrupted still owe a finish: both are held again, with
     // the reserve their admission took; Expired is finished and holds nothing.
@@ -145,8 +144,8 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
         Units::default()
     );
     // A second restart closes nothing more and re-holds the Unknown one.
-    drop(durable);
-    let durable = open(&path, "epoch-c");
+    Arc::try_unwrap(durable).ok().unwrap().close();
+    let durable = open(&path, 3);
     let again = runtime
         .block_on(recover_unfinished(&durable, now_ms()))
         .unwrap();
@@ -164,7 +163,7 @@ fn recovery_leaves_the_current_process_alone() {
         .enable_all()
         .build()
         .unwrap();
-    let durable = open(&dir.path().join("state.sqlite"), "epoch-live");
+    let durable = open(&dir.path().join("state.sqlite"), 4);
     let sink = DurableBinding::new(
         durable.clone(),
         Arc::new(NoJournal),

@@ -55,12 +55,7 @@ fn fixture() -> Fixture {
     let durable = Arc::new(
         durable::Durable::open(
             &dir.path().join("state.sqlite"),
-            durable::Config {
-                meter: true,
-                owner_epoch: "epoch-test".into(),
-                busy_timeout: std::time::Duration::from_millis(50),
-                ..durable::Config::default()
-            },
+            crate::session_runtime::durable_open::test_config(1),
         )
         .unwrap(),
     );
@@ -86,7 +81,7 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
         digest: digest.into(),
         conversation: "cnv".into(),
         session: "ses".into(),
-        intent_json: "{}".into(),
+        terminal_reserve: 1,
         expires_at: None,
     }
 }
@@ -116,12 +111,7 @@ fn takeover(operation: &str) -> ExternalAttempt {
 }
 
 fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
-    let key = durable::OperationKey::new("tnt", "idn", operation);
-    f._runtime
-        .block_on(f.durable.read(move |r| r.operation(&key)))
-        .unwrap()
-        .value
-        .unwrap()
+    crate::session_runtime::durable_open::test_stored(&f.durable, &f._runtime, operation)
 }
 
 #[test]
@@ -147,11 +137,12 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.outcome, Some(done.clone()));
     let finish = f.sink.spent();
-    // One UPDATE in connect-durable; the journal goes to connect-store's
-    // writer (boundary entry 6), never durable_journal.
+    // One UPDATE plus the outcome row (the result has a payload) in
+    // connect-durable; the journal goes to connect-store's writer (boundary
+    // entry 6), never durable_journal.
     assert_eq!(
         finish.data_statements() - before.data_statements(),
-        1,
+        2,
         "finish statements"
     );
     // Finishing again with the same outcome answers from the record.
@@ -167,12 +158,11 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         f.sink.begin_external(&accepted, &takeover("op-1")),
         Err(DurableError::NotOpen)
     );
-    let durable_journal = f
-        ._runtime
-        .block_on(f.durable.read(|r| r.journal_after("idn-a", 0, 10)))
-        .unwrap()
-        .value;
-    assert!(durable_journal.is_empty(), "durable_journal stays unused");
+    assert_eq!(
+        f.durable.counters().journal_events,
+        0,
+        "durable_journal stays unused"
+    );
     let journal = f.journal.entries();
     assert_eq!(journal.len(), 2);
     assert_eq!(journal[0].recipient, "idn-a");
@@ -202,16 +192,16 @@ fn a_replay_answers_from_the_record_and_another_digest_conflicts() {
 }
 
 #[test]
-fn a_deadline_finishes_failed_expired_and_a_cancel_failed_cancelled() {
+fn a_deadline_finishes_failed_expired_and_a_cancel_cancelled() {
     let f = fixture();
     let expired = accept(&f.sink, "op-3");
     let record = f.sink.finish(&expired, &Finish::expired(), &[]).unwrap();
     assert_eq!(record.state, DurableState::Failed);
-    assert_eq!(stored(&f, "op-3").code.as_deref(), Some("expired"));
+    assert_eq!(stored(&f, "op-3").code, Some(durable::FailureCode::Expired));
     let cancelled = accept(&f.sink, "op-4");
     let record = f.sink.finish(&cancelled, &Finish::Cancelled, &[]).unwrap();
     assert_eq!(record.state, DurableState::Cancelled);
-    assert_eq!(stored(&f, "op-4").code.as_deref(), Some(CANCELLED));
+    assert_eq!(stored(&f, "op-4").state, durable::OperationState::Cancelled);
 }
 
 #[test]
@@ -221,9 +211,13 @@ fn an_unknown_result_after_an_attempt_is_unknown_and_unfinished() {
     f.sink.begin_external(&accepted, &takeover("op-5")).unwrap();
     let record = f.sink.finish(&accepted, &Finish::Unknown, &[]).unwrap();
     assert_eq!(record.state, DurableState::Unknown);
-    let unfinished = f.sink.unfinished().unwrap();
+    let unfinished = f
+        ._runtime
+        .block_on(f.durable.read(|r| r.unfinished_operations()))
+        .unwrap()
+        .value;
     assert_eq!(unfinished.len(), 1);
-    assert_eq!(unfinished[0].accepted.key.operation, "op-5");
+    assert_eq!(unfinished[0].operation_id, b"op-5");
 }
 
 #[test]
@@ -252,10 +246,7 @@ fn a_failed_finish_keeps_the_handle_and_the_retry_finishes_once() {
     let blocker = Arc::new(
         durable::Durable::open(
             &f.dir.path().join("state.sqlite"),
-            durable::Config {
-                owner_epoch: "epoch-blocker".into(),
-                ..durable::Config::default()
-            },
+            crate::session_runtime::durable_open::test_config(2),
         )
         .unwrap(),
     );
@@ -311,7 +302,7 @@ fn a_failed_journal_append_is_owed_and_appended_once_on_retry() {
             .finish(&accepted, &Finish::Cancelled, &[note("idn-a")]),
         Err(DurableError::Unknown)
     );
-    assert_eq!(stored(&f, "op-8").code.as_deref(), Some(CANCELLED));
+    assert_eq!(stored(&f, "op-8").state, durable::OperationState::Cancelled);
     assert!(f.journal.entries().is_empty());
     // Another outcome cannot replace the committed one.
     assert_eq!(

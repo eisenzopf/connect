@@ -39,7 +39,8 @@ pub(crate) struct AcceptRecord {
     pub(crate) digest: String,
     pub(crate) conversation: String,
     pub(crate) session: String,
-    pub(crate) intent_json: String,
+    /// The terminal reserve admission took (connect-durable column).
+    pub(crate) terminal_reserve: u16,
     /// The command's deadline, Unix milliseconds; recovery closes an
     /// operation past it Expired instead of Interrupted.
     pub(crate) expires_at: Option<i64>,
@@ -171,8 +172,6 @@ pub(crate) trait DurableSink: Send + Sync + 'static {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError>;
-    /// Start-up recovery only (boundary exception 1): unfinished records.
-    fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError>;
 }
 
 /// Counted writes, for statement and work budgets in tests.
@@ -201,6 +200,17 @@ struct MemoryInner {
 }
 
 impl MemorySink {
+    /// Unfinished records (tests).
+    pub(crate) fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
+        Ok(self
+            .lock()
+            .records
+            .values()
+            .filter(|r| !r.state.is_final())
+            .cloned()
+            .collect())
+    }
+
     pub(crate) fn writes(&self) -> Writes {
         self.lock().writes
     }
@@ -316,16 +326,6 @@ impl DurableSink for MemorySink {
         inner.writes.journal_entries += journal.len() as u64;
         Ok(done)
     }
-
-    fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
-        Ok(self
-            .lock()
-            .records
-            .values()
-            .filter(|r| !r.state.is_final())
-            .cloned()
-            .collect())
-    }
 }
 
 #[cfg(test)]
@@ -343,7 +343,7 @@ mod tests {
             digest: digest.into(),
             conversation: "cnv".into(),
             session: "ses".into(),
-            intent_json: "{}".into(),
+            terminal_reserve: 1,
             expires_at: None,
         }
     }

@@ -6,7 +6,6 @@
 //! writes in one transaction, and holds again the capacity that every
 //! operation ending Unknown or Interrupted still owes. Nothing is resent.
 //! This is the only place durable records inform the replace path.
-use super::replace::TERMINAL_RESERVE;
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
@@ -28,28 +27,28 @@ pub(crate) struct Recovered {
     pub(crate) skipped: usize,
 }
 
-/// The terminal reserve the accepted intent recorded, if it is a native
-/// command that took one.
-fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
-    if record.command_type != "connection.replace" {
+/// The terminal reserve the accept recorded, if it is a native command that
+/// took one, under the tenant's text ID.
+fn reservation(record: &durable::OperationRecord, tenant: Option<&str>) -> Option<Reservation> {
+    if record.command != durable::Command::ConnectionReplace {
         return None;
     }
-    let intent: serde_json::Value = serde_json::from_str(record.intent_json.as_deref()?).ok()?;
-    let reserve = u16::try_from(intent[TERMINAL_RESERVE].as_u64()?).ok()?;
     Some(Reservation {
-        tenant: TenantId::new(&record.key.tenant_id).ok()?,
-        kind: Reserved::Native { reserve },
+        tenant: TenantId::new(tenant?).ok()?,
+        kind: Reserved::Native {
+            reserve: record.terminal_reserve?,
+        },
     })
 }
 
-fn phase(state: durable::OperationState, code: Option<&str>) -> Option<OperationPhase> {
-    use durable::OperationState as S;
-    match state {
+fn phase(record: &durable::OperationRecord) -> Option<OperationPhase> {
+    use durable::Status as S;
+    match record.status().ok()? {
         S::Accepted => Some(OperationPhase::Accepted),
         S::Committing => Some(OperationPhase::Committing),
         S::Unknown => Some(OperationPhase::Unknown),
-        S::Failed if code == Some(durable::INTERRUPTED) => Some(OperationPhase::Interrupted),
-        S::Succeeded | S::Failed => None,
+        S::Interrupted => Some(OperationPhase::Interrupted),
+        S::Succeeded | S::Failed(_) | S::Expired | S::Cancelled => None,
     }
 }
 
@@ -68,7 +67,7 @@ pub(crate) async fn recover_unfinished(
     durable: &durable::Durable,
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
-    let current = durable.owner_epoch().to_owned();
+    let current = durable.owner_epoch().to_string();
     durable
         .write(move |tx| {
             let (operations, effects) = {
@@ -78,34 +77,35 @@ pub(crate) async fn recover_unfinished(
             let mut skipped = 0;
             let mut inputs = Vec::with_capacity(operations.len());
             for record in &operations {
-                let (Some(phase), Ok(original)) = (
-                    phase(record.state, record.code.as_deref()),
-                    OriginalId::new(&record.key.operation_id),
-                ) else {
+                let tenant = tx.reads().tenant_id(record.tenant())?;
+                let original = std::str::from_utf8(&record.operation_id)
+                    .ok()
+                    .and_then(|id| OriginalId::new(id).ok());
+                let (Some(phase), Some(original)) = (phase(record), original) else {
                     skipped += 1;
                     continue;
                 };
                 inputs.push(recovery::OperationRecord {
-                    record: record.record_id.to_string().into(),
+                    record: record.op.get().to_string().into(),
                     original,
                     revision: record.revision,
                     phase,
-                    epoch: record.owner_epoch.as_str().into(),
+                    epoch: record.owner_epoch.to_string().into(),
                     expires_at: record.expires_at.and_then(|at| u64::try_from(at).ok()),
-                    reservation: reservation(record),
+                    reservation: reservation(record, tenant.as_deref()),
                     cancel_requested: false,
                 });
             }
             let effect_inputs: Vec<recovery::EffectRecord> = effects
                 .iter()
                 .map(|effect| recovery::EffectRecord {
-                    effect: effect.id.as_str().into(),
-                    attempt: effect.id.as_str().into(),
-                    record: effect.operation_record_id.to_string().into(),
+                    effect: effect.effect.get().to_string().into(),
+                    attempt: effect.effect.get().to_string().into(),
+                    record: effect.op.get().to_string().into(),
                     // Every recorded attempt leaves the process (results only).
                     reach: Reach::External,
                     phase: effect_phase(effect.state),
-                    epoch: effect.owner_epoch.as_str().into(),
+                    epoch: effect.owner_epoch.to_string().into(),
                 })
                 .collect();
             let plan: RecoveryPlan = recovery::recover(&RecoveryInput {
@@ -119,7 +119,7 @@ pub(crate) async fn recover_unfinished(
             for decision in &plan.operations {
                 let Some(record) = operations
                     .iter()
-                    .find(|r| r.record_id.to_string() == *decision.record)
+                    .find(|r| r.op.get().to_string() == *decision.record)
                 else {
                     continue;
                 };
@@ -132,12 +132,7 @@ pub(crate) async fn recover_unfinished(
                 if record.state == durable::OperationState::Failed {
                     continue;
                 }
-                closed.push(tx.close_operation(
-                    record.record_id,
-                    record.state,
-                    record.revision,
-                    close,
-                )?);
+                closed.push(tx.close_operation(record.op, record.state, record.revision, close)?);
             }
             let mut closed_effects = 0;
             for decision in &plan.effects {
@@ -146,10 +141,13 @@ pub(crate) async fn recover_unfinished(
                 {
                     continue;
                 }
-                let Some(effect) = effects.iter().find(|e| *e.id == *decision.effect) else {
+                let Some(effect) = effects
+                    .iter()
+                    .find(|e| e.effect.get().to_string() == *decision.effect)
+                else {
                     continue;
                 };
-                tx.close_effect_unknown(&effect.id, &effect.owner_epoch)?;
+                tx.close_effect_unknown(effect.effect, effect.owner_epoch)?;
                 closed_effects += 1;
             }
             Ok(Recovered {
