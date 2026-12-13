@@ -421,6 +421,13 @@ pub fn begin_start(
         &[target.expires_at, credential.expires_at],
     );
     if offer.now >= until {
+        // Ruling 1: a lapsed credential is lost authority, not a passed
+        // deadline. When the credential's own expiry is the earliest bound
+        // (ties included), refuse forbidden; the reservation deadline and
+        // the target read's expiry stay Expired.
+        if credential.expires_at <= offer.deadline.min(target.expires_at) {
+            return Err(Refusal::forbidden());
+        }
         return Err(LiveRefusal::Expired.into());
     }
     let lease = owner.issue(LeaseKind::Start, &live.original);
