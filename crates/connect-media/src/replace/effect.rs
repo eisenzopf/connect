@@ -217,11 +217,54 @@ pub enum FinishOutcome {
     Committed { result_json: String },
     /// The cut never began and this stage's outcome was not proven, so the
     /// replace did not apply. Any dialed call was torn down first.
-    Failed { stage: String },
+    Failed {
+        stage: String,
+        problem: FinishProblem,
+    },
+    /// The cancel was decided before the cut began (connect-durable
+    /// `Cancelled`). Any dialed call was torn down first.
+    Cancelled,
     /// The server restarted before anything was dialed.
     Interrupted,
     /// A dial or the cut began and its outcome is unknown.
     Unknown,
+}
+
+/// Why a replace failed: connect-durable's failure codes (without
+/// `Interrupted`, which is [`FinishOutcome::Interrupted`]) plus the route
+/// credential's revocation. connect-protocol has no problem-code type, so
+/// [`FinishProblem::code`] gives the wire string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishProblem {
+    /// The owner's deadline passed (durable `Expired`).
+    Expired,
+    Refused,
+    Forbidden,
+    Conflict,
+    Invalid,
+    Unavailable,
+    ProviderFailed,
+    Timeout,
+    /// The route credential was revoked mid-replace. Stored as durable
+    /// `Forbidden` with this code as the problem.
+    CredentialRevoked,
+}
+
+impl FinishProblem {
+    /// The problem code the operation record and its journal entry carry.
+    pub fn code(self) -> &'static str {
+        match self {
+            FinishProblem::Expired => "expired",
+            FinishProblem::Refused => "refused",
+            FinishProblem::Forbidden => "forbidden",
+            FinishProblem::Conflict => "conflict",
+            FinishProblem::Invalid => "invalid",
+            FinishProblem::Unavailable => "unavailable",
+            FinishProblem::ProviderFailed => "provider-failed",
+            FinishProblem::Timeout => "timeout",
+            FinishProblem::CredentialRevoked => "credential-revoked",
+        }
+    }
 }
 
 /// Effects that complete after the call returned (a physical result).
@@ -390,5 +433,30 @@ mod tests {
             revoked,
             OwnerEvent::RouteRevoked { ref credential, .. } if credential == "route-credential"
         ));
+    }
+
+    #[test]
+    fn cancel_expiry_and_revocation_finish_durably_with_their_codes() {
+        let finished = |outcome| MediaEffect::Finished {
+            original: "op-1".into(),
+            outcome,
+        };
+        let failed = |problem| FinishOutcome::Failed {
+            stage: "submission".into(),
+            problem,
+        };
+        for outcome in [
+            FinishOutcome::Cancelled,
+            failed(FinishProblem::Expired),
+            failed(FinishProblem::CredentialRevoked),
+        ] {
+            assert!(finished(outcome).is_durable());
+        }
+        assert_eq!(FinishProblem::Expired.code(), "expired");
+        assert_eq!(
+            FinishProblem::CredentialRevoked.code(),
+            "credential-revoked"
+        );
+        assert_eq!(FinishProblem::ProviderFailed.code(), "provider-failed");
     }
 }

@@ -71,7 +71,8 @@ pub use control::{
     Revisions,
 };
 pub use effect::{
-    EndpointSignal, FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents,
+    EndpointSignal, FinishOutcome, FinishProblem, MediaEffect, MediaReports, OwnerEvent,
+    OwnerEvents,
 };
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{CurrentMembership, LiveRefusal, ReplaceLive};
