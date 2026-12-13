@@ -23,6 +23,45 @@ fn installation_file(state: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Write a new installation file atomically: the bytes come from the OS
+/// RNG, go to a private temp file that is synced, then are linked into
+/// place (no clobber: a file another opener created first wins and is
+/// read), and the directory is synced so the name survives a crash.
+fn create_installation(path: &Path) -> std::io::Result<Vec<u8>> {
+    use ring::rand::SecureRandom;
+    let mut bytes = vec![0u8; INSTALLATION_BYTES];
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| std::io::Error::other("OS random source unavailable"))?;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".tmp-{}", std::process::id()));
+    let temp = PathBuf::from(temp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    {
+        let mut file = options.open(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    let linked = std::fs::hard_link(&temp, path);
+    let _ = std::fs::remove_file(&temp);
+    match linked {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let mut existing = Vec::with_capacity(INSTALLATION_BYTES);
+            std::fs::File::open(path)?.read_to_end(&mut existing)?;
+            return Ok(existing);
+        }
+        Err(error) => return Err(error),
+    }
+    if let Some(directory) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    Ok(bytes)
+}
+
 /// The installation ID and ID secret, created once beside the state file
 /// (mode 0600, never in the database, never logged).
 fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
@@ -42,16 +81,7 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
             file.read_to_end(&mut bytes)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            for _ in 0..3 {
-                bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-            }
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+            bytes = create_installation(&path)?;
         }
         Err(error) => return Err(error),
     }
@@ -156,6 +186,22 @@ mod tests {
         let first = super::installation(&state).unwrap();
         assert_eq!(super::installation(&state).unwrap(), first);
         assert_ne!(first.0, [0; 16]);
+        // Written atomically: no temp file is left beside it, and the file
+        // is private.
+        let leftovers = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        // A file another opener created first wins: create_installation
+        // returns the existing bytes rather than clobbering them.
+        let path = super::installation_file(&state);
+        let existing = std::fs::read(&path).unwrap();
+        assert_eq!(super::create_installation(&path).unwrap(), existing);
+        // Two fresh installations draw different secrets (OS RNG).
+        let other = dir.path().join("other.sqlite3");
+        assert_ne!(super::installation(&other).unwrap().1, first.1);
         // Counter: a truncated file is refused, never padded.
         let file = super::installation_file(&state);
         std::fs::write(&file, [1u8; 10]).unwrap();
