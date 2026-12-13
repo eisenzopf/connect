@@ -1,0 +1,468 @@
+//! Runtime-owned replace: in-memory decisions, exactly the durable writes.
+use super::*;
+use crate::session_runtime::durable_sink::{MemorySink, Writes};
+use connect_session_runtime::{Direction, Edge, SessionId, SessionKey, TenantId, TrackId};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Condvar;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+fn p(s: &str) -> ParticipantId {
+    ParticipantId::new(s).unwrap()
+}
+fn o(s: &str) -> OriginalId {
+    OriginalId::new(s).unwrap()
+}
+fn audio(direction: Direction) -> TrackKey {
+    TrackKey {
+        track: TrackId::new("audio").unwrap(),
+        direction,
+    }
+}
+
+/// A durable sink whose finish can be held, to observe status meanwhile.
+#[derive(Default)]
+struct Sink {
+    memory: MemorySink,
+    hold_finish: Mutex<bool>,
+    released: Condvar,
+}
+impl Sink {
+    fn hold(&self) {
+        *self.hold_finish.lock().unwrap() = true;
+    }
+    fn release(&self) {
+        *self.hold_finish.lock().unwrap() = false;
+        self.released.notify_all();
+    }
+    fn writes(&self) -> Writes {
+        self.memory.writes()
+    }
+}
+impl DurableSink for Sink {
+    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+        self.memory.accept(record)
+    }
+    fn begin_external(
+        &self,
+        a: &AcceptedRef,
+        attempt: &ExternalAttempt,
+    ) -> Result<(), DurableError> {
+        self.memory.begin_external(a, attempt)
+    }
+    fn finish(
+        &self,
+        a: &AcceptedRef,
+        outcome: &Finish,
+        journal: &[JournalNote],
+    ) -> Result<DurableRecord, DurableError> {
+        let mut held = self.hold_finish.lock().unwrap();
+        while *held {
+            held = self.released.wait(held).unwrap();
+        }
+        drop(held);
+        self.memory.finish(a, outcome, journal)
+    }
+    fn unfinished(&self) -> Result<Vec<DurableRecord>, DurableError> {
+        self.memory.unfinished()
+    }
+}
+
+#[derive(Default)]
+struct Media {
+    effects: Mutex<Vec<Effect>>,
+    cuts: Mutex<Vec<CutPlan>>,
+}
+impl ReplaceMedia for Media {
+    fn media(&self, _slot: SlotRef, effect: Effect) {
+        self.effects.lock().unwrap().push(effect);
+    }
+    fn cut(&self, _slot: SlotRef, plan: CutPlan) {
+        self.cuts.lock().unwrap().push(plan);
+    }
+    fn notice(&self, _slot: SlotRef, _effect: Effect) {}
+}
+
+struct Fresh(AtomicBool);
+impl FreshAuthority for Fresh {
+    fn still_authorized(&self, _credential: &str) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+struct Rig {
+    replacer: Replacer<Sink, Media>,
+    sink: Arc<Sink>,
+    media: Arc<Media>,
+    fresh: Arc<Fresh>,
+    slot: SlotRef,
+    stop: CancellationToken,
+}
+
+fn rig() -> Rig {
+    let sink = Arc::new(Sink::default());
+    let media = Arc::new(Media::default());
+    let fresh = Arc::new(Fresh(AtomicBool::new(true)));
+    let carriers = ReplaceCarriers::new(sink.clone(), media.clone(), fresh.clone());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
+    let replacer = Replacer::new(owner, carriers);
+    let slot = replacer
+        .owner()
+        .open(SessionKey {
+            tenant: TenantId::new("tnt").unwrap(),
+            session: SessionId::new("ses").unwrap(),
+        })
+        .unwrap();
+    replacer
+        .owner()
+        .turn(slot, |s| {
+            s.attach(c("laptop"), p("alice")).unwrap();
+            s.attach(c("bob"), p("bob")).unwrap();
+            for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
+                s.subscribe(Edge {
+                    source: c(a),
+                    receiver: c(b),
+                    track: TrackId::new("audio").unwrap(),
+                })
+                .unwrap();
+            }
+            ((), Vec::new())
+        })
+        .unwrap();
+    Rig {
+        replacer,
+        sink,
+        media,
+        fresh,
+        slot,
+        stop,
+    }
+}
+
+fn grant() -> ReplaceGrant {
+    ReplaceGrant {
+        credential: "cred".into(),
+        identity: "idn-alice".into(),
+        may_replace: true,
+        participant_identity: "idn-alice".into(),
+        target_identity: "idn-alice".into(),
+        revocable_elsewhere: false,
+    }
+}
+
+fn submit(operation: &str, within: u64) -> ReplaceSubmit {
+    ReplaceSubmit {
+        key: OperationKey {
+            tenant: "tnt".into(),
+            owner: "idn-alice".into(),
+            operation: operation.into(),
+        },
+        digest: format!("digest-{operation}"),
+        conversation: "cnv".into(),
+        session: "ses".into(),
+        intent_json: "{}".into(),
+        participant: p("alice"),
+        old: c("laptop"),
+        new: c("phone"),
+        required: vec![audio(Direction::Receive), audio(Direction::Send)],
+        within,
+        recipients: vec!["idn-alice".into(), "idn-bob".into()],
+    }
+}
+
+async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn finished(r: &Rig, operation: &str) -> Option<DurableRecord> {
+    match r.replacer.status(r.slot, &o(operation)) {
+        ReplaceStatus::Finished(record) => Some(record),
+        _ => None,
+    }
+}
+
+async fn prepared(r: &Rig, operation: &str) {
+    eventually("prepare", || {
+        r.media.effects.lock().unwrap().iter().any(
+            |e| matches!(e, Effect::Prepare { original, .. } if original.as_str() == operation),
+        )
+    })
+    .await;
+    assert_eq!(
+        r.replacer.status(r.slot, &o(operation)),
+        ReplaceStatus::Preparing
+    );
+}
+
+async fn ready_and_cut(r: &Rig, operation: &str) -> CutPlan {
+    for track in [audio(Direction::Receive), audio(Direction::Send)] {
+        r.replacer.ready(r.slot, &o(operation), &c("phone"), &track);
+    }
+    eventually("takeover sent", || !r.media.cuts.lock().unwrap().is_empty()).await;
+    r.media.cuts.lock().unwrap().last().cloned().unwrap()
+}
+
+#[tokio::test]
+async fn success_writes_accept_one_committing_attempt_and_one_finish() {
+    let r = rig();
+    let status = r
+        .replacer
+        .submit(r.slot, &grant(), submit("op-ok", 60_000))
+        .unwrap();
+    assert!(matches!(
+        status,
+        ReplaceStatus::Accepted | ReplaceStatus::Preparing
+    ));
+    prepared(&r, "op-ok").await;
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            ..Default::default()
+        },
+        "preparation writes nothing"
+    );
+    let plan = ready_and_cut(&r, "op-ok").await;
+    // The attempt is recorded before the takeover reached the adapter.
+    let key = submit("op-ok", 0).key;
+    assert_eq!(
+        r.sink.memory.record(&key).unwrap().state,
+        DurableState::Committing
+    );
+    r.replacer
+        .set_result(&o("op-ok"), r#"{"generation":2}"#.into());
+    r.sink.hold();
+    r.replacer
+        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+    // Published in memory, but not reported done before the finish commits.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-ok")),
+        ReplaceStatus::Committing
+    );
+    r.sink.release();
+    eventually("finish", || finished(&r, "op-ok").is_some()).await;
+    let done = finished(&r, "op-ok").unwrap();
+    assert_eq!(done.state, DurableState::Completed);
+    assert_eq!(
+        done.outcome,
+        Some(Finish::Completed {
+            result_json: r#"{"generation":2}"#.into()
+        })
+    );
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 1,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    // The old attachment was retired in memory, never journalled.
+    let retired = r
+        .replacer
+        .owner()
+        .read(r.slot, |s| {
+            s.attachment(&c("laptop")).map(|a| a.state.clone())
+        })
+        .unwrap();
+    assert_eq!(
+        retired,
+        Some(connect_session_runtime::AttachmentState::Retired)
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn refused_without_permission_writes_nothing() {
+    let r = rig();
+    let mut g = grant();
+    g.may_replace = false;
+    assert_eq!(
+        r.replacer.submit(r.slot, &g, submit("op-no", 60_000)),
+        Err(ReplaceRefusal::Forbidden)
+    );
+    let mut g = grant();
+    g.target_identity = "idn-mallory".into();
+    assert_eq!(
+        r.replacer.submit(r.slot, &g, submit("op-no", 60_000)),
+        Err(ReplaceRefusal::Forbidden)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn target_lost_before_the_switch_finishes_failed_without_an_attempt() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-lost", 60_000))
+        .unwrap();
+    prepared(&r, "op-lost").await;
+    r.replacer.target_lost(r.slot, &c("phone"));
+    eventually("finish", || finished(&r, "op-lost").is_some()).await;
+    let done = finished(&r, "op-lost").unwrap();
+    assert!(
+        matches!(done.state, DurableState::Failed | DurableState::Cancelled),
+        "{done:?}"
+    );
+    assert_eq!(r.sink.writes().externals, 0);
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert!(r.media.cuts.lock().unwrap().is_empty());
+    let laptop = r
+        .replacer
+        .owner()
+        .read(r.slot, |s| {
+            s.attachment(&c("laptop")).map(|a| a.state.clone())
+        })
+        .unwrap();
+    assert_eq!(
+        laptop,
+        Some(connect_session_runtime::AttachmentState::Active)
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn target_lost_after_the_switch_keeps_the_completed_finish() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-late", 60_000))
+        .unwrap();
+    prepared(&r, "op-late").await;
+    let plan = ready_and_cut(&r, "op-late").await;
+    r.replacer
+        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+    eventually("finish", || finished(&r, "op-late").is_some()).await;
+    r.replacer.target_lost(r.slot, &c("phone"));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        finished(&r, "op-late").unwrap().state,
+        DurableState::Completed
+    );
+    assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn retry_with_the_same_operation_is_one_replace_and_another_intent_conflicts() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-retry", 60_000))
+        .unwrap();
+    prepared(&r, "op-retry").await;
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-retry", 60_000))
+        .unwrap();
+    let mut other = submit("op-retry", 60_000);
+    other.digest = "another".into();
+    assert_eq!(
+        r.replacer.submit(r.slot, &grant(), other),
+        Err(ReplaceRefusal::Conflict)
+    );
+    let plan = ready_and_cut(&r, "op-retry").await;
+    r.replacer
+        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+    eventually("finish", || finished(&r, "op-retry").is_some()).await;
+    // A lost result: the same submission returns the same finish, no new cut.
+    let again = r
+        .replacer
+        .submit(r.slot, &grant(), submit("op-retry", 60_000))
+        .unwrap();
+    assert_eq!(
+        again,
+        ReplaceStatus::Finished(finished(&r, "op-retry").unwrap())
+    );
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 1,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_deadline_finishes_failed_expired() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-slow", 30))
+        .unwrap();
+    eventually("finish", || finished(&r, "op-slow").is_some()).await;
+    let done = finished(&r, "op-slow").unwrap();
+    assert_eq!(done.state, DurableState::Failed);
+    assert_eq!(
+        done.outcome,
+        Some(Finish::Failed {
+            code: "expired".into()
+        })
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn revocation_seen_by_the_fresh_check_stops_the_switch() {
+    let r = rig();
+    let mut g = grant();
+    g.revocable_elsewhere = true;
+    r.replacer
+        .submit(r.slot, &g, submit("op-revoked", 60_000))
+        .unwrap();
+    prepared(&r, "op-revoked").await;
+    r.fresh.0.store(false, Ordering::Release);
+    for track in [audio(Direction::Receive), audio(Direction::Send)] {
+        r.replacer
+            .ready(r.slot, &o("op-revoked"), &c("phone"), &track);
+    }
+    eventually("finish", || finished(&r, "op-revoked").is_some()).await;
+    let done = finished(&r, "op-revoked").unwrap();
+    assert_ne!(done.state, DurableState::Completed, "{done:?}");
+    assert!(r.media.cuts.lock().unwrap().is_empty(), "takeover sent");
+    assert_eq!(r.sink.writes().externals, 0);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_command_already_finished_durably_answers_from_its_record() {
+    let r = rig();
+    // As after a restart: the durable store holds the finished command.
+    let record = AcceptRecord {
+        key: submit("op-old", 0).key,
+        command_type: "connection.replace",
+        digest: "digest-op-old".into(),
+        conversation: "cnv".into(),
+        session: "ses".into(),
+        intent_json: "{}".into(),
+    };
+    let Accept::New(accepted) = r.sink.accept(&record).unwrap() else {
+        panic!()
+    };
+    r.sink.finish(&accepted, &Finish::Unknown, &[]).unwrap();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-old", 60_000))
+        .unwrap();
+    eventually("replayed", || finished(&r, "op-old").is_some()).await;
+    assert_eq!(finished(&r, "op-old").unwrap().state, DurableState::Unknown);
+    assert!(r.media.cuts.lock().unwrap().is_empty());
+    assert!(!r
+        .media
+        .effects
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, Effect::Prepare { .. })));
+    r.stop.cancel();
+}
