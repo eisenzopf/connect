@@ -3962,6 +3962,12 @@
       "path": "patches/rvoip/connect-receiver-keyframe-recorded-signal.patch",
       "sha256": "7207b2181dcb94607469a92834a81245b8fc722d019ec455be939428dd9cecf6",
       "source": "Signal each recorded whole keyframe, and the first frame after the cut, so the server can announce it instead of the browser asking again."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-owner-signals.patch",
+      "sha256": "a6dcfdd5d7e02241b21545c255141e2e53b191d5ab7f1a3e45621ad4e292331f",
+      "source": "Signal control-metadata release after a MetadataBusy refusal, endpoint duplex changes, first remote preroll delivery and replacement confirmation changes, so replace preparation waits on events instead of retrying on a timer."
     }
   ]
 }

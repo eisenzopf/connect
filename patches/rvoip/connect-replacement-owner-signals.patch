@@ -1,0 +1,403 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -265,6 +265,8 @@
+     candidate: ConnectionLifecycleTicket,
+     // Historical cleanup context is issued once, independent of target expiry.
+     discard_context_issued: std::sync::OnceLock<()>,
++    // Notified when an observation changes the answered/confirmed state.
++    confirmation_changed: tokio::sync::Notify,
+     public_video_reservation: crate::staged_streams::public_video_reservation::PublicVideoReservationSlot,
+     // Frozen once from the negotiated receiver-overlap profile.
+     receive_drain: crate::staged_streams::receive_drain::ReceiveDrainSlot,
+@@ -386,6 +388,15 @@
+     pub fn cancellation(&self) -> CancellationToken {
+         self.cancellation.child_token()
+     }
++    /// Resolves when an endpoint observation changes this replacement's
++    /// answered or confirmed state (or invalidates its confirmation).
++    pub fn confirmation_changed(&self) -> tokio::sync::futures::Notified<'_> {
++        self.confirmation_changed.notified()
++    }
++    fn confirmation_state(&self) -> (bool, bool) {
++        let state = self.state.lock().unwrap_or_else(|v| v.into_inner());
++        state.ticket.confirmation_state()
++    }
+     fn check(&self) -> ControlResult<()> {
+         if self.is_committed() {
+             return Err(ParticipantTransitionError::Conflict.into());
+@@ -657,6 +668,7 @@
+             Arc::new(DeviceReplacementPreparation {
+                 owner: Arc::downgrade(self),
+                 discard_context_issued: std::sync::OnceLock::new(),
++                confirmation_changed: tokio::sync::Notify::new(),
+                 public_video_reservation: Default::default(),
+                 receive_drain: Default::default(),
+                 runtime: runtime.clone(),
+@@ -1745,6 +1757,20 @@
+         self.observe_inner(Some(held))
+     }
+     fn observe_inner(
++        &self,
++        held: Option<&(dyn Any + Send + Sync)>,
++    ) -> ControlResult<EndpointConfirmationObservation> {
++        let Some(p) = self.preparation.upgrade() else {
++            return self.observe_state(held);
++        };
++        let before = p.confirmation_state();
++        let result = self.observe_state(held);
++        if p.confirmation_state() != before {
++            p.confirmation_changed.notify_waiters();
++        }
++        result
++    }
++    fn observe_state(
+         &self,
+         held: Option<&(dyn Any + Send + Sync)>,
+     ) -> ControlResult<EndpointConfirmationObservation> {
+--- a/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs
++++ b/crates/foundation/rvoip-core/src/participant_transitions/replacement.rs
+@@ -96,6 +96,10 @@
+     }
+     pub(crate) fn has_answered(&self) -> bool {
+         self.answered
++    }
++    /// (answered, confirmed), compared to signal a confirmation change.
++    pub(crate) fn confirmation_state(&self) -> (bool, bool) {
++        (self.answered, self.confirmed)
+     }
+     pub fn generation(&self) -> u64 {
+         self.candidate.generation()
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -2649,7 +2649,7 @@
+     adapter: Arc<dyn StagedMediaAdapter>,
+     handles: Arc<StreamHandleAllocator>,
+     slots: Arc<Semaphore>,
+-    state: Mutex<State>,
++    state: metadata_release::ReleaseMutex<State>,
+     // A committed physical-port directory for packet workers. Control retains
+     // exclusive ownership of the mutable model and its preparation records.
+     media_ports: arc_swap::ArcSwap<BTreeMap<StreamId, CommittedMediaPort>>,
+@@ -3109,7 +3109,7 @@
+             handles,
+             slots: Arc::new(Semaphore::new(maximum_ports)),
+             media_ports: arc_swap::ArcSwap::from_pointee(BTreeMap::new()),
+-            state: Mutex::new(State {
++            state: metadata_release::ReleaseMutex::new(State {
+                 model,
+                 opened_ports: 0,
+                 initial_observation: None,
+@@ -5654,6 +5654,7 @@
+ pub mod video_boundary;
+ 
+ mod control_metadata;
++pub mod metadata_release;
+ mod freeze_structural_fences;
+ mod control_snapshot;
+ mod control_turn_reads;
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions/preroll.rs
+@@ -33,6 +33,7 @@
+     old: Weak<StreamController>,
+     adopted: std::sync::atomic::AtomicBool,
+     delivered: std::sync::atomic::AtomicBool,
++    delivered_changed: tokio::sync::Notify,
+     target: Weak<StreamController>,
+     target_port: Weak<Port>,
+     target_ticket: PeerRouteTicket,
+@@ -159,6 +160,11 @@
+     }
+     /// Historical successful remote IO on this same structurally live route.
+     /// It only stops neutral probes, never grants permission or readiness.
++    /// Resolves when remote audio is first delivered on this route. Enable it
++    /// before reading [`Self::has_delivered_remote_audio`].
++    pub fn delivered_changed(&self) -> tokio::sync::futures::Notified<'_> {
++        self.binding.delivered_changed.notified()
++    }
+     pub fn has_delivered_remote_audio(&self) -> bool {
+         self.binding.is_current() && self.binding.delivered.load(Ordering::Acquire)
+     }
+@@ -331,6 +337,7 @@
+             old: Arc::downgrade(old),
+             adopted: std::sync::atomic::AtomicBool::new(false),
+             delivered: std::sync::atomic::AtomicBool::new(false),
++            delivered_changed: tokio::sync::Notify::new(),
+             target: Arc::downgrade(target),
+             target_port: Arc::downgrade(&target_port),
+             target_ticket: target_port.ticket(TicketSide::Egress),
+@@ -480,7 +487,9 @@
+     pub(in crate::staged_streams) fn observed_remote_delivery(&self) {
+         if self.is_current() {
+             if let Some(binding) = &self.preparation {
+-                binding.delivered.store(true, Ordering::Release);
++                if !binding.delivered.swap(true, Ordering::AcqRel) {
++                    binding.delivered_changed.notify_waiters();
++                }
+             }
+         }
+     }
+--- a/crates/foundation/rvoip-core/src/staged_streams/control_metadata.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/control_metadata.rs
+@@ -9,16 +9,37 @@
+         _ => MediaTransitionError::Conflict.into(),
+     }
+ }
+-pub(super) fn try_lock<T>(mutex:&Mutex<T>)->ControlResult<std::sync::MutexGuard<'_,T>> {
+-    match mutex.try_lock() {
++/// A metadata lock `try_lock` refuses `MetadataBusy` on.
++pub(super) trait MetadataLock {
++    type Guard<'a> where Self: 'a;
++    fn try_metadata_lock(&self)->std::sync::TryLockResult<Self::Guard<'_>>;
++}
++impl<T> MetadataLock for Mutex<T> {
++    type Guard<'a> = std::sync::MutexGuard<'a,T> where T: 'a;
++    fn try_metadata_lock(&self)->std::sync::TryLockResult<Self::Guard<'_>> {self.try_lock()}
++}
++impl<T> MetadataLock for super::metadata_release::ReleaseMutex<T> {
++    type Guard<'a> = super::metadata_release::ReleaseGuard<'a,T> where T: 'a;
++    fn try_metadata_lock(&self)->std::sync::TryLockResult<Self::Guard<'_>> {self.try_lock()}
++}
++impl<L:MetadataLock+?Sized> MetadataLock for std::sync::Arc<L> {
++    type Guard<'a> = L::Guard<'a> where Self: 'a;
++    fn try_metadata_lock(&self)->std::sync::TryLockResult<Self::Guard<'_>> {(**self).try_metadata_lock()}
++}
++pub(super) fn try_lock<L:MetadataLock+?Sized>(mutex:&L)->ControlResult<L::Guard<'_>> {
++    match mutex.try_metadata_lock() {
+         Ok(guard)=>Ok(guard),
+         Err(std::sync::TryLockError::WouldBlock)=>Err(StreamControlError::MetadataBusy),
+         Err(std::sync::TryLockError::Poisoned(error))=>Ok(error.into_inner()),
+     }
+ }
+ impl StreamController {
+-    pub(super) fn try_control_state(&self,stage:&'static str)->ControlResult<std::sync::MutexGuard<'_,State>> {
+-        try_lock(&self.state).inspect_err(|error|self.note_control_metadata(stage,error))
++    pub(super) fn try_control_state(&self,stage:&'static str)->ControlResult<super::metadata_release::ReleaseGuard<'_,State>> {
++        match self.state.try_lock() {
++            Ok(guard)=>Ok(guard),
++            Err(std::sync::TryLockError::WouldBlock)=>Err(StreamControlError::MetadataBusy),
++            Err(std::sync::TryLockError::Poisoned(error))=>Ok(error.into_inner()),
++        }.inspect_err(|error|self.note_control_metadata(stage,error))
+     }
+     pub(super) fn note_control_metadata(&self,stage:&'static str,error:&StreamControlError) {
+         #[cfg(test)]
+--- a/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
+@@ -60,6 +60,12 @@
+ impl AudioEndpointPreparation {
+     pub fn audience(&self) -> &AudioAudienceHandle {
+         &self.audience
++    }
++    /// Resolves at the next decoded input or delivered output on this
++    /// endpoint, after which [`Self::has_duplex_io`] may have changed. Enable
++    /// it before reading `has_duplex_io` so no change is lost.
++    pub fn duplex_changed(&self) -> tokio::sync::futures::Notified<'_> {
++        self.probe.consumer.decoded_changed.notified()
+     }
+     /// Current sealed local IO metadata only, never a handoff grant.
+     pub fn has_duplex_io(&self) -> bool {
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -615,7 +615,7 @@
+     pub(super) selections:
+         Mutex<BTreeMap<ConnectionId, Arc<super::selection_intent::SelectionProgram>>>,
+     pub(super) selection_changed: Arc<super::subscription_plan::SelectionChangeSignal>,
+-    pub(super) members: Mutex<HashMap<ConnectionId, SceneMember>>,
++    pub(super) members: super::metadata_release::ReleaseMutex<HashMap<ConnectionId, SceneMember>>,
+     media_members: ArcSwap<MediaMembers>,
+     pub(super) audiences: Arc<Mutex<super::audience::AudienceState>>,
+     // Any committed audience or member change bounds delayed physical input.
+@@ -717,7 +717,7 @@
+             rate,
+             selections: Mutex::new(BTreeMap::new()),
+             selection_changed: Arc::new(super::subscription_plan::SelectionChangeSignal::default()),
+-            members: Mutex::new(HashMap::new()),
++            members: super::metadata_release::ReleaseMutex::new(HashMap::new()),
+             media_members: ArcSwap::from_pointee(Vec::new()),
+             audiences: Arc::new(Mutex::new(super::audience::AudienceState::default())),
+             disclosure_changed_at: Mutex::new(std::time::Instant::now()),
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/preparation_metadata.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/preparation_metadata.rs
+@@ -1,8 +1,27 @@
+ //! Only private, definitely unpublished preparation metadata. No ordinary
+ //! ingress, queue, delivery or public subscription lock behavior changes.
+ use super::*;
+-use std::sync::{Mutex, MutexGuard, TryLockError};
++use std::sync::{LockResult, Mutex, MutexGuard, TryLockError, TryLockResult};
++use super::super::metadata_release::{ReleaseGuard, ReleaseMutex};
+ 
++/// The locks private preparation metadata is read under.
++pub(in crate::staged_streams) trait PreparationLock {
++    type Guard<'a> where Self: 'a;
++    fn try_guard(&self) -> TryLockResult<Self::Guard<'_>>;
++    #[allow(dead_code)]
++    fn guard(&self) -> LockResult<Self::Guard<'_>>;
++}
++impl<T> PreparationLock for Mutex<T> {
++    type Guard<'a> = MutexGuard<'a, T> where T: 'a;
++    fn try_guard(&self) -> TryLockResult<Self::Guard<'_>> { self.try_lock() }
++    fn guard(&self) -> LockResult<Self::Guard<'_>> { self.lock() }
++}
++impl<T> PreparationLock for ReleaseMutex<T> {
++    type Guard<'a> = ReleaseGuard<'a, T> where T: 'a;
++    fn try_guard(&self) -> TryLockResult<Self::Guard<'_>> { self.try_lock() }
++    fn guard(&self) -> LockResult<Self::Guard<'_>> { self.lock() }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(in crate::staged_streams) enum Leaf {
+     InitialTargetRevision,
+@@ -14,15 +33,15 @@
+     Routing,
+ }
+ 
+-pub(super) fn try_lock<'a, T>(
+-    lock: &'a Mutex<T>,
++pub(super) fn try_lock<'a, L: PreparationLock>(
++    lock: &'a L,
+     leaf: Leaf,
+-) -> ControlResult<Option<MutexGuard<'a, T>>> {
++) -> ControlResult<Option<L::Guard<'a>>> {
+     #[cfg(test)]
+     let _exclusion = fixture::exclude(lock, leaf);
+     #[cfg(not(test))]
+     let _ = leaf;
+-    match lock.try_lock() {
++    match lock.try_guard() {
+         Ok(guard) => Ok(Some(guard)),
+         Err(TryLockError::WouldBlock) => Ok(None),
+         // Poison is a terminal refusal, never a definite temporary exclusion.
+@@ -64,7 +83,7 @@
+         );
+         result
+     }
+-    pub(super) fn exclude<T>(lock: &Mutex<T>, leaf: Leaf) -> Option<MutexGuard<'_, T>> {
++    pub(super) fn exclude<L: PreparationLock>(lock: &L, leaf: Leaf) -> Option<L::Guard<'_>> {
+         let selected = NEXT.with(|slot| {
+             if slot.get().is_some_and(|(at, _)| at == leaf) {
+                 slot.take()
+@@ -74,11 +93,11 @@
+         });
+         match selected {
+             Some((_, Action::Hold)) => {
+-                Some(lock.lock().expect("fixture mutex was already poisoned"))
++                Some(lock.guard().ok().expect("fixture mutex was already poisoned"))
+             }
+             Some((_, Action::Poison)) => {
+                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+-                    let _held = lock.lock().expect("fixture mutex was already poisoned");
++                    let _held = lock.guard().ok().expect("fixture mutex was already poisoned");
+                     panic!("controlled exact private metadata poison");
+                 }));
+                 assert!(result.is_err());
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/metadata_release.rs b/crates/foundation/rvoip-core/src/staged_streams/metadata_release.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/metadata_release.rs
+@@ -0,0 +1,107 @@
++//! Release signal for the control metadata try-locks that refuse a Core call
++//! with `StreamControlError::MetadataBusy`.
++//!
++//! A caller refused busy reads [`epoch`] before its call and awaits
++//! [`released_after`] with that value: it resolves once any of these locks
++//! was released after the read, so a release that races the refusal is never
++//! lost. No timer is involved; the release itself is the event.
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use std::sync::{LockResult, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult};
++
++static EPOCH: AtomicU64 = AtomicU64::new(0);
++static WAITERS: AtomicUsize = AtomicUsize::new(0);
++static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
++
++/// The current release epoch. Read it before a Core call that may be refused
++/// `MetadataBusy`.
++pub fn epoch() -> u64 {
++    EPOCH.load(Ordering::SeqCst)
++}
++
++/// Resolves once a control metadata lock was released after `epoch` was read.
++pub async fn released_after(epoch: u64) {
++    struct Waiting;
++    impl Drop for Waiting {
++        fn drop(&mut self) {
++            WAITERS.fetch_sub(1, Ordering::SeqCst);
++        }
++    }
++    WAITERS.fetch_add(1, Ordering::SeqCst);
++    let _waiting = Waiting;
++    loop {
++        let notified = RELEASED.notified();
++        tokio::pin!(notified);
++        notified.as_mut().enable();
++        if EPOCH.load(Ordering::SeqCst) != epoch {
++            return;
++        }
++        notified.await;
++    }
++}
++
++fn released() {
++    EPOCH.fetch_add(1, Ordering::SeqCst);
++    if WAITERS.load(Ordering::SeqCst) != 0 {
++        RELEASED.notify_waiters();
++    }
++}
++
++/// A `Mutex` whose guard signals [`released_after`] waiters after it unlocks.
++pub struct ReleaseMutex<T>(Mutex<T>);
++
++impl<T> ReleaseMutex<T> {
++    pub fn new(value: T) -> Self {
++        Self(Mutex::new(value))
++    }
++    pub fn lock(&self) -> LockResult<ReleaseGuard<'_, T>> {
++        self.0
++            .lock()
++            .map(ReleaseGuard::new)
++            .map_err(|e| PoisonError::new(ReleaseGuard::new(e.into_inner())))
++    }
++    pub fn try_lock(&self) -> TryLockResult<ReleaseGuard<'_, T>> {
++        self.0.try_lock().map(ReleaseGuard::new).map_err(|e| match e {
++            TryLockError::WouldBlock => TryLockError::WouldBlock,
++            TryLockError::Poisoned(e) => {
++                TryLockError::Poisoned(PoisonError::new(ReleaseGuard::new(e.into_inner())))
++            }
++        })
++    }
++    pub fn is_poisoned(&self) -> bool {
++        self.0.is_poisoned()
++    }
++    /// Exclusive access needs no lock, so it signals nothing.
++    pub fn get_mut(&mut self) -> LockResult<&mut T> {
++        self.0.get_mut()
++    }
++}
++
++pub struct ReleaseGuard<'a, T>(Option<MutexGuard<'a, T>>);
++
++impl<'a, T> ReleaseGuard<'a, T> {
++    fn new(guard: MutexGuard<'a, T>) -> Self {
++        Self(Some(guard))
++    }
++}
++
++impl<T> std::ops::Deref for ReleaseGuard<'_, T> {
++    type Target = T;
++    fn deref(&self) -> &T {
++        self.0.as_deref().expect("held until drop")
++    }
++}
++
++impl<T> std::ops::DerefMut for ReleaseGuard<'_, T> {
++    fn deref_mut(&mut self) -> &mut T {
++        self.0.as_deref_mut().expect("held until drop")
++    }
++}
++
++impl<T> Drop for ReleaseGuard<'_, T> {
++    fn drop(&mut self) {
++        // Unlock first: a woken waiter must find the lock free.
++        drop(self.0.take());
++        released();
++    }
++}
++
