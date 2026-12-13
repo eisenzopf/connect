@@ -12,7 +12,6 @@ fn op(record: &str, phase: OperationPhase) -> OperationRecord {
         epoch: DEAD.into(),
         expires_at: None,
         reservation: None,
-        cancel_requested: false,
     }
 }
 
@@ -371,7 +370,6 @@ fn rehold_follows_how_each_operation_ends() {
     a.reservation = reserve("t1", 2);
     let mut b = op("b", OperationPhase::Unknown); // already Unknown
     b.reservation = reserve("t1", 1);
-    b.cancel_requested = true;
     let mut c = op("c", OperationPhase::Accepted); // closes Interrupted
     c.reservation = reserve("t1", 1);
     let mut h = op("h", OperationPhase::Interrupted); // already Interrupted
@@ -384,7 +382,7 @@ fn rehold_follows_how_each_operation_ends() {
     e.epoch = LIVE.into();
     let g = op("g", OperationPhase::Committing); // never reserved
     let plan = run(&[a, b, c, d, e, g, h], &[]);
-    let entry = |record: &str, tenant: &str, reserve: u16, cancel_requested: bool| Rehold {
+    let entry = |record: &str, tenant: &str, reserve: u16| Rehold {
         record: record.into(),
         original: OriginalId::new(format!("orig-{record}")).unwrap(),
         tenant: TenantId::new(tenant).unwrap(),
@@ -392,17 +390,17 @@ fn rehold_follows_how_each_operation_ends() {
             reserve,
             phase: Phase::InFlight {
                 unknown: true,
-                cancel_requested,
+                cancel_requested: false,
             },
         },
     };
     assert_eq!(
         plan.rehold,
         vec![
-            entry("a", "t1", 2, false),
-            entry("b", "t1", 1, true),
-            entry("c", "t1", 1, false),
-            entry("h", "t2", 4, false),
+            entry("a", "t1", 2),
+            entry("b", "t1", 1),
+            entry("c", "t1", 1),
+            entry("h", "t2", 4),
         ]
     );
 }
@@ -428,23 +426,21 @@ fn an_external_effect_makes_its_reservation_rehold() {
 
 /// A stream operation left open across a restart is re-held as a stream in
 /// its later stage, as the store counts an unknown or interrupted stream
-/// today: 1 journal unit, plus 2 and one receipt unless a cancel was
-/// requested.
+/// today: 3 journal units and one receipt.
 #[test]
 fn stream_operations_rehold_as_later_stage_streams() {
-    let stream = |record: &str, phase: OperationPhase, cancel_requested: bool| {
+    let stream = |record: &str, phase: OperationPhase| {
         let mut o = op(record, phase);
         o.reservation = held("t1", Reserved::Stream);
-        o.cancel_requested = cancel_requested;
         o
     };
-    let mut expired = stream("x", OperationPhase::Preparing, false);
+    let mut expired = stream("x", OperationPhase::Preparing);
     expired.expires_at = Some(1);
     let plan = run(
         &[
-            stream("a", OperationPhase::Accepted, false), // closes Interrupted
-            stream("b", OperationPhase::Committing, false), // closes Unknown
-            stream("c", OperationPhase::Unknown, true),   // already Unknown, cancelled
+            stream("a", OperationPhase::Accepted),   // closes Interrupted
+            stream("b", OperationPhase::Committing), // closes Unknown
+            stream("c", OperationPhase::Unknown),    // already Unknown
             expired,
         ],
         &[],
@@ -454,16 +450,16 @@ fn stream_operations_rehold_as_later_stage_streams() {
         .iter()
         .map(|h| (&*h.record, h.kind, h.units()))
         .collect();
-    let later = |cancel_requested| Kind::Stream {
+    let later = Kind::Stream {
         stage: StreamStage::Later,
-        cancel_requested,
+        cancel_requested: false,
     };
     assert_eq!(
         kinds,
         vec![
             (
                 "a",
-                later(false),
+                later,
                 Units {
                     journal: 3,
                     receipts: 1
@@ -471,7 +467,7 @@ fn stream_operations_rehold_as_later_stage_streams() {
             ),
             (
                 "b",
-                later(false),
+                later,
                 Units {
                     journal: 3,
                     receipts: 1
@@ -479,10 +475,10 @@ fn stream_operations_rehold_as_later_stage_streams() {
             ),
             (
                 "c",
-                later(true),
+                later,
                 Units {
-                    journal: 1,
-                    receipts: 0
+                    journal: 3,
+                    receipts: 1
                 }
             ),
         ]
@@ -671,7 +667,6 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
                     },
                 ),
             },
-            cancel_requested: rng.below(3) == 0,
         })
         .collect();
     let n_fx = rng.below(16) as usize;
@@ -955,10 +950,9 @@ fn property_rehold_is_exactly_the_unfinished_reservations() {
                     "seed {seed}: dead operation left {:?}",
                     o.phase
                 );
-                let open = u64::from(!o.cancel_requested);
                 let (journal, receipts) = match r.kind {
-                    Reserved::Native { reserve } => (u64::from(reserve) + open, open),
-                    Reserved::Stream => (1 + 2 * open, open),
+                    Reserved::Native { reserve } => (u64::from(reserve) + 1, 1),
+                    Reserved::Stream => (3, 1),
                     Reserved::Operation => (1, 1),
                     Reserved::DataWrite | Reserved::DtmfDelivery => (1, 0),
                 };

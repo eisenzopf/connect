@@ -120,13 +120,6 @@ pub struct OperationRecord {
     /// The capacity reservation this operation took when it was accepted, if
     /// any.
     pub reservation: Option<Reservation>,
-    /// In the new design a cancel has no durable record: it changes live
-    /// state, and the durable write is the finish with outcome Cancelled. So
-    /// this is absent at restart and the store passes `false`. An Unknown
-    /// operation is then re-held as not cancelled, over-reserving by at most
-    /// one slot until reconciliation finishes it. The field stays so a caller
-    /// that does know can say so.
-    pub cancel_requested: bool,
 }
 
 /// The capacity entry an operation took when it was accepted. Tenant and kind
@@ -272,13 +265,18 @@ pub enum Left {
 ///
 /// * `Native`: in flight with outcome unknown, `r` journal units (one row
 ///   per recipient plus the operation fact, what any finish other than
-///   Completed writes), plus the decision slot and one receipt unless a
-///   cancel was requested.
+///   Completed writes), plus the decision slot and one receipt.
 /// * `Stream`: stage `Later` (the store counts an unknown or interrupted
-///   stream as neither accepted nor preparing), 1 journal unit plus 2 and
-///   one receipt unless a cancel was requested.
+///   stream as neither accepted nor preparing), 3 journal units and one
+///   receipt.
 /// * `Operation`, `DataWrite`, `DtmfDelivery`: their units do not depend on
 ///   state.
+///
+/// Every entry is held as not cancelled. A cancel has no durable record in
+/// the new design (it changes live state, and the durable write is the
+/// finish with outcome Cancelled), so nothing at restart can say otherwise;
+/// an operation whose cancel was in flight over-reserves by at most one slot
+/// until it finishes.
 ///
 /// Without that room, a full quota could refuse an Unknown operation's
 /// reconciled finish, or an un-retried Interrupted original's finish as
@@ -299,20 +297,20 @@ impl Rehold {
 }
 
 /// The capacity entry of an unfinished operation after a restart: the entry
-/// as accepted, with the operation's cancel flag, in the form
-/// [`Kind::at_restart`] gives (the one mapping, kept in capacity).
-fn restart_kind(kind: Reserved, cancel_requested: bool) -> Kind {
+/// as accepted (not cancelled), in the form [`Kind::at_restart`] gives (the
+/// one mapping, kept in capacity).
+fn restart_kind(kind: Reserved) -> Kind {
     let accepted = match kind {
         Reserved::Native { reserve } => Kind::Native {
             reserve,
             phase: Phase::InFlight {
                 unknown: false,
-                cancel_requested,
+                cancel_requested: false,
             },
         },
         Reserved::Stream => Kind::Stream {
             stage: StreamStage::Accepted,
-            cancel_requested,
+            cancel_requested: false,
         },
         Reserved::Operation => Kind::Operation,
         Reserved::DataWrite => Kind::DataWrite,
@@ -460,7 +458,7 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
                 record: op.record.clone(),
                 original: op.original.clone(),
                 tenant: reservation.tenant.clone(),
-                kind: restart_kind(reservation.kind, op.cancel_requested),
+                kind: restart_kind(reservation.kind),
             });
         }
         let Some((to, reason)) = decision else {
