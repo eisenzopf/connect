@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;

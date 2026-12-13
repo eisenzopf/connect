@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Boundary and revocation counterexamples at the normalized reducer entry.
 use connect_orchestration::{
     production_model, Effect, EventId, Outcome, ReduceError, State, Value, Values,

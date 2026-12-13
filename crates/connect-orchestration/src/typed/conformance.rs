@@ -415,7 +415,7 @@ fn typed_steps_leave_out_every_superseded_v2_row() {
         assert_eq!(events.contains(event.id()), runtime, "{}", event.id());
     }
     for gone in ["operation.reconcile", "effect-deadline", "move.not-applied"] {
-        let id = crate::EventId::parse(gone).unwrap();
+        let id = crate::EventId::parse(gone).expect("a v2 event the chart defines");
         if id
             .definition()
             .rows

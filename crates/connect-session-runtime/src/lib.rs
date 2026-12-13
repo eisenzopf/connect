@@ -12,6 +12,7 @@
 //! Store worker, media work to the rvoip adapter) and feed completions back in
 //! a later turn. Packets never enter this crate. [`Host`] routes effects so
 //! that media work never waits behind a durable write.
+#![cfg_attr(test, allow(clippy::unwrap_used))] // Panics are deliberate assertions in unit tests.
 
 pub mod binding;
 pub mod capacity;

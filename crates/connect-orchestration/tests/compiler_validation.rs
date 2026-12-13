@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Negative builds against the real chart and the same validators used by build.rs.
 #[path = "../build_support/generate.rs"]
 mod generate;

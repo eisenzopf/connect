@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Boundary checks over the workspace sources.
 
 use std::path::{Path, PathBuf};

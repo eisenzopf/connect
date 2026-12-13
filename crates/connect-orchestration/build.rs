@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Build-time generator: writing into a String cannot fail, and a malformed chart must abort the build.
 #[path = "build_support/generate.rs"]
 mod generate;
 #[path = "build_support/model.rs"]

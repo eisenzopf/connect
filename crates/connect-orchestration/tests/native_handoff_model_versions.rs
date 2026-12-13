@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Release provenance, directional policy, and the unchanged rules that make
 //! the V1 and V2 native handoff observations readable under model V3.
 #[path = "../build_support/recovery.rs"]

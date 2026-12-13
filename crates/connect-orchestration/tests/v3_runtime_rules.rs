@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Model V3 rules the validator required: a terminal Unknown never changes,
 //! a withdrawn permit returns only under a strictly newer epoch, and the
 //! runtime groups exclude every V2 row an approved rule replaced.
