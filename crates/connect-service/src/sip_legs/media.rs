@@ -140,6 +140,12 @@ impl RuntimeLegPolicy {
         self.gate().downlink
     }
 
+    /// The phone may send into the Session now (its DTMF is forwarded only
+    /// while this holds).
+    pub(crate) fn may_send(&self) -> bool {
+        self.gate().uplink
+    }
+
     /// The leg's owner principal.
     pub(crate) fn principal(&self) -> &AuthenticatedPrincipal {
         &self.facts.principal
@@ -410,10 +416,118 @@ impl MediaAuthorityLease for Lease {
 }
 
 impl RuntimeLegPolicy {
+    /// A consultation's audience change as it touches this leg, decided
+    /// against the runtime owner's route table and the Session gate, never
+    /// connect-store rows (boundary entry 14 (e)). A runtime leg is never a
+    /// private or muted-on-activation member here; a changed programme for
+    /// it may name only current senders of its own Session, and only while
+    /// the gate lets the leg receive.
+    pub(crate) fn audience_admits(
+        &self,
+        request: &rvoip_core::staged_streams::audience::AudioAudienceRequest,
+    ) -> ControlResult<()> {
+        let table = self.view.current();
+        let gate = self.gate_of(&table);
+        let me = &self.facts.connection;
+        if !self.in_owner_snapshot()
+            || request.private_connections.contains(me)
+            || request.activate_muted.as_ref() == Some(me)
+        {
+            return Err(StreamControlError::Authority);
+        }
+        if let Some(sources) = request.receivers.get(me) {
+            let members = sources.iter().all(|source| match source {
+                rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Connection(id) => {
+                    connect_session_runtime::ConnectionId::new(id.as_str())
+                        .is_ok_and(|c| table.sends(&c))
+                }
+                _ => false,
+            });
+            if !gate.downlink || !members {
+                tracing::debug!(target: "connect_service::sip_legs", members, ?gate,
+                    "Runtime leg audience change refused");
+                return Err(StreamControlError::Authority);
+            }
+        }
+        Ok(())
+    }
+
+    /// The control lease for an admitted audience change: every later
+    /// owner is re-derived from the gate, and receive sources must still be
+    /// senders of the leg's Session.
+    pub(crate) fn audience_lease(
+        &self,
+        scope: &MediaScope<'_>,
+        cancel: CancellationToken,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        Ok(Box::new(AudienceLease {
+            lease: self.lease(scope)?,
+            cancel,
+        }))
+    }
+
     /// Core committed the leg's prepared media: later owners carry the
     /// active connection binding.
     pub(crate) fn committed(&self, prepared: Arc<PreparedMediaObservation>) {
         self.proof.store(Some(prepared));
+    }
+}
+
+struct AudienceLease {
+    lease: Lease,
+    cancel: CancellationToken,
+}
+
+impl AudienceLease {
+    fn receiving(
+        &self,
+        connection: &ConnectionId,
+        session: &SessionId,
+        conversation: &ConversationId,
+    ) -> ControlResult<Box<MediaOwner>> {
+        let p = &self.lease.policy;
+        let table = p.view.current();
+        let sends = connect_session_runtime::ConnectionId::new(connection.as_str())
+            .is_ok_and(|c| table.sends(&c));
+        if self.cancel.is_cancelled()
+            || !sends
+            || !p.live.is_live()
+            || !table.receives(p.facts.attachment.as_str())
+            || *session != p.facts.session
+            || *conversation != p.facts.conversation
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let mut owner = p.rederive()?;
+        owner.may_route_source = true;
+        Ok(Box::new(owner))
+    }
+}
+
+impl MediaAuthorityLease for AudienceLease {
+    fn authority(&self) -> &MediaOwner {
+        self.lease.authority()
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.lease.expires_at()
+    }
+    fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
+        if self.cancel.is_cancelled() {
+            return Err(StreamControlError::Authority);
+        }
+        self.lease.control_owner()
+    }
+    fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
+        self.receiving(&source.connection, &source.session, &source.conversation)
+    }
+    fn control_participant_receive(
+        &self,
+        source: &MediaParticipantSource,
+    ) -> ControlResult<Box<MediaOwner>> {
+        if source.medium != Medium::Audio {
+            return Err(StreamControlError::Authority);
+        }
+        self.receiving(&source.connection, &source.session, &source.conversation)
     }
 }
 

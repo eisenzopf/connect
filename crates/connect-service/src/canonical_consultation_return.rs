@@ -277,9 +277,12 @@ impl Runtime {
                 .map(|source| source.runtime_connection_id())
                 .chain(sips.iter().map(|source| source.runtime_connection_id()))
                 .collect::<BTreeSet<_>>();
+            // Runtime legs are the runtime's (boundary entry 14 (e)); the
+            // Store-backed comparison covers only the legs it owns.
             let planned = plan
                 .expected_receiver_revisions()
                 .keys()
+                .filter(|id| self.media.runtime_leg(id).is_none())
                 .map(|id| id.as_str())
                 .collect::<BTreeSet<_>>();
             if current != planned {
@@ -368,9 +371,14 @@ impl Runtime {
             }
         };
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
+        let observation =
+            crate::canonical_consultation::store_observation(&self.media, observation);
         let receipt = Arc::new(attempt.applied(
             observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
+            crate::canonical_consultation::store_metadata(
+                &self.media,
+                crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
+            ),
         )?);
         self.consultation_returns
             .lock()
@@ -379,12 +387,14 @@ impl Runtime {
         let carry_failed = !self.carry_audio_audience_commit(handle.commit(), &invocation);
         drop(invocation);
         #[cfg(feature = "test-support")]
-        self.media.await_replacement_projection_for_test(
-            &format!("private-return:{}", origin.request().operation_id),
-            false,
-            tokio::time::Instant::now() + Duration::from_secs(20),
-            &self.stop,
-        ).await?;
+        self.media
+            .await_replacement_projection_for_test(
+                &format!("private-return:{}", origin.request().operation_id),
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(20),
+                &self.stop,
+            )
+            .await?;
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = receipt.clone();

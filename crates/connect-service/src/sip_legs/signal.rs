@@ -87,13 +87,19 @@ struct Job {
 pub(crate) struct RvoipSignal {
     jobs: Mutex<HashMap<CallId, Job>>,
     operations: Arc<dyn TelephoneOperations>,
+    /// An uncertain dial begin stops the outbound worker (`worker-exited`).
+    readiness: Option<Arc<crate::readiness::OperationalReadiness>>,
 }
 
 impl RvoipSignal {
-    pub(crate) fn new(operations: Arc<dyn TelephoneOperations>) -> Arc<Self> {
+    pub(crate) fn supervised(
+        operations: Arc<dyn TelephoneOperations>,
+        readiness: Option<Arc<crate::readiness::OperationalReadiness>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             jobs: Mutex::new(HashMap::new()),
             operations,
+            readiness,
         })
     }
 
@@ -165,8 +171,19 @@ impl SipSignal for RvoipSignal {
         else {
             return;
         };
-        if let Some(job) = self.jobs().get(&call_id) {
+        let unsent = if let Some(job) = self.jobs().get(&call_id) {
             job.hangup.cancel();
+            job.invite.is_some()
+        } else {
+            false
+        };
+        // The dial begin's durable write is uncertain and no INVITE went:
+        // the outbound worker cannot continue safely (restart recovery
+        // closes the row). This is never a remote rejection.
+        if unsent && cause == EndCause::Unknown {
+            if let Some(readiness) = &self.readiness {
+                readiness.fail("sip-outbound");
+            }
         }
         if let Some(original) = original {
             let operations = self.operations.clone();
@@ -1088,15 +1105,54 @@ impl Leg {
             .operations
             .finish(&self.original, LegOutcome::Connected)
             .await;
-        let context = keeper
+        let (context, controller, policy) = keeper
             .lock()
             .map_err(|_| Error::storage())?
             .as_ref()
-            .map(|(context, _, _)| context.clone())
+            .map(|(context, controller, policy)| {
+                (context.clone(), controller.clone(), policy.clone())
+            })
             .ok_or_else(Error::forbidden)?;
+        // The phone's DTMF goes to the natives through the runtime path
+        // (boundary entry 14 (e)); the Store never sees this leg.
+        let mut received = None;
         // Established: watch the admitted dialog until either side ends it.
         loop {
+            if received.is_none() {
+                received = self
+                    .me
+                    .adapter
+                    .subscribe_managed_dtmf_source(
+                        &self.runtime.core,
+                        self.facts.connection.clone(),
+                        &controller,
+                        self.facts.principal.clone(),
+                    )
+                    .ok();
+            }
+            let input = async {
+                match received.as_mut() {
+                    Some(subscription) => subscription.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! { biased;
+                observed = input => match observed {
+                    Some(observed) => {
+                        if let Err(error) = self
+                            .runtime
+                            .enqueue_runtime_received_dtmf(policy.clone(), observed)
+                        {
+                            tracing::debug!(target: "connect_service::sip_legs", code = %error.code,
+                                "Runtime leg received DTMF refused");
+                        }
+                        continue;
+                    }
+                    None => {
+                        received = None;
+                        continue;
+                    }
+                },
                 _ = self.hangup.cancelled() => return Ok(()),
                 _ = self.runtime.stop.cancelled() => {
                     let _ = host.hang_up(self.call_id.as_str(), EndCause::Shutdown);
@@ -1128,7 +1184,7 @@ impl crate::Service {
         legacy: Arc<dyn SessionInitializer>,
     ) -> Result<Arc<RuntimeInitializer>> {
         let telephone = super::durable::DurableTelephone::new(self.durable()?);
-        let signal = RvoipSignal::new(telephone.clone());
+        let signal = RvoipSignal::supervised(telephone.clone(), Some(self.readiness.clone()));
         let limits = self.store.limits();
         let budget = |limit| connect_session_runtime::capacity::Budget {
             limit,

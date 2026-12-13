@@ -96,6 +96,12 @@ impl Runtime {
     ) -> bool {
         let mut carried = true;
         for connection in commit.connections() {
+            // A runtime leg's routes follow its Session gate; the commit is
+            // carried while the leg is in the owner snapshot.
+            if let Some(leg) = self.media.runtime_leg(connection) {
+                carried &= leg.in_owner_snapshot();
+                continue;
+            }
             carried &= match self
                 .media
                 .observe_sip_audio_audience_commit(connection, commit, invocation)
@@ -373,8 +379,13 @@ impl Runtime {
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
         let store = self.media.store.clone();
-        let Some(lease) =
-            store_call(move || store.prepare_native_consultation(read, descriptor)).await?
+        let Some(lease) = store_call(move || store.prepare_native_consultation(read, descriptor))
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %record, phase = "store-prepare", code = %error.code,
+                        "Native consultation preparation refused");
+            })?
         else {
             return Ok(());
         };
@@ -405,7 +416,13 @@ impl Runtime {
             }
         };
         let store = self.media.store.clone();
-        store_call(move || store.begin_native_consultation(lease, read)).await
+        store_call(move || store.begin_native_consultation(lease, read))
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(target: "connect_service::canonical_consultation",
+                    original = %record, phase = "store-begin", code = %error.code,
+                    "Native consultation begin refused");
+            })
         }.await;
         let (attempt, read) = match started {
             Ok(value) => value,
@@ -503,9 +520,14 @@ impl Runtime {
         };
         let (outcome, handle) = applied;
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
+        let observation =
+            crate::canonical_consultation::store_observation(&self.media, observation);
         let receipt = Arc::new(attempt.applied(
             observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())?,
+            crate::canonical_consultation::store_metadata(
+                &self.media,
+                crate::canonical_runtime::capture_audience_metadata(handle.audience().commit())?,
+            ),
         )?);
         self.consultation_audiences
             .lock()
@@ -661,6 +683,40 @@ impl Runtime {
 /// A runtime SIP leg is checked here against the runtime's leg state (live
 /// and a current member of the Session owner's snapshot) and left out of
 /// what the Store sees; Store legs stay for the Store's own checks.
+/// The Store's view of an applied audience: runtime legs are settled by the
+/// runtime and never named to connect-store (boundary entry 14 (e)).
+pub(super) fn store_observation(
+    media: &crate::canonical_media::Policy,
+    mut observation: serde_json::Value,
+) -> serde_json::Value {
+    let runtime = |id: &str| {
+        media
+            .runtime_leg(&rvoip_core::ids::ConnectionId::from_string(id.to_owned()))
+            .is_some()
+    };
+    if let Some(revisions) = observation["receiver_revisions"].as_object_mut() {
+        revisions.retain(|id, _| !runtime(id));
+    }
+    if let Some(departed) = observation["departed_connections"].as_array_mut() {
+        departed.retain(|id| !id.as_str().is_some_and(runtime));
+    }
+    observation
+}
+
+/// Captured audience metadata without runtime legs, matching
+/// [`store_observation`].
+pub(super) fn store_metadata(
+    media: &crate::canonical_media::Policy,
+    mut metadata: connect_protocol::native_audience::AudienceMetadata,
+) -> connect_protocol::native_audience::AudienceMetadata {
+    metadata.retain(|id, _| {
+        media
+            .runtime_leg(&rvoip_core::ids::ConnectionId::from_string(id.clone()))
+            .is_none()
+    });
+    metadata
+}
+
 pub(super) fn store_descriptor(
     media: &crate::canonical_media::Policy,
     plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,

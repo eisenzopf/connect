@@ -502,3 +502,94 @@ fn a_dtmf_write_to_a_revoked_runtime_leg_is_refused() {
         "no controller was committed for it"
     );
 }
+
+fn audience(
+    f: &LegFacts,
+    sources: Option<Vec<&str>>,
+) -> rvoip_core::staged_streams::audience::AudioAudienceRequest {
+    use rvoip_core::staged_streams::audio_subscriptions::AudioSubscription;
+    let mut receivers = std::collections::BTreeMap::new();
+    if let Some(sources) = sources {
+        receivers.insert(
+            f.connection.clone(),
+            sources
+                .into_iter()
+                .map(|s| AudioSubscription::Connection(ConnectionId::from_string(s)))
+                .collect(),
+        );
+    }
+    rvoip_core::staged_streams::audience::AudioAudienceRequest {
+        operation_id: "opr-consult".into(),
+        expected_revision: 1,
+        private_connections: BTreeSet::new(),
+        receivers,
+        activate_muted: None,
+    }
+}
+
+/// Counter-test (round 10): a private-audience change for a runtime leg is
+/// decided by the runtime owner's audience; naming a non-member is refused.
+#[test]
+fn a_private_audience_change_naming_a_non_member_is_refused() {
+    let p = principal();
+    let f = facts(&p);
+    let (_runtime, _slot, view) = gate(BOTH);
+    let policy = RuntimeLegPolicy::new(f.clone(), view, live());
+    assert!(
+        policy.audience_admits(&audience(&f, None)).is_ok(),
+        "an untouched leg"
+    );
+    assert!(
+        policy
+            .audience_admits(&audience(&f, Some(vec![OTHER])))
+            .is_ok(),
+        "a current sender of the leg's Session"
+    );
+    assert!(
+        policy
+            .audience_admits(&audience(&f, Some(vec![OTHER, "conn-stranger"])))
+            .is_err(),
+        "a source outside the owner's audience is refused"
+    );
+    let mut private = audience(&f, None);
+    private.private_connections.insert(f.connection.clone());
+    assert!(
+        policy.audience_admits(&private).is_err(),
+        "never a private member"
+    );
+}
+
+#[test]
+fn an_audience_change_for_a_revoked_runtime_leg_is_refused() {
+    let p = principal();
+    let f = facts(&p);
+    let (runtime, slot, view) = gate(BOTH);
+    let policy = RuntimeLegPolicy::new(f.clone(), view, live());
+    runtime
+        .turn(slot, 1, |s| s.fence_connection(&f.attachment))
+        .unwrap();
+    assert!(policy.audience_admits(&audience(&f, None)).is_err());
+}
+
+/// Counter-test (round 10): DTMF from a revoked runtime leg is not
+/// delivered; the source side refuses before any route or Store work.
+#[test]
+fn dtmf_from_a_revoked_runtime_leg_is_not_delivered() {
+    use crate::canonical_received_dtmf::runtime_sources::source_forwards;
+    let p = principal();
+    let f = facts(&p);
+    let (runtime, slot, view) = gate(BOTH);
+    let policy = RuntimeLegPolicy::new(f.clone(), view, live());
+    assert!(
+        source_forwards(&policy),
+        "a live permitted leg forwards DTMF"
+    );
+    let phone = connect_session_runtime::ParticipantId::new(PHONE).unwrap();
+    runtime
+        .turn(slot, 1, |s| s.permit_for_test(&phone, None))
+        .unwrap();
+    assert!(
+        !source_forwards(&policy),
+        "the revoked leg forwards nothing"
+    );
+}

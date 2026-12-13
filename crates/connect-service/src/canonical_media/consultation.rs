@@ -4,7 +4,10 @@ use connect_store::{NativeConsultationRead, NativeHandoffRead, NativeMediaRead, 
 
 #[derive(Clone)]
 pub(crate) enum AudienceRead {
-    Consult(Arc<NativeConsultationRead>, Option<Arc<connect_store::NativePrivateConsultationSeal>>),
+    Consult(
+        Arc<NativeConsultationRead>,
+        Option<Arc<connect_store::NativePrivateConsultationSeal>>,
+    ),
     Return(Arc<NativeReturnRead>),
     Handoff(Arc<NativeHandoffRead>),
 }
@@ -138,6 +141,15 @@ impl MediaAuthorityLease for HeldAudience {
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
+        // A runtime SIP leg as the source: its side is the runtime gate
+        // (the leg may send now), never a connect-store row.
+        if let Some(leg) = i.policy.runtime_leg(&source.connection) {
+            if !i.read.current() || matches!(&i.read, AudienceRead::Handoff(_)) {
+                return Err(StreamControlError::Authority);
+            }
+            leg.admits_physical_source(source)?;
+            return Ok(Box::new(i.owner(&self.target, true)?));
+        }
         let sip = if matches!(&i.read, AudienceRead::Handoff(_)) {
             None
         } else {
@@ -181,6 +193,13 @@ impl MediaAuthorityLease for HeldAudience {
         source: &rvoip_core::staged_streams::MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
+        if let Some(leg) = i.policy.runtime_leg(&source.connection) {
+            if !i.read.current() || matches!(&i.read, AudienceRead::Handoff(_)) {
+                return Err(StreamControlError::Authority);
+            }
+            leg.admits_source(source)?;
+            return Ok(Box::new(i.owner(&self.target, true)?));
+        }
         let sip = if matches!(&i.read, AudienceRead::Handoff(_)) {
             None
         } else {
@@ -535,6 +554,45 @@ impl HeldSipAudience {
     }
 }
 impl AudienceInvocation {
+    /// A consultation's audience control on a runtime SIP leg: decided by
+    /// the leg's runtime owner and Session gate, never connect-store rows.
+    pub(crate) fn runtime_control(
+        &self,
+        policy: &Policy,
+        leg: &crate::sip_legs::media::RuntimeLegPolicy,
+        scope: &MediaScope<'_>,
+        intent: &MediaControlIntent<'_>,
+    ) -> ControlResult<MediaControl> {
+        let MediaControlIntent::AudioAudience { plan } = intent else {
+            return Err(StreamControlError::Authority);
+        };
+        if !std::ptr::eq(policy, Arc::as_ptr(&self.policy))
+            || !self.read.current()
+            || self.cancel.is_cancelled()
+            || !self.plan.same_intent(plan)
+            || !matches!(
+                self.read,
+                AudienceRead::Consult(..) | AudienceRead::Return(_)
+            )
+        {
+            tracing::debug!(target: "connect_service::sip_legs",
+                current = self.read.current(), same = self.plan.same_intent(plan),
+                "Runtime leg audience invocation refused");
+            return Err(StreamControlError::Authority);
+        }
+        leg.audience_admits(plan.request()).inspect_err(|_| {
+            tracing::debug!(target: "connect_service::sip_legs",
+                in_snapshot = leg.in_owner_snapshot(),
+                receivers = plan.request().receivers.len(),
+                "Runtime leg audience refused");
+        })?;
+        let remaining = (self.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        MediaControl::new(
+            leg.audience_lease(scope, self.cancel.clone())?,
+            self.cancel.clone(),
+            tokio::time::Instant::now() + Duration::from_secs(remaining),
+        )
+    }
     pub(crate) fn telephone_control(
         &self,
         policy: &crate::telephone_replacement::media::Policy,

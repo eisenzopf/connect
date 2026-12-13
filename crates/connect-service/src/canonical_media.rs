@@ -1688,6 +1688,9 @@ impl MediaPolicy for Policy {
             return i.media_control(scope, intent);
         }
         if let Some(leg) = self.runtime_leg(scope.connection) {
+            if let Some(i) = held.downcast_ref::<consultation::AudienceInvocation>() {
+                return i.runtime_control(self, &leg, scope, intent);
+            }
             return leg.current_control(scope, intent, held);
         }
         if let Some(target) = self.initial_target(scope.connection)? {
