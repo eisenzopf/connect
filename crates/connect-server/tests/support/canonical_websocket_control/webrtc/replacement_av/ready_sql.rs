@@ -60,48 +60,57 @@ async fn reached_after_resume(
     }
 }
 
-fn original_resources(
-    f: &Fixture,
-    record: &str,
-) -> TestResult<Vec<(String, String, u64, u64, String)>> {
-    let sql = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let mut statement = sql.prepare("SELECT provider,id,attempt,submission_generation,state FROM operation_effects WHERE operation_record_id=?1 AND provider IN ('native-replacement-prepare','native-replacement-allocate','native-replacement-start','native-replacement-attach','native-replacement-activate') ORDER BY provider")?;
-    let rows: Vec<(String, String, u64, u64, String)> = statement
-        .query_map([record], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+/// E-e: was the five confirmed first-attempt Store resource effects
+/// (prepare, allocate, start, attach, activate). Under D6 they are owner
+/// phases: Prepared, Allocated, Started and the attach and activate media
+/// phases recorded ok, each exactly once, with no uncertain stage. Returns
+/// those owner phase entries so later reads can compare them unchanged.
+fn original_resources(f: &Fixture, operation: &str) -> TestResult<Vec<String>> {
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(operation)
+        .ok_or("owner holds no original replace")?;
+    let name = |p: &str| p.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_owned();
+    let rows: Vec<String> = owner
+        .phases
+        .iter()
+        .filter(|p| {
+            matches!(name(p).as_str(), "Prepared" | "Allocated" | "Started")
+                || (name(p) == "MediaPhaseRecorded"
+                    && (p.contains("phase: \"attach\"") || p.contains("phase: \"activate\"")))
+        })
+        .cloned()
+        .collect();
     assert_eq!(
         rows.len(),
         5,
         "all exact original resources exist before Ready"
     );
     for row in &rows {
-        assert_eq!((row.2, row.3, row.4.as_str()), (1, 1, "confirmed"));
+        assert!(!row.contains("ok: false"), "{row}");
     }
+    assert!(!owner.phases.iter().any(|p| p.contains("Uncertain")), "{owner:?}");
     Ok(rows)
 }
 
 pub(super) async fn settle_both_under_real_sql_exclusion(
     f: &Fixture,
-    record: &str,
+    operation: &str,
     probe: Arc<AtomicUsize>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let mut release = None;
     let mut worker = None;
-    let original = original_resources(f, record)?;
+    let original = original_resources(f, operation)?;
     let observed = AssertUnwindSafe(async {
         for (before, held, dropped, after) in [(1,2,3,5),(5,6,7,8)] {
             reached(&probe,before,until).await?;
-            assert_eq!(original_resources(f,record)?,original);
+            assert_eq!(original_resources(f,operation)?,original);
             if before==1 {
-                let sql=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-                let committed:u64=sql.query_row("SELECT COUNT(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1",[record],|r|r.get(0))?;
-                assert_eq!(committed,0,"no Commit before the original valid Ready capture");
+                // E-e: a started commit step is the durable cut begin.
+                let view = f.server.service.replace_inspection_for_test(credential_of(f, operation)?.as_str(), operation).await?.ok_or("no replace")?;
+                assert_eq!(view.durable_effects.len(),0,"no Commit before the original valid Ready capture");
             }
             let store=f.server.store.clone();
             let(entered_tx,entered_rx)=oneshot::channel();
@@ -116,13 +125,13 @@ pub(super) async fn settle_both_under_real_sql_exclusion(
             // The actual failed factory emits this ONLY after all original,
             // reply and fresh exact custody aliases have been dropped.
             reached(&probe,dropped,until).await?;
-            assert_eq!(original_resources(f,record)?,original);
+            assert_eq!(original_resources(f,operation)?,original);
             release.take().unwrap().send(()).map_err(|_|"original Ready SQL owner already ended")?;
             worker.take().unwrap().await??;
             let resume=if dropped==3 {9} else {10};
             probe.store(resume,Ordering::Release);
             reached_after_resume(&probe,resume,after,until).await?;
-            assert_eq!(original_resources(f,record)?,original);
+            assert_eq!(original_resources(f,operation)?,original);
         }
         assert_eq!(probe.load(Ordering::Acquire),8);
         assert!(tokio::time::Instant::now()<until,"the original Ready cutoff never renews");
@@ -156,13 +165,13 @@ pub(super) async fn settle_both_under_real_sql_exclusion(
 /// dropped the exact original and fresh authority; no fake guard or SQL edit.
 pub(super) async fn revoke_after_pre_capture_busy(
     f: &Fixture,
-    record: &str,
+    operation: &str,
     credential: &str,
     probe: Arc<AtomicUsize>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let admin = f.server.store.authenticate(&f.admin)?;
-    let original = original_resources(f, record)?;
+    let original = original_resources(f, operation)?;
     let mut release = None;
     let mut worker = None;
     let observed=AssertUnwindSafe(async {
@@ -177,17 +186,20 @@ pub(super) async fn revoke_after_pre_capture_busy(
         tokio::time::timeout_at(until,entered_rx).await??;
         probe.store(2,Ordering::Release);
         reached(&probe,3,until).await?;
-        assert_eq!(original_resources(f,record)?,original);
+        assert_eq!(original_resources(f,operation)?,original);
         release.take().unwrap().send(()).map_err(|_|"original Ready SQL owner already ended")?;
         worker.take().unwrap().await??;
-        let store=f.server.store.clone();let credential=credential.to_owned();
+        let store=f.server.store.clone();let revoking=credential.to_owned();
         // Keep and join the original real Writer task even on failure. The
         // same original Ready stays at its test rendezvous until this finishes.
-        let revoked=tokio::task::spawn_blocking(move ||store.revoke(&admin,&credential)).await??;
+        let revoked=tokio::task::spawn_blocking(move ||store.revoke(&admin,&revoking)).await??;
         let _=revoked;
         assert_eq!(probe.load(Ordering::Acquire),3,"no capture while original Ready waits grant-free");
-        let sql=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let accepted:u64=sql.query_row("SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1 AND provider IN ('native-replacement-readiness','native-replacement-commit') AND state='confirmed'",[record],|r|r.get(0))?;
+        // E-e: confirmed readiness is the owner's readiness phase recorded
+        // ok; confirmed commit is the durable cut begin settled confirmed.
+        let view = f.server.service.replace_inspection_for_test(credential, operation).await?.ok_or("no replace")?;
+        let accepted = usize::from(replace_confirmed(&view, "native-replacement-readiness"))
+            + view.durable_effects.iter().filter(|e| e.state == "confirmed").count();
         assert_eq!(accepted,0,"real revocation precedes Ready acceptance and Commit");
         assert!(tokio::time::Instant::now()<until);
         probe.store(9,Ordering::Release);
@@ -372,4 +384,13 @@ async fn ready_refusal_scope_requires_all_four_original_resources_and_exact_upda
             .is_err());
         assert_eq!(probe.load(Ordering::Acquire), expected);
     }
+}
+
+/// E-e: the credential that submitted the replace, from owner memory.
+fn credential_of(f: &Fixture, operation: &str) -> TestResult<String> {
+    Ok(f.server
+        .service
+        .replace_owner_for_test(operation)
+        .ok_or("owner holds no original replace")?
+        .credential)
 }

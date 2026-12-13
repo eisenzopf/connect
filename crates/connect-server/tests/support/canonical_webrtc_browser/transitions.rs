@@ -80,7 +80,24 @@ pub(super) async fn audit(f: &Fixture, probes: &[Value], report: &Value) -> Valu
         let h = serde_json::to_value(http.operation_get(op, scope).await.unwrap()).unwrap();
         assert_eq!(n, h);
         assert_eq!(n["state"], probe["terminal"]);
-        let effects:u64=c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1",[op],|r|r.get(0)).unwrap();
+        let effects: u64 = if probe["type"] == "connection.replace" {
+            // E-e: a refused runtime replace began nothing: no durable begin,
+            // and the owner (if it saw the replace at all) holds only the
+            // preflight refusal.
+            match f.server.service.replace_owner_for_test(op) {
+                Some(held) => {
+                    assert!(
+                        held.phases.iter().all(|p| p.starts_with("PreflightFailed")),
+                        "{held:?}"
+                    );
+                    let view = replace_view(&f, &held.credential, op).await;
+                    view.durable_effects.len() as u64
+                }
+                None => 0,
+            }
+        } else {
+            c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1",[op],|r|r.get(0)).unwrap()
+        };
         assert_eq!(effects, 0);
         if !probe["problem"].is_null() {
             assert_eq!(n["problem"], probe["problem"])

@@ -202,12 +202,14 @@ async fn canonical_chromium_public_b_two_session_moves_and_returns_adopt_same_wa
                     let proof:Value=serde_json::from_slice(&bytes).unwrap();
                     assert_eq!(proof["operation_id"],format!("{ORIGINAL}-{phase}-{sid}"));
                     let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-                    let(record,candidate,state):(String,String,String)=db.query_row(
-                        "SELECT n.operation_record_id,n.candidate_connection_id,o.state FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1",[format!("{ORIGINAL}-{phase}-{sid}")],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+                    // E-e: record and state through the one dispatch; candidate from owner memory.
+                    let(root,root_view,candidate)=replace_by_operation(&f,&format!("{ORIGINAL}-{phase}-{sid}")).await;
+                    let(record,state)=(root.record_id.clone(),root.state.as_str().to_owned());
                     assert_eq!(record,proof["record_id"]);assert_eq!(candidate,proof["connection_id"]);assert_eq!(state,"preparing");
                     let cut:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='cut-bound-post-f'",[&record],|row|row.get(0)).unwrap();
                     let cut:Value=serde_json::from_str(&cut).unwrap();assert_eq!(cut,proof["phase"]);
-                    let started:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')+(SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated'))",[&record],|row|row.get(0)).unwrap();
+                    // E-e: a commit step is the durable cut begin; the public video phase rows are kept (not an E-e table).
+                    let started:u64=root_view.durable_effects.len() as u64+db.query_row("SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated')",[&record],|row|row.get::<_,u64>(0)).unwrap();
                     assert_eq!(started,0,"real B callback/marker must precede any Commit/DecodedReady/Activated");
                     assert_eq!(proof["native"]["decoded_callbacks"].as_u64().unwrap()>0,true);
                     assert_eq!(proof["native"]["mid"],cut["binding"]["mid"]);
@@ -288,11 +290,14 @@ async fn canonical_chromium_public_b_two_session_moves_and_returns_adopt_same_wa
         for phase in 0..2 {for sid in 0..2 {
             let operation_id=format!("{ORIGINAL}-{phase}-{sid}");
             let proof=moves.iter().find(|row|row["operation_id"]==operation_id).unwrap();
-            let root=f.server.store.execute_operation_action(&source_credentials[phase],OperationAction::Get{operation_id:operation_id.clone()}).unwrap();
+            // E-e: through the one dispatch; the confirmed commit is the owner
+            // committed once and one confirmed durable cut begin.
+            let root=replace_record(&f,&source_credentials[phase],&operation_id).await;
+            let root_view=replace_view(&f,&source_credentials[phase],&operation_id).await;
             assert_eq!(root.state,OperationState::Completed);assert_eq!(root.record_id,proof["record_id"]);
-            assert!(root.effects.iter().any(|effect|effect.provider=="native-replacement-commit"&&effect.state==connect_protocol::transitions::EffectState::Confirmed));
-            let (source,candidate,generation):(String,String,u64)=db.query_row(
-                "SELECT o.connection_id,n.candidate_connection_id,n.generation FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",[&root.record_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+            assert!(replace_confirmed(&root_view,"native-replacement-commit"),"{root_view:?}");
+            let held=root_view.owner.as_ref().and_then(|o|o.candidate.clone()).expect("owner names the candidate");
+            let (source,candidate,generation)=(root.connection_id.clone().expect("replace names its connection"),held.connection_id,held.generation);
             assert_eq!(source,proof["source"]);assert_eq!(candidate,proof["target"]);assert_eq!(generation,phase as u64+2);
             let (source_state,source_generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[&source],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
             assert_eq!(source_state,"retired");assert_eq!(source_generation,phase as u64+2);

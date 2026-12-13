@@ -747,19 +747,13 @@ async fn full_replacement_case(
         .unwrap();
     let prepared = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let value = f
-                .server
-                .store
-                .execute_operation_action(
-                    &key.id,
-                    OperationAction::Get {
-                        operation_id: operation.into(),
-                    },
-                )
-                .unwrap();
-            if value.effects.iter().any(|e| {
-                e.provider == "native-replacement-prepare" && e.state == EffectState::Confirmed
-            }) {
+            // E-e: through the one operation dispatch; the confirmed
+            // prepare effect is the owner's Prepared phase.
+            let value = replace_record(&f, &key.id, operation).await;
+            if replace_confirmed(
+                &replace_view(&f, &key.id, operation).await,
+                "native-replacement-prepare",
+            ) {
                 break value;
             }
             assert!(
@@ -775,12 +769,23 @@ async fn full_replacement_case(
     .await
     .expect("original replacement preparation");
     let candidate = format!("replacement_{}", prepared.record_id);
+    // E-e: the reservation row is the owner's candidate: (record, candidate
+    // connection as the reservation identity, expiry, runtime connection,
+    // generation). Equality across later reads still detects any change.
     let original_reservation = || {
-        rusqlite::Connection::open_with_flags(&f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row(
-            "SELECT operation_record_id,reservation_id,expires_at,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?,
-                row.get::<_,i64>(2)?, row.get::<_,String>(3)?, row.get::<_,u64>(4)?))).unwrap()
+        let owner = f
+            .server
+            .service
+            .replace_owner_for_test(operation)
+            .expect("owner holds the original replace");
+        let c = owner.candidate.expect("owner names the candidate");
+        (
+            prepared.record_id.clone(),
+            c.connection_id,
+            c.expires_at,
+            c.runtime_connection_id,
+            c.generation,
+        )
     };
     let captured_reservation = original_reservation();
     assert_eq!(captured_reservation.0, prepared.record_id);
@@ -886,7 +891,7 @@ async fn full_replacement_case(
             started_record::settle_before_start_under_real_sql_exclusion(
                 &f,
                 &cid,
-                &prepared.record_id,
+                operation,
                 probe,
                 original_target_until
             ),
@@ -934,7 +939,7 @@ async fn full_replacement_case(
         ($received:expr, $physical_closed:expr, $negative_cleanup_until:expr,$boundary:expr,$public_problem:expr) => {{
             tokio::time::timeout_at($negative_cleanup_until, async {
                 loop {
-                    let current = record(&f, &target_config, operation);
+                    let current = replace_record(&f, &key.id, operation).await;
                     if matches!(
                         current.state,
                         OperationState::Failed | OperationState::Cancelled
@@ -948,15 +953,13 @@ async fn full_replacement_case(
             })
             .await
             .expect("same original failed RTC target and worker must retire");
-            let current = record(&f, &target_config, operation);
+            let current = replace_record(&f, &key.id, operation).await;
             assert_eq!(current.record_id, prepared.record_id);
             assert!(current.result.is_none());
-            assert!(!current.effects.iter().any(|effect| {
-                ["native-replacement-readiness", "native-replacement-commit"]
-                    .contains(&effect.provider.as_str())
-                    && effect.state == EffectState::Confirmed
-            }));
-            assert!(current.effects.iter().all(|effect| effect.attempt <= 1));
+            let view = replace_view(&f, &key.id, operation).await;
+            assert!(!replace_confirmed(&view, "native-replacement-readiness"), "{view:?}");
+            assert!(!replace_confirmed(&view, "native-replacement-commit"), "{view:?}");
+            assert!(replace_single_attempts(&view), "{view:?}");
             assert_eq!(original_reservation(), captured_reservation);
             assert_eq!(host.adapter().total_allocations(), 3);
             assert!(!host.adapter().is_connection_live(
@@ -1037,7 +1040,7 @@ async fn full_replacement_case(
     if let Some(probe) = record_probe {
         let result = started_record::settle_under_real_sql_exclusion(
             &f,
-            &prepared.record_id,
+            operation,
             probe,
             original_target_until,
         )
@@ -1094,18 +1097,16 @@ async fn full_replacement_case(
             "original-resource-admission",
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
-                    let current = record(&f, &target_config, operation);
+                    let current = replace_record(&f, &key.id, operation).await;
+                    let view = replace_view(&f, &key.id, operation).await;
                     if [
                         "native-replacement-start",
                         "native-replacement-attach",
                         "native-replacement-activate",
                     ]
                     .iter()
-                    .all(|provider| {
-                        current.effects.iter().any(|effect| {
-                            effect.provider == *provider && effect.state == EffectState::Confirmed
-                        })
-                    }) {
+                    .all(|provider| replace_confirmed(&view, provider))
+                    {
                         assert_eq!(current.state, OperationState::Preparing);
                         assert!(current.result.is_none());
                         break;
@@ -1116,19 +1117,8 @@ async fn full_replacement_case(
         )
         .await
         .expect("actual original RTC resource admission before private delay");
-        let original_reservation_expiry = || {
-            rusqlite::Connection::open_with_flags(
-                &f.config.database,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap()
-            .query_row(
-                "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-                [&prepared.record_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap()
-        };
+        // E-e: the reservation expiry is the owner's candidate expiry.
+        let original_reservation_expiry = || original_reservation().2;
         let original_expiry = original_reservation_expiry();
         // This is an actual wait after admission, not a modified clock/read
         // expiry. It crosses every <=5s start capture before this boundary.
@@ -1150,15 +1140,14 @@ async fn full_replacement_case(
             chrono::Utc::now().timestamp() < original_expiry,
             "the exact original reservation must still be valid"
         );
-        let current = record(&f, &target_config, operation);
+        let current = replace_record(&f, &key.id, operation).await;
         assert_eq!(current.record_id, prepared.record_id);
         assert_eq!(current.state, OperationState::Preparing);
         assert!(current.result.is_none());
-        assert!(!current
-            .effects
-            .iter()
-            .any(|effect| effect.provider == "native-replacement-readiness"
-                && effect.state == EffectState::Confirmed));
+        assert!(!replace_confirmed(
+            &replace_view(&f, &key.id, operation).await,
+            "native-replacement-readiness"
+        ));
         assert_eq!(host.adapter().total_allocations(), 3);
         assert_eq!(host.adapter().route_count(), 3);
         assert!(host.adapter().is_connection_live(&old_runtime));
@@ -1214,7 +1203,7 @@ async fn full_replacement_case(
     ready["payload"]["replacement_preparation"]["profile"] = json!("connect-replacement-ready-v1");
     ready["payload"]["replacement_preparation"]["readiness"] = observation;
     if let Some(boundary) = negative {
-        let before_boundary = record(&f, &target_config, operation);
+        let before_boundary = replace_record(&f, &key.id, operation).await;
         assert_eq!(before_boundary.record_id, prepared.record_id);
         assert_eq!(
             before_boundary.state,
@@ -1222,11 +1211,9 @@ async fn full_replacement_case(
             "negative boundary must act on a genuinely pending original"
         );
         assert!(before_boundary.result.is_none());
-        assert!(!before_boundary.effects.iter().any(|e| {
-            ["native-replacement-readiness", "native-replacement-commit"]
-                .contains(&e.provider.as_str())
-                && e.state == EffectState::Confirmed
-        }));
+        let view = replace_view(&f, &key.id, operation).await;
+        assert!(!replace_confirmed(&view, "native-replacement-readiness"), "{view:?}");
+        assert!(!replace_confirmed(&view, "native-replacement-commit"), "{view:?}");
         assert!(host
             .adapter()
             .is_connection_live(&rvoip_core::ids::ConnectionId::from_string(
@@ -1288,12 +1275,14 @@ async fn full_replacement_case(
                 // testing whether stale genuine readiness can revive it.
                 tokio::time::timeout_at(until,async {
                     loop {
-                        let current=record(&f,&target_config,operation);
+                        let current=replace_record(&f,&key.id,operation).await;
                         if matches!(current.state,OperationState::Failed|OperationState::Cancelled)
                             && !host.adapter().is_connection_live(&rvoip_core::ids::ConnectionId::from_string(captured_reservation.3.clone()))
                             && host.adapter().route_count()==2 && host.available_slots()==1 {
                             assert_eq!(current.record_id,prepared.record_id);
-                            assert!(!current.effects.iter().any(|e|["native-replacement-readiness","native-replacement-commit"].contains(&e.provider.as_str())&&e.state==EffectState::Confirmed));
+                            let view = replace_view(&f, &key.id, operation).await;
+                            assert!(!replace_confirmed(&view, "native-replacement-readiness"), "{view:?}");
+                            assert!(!replace_confirmed(&view, "native-replacement-commit"), "{view:?}");
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1390,7 +1379,7 @@ async fn full_replacement_case(
             ready_shape_refused(&mut target_peer, bad, expected),
         )
         .await;
-        let pending = record(&f, &target_config, operation);
+        let pending = replace_record(&f, &key.id, operation).await;
         assert_eq!(pending.state, OperationState::Preparing);
         assert!(pending.result.is_none());
         assert_eq!(connection_state(&f, "rtc-connection-0").1, 1);
@@ -1435,7 +1424,7 @@ async fn full_replacement_case(
             futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                 ready_sql::revoke_after_pre_capture_busy(
                     &f,
-                    &prepared.record_id,
+                    operation,
                     &key.id,
                     probe.clone(),
                     ready_until
@@ -1515,7 +1504,7 @@ async fn full_replacement_case(
         let done = private_marker::until_phase(
             Some(ready_until),
             "original-ready-completion",
-            completed(&f, &target_config, operation),
+            replace_completed(&f, &key.id, operation),
         )
         .await;
         if let Some(problem) = uncertain {
@@ -1537,7 +1526,7 @@ async fn full_replacement_case(
             futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                 ready_sql::settle_both_under_real_sql_exclusion(
                     &f,
-                    &prepared.record_id,
+                    operation,
                     probe,
                     ready_until,
                 )
@@ -1569,9 +1558,10 @@ async fn full_replacement_case(
     );
 
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
+    let done_view = replace_view(&f, &key.id, operation).await;
     assert!(
-        done.effects.iter().all(|e| e.attempt <= 1),
-        "no transport or movement attempt may replay"
+        replace_single_attempts(&done_view),
+        "no transport or movement attempt may replay: {done_view:?}"
     );
     for provider in [
         "native-replacement-prepare",
@@ -1582,15 +1572,9 @@ async fn full_replacement_case(
         "native-replacement-readiness",
         "native-replacement-commit",
     ] {
-        assert_eq!(
-            done.effects
-                .iter()
-                .filter(|e| e.provider == provider
-                    && e.state == EffectState::Confirmed
-                    && e.attempt == 1)
-                .count(),
-            1,
-            "missing exact original phase {provider}"
+        assert!(
+            replace_confirmed(&done_view, provider),
+            "missing exact original phase {provider}: {done_view:?}"
         );
     }
 
@@ -1627,7 +1611,7 @@ async fn full_replacement_case(
         ),
     )
     .await;
-    let recovered = record(&f, &target_config, operation);
+    let recovered = replace_record(&f, &key.id, operation).await;
     let observed =
         super::super::replacement::signed_original_status(&mut target_peer, &cid, operation).await;
     assert_eq!(observed["record_id"], done.record_id);
@@ -1636,7 +1620,12 @@ async fn full_replacement_case(
     assert_eq!(recovered.record_id, done.record_id);
     assert_eq!(recovered.state, OperationState::Completed);
     assert_eq!(recovered.result, done.result);
-    assert_eq!(recovered.effects, done.effects);
+    let recovered_view = replace_view(&f, &key.id, operation).await;
+    assert_eq!(recovered_view.durable_effects, done_view.durable_effects);
+    assert_eq!(
+        recovered_view.owner.as_ref().map(|o| &o.phases),
+        done_view.owner.as_ref().map(|o| &o.phases)
+    );
     assert_eq!(host.adapter().total_allocations(), 3);
     assert_eq!(host.adapter().route_count(), 2);
     let mut changed_observation = renew(ready.clone());
@@ -1659,13 +1648,18 @@ async fn full_replacement_case(
         ),
     )
     .await;
-    let unchanged = record(&f, &target_config, operation);
+    let unchanged = replace_record(&f, &key.id, operation).await;
     assert_eq!(
         super::super::replacement::signed_original_status(&mut target_peer, &cid, operation).await,
         observed
     );
     assert_eq!(unchanged.result, done.result);
-    assert_eq!(unchanged.effects, done.effects);
+    let unchanged_view = replace_view(&f, &key.id, operation).await;
+    assert_eq!(unchanged_view.durable_effects, done_view.durable_effects);
+    assert_eq!(
+        unchanged_view.owner.as_ref().map(|o| &o.phases),
+        done_view.owner.as_ref().map(|o| &o.phases)
+    );
     assert_eq!(host.adapter().route_count(), 2);
     assert_eq!(host.adapter().total_allocations(), 3);
     drain(&mut b);
@@ -1717,7 +1711,7 @@ async fn full_replacement_case(
     })
     .await
     .expect("exact original admitted RTC lifetime settles without source/control closure");
-    let after_media_end = record(&f, &target_config, operation);
+    let after_media_end = replace_record(&f, &key.id, operation).await;
     assert_eq!(after_media_end.record_id, done.record_id);
     assert_eq!(after_media_end.state, OperationState::Completed);
     assert_eq!(after_media_end.result, done.result);

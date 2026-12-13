@@ -214,19 +214,29 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
         .unwrap();
     let prepared = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
+            // E-e: a runtime replace answers through the one operation
+            // dispatch; "confirmed native-replacement-prepare effect" is the
+            // owner's Prepared phase, taken once.
             let value = f
                 .server
-                .store
-                .execute_operation_action(
+                .service
+                .replace_operation_for_test(
                     &key.id,
                     OperationAction::Get {
                         operation_id: operation.into(),
                     },
                 )
-                .unwrap();
-            if value.effects.iter().any(|e| {
-                e.provider == "native-replacement-prepare" && e.state == EffectState::Confirmed
-            }) {
+                .await
+                .unwrap()
+                .expect("runtime replace");
+            let view = f
+                .server
+                .service
+                .replace_inspection_for_test(&key.id, operation)
+                .await
+                .unwrap()
+                .expect("runtime replace");
+            if replace_phase_count(&view, "Prepared") == 1 {
                 break value;
             }
             assert!(
@@ -264,23 +274,26 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
     );
     offer["connid"] = json!(candidate);
     command(&mut target_peer, offer.clone()).await;
-    let allocated = record(&f, &target_config, operation);
+    let allocated = replace_record(&f, &key.id, operation).await;
     let observed = signed_original_status(&mut target_peer, &cid, operation).await;
     assert_eq!(observed["record_id"], allocated.record_id);
     assert_eq!(observed["state"], "preparing");
     assert!(observed.get("result").is_none());
     assert_eq!(allocated.state, OperationState::Preparing);
     assert!(allocated.result.is_none());
-    assert_eq!(
-        allocated
-            .effects
-            .iter()
-            .filter(|e| e.provider == "native-replacement-allocate"
-                && e.state == EffectState::Confirmed
-                && e.attempt == 1)
-            .count(),
-        1
-    );
+    // E-e: one confirmed first-attempt allocate effect is the owner's
+    // Allocated phase taken exactly once, with no uncertain allocation and
+    // no durable begin (allocation is not a durable effect under D6).
+    let view = f
+        .server
+        .service
+        .replace_inspection_for_test(&key.id, operation)
+        .await
+        .unwrap()
+        .expect("runtime replace");
+    assert_eq!(replace_phase_count(&view, "Allocated"), 1, "{view:?}");
+    assert_eq!(replace_phase_count(&view, "AllocationUncertain"), 0, "{view:?}");
+    assert!(view.durable_effects.is_empty(), "{view:?}");
     assert_eq!(host.adapter().route_count(), 3);
     assert_eq!(host.adapter().total_allocations(), 3);
     assert_eq!(host.available_slots(), 0);
@@ -302,7 +315,15 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
     assert_ne!(offer["id"], original_wire_id);
     assert_eq!(offer["operation_id"], operation);
     command(&mut target_peer, offer).await;
-    assert_eq!(record(&f, &target_config, operation), allocated);
+    assert_eq!(replace_record(&f, &key.id, operation).await, allocated);
+    let replayed = f
+        .server
+        .service
+        .replace_inspection_for_test(&key.id, operation)
+        .await
+        .unwrap()
+        .expect("runtime replace");
+    assert_eq!(replace_phase_count(&replayed, "Allocated"), 1, "{replayed:?}");
     assert_eq!(
         signed_original_status(&mut target_peer, &cid, operation).await,
         observed
@@ -352,3 +373,4 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
 }
+

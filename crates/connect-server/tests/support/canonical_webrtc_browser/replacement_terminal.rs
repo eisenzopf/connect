@@ -152,22 +152,24 @@ pub(super) async fn browser(root: &Path, directory: &Path, ca: &Path) -> (OwnedB
     .expect("original installed Chromium startup cutoff");
     (owner, port)
 }
-fn original_root(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
+/// E-e: the runtime replace through the one operation dispatch, and its
+/// inspection (owner memory and connect-durable attempts).
+async fn original_root(
+    f: &Fixture,
+) -> (
+    connect_protocol::transitions::OperationRecord,
+    connect_service::ReplaceInspection,
+) {
     let credential = f
         .server
         .store
         .authenticate(&f.client.credential)
         .unwrap()
         .credential_id;
-    f.server
-        .store
-        .execute_operation_action(
-            &credential,
-            OperationAction::Get {
-                operation_id: ORIGINAL.into(),
-            },
-        )
-        .unwrap()
+    (
+        replace_record(f, &credential, ORIGINAL).await,
+        replace_view(f, &credential, ORIGINAL).await,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -328,15 +330,20 @@ async fn canonical_chromium_connected_candidate_close_notifies_exact_pending_roo
         assert_eq!(waiting["close_already_attempted"],false);
         let credential=f.server.store.authenticate(&f.client.credential).unwrap().credential_id;
         let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let (record,runtime,candidate,generation):(String,String,String,u64)=db.query_row(
-            "SELECT n.operation_record_id,n.candidate_runtime_id,n.candidate_connection_id,n.generation FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1 AND n.credential_id=?2",
-            rusqlite::params![ORIGINAL,credential],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        // E-e: was the native_replacements row of this credential's replace:
+        // the record from the one dispatch, the candidate from owner memory,
+        // which must name this credential.
+        let (root,root_view)=original_root(&f).await;
+        let held=root_view.owner.as_ref().expect("owner holds the original replace");
+        assert_eq!(held.credential,credential);
+        let held_candidate=held.candidate.clone().expect("owner names the candidate");
+        let (record,runtime,candidate,generation)=(root.record_id.clone(),held_candidate.runtime_connection_id,held_candidate.connection_id,held_candidate.generation);
         assert_eq!(waiting["connection_id"],candidate);assert_eq!(generation,2);
         let id=rvoip_core::ids::ConnectionId::from_string(runtime);
         // Clone the exact original peer, then drop the map guard before await.
         let peer=host.adapter().original_peer_for_test(&id,tokio::time::Instant::now()+Duration::from_secs(1)).await.expect("exact original allocated target peer");
-        let before=original_root(&f);assert_eq!(before.record_id,record);assert_eq!(before.state,OperationState::Preparing);
-        assert!(!before.effects.iter().any(|effect|["native-replacement-readiness","native-replacement-commit"].contains(&effect.provider.as_str())&&effect.state==connect_protocol::transitions::EffectState::Confirmed));
+        let (before,before_view)=original_root(&f).await;assert_eq!(before.record_id,record);assert_eq!(before.state,OperationState::Preparing);
+        assert!(!replace_confirmed(&before_view,"native-replacement-readiness")&&!replace_confirmed(&before_view,"native-replacement-commit"),"{before_view:?}");
         drop(db);acknowledge(&directory,"candidate-answer");
         let closed=checkpoint(&directory,"terminal-observed",&mut runner,tokio::time::Instant::now()+Duration::from_secs(10)).await;
         assert_eq!(closed["record_id"],record);assert_eq!(closed["connection_id"],candidate);assert_eq!(closed["close"]["connection_state"],"connected");
@@ -349,10 +356,13 @@ async fn canonical_chromium_connected_candidate_close_notifies_exact_pending_roo
         assert_eq!(dtls.dtls_state,rtc::peer_connection::transport::RTCDtlsTransportState::Failed,
             "actual original server did not observe the encrypted terminal DTLS alert");
         assert!(!host.adapter().is_connection_live(&id));assert_eq!(host.adapter().route_count(),4);assert_eq!(host.available_slots(),1);
-        let ended=original_root(&f);assert_eq!(ended.record_id,record);assert!(matches!(ended.state,OperationState::Failed|OperationState::Cancelled));
-        assert!(!ended.effects.iter().any(|effect|["native-replacement-readiness","native-replacement-commit"].contains(&effect.provider.as_str())&&effect.state==connect_protocol::transitions::EffectState::Confirmed));
+        let (ended,ended_view)=original_root(&f).await;assert_eq!(ended.record_id,record);assert!(matches!(ended.state,OperationState::Failed|OperationState::Cancelled));
+        assert!(!replace_confirmed(&ended_view,"native-replacement-readiness")&&!replace_confirmed(&ended_view,"native-replacement-commit"),"{ended_view:?}");
         let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let started_terminal_phases:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_media_steps WHERE operation_record_id=?1 AND phase='readiness' AND started=1)+(SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1)",[&record],|r|r.get(0)).unwrap();assert_eq!(started_terminal_phases,0,"wire close must precede any readiness or commit attempt");
+        // E-e: a started readiness media phase is the owner's MediaPhaseBegun
+        // readiness; a started commit step is the durable cut begin.
+        let readiness_begun=ended_view.owner.as_ref().map_or(0,|o|o.phases.iter().filter(|p|p.starts_with("MediaPhaseBegun")&&p.contains("phase: \"readiness\"")).count());
+        let started_terminal_phases=readiness_begun+ended_view.durable_effects.len();assert_eq!(started_terminal_phases,0,"wire close must precede any readiness or commit attempt");
         let end_operations:u64=db.query_row("SELECT count(*) FROM operations WHERE command_type='connection.end'",[],|r|r.get(0)).unwrap();assert_eq!(end_operations,0,"no application end can stand in for a wire alert");
         for index in 0..4 {let (state,generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[format!("browser-wire-connection-{index}")],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();assert_eq!((state.as_str(),generation),("ready",1));}
         for sid in &sessions {let state:String=db.query_row("SELECT state FROM sessions WHERE id=?1",[sid],|r|r.get(0)).unwrap();assert_eq!(state,"accepted");}

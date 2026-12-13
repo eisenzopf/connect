@@ -189,11 +189,13 @@ async fn canonical_chromium_public_b_actual_post_cut_native_close_discards_then_
                     let bytes=std::fs::read(event).unwrap();assert!(bytes.len()<65536);let proof:Value=serde_json::from_slice(&bytes).unwrap();
                     assert_eq!(proof["operation_id"],operation_id);
                     let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-                    let(record,candidate,state):(String,String,String)=db.query_row("SELECT n.operation_record_id,n.candidate_connection_id,o.state FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1",[&operation_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+                    // E-e: record and state through the one dispatch; candidate from owner memory.
+                    let(root,root_view,candidate)=replace_by_operation(&f,&operation_id).await;
+                    let(record,state)=(root.record_id.clone(),root.state.as_str().to_owned());
                     assert_eq!(record,proof["record_id"]);assert_eq!(candidate,proof["connection_id"]);assert_eq!(state,"preparing");
                     let raw:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='cut-bound-post-f'",[&record],|row|row.get(0)).unwrap();let cut:Value=serde_json::from_str(&raw).unwrap();assert_eq!(cut,proof["phase"]);
                     assert!(proof["native"]["decoded_callbacks"].as_u64().unwrap()>0);
-                    let started:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')+(SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated'))",[&record],|row|row.get(0)).unwrap();assert_eq!(started,0);saved_cut=Some(cut);
+                    let started:u64=root_view.durable_effects.len() as u64+db.query_row("SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated')",[&record],|row|row.get::<_,u64>(0)).unwrap();assert_eq!(started,0);saved_cut=Some(cut);
                     drop(db);let pending=directory.join(format!("{stage}.ack.pending"));init::private_write(&pending,&serde_json::to_vec(&json!({"stage":stage,"operation_id":operation_id})).unwrap()).unwrap();std::fs::rename(pending,directory.join(format!("{stage}.ack.json"))).unwrap();cut_checked=true;
                 }
                 let stage="abort-candidate-closed";let event=directory.join(format!("{stage}.json"));
@@ -201,8 +203,8 @@ async fn canonical_chromium_public_b_actual_post_cut_native_close_discards_then_
                     assert!(cut_checked);let bytes=std::fs::read(event).unwrap();assert!(bytes.len()<65536);let proof:Value=serde_json::from_slice(&bytes).unwrap();
                     assert_eq!(proof["operation_id"],operation_id);assert_eq!(proof["close"]["only_native_peer_closed"],true);assert_eq!(proof["close"]["connection_state"],"connected");
                     let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-                    let(record,candidate):(String,String)=db.query_row("SELECT n.operation_record_id,n.candidate_connection_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1",[&operation_id],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();assert_eq!(record,proof["record_id"]);assert_eq!(candidate,proof["connection_id"]);
-                    let no_commit:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit')+(SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated'))",[&record],|row|row.get(0)).unwrap();assert_eq!(no_commit,0);
+                    let(root,root_view,candidate)=replace_by_operation(&f,&operation_id).await;let record=root.record_id.clone();assert_eq!(record,proof["record_id"]);assert_eq!(candidate,proof["connection_id"]);
+                    let no_commit:u64=root_view.durable_effects.len() as u64+db.query_row("SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated')",[&record],|row|row.get::<_,u64>(0)).unwrap();assert_eq!(no_commit,0);
                     let discarded:Option<String>=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='discarded'",[&record],|row|row.get(0)).optional().unwrap();
                     if let Some(raw)=discarded {let value:Value=serde_json::from_str(&raw).unwrap();assert_eq!(value["phase"],"discarded");assert_eq!(value["source_cut_id"],saved_cut.as_ref().unwrap()["source_cut_id"]);assert_eq!(value["binding"],saved_cut.as_ref().unwrap()["binding"]);drop(db);let pending=directory.join(format!("{stage}.ack.pending"));init::private_write(&pending,&serde_json::to_vec(&json!({"stage":stage,"operation_id":operation_id})).unwrap()).unwrap();std::fs::rename(pending,directory.join(format!("{stage}.ack.json"))).unwrap();discarded_checked=true;}
                 }
@@ -215,17 +217,25 @@ async fn canonical_chromium_public_b_actual_post_cut_native_close_discards_then_
         for index in 0..4 {let(state,generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[format!("browser-wire-connection-{index}")],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();assert_eq!((state.as_str(),generation),("ready",1));}
         let phases:Vec<String>={let mut statement=db.prepare("SELECT p.phase FROM native_replacement_public_video_phases p JOIN operations o ON o.record_id=p.operation_record_id WHERE o.operation_id=?1 ORDER BY p.ordinal").unwrap();let rows=statement.query_map([&operation_id],|row|row.get(0)).unwrap();rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()};
         assert_eq!(phases,vec!["negotiated-never-fed","cut-bound-post-f","discarded"]);
-        let commits:u64=db.query_row("SELECT count(*) FROM native_replacement_steps s JOIN operations o ON o.record_id=s.operation_record_id WHERE o.operation_id=?1 AND s.phase='commit'",[&operation_id],|row|row.get(0)).unwrap();assert_eq!(commits,0);
+        // E-e: no commit step = no durable cut begin and no owner commit phase.
+        let(root,root_view,owner_candidate)=replace_by_operation(&f,&operation_id).await;
+        let commits=root_view.durable_effects.len()+root_view.owner.as_ref().map_or(0,|o|o.phases.iter().filter(|p|p.starts_with("Committed")||p.starts_with("CommitPrepared")).count());assert_eq!(commits,0,"{root_view:?}");
         let ended:u64=db.query_row("SELECT count(*) FROM operations WHERE command_type='connection.end'",[],|row|row.get(0)).unwrap();assert_eq!(ended,0,"no application end substitutes for actual native close");
         // Fresh reservation metadata owns this candidate ID; a never-published
         // replacement has no logical Connection to retire. Bind absence to the
         // SAME retained operation/reservation, never an arbitrary missing ID.
-        let (record,candidate):(String,String)=db.query_row("SELECT n.operation_record_id,n.candidate_connection_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id=?1 AND o.command_type='connection.replace'",[&operation_id],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
+        assert_eq!(root.command_type,"connection.replace");
+        let (record,candidate)=(root.record_id.clone(),owner_candidate);
         assert_eq!(report["record_id"].as_str(),Some(record.as_str()));
         assert_eq!(report["candidate"].as_str(),Some(candidate.as_str()));
         assert_eq!(report["close"]["record_id"].as_str(),Some(record.as_str()));
         assert_eq!(report["close"]["connection_id"].as_str(),Some(candidate.as_str()));
-        let unpublished:[u64;8]=db.query_row("SELECT (SELECT count(*) FROM connections WHERE id=?2),(SELECT count(*) FROM connection_offers WHERE connection_id=?2),(SELECT count(*) FROM native_connection_lifetimes WHERE connection_id=?2 OR operation_record_id=?1),(SELECT count(*) FROM native_replacement_lifetimes WHERE operation_record_id=?1),(SELECT count(*) FROM native_replacement_candidates WHERE operation_record_id=?1 OR candidate_connection_id=?2),(SELECT count(*) FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='commit'),(SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'),(SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind IN ('connection_ready','connection_retired') AND json_extract(data_json,'$.connection_id')=?2)",rusqlite::params![record,candidate],|row|Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?])).unwrap();
+        let unpublished:[u64;8]=db.query_row("SELECT (SELECT count(*) FROM connections WHERE id=?2),(SELECT count(*) FROM connection_offers WHERE connection_id=?2),(SELECT count(*) FROM native_connection_lifetimes WHERE connection_id=?2 OR operation_record_id=?1),(SELECT count(*) FROM native_replacement_lifetimes WHERE operation_record_id=?1),0,(SELECT count(*) FROM native_replacement_audiences WHERE operation_record_id=?1 AND phase='commit'),0,(SELECT count(*) FROM journal WHERE operation_record_id=?1 AND kind IN ('connection_ready','connection_retired') AND json_extract(data_json,'$.connection_id')=?2)",rusqlite::params![record,candidate],|row|Ok([row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?])).unwrap();
+        // E-e: slots 4 and 6 were native_replacement_candidates (claimed slot)
+        // and the commit effect: now no owner CandidateClaimed and no durable
+        // begin (checked above).
+        assert_eq!(root_view.owner.as_ref().map_or(0,|o|o.phases.iter().filter(|p|p.starts_with("CandidateClaimed")).count()),0,"{root_view:?}");
+        assert!(root_view.durable_effects.is_empty(),"{root_view:?}");
         assert_eq!(unpublished,[0;8],"fresh discarded candidate must remain unmaterialized without offer, lifetime, claimed-slot, commit or lifecycle publication");
         for sid in &sessions {let state:String=db.query_row("SELECT state FROM sessions WHERE id=?1",[sid],|row|row.get(0)).unwrap();assert_eq!(state,"accepted");}
         assert_eq!(host.adapter().route_count(),4);assert_eq!(host.available_slots(),2);drop(db);

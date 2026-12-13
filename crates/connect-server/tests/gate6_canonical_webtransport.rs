@@ -23,6 +23,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 #[path = "support/canonical_listener_fixture.rs"]
 mod canonical_listener_fixture;
 use canonical_listener_fixture::*;
+#[path = "support/replace_inspection.rs"]
+mod replace_inspection;
+use replace_inspection::*;
 const ORIGIN: &str = "https://browser.fixture.invalid";
 const MOUNT: &str = "/connect";
 

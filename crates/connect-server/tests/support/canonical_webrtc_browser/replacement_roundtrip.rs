@@ -222,26 +222,21 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
         for phase in 0..2 {for sid in 0..2 {
             let operation_id=format!("{ORIGINAL}-{phase}-{sid}");
             let proof=moves.iter().find(|row|row["operation_id"]==operation_id).unwrap();
-            let root=f.server.store.execute_operation_action(&source_credentials[phase],OperationAction::Get{operation_id:operation_id.clone()}).unwrap();
+            // E-e: the runtime replace through the one dispatch.
+            let root=replace_record(&f,&source_credentials[phase],&operation_id).await;
+            let root_view=replace_view(&f,&source_credentials[phase],&operation_id).await;
             assert_eq!(root.state,OperationState::Completed);assert_eq!(root.record_id,proof["record_id"]);
-            let commits: Vec<_> = root
-                .effects
-                .iter()
-                .filter(|effect| effect.provider == "native-replacement-commit")
-                .collect();
-            assert_eq!(
-                commits.len(),
-                1,
-                "{operation_id}: expected one final commit attempt on record {}",
+            // E-e: one final commit attempt, confirmed = the owner committed
+            // once and connect-durable holds exactly one cut begin, confirmed.
+            assert!(
+                replace_confirmed(&root_view, "native-replacement-commit"),
+                "{operation_id}: expected one confirmed final commit attempt on record {}: {root_view:?}",
                 root.record_id
             );
-            assert_eq!(
-                commits[0].state,
-                connect_protocol::transitions::EffectState::Confirmed,
-                "{operation_id}: final commit was not confirmed"
-            );
-            let (source,candidate,generation):(String,String,u64)=db.query_row(
-                "SELECT o.connection_id,n.candidate_connection_id,n.generation FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",[&root.record_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
+            // E-e: source = the replace's connection (public record);
+            // candidate and generation = owner memory.
+            let held=root_view.owner.as_ref().and_then(|o|o.candidate.clone()).expect("owner names the candidate");
+            let (source,candidate,generation)=(root.connection_id.clone().expect("replace names its connection"),held.connection_id,held.generation);
             assert_eq!(source,proof["source"]);assert_eq!(candidate,proof["target"]);assert_eq!(generation,phase as u64+2);
             let (source_state,source_generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[&source],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
             assert_eq!(source_state,"retired");assert_eq!(source_generation,phase as u64+2);
