@@ -6,3 +6,4 @@
 -- them on accept. NULL until provisioned; both or neither.
 ALTER TABLE identities ADD COLUMN durable_tenant_k INTEGER CHECK(durable_tenant_k IS NULL OR durable_tenant_k>0);
 ALTER TABLE identities ADD COLUMN durable_principal_k INTEGER CHECK(durable_principal_k IS NULL OR durable_principal_k>0);
+PRAGMA user_version=146;

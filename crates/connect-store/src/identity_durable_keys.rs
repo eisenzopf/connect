@@ -91,5 +91,13 @@ mod tests {
         store.record_identity_durable_keys(&alice, 1, 2).unwrap();
         assert!(store.record_identity_durable_keys(&alice, 1, 3).is_err());
         assert!(store.record_identity_durable_keys(&alice, 0, 3).is_err());
+        // The schema reopens at its own version (migration 146 sets it).
+        let path = store.path().to_owned();
+        drop(store);
+        let reopened = Store::open_administration(&path, Limits::default()).unwrap();
+        assert_eq!(
+            reopened.identity_durable_keys(&alice).unwrap().keys,
+            Some((1, 2))
+        );
     }
 }
