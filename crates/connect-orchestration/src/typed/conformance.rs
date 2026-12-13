@@ -55,71 +55,94 @@ pub(super) struct Binding {
     falses: Vec<&'static str>,
 }
 
+/// Every assignment of `fields` over their domains (a guard has at most two
+/// operands, so at most nine), applied on top of `args` and `facts`.
+fn variants(
+    fields: &[(bool, &'static str, ValueType)],
+    args: &Values,
+    facts: &Values,
+) -> Vec<(Values, Values)> {
+    let domains: Vec<Vec<Value>> = fields.iter().map(|f| domain(f.2)).collect();
+    let total: usize = domains.iter().map(Vec::len).product();
+    (0..total)
+        .map(|mut n| {
+            let (mut a, mut f) = (args.clone(), facts.clone());
+            for (field, values) in fields.iter().zip(&domains) {
+                let target = if field.0 { &mut f } else { &mut a };
+                target.insert(field.1.to_owned(), values[n % values.len()].clone());
+                n /= values.len();
+            }
+            (a, f)
+        })
+        .collect()
+}
+
 /// For a row: one binding where every guard passes, and for each guard `i`
-/// one where guards before `i` pass and `i` fails. Found by enumerating the
-/// row's referenced event fields and facts over small domains and evaluating
-/// each guard with the interpreter's own `evaluate`.
+/// one where guards before `i` pass and `i` fails. Built directly rather than
+/// by enumerating every combination: first an all-pass witness, choosing each
+/// guard's still-free operands from small typed domains so that it passes
+/// with the earlier choices fixed; then, for each guard, the witness with only
+/// that guard's operands varied until it fails while every earlier guard still
+/// passes. Each guard is evaluated with the interpreter's own `evaluate`, and
+/// a slot without a witness fails the test.
 pub(super) fn bindings(event: crate::EventId, row: &crate::compiler::Transition) -> Vec<Binding> {
     use crate::compiler::Operand;
     let definition = event.definition();
-    // (is_fact, name, type) for every operand the row's guards read.
-    let mut fields: Vec<(bool, &'static str, ValueType)> = Vec::new();
-    for guard in row.guards {
-        for operand in std::iter::once(&guard.left).chain(guard.right.as_ref()) {
-            let key = match operand {
+    // (is_fact, name, type) of a guard's operands.
+    let operands = |guard: &crate::compiler::Guard| -> Vec<(bool, &'static str, ValueType)> {
+        std::iter::once(&guard.left)
+            .chain(guard.right.as_ref())
+            .map(|operand| match operand {
                 Operand::Event(f) => (false, f.name, f.ty),
                 Operand::Fact(f) => (true, f.name, f.ty),
-            };
-            if !fields.iter().any(|k| k.0 == key.0 && k.1 == key.1) {
-                fields.push(key);
-            }
-        }
+            })
+            .collect()
+    };
+    let evaluate = |g: &crate::compiler::Guard, args: &Values, facts: &Values| {
+        crate::evaluate(g, definition.name, args, facts).expect(row.id)
+    };
+    // All-pass witness.
+    let (mut args, mut facts) = (arguments(event), Values::new());
+    let mut assigned: Vec<(bool, &'static str)> = Vec::new();
+    for guard in row.guards {
+        let free: Vec<_> = operands(guard)
+            .into_iter()
+            .filter(|f| !assigned.contains(&(f.0, f.1)))
+            .collect();
+        let (a, f) = variants(&free, &args, &facts)
+            .into_iter()
+            .find(|(a, f)| evaluate(guard, a, f))
+            .unwrap_or_else(|| panic!("{}: guard {} cannot pass", row.id, guard.name));
+        (args, facts) = (a, f);
+        assigned.extend(free.iter().map(|f| (f.0, f.1)));
     }
-    let domains: Vec<Vec<Value>> = fields.iter().map(|f| domain(f.2)).collect();
-    let total: usize = domains.iter().map(Vec::len).product();
-    assert!(total <= 1 << 20, "{}: {total} combinations", row.id);
-    // Slot 0 = all guards pass, slot i + 1 = guard i is the first to fail.
-    let mut found: Vec<Option<Binding>> = (0..=row.guards.len()).map(|_| None).collect();
-    for mut n in 0..total {
-        let mut args = arguments(event);
-        let mut facts = Values::new();
-        for (field, values) in fields.iter().zip(&domains) {
-            let value = values[n % values.len()].clone();
-            n /= values.len();
-            if field.0 {
-                facts.insert(field.1.to_owned(), value);
-            } else {
-                args.insert(field.1.to_owned(), value);
-            }
-        }
-        let results: Vec<bool> = row
+    let binding = |args: Values, facts: Values| {
+        let falses = row
             .guards
             .iter()
-            .map(|g| crate::evaluate(g, definition.name, &args, &facts).expect(row.id))
+            .filter(|g| !evaluate(g, &args, &facts))
+            .map(|g| g.name)
             .collect();
-        let slot = results.iter().position(|ok| !ok).map_or(0, |i| i + 1);
-        if found[slot].is_none() {
-            let falses = row
-                .guards
-                .iter()
-                .zip(&results)
-                .filter(|(_, ok)| !**ok)
-                .map(|(g, _)| g.name)
-                .collect();
-            found[slot] = Some(Binding {
-                args,
-                facts,
-                falses,
-            });
+        Binding {
+            args,
+            facts,
+            falses,
         }
+    };
+    let pass = binding(args.clone(), facts.clone());
+    assert!(pass.falses.is_empty(), "{}: no all-pass witness", row.id);
+    // Slot 0 = all guards pass, slot i + 1 = guard i is the first to fail.
+    let mut found = vec![pass];
+    for (i, guard) in row.guards.iter().enumerate() {
+        let (a, f) = variants(&operands(guard), &args, &facts)
+            .into_iter()
+            .find(|(a, f)| {
+                !evaluate(guard, a, f) && row.guards[..i].iter().all(|g| evaluate(g, a, f))
+            })
+            .unwrap_or_else(|| panic!("{}: no binding for outcome slot {}", row.id, i + 1));
+        found.push(binding(a, f));
     }
     found
-        .into_iter()
-        .enumerate()
-        .map(|(slot, b)| {
-            b.unwrap_or_else(|| panic!("{}: no binding for outcome slot {slot}", row.id))
-        })
-        .collect()
 }
 
 macro_rules! check_group {
@@ -130,11 +153,31 @@ macro_rules! check_group {
         let mut cases = 0u64;
         let mut fact_transitions = 0u64;
         let mut covered = std::collections::BTreeSet::new();
-        // Every event in every state. Where a row matches, run it under a
-        // binding that passes every guard and one that fails each guard in
-        // turn, and require the interpreter and the typed step to agree on
-        // the row, its effects, the next state and the rejected guard, from
-        // every source state of the row.
+        // Every event in every combination of the regions its rows read or
+        // write. The group's other regions take no part in row selection and
+        // are copied unchanged, so they are held at two backgrounds (every
+        // region initial, every region at its last state) rather than
+        // enumerated; the next-state check below proves they pass through.
+        // Where a row matches, run it under a binding that passes every guard
+        // and one that fails each guard in turn, and require the interpreter
+        // and the typed step to agree on the row, its effects, the next state
+        // and the rejected guard, from every source state of the row.
+        let states_of = |region: &str| -> &'static [&'static str] {
+            model
+                .regions
+                .iter()
+                .find(|r| r.name == region)
+                .expect("group region")
+                .states
+        };
+        let last = super::$group::REGIONS
+            .iter()
+            .fold(State::default(), |state, region| {
+                let states = states_of(region);
+                state
+                    .with(region, states[states.len() - 1])
+                    .expect("chart state")
+            });
         for &event in Event::ALL {
             let definition = event.id().definition();
             let rows: Vec<Vec<Binding>> = definition
@@ -143,7 +186,36 @@ macro_rules! check_group {
                 .map(|row| bindings(event.id(), row))
                 .collect();
             let args = arguments(event.id());
-            for state in State::all() {
+            let mut touched: Vec<&'static str> = Vec::new();
+            for row in definition.rows {
+                for region in row
+                    .from
+                    .iter()
+                    .map(|s| s.region)
+                    .chain(row.assign.iter().map(|a| a.region))
+                {
+                    if !touched.contains(&region) {
+                        touched.push(region);
+                    }
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut states = Vec::new();
+            for background in [State::default(), last] {
+                let mut partial = vec![background];
+                for region in &touched {
+                    partial = partial
+                        .iter()
+                        .flat_map(|state| {
+                            states_of(region)
+                                .iter()
+                                .map(move |value| state.with(region, value).expect("chart state"))
+                        })
+                        .collect();
+                }
+                states.extend(partial.into_iter().filter(|state| seen.insert(*state)));
+            }
+            for state in states {
                 let names = state.names();
                 let reference = interpreter_state(model, &names);
                 // The typed steps are runtime groups: superseded V2 rows are
@@ -223,7 +295,7 @@ macro_rules! check_group {
                 assert!(covered.contains(row.id), "row {} never matched", row.id);
             }
         }
-        (cases, fact_transitions)
+        (cases, fact_transitions, covered)
     }};
 }
 
@@ -231,19 +303,43 @@ macro_rules! check_group {
 fn typed_steps_decide_as_the_interpreter_and_the_compiled_tables() {
     let (mut total, mut with_facts) = (0u64, 0u64);
     let mut groups = 0;
+    let mut covered = std::collections::BTreeSet::new();
     macro_rules! run {
         ($group:ident) => {
-            let (cases, facts) = check_group!($group);
+            let (cases, facts, rows) = check_group!($group);
             total += cases;
             with_facts += facts;
+            covered.extend(rows);
             groups += 1;
         };
     }
     for_each_group!(run);
     assert!(groups >= 10, "groups: {groups}");
-    assert!(total > 10_000, "cases: {total}");
-    // Transitions taken only because supplied facts passed their guards.
-    assert!(with_facts > 1_000, "fact-gated transitions: {with_facts}");
+    // Every runtime row of the chart was taken under passing guards and
+    // refused under each failing guard, and every row whose guards read a
+    // fact was taken at least once because supplied facts passed.
+    let model = production_model();
+    let runtime: std::collections::BTreeSet<&str> = crate::EventId::ALL
+        .iter()
+        .flat_map(|&event| model.runtime_group(event))
+        .collect();
+    assert_eq!(covered, runtime);
+    let fact_rows = crate::EventId::ALL
+        .iter()
+        .flat_map(|event| event.definition().rows)
+        .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id))
+        .filter(|row| {
+            row.guards.iter().any(|g| {
+                std::iter::once(&g.left)
+                    .chain(g.right.as_ref())
+                    .any(|o| matches!(o, crate::compiler::Operand::Fact(_)))
+            })
+        })
+        .count() as u64;
+    assert!(
+        with_facts >= fact_rows,
+        "fact-gated transitions: {with_facts} < {fact_rows}"
+    );
     eprintln!(
         "typed conformance: {groups} groups, {total} cases, {with_facts} fact-gated transitions"
     );

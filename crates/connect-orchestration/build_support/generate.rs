@@ -560,6 +560,21 @@ fn typed_group(
     writeln!(rust, "] }}").unwrap();
     writeln!(
         rust,
+        "/// This state with one region set by name; `None` for an unknown region or state.\npub fn with(self, region: &str, state: &str) -> Option<Self> {{\nlet mut next = self;\nmatch region {{"
+    )
+    .unwrap();
+    for region in regions {
+        writeln!(
+            rust,
+            "{region:?} => next.{} = {}::parse(state)?,",
+            snake(region),
+            rust_variant(region)?
+        )
+        .unwrap();
+    }
+    writeln!(rust, "_ => return None,\n}}\nSome(next)\n}}").unwrap();
+    writeln!(
+        rust,
         "/// Every combination of region values (for exhaustive checks).\npub fn all() -> impl Iterator<Item = Self> {{\nlet mut out = Vec::new();"
     )
     .unwrap();
