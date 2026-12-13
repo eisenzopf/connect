@@ -781,3 +781,247 @@ async fn periods_close_on_a_row_threshold() {
     }
     assert_eq!(durable.periods().await.expect("periods").len(), 3);
 }
+
+/// Ground truth for one period's totals rows: accepts with `op_k` in the
+/// period's range and deliveries in its tables, per tenant.
+fn period_recount(
+    path: &Path,
+    period: i64,
+    after_op: i64,
+    through_op: i64,
+) -> Vec<(i64, i64, i64)> {
+    let c = rusqlite::Connection::open(path).expect("open");
+    let mut out: HashMap<i64, (i64, i64)> = HashMap::new();
+    let mut q = c
+        .prepare("SELECT tenant_k,COUNT(*) FROM durable_operations WHERE op_k>?1 AND op_k<=?2 GROUP BY tenant_k")
+        .expect("prepare");
+    for row in q
+        .query_map([after_op, through_op], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+        .expect("query")
+    {
+        let (t, n) = row.expect("row");
+        out.entry(t).or_default().0 += n;
+    }
+    let mut q = c
+        .prepare(&format!("SELECT e.tenant_k,COUNT(*) FROM durable_journal_deliveries_p{period} d JOIN durable_journal_events_p{period} e ON e.seq=d.seq GROUP BY e.tenant_k"))
+        .expect("prepare");
+    for row in q
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .expect("query")
+    {
+        let (t, n) = row.expect("row");
+        out.entry(t).or_default().1 += n;
+    }
+    let mut rows: Vec<(i64, i64, i64)> = out
+        .into_iter()
+        .filter(|(_, (o, d))| *o != 0 || *d != 0)
+        .map(|(t, (o, d))| (t, o, d))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+fn written_totals(path: &Path, period: i64) -> Vec<(i64, i64, i64)> {
+    let c = rusqlite::Connection::open(path).expect("open");
+    let mut q = c
+        .prepare("SELECT tenant_k,operations,deliveries FROM durable_tenant_period_totals WHERE period=?1 ORDER BY tenant_k")
+        .expect("prepare");
+    q.query_map([period], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query")
+        .collect::<rusqlite::Result<_>>()
+        .expect("rows")
+}
+
+/// Close writes the in-memory period counts, without scanning the period:
+/// after random accepts, appends, rollbacks, whole-group failures, purges
+/// of older periods and a reopen mid-period, every period's totals rows
+/// equal a full recount of that period.
+#[tokio::test]
+async fn period_totals_written_at_close_equal_a_full_recount() {
+    let path = db("count-close-totals");
+    let mut durable = open(&path);
+    let mut people = parties(&durable).await;
+    let mut rng = Lcg(0xC105E);
+    let mut next = 0u32;
+    let mut after_op = 0i64;
+    for period in 1..=5i64 {
+        for _ in 0..120 {
+            let fx = people[rng.below(people.len() as u64) as usize].fx;
+            next += 1;
+            let id = format!("op-{next}").into_bytes();
+            let fanout = 1 + rng.below(3) as usize;
+            let fail = rng.below(5) == 0;
+            let result = durable
+                .write(move |tx| {
+                    tx.accept(intent_for(fx, &id))?;
+                    let r = vec![member(fx); 1];
+                    for _ in 0..fanout {
+                        tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))?;
+                    }
+                    if fail {
+                        return Err(Error::Invalid("rolled back"));
+                    }
+                    Ok(())
+                })
+                .await;
+            assert_eq!(result.is_err(), fail);
+        }
+        if period == 3 {
+            // Reopen mid-period: the period counts are seeded by one scan.
+            durable.close();
+            durable = open(&path);
+            people = parties(&durable).await;
+        }
+        let report = durable.close_period().await.expect("close");
+        assert_eq!(report.period, period);
+        let through = durable
+            .periods()
+            .await
+            .expect("periods")
+            .iter()
+            .find(|p| p.period == period)
+            .and_then(|p| p.last_op_k)
+            .expect("closed");
+        assert_eq!(
+            written_totals(&path, period),
+            period_recount(&path, period, after_op, through),
+            "period {period}"
+        );
+        after_op = through;
+        // Purging older periods must not disturb the next period's counts.
+        durable.purge_operations(i64::MAX, 50).await.expect("purge");
+        assert_counts(&durable, &path, &format!("period {period}")).await;
+    }
+}
+
+/// The close's cost does not grow with the period: the same statements and
+/// about the same VM steps for 30 facts and for 3,000.
+#[tokio::test]
+async fn closing_a_period_costs_the_same_at_any_period_size() {
+    let mut costs = Vec::new();
+    for facts in [30usize, 3_000] {
+        let durable = open(&db("count-close-size"));
+        let people = parties(&durable).await;
+        for i in 0..facts {
+            let fx = people[i % people.len()].fx;
+            let id = format!("op-{i}").into_bytes();
+            durable
+                .write(move |tx| {
+                    tx.accept(intent_for(fx, &id))?;
+                    tx.append(&event(
+                        fx,
+                        EventKind::ConnectionReplaced,
+                        None,
+                        &[member(fx)],
+                    ))
+                })
+                .await
+                .expect("write");
+        }
+        let report = durable.close_period().await.expect("close");
+        assert_eq!(report.tenant_rows, 3);
+        println!(
+            "period_close facts={facts} statements={} vm_steps={}",
+            report.cost.data_statements(),
+            report.cost.vm_steps
+        );
+        costs.push(report.cost);
+    }
+    // 3 totals rows, the catalog UPDATE, the next period's two tables and
+    // index, and its catalog row.
+    assert_eq!(costs[0].data_statements(), 8, "{costs:?}");
+    assert_eq!(costs[0].data_statements(), costs[1].data_statements());
+    // A scan of the period would grow 100-fold.
+    assert!(costs[1].vm_steps <= costs[0].vm_steps + 20, "{costs:?}");
+}
+
+/// A close at the threshold that fails is counted, never blocks writes,
+/// and is retried one threshold later (not on every commit). The close runs
+/// after the crossing commit's reply, so each check first queues an ordered
+/// job behind it.
+#[tokio::test]
+async fn a_failed_threshold_close_is_counted_retried_and_never_blocks_writes() {
+    let path = db("count-close-fail");
+    let durable = Durable::open(
+        &path,
+        Config {
+            period_rows: 20,
+            ..metered()
+        },
+    )
+    .expect("open");
+    let fx = fixture(&durable).await;
+    // Make the close fail for real: the next period's events table already
+    // exists, so its CREATE TABLE fails and the close rolls back.
+    let side = rusqlite::Connection::open(&path).expect("side");
+    side.execute_batch("CREATE TABLE durable_journal_events_p2 (blocker INTEGER)")
+        .expect("blocker");
+    let append = move |tx: &mut Tx<'_>| {
+        tx.append(&event(
+            fx,
+            EventKind::ConnectionReplaced,
+            None,
+            &[member(fx)],
+        ))
+    };
+    for i in 1..=10 {
+        let seq = durable.write(append).await.expect("writes continue").value;
+        assert_eq!(seq, i);
+    }
+    durable
+        .periods()
+        .await
+        .expect("ordered after the close attempt");
+    assert_eq!(durable.period_close_failures(), 1, "failed at 20 rows");
+    assert_eq!(durable.periods().await.expect("periods").len(), 1);
+    // Not retried on every commit: the next attempt is at 40 rows.
+    for _ in 0..9 {
+        durable.write(append).await.expect("writes continue");
+    }
+    assert_eq!(
+        durable.period_close_failures(),
+        1,
+        "no retry before 40 rows"
+    );
+    assert_counts(&durable, &path, "after a failed close").await;
+    // Fixed underneath; the retry at 40 rows succeeds.
+    side.execute_batch("DROP TABLE durable_journal_events_p2")
+        .expect("unblock");
+    durable.write(append).await.expect("append");
+    durable
+        .periods()
+        .await
+        .expect("ordered after the close attempt");
+    assert_eq!(durable.period_close_failures(), 1);
+    let periods = durable.periods().await.expect("periods");
+    assert_eq!(periods.len(), 2, "closed on the retry");
+    assert_eq!(periods[0].last_seq, Some(20));
+    assert_eq!(
+        written_totals(&path, 1),
+        period_recount(&path, 1, 0, periods[0].last_op_k.expect("closed"))
+    );
+    // Period 2 fails at 20 rows (10 facts), is not retried at 38, and is
+    // retried (and fails again) at 40.
+    side.execute_batch("CREATE TABLE durable_journal_events_p3 (blocker INTEGER)")
+        .expect("blocker");
+    for _ in 0..10 {
+        durable.write(append).await.expect("writes continue");
+    }
+    durable.periods().await.expect("ordered");
+    assert_eq!(durable.period_close_failures(), 2);
+    for _ in 0..9 {
+        durable.write(append).await.expect("writes continue");
+    }
+    durable.periods().await.expect("ordered");
+    assert_eq!(durable.period_close_failures(), 2, "no retry before 40 rows");
+    durable.write(append).await.expect("writes continue");
+    durable.periods().await.expect("ordered");
+    assert_eq!(
+        durable.period_close_failures(),
+        3,
+        "retried at the next threshold"
+    );
+    assert_counts(&durable, &path, "while failing").await;
+}

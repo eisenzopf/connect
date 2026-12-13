@@ -43,6 +43,14 @@ production writer existed):
   from its in-memory window first; `UNIQUE(operation_id, owner_k)` catches
   the rest. It leads with `operation_id`, so time-ordered IDs (UUIDv7, as
   our SDKs generate) insert at its right edge.
+- **Operation IDs must be time-ordered from our SDKs.** Every Connect SDK
+  generates UUIDv7-style operation IDs (millisecond clock first), so new
+  IDs land at the right edge of `UNIQUE(operation_id, owner_k)`. Random IDs
+  from third-party clients are accepted, at the measured cost: with 10
+  million existing rows and the file evicted from the OS cache, a lone
+  accept is p50/p99 169/312 µs with time-ordered IDs and 265/14,656 µs
+  (p99 14.7 ms) with random IDs; the same 73 VM steps and about 3.3 pages
+  written either way (`tests/op_index.rs`).
 - **Journal clustered by sequence**, in per-period tables: events keyed by
   `seq` with one `(conversation_k, seq)` index; deliveries `WITHOUT ROWID`
   with `PRIMARY KEY (seq, recipient_k)`, so a fact's delivery rows are
@@ -100,8 +108,14 @@ finish UPDATE).
 ## Retention: periods dropped whole
 
 Closing a period is a **coarse retention-schedule call**, never per-request
-work: closing scans the period's rows once, on the writer thread, to write
-each tenant's totals. Close rarely (for example daily, from the service's
+work. It does not scan the period: the writer keeps the current period's
+per-tenant accepts and deliveries in memory (undone with their job, seeded
+at open by the one current-period scan the rebuild already does) and
+writes them as the totals rows, so a close costs the same 8 statements and
+about 510 VM steps (3 tenants) whatever the period's size. A close at
+`period_rows` that fails is logged, counted in
+`durable.period_close_failures()`, and retried one threshold later; writes
+continue in the open period meanwhile. Close rarely (for example daily, from the service's
 retention schedule) or by size. This is entry 9 of the boundary exceptions
 list.
 
