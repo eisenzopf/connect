@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 /// [`ReplaceLive`] snapshot and returns [`MediaEffect`]s instead of touching
 /// the Store.
 pub(crate) use connect_media::replace::ReplaceMedia;
-use connect_media::replace::{LiveGenerations, MediaEffect, OwnerEvent, OwnerEvents, ReplaceLive};
+use connect_media::replace::{
+    FinishOutcome, LiveGenerations, MediaEffect, OwnerEvent, OwnerEvents, ReplaceLive,
+};
 
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
@@ -208,6 +210,15 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 
     /// Keep what the media path returned for the owner to apply.
     fn take_effects(&self, original: Option<&OriginalId>, effects: Vec<MediaEffect>) {
+        // Durable effects go to the writer; the rest is owner memory only.
+        let (durable, effects): (Vec<_>, Vec<_>) =
+            effects.into_iter().partition(MediaEffect::is_durable);
+        for effect in &durable {
+            if let Err(error) = self.record_durable(effect) {
+                tracing::debug!(target: "connect_service::replace", ?error,
+                    "Durable media effect not recorded");
+            }
+        }
         if effects.is_empty() {
             return;
         }
@@ -225,6 +236,63 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
+    /// Record one durable media effect and wait for the writer: dial begin
+    /// (with its Call-ID) and cut begin as the replace's external attempts,
+    /// and its one finish. A path calls this before it sends what the effect
+    /// begins, so a restart finds the attempt. Owner-only effects are refused.
+    pub(crate) fn record_durable(&self, effect: &MediaEffect) -> Result<(), DurableError> {
+        let (original, attempt) = match effect {
+            MediaEffect::DialBegun {
+                original,
+                revision: _,
+                call_id,
+            } => (
+                original,
+                ExternalAttempt {
+                    id: format!("{original}:dial:{call_id}"),
+                    provider: "sip-invite",
+                    idempotency_key: call_id.clone(),
+                },
+            ),
+            MediaEffect::CutBegun { original, revision } => (
+                original,
+                ExternalAttempt {
+                    id: format!("{original}:cut:{revision}"),
+                    provider: "telephone-cut",
+                    idempotency_key: format!("{original}:{revision}"),
+                },
+            ),
+            MediaEffect::Finished { original, outcome } => {
+                let original = OriginalId::new(original).map_err(|_| DurableError::NotOpen)?;
+                let finish = match outcome {
+                    FinishOutcome::Committed { result_json } => Finish::Completed {
+                        result_json: result_json.clone(),
+                    },
+                    FinishOutcome::Failed { stage } => Finish::Failed {
+                        code: format!("failed-{stage}"),
+                    },
+                    FinishOutcome::Interrupted => Finish::Failed {
+                        code: "interrupted".into(),
+                    },
+                    FinishOutcome::Unknown => Finish::Unknown,
+                };
+                return match self.finish(&original, finish) {
+                    DurableOutcome::Committed => Ok(()),
+                    DurableOutcome::Unknown => Err(DurableError::Unknown),
+                    _ => Err(DurableError::Refused),
+                };
+            }
+            _ => return Err(DurableError::Refused),
+        };
+        let original = OriginalId::new(original).map_err(|_| DurableError::NotOpen)?;
+        let accepted = self
+            .lock()
+            .get(&original)
+            .and_then(|entry| entry.accepted.clone())
+            .ok_or(DurableError::NotOpen)?;
+        self.sink.begin_external(&accepted, &attempt)
+    }
+
     /// Effects the media path reported after its call returned.
     pub(crate) fn report(&self, effects: Vec<MediaEffect>) {
         for effect in effects {
@@ -237,8 +305,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         self.capacity.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Start-up recovery: hold again what an earlier process's Unknown or
-    /// Interrupted replace still owes, before any new admission.
+    /// Start-up recovery: hold again what an earlier process's Unknown
+    /// replace still owes, before any new admission.
     pub(crate) fn rehold(
         &self,
         rehold: &[connect_session_runtime::recovery::Rehold],
@@ -576,7 +644,10 @@ fn effect_original(effect: &MediaEffect) -> &str {
         | M::TelephoneConnectionCleanupSettled { original, .. }
         | M::SipEstablishedInstalled { original, .. }
         | M::PacketObserversRetained { original, .. }
-        | M::Progress { original, .. } => original,
+        | M::Progress { original, .. }
+        | M::DialBegun { original, .. }
+        | M::CutBegun { original, .. }
+        | M::Finished { original, .. } => original,
     }
 }
 
@@ -808,19 +879,38 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// committed finish; never "cancelled" before the finish commits. The
     /// decision is memory only: the finish record is the one durable write.
     pub(crate) fn cancel(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        {
+        // Marked before the owner turn so the finish it triggers reads it;
+        // undone when the owner refuses because the cut is already in flight
+        // (or published): the replace then stays Committing to its finish.
+        let marked = {
             let mut live = self.carriers.lock();
             match live.get_mut(original) {
-                Some(entry) if entry.finished.is_none() && entry.replayed.is_none() => {
-                    if !entry.cancel_requested {
-                        entry.cancel_requested = true;
-                        let _ = self.carriers.capacity().cancel_requested(original);
-                    }
+                Some(entry)
+                    if entry.finished.is_none()
+                        && entry.replayed.is_none()
+                        && !entry.cancel_requested =>
+                {
+                    entry.cancel_requested = true;
+                    true
                 }
-                _ => {}
+                _ => false,
+            }
+        };
+        let decided = self.owner.cancel(slot, original);
+        if marked {
+            let refused = matches!(
+                decided,
+                Ok(Err(MoveError::NotPreparing | MoveError::AlreadyPublished))
+            );
+            let mut live = self.carriers.lock();
+            if let Some(entry) = live.get_mut(original) {
+                if refused {
+                    entry.cancel_requested = false;
+                } else {
+                    let _ = self.carriers.capacity().cancel_requested(original);
+                }
             }
         }
-        let _ = self.owner.cancel(slot, original);
         self.status(slot, original)
     }
 

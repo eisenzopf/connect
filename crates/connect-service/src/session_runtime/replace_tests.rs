@@ -151,6 +151,9 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     replacer
         .owner()
         .turn(slot, |s| {
+            // The Session gate admits only permitted participants.
+            s.project_permit(&p("alice"), 1).unwrap();
+            s.project_permit(&p("bob"), 1).unwrap();
             s.attach(c("laptop"), p("alice")).unwrap();
             s.attach(c("bob"), p("bob")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
@@ -670,5 +673,121 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
     assert_eq!(r.sink.writes().finishes, 1);
     assert_eq!(r.sink.writes().journal_entries, 2);
     assert_eq!(r.carriers.held(&tenant()), Units::default());
+    r.stop.cancel();
+}
+
+/// E2: only the accept, the begun external attempts and the finish reach
+/// the durable writer; preparation phase effects stay in owner memory.
+#[tokio::test]
+async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-tel", 60_000))
+        .unwrap();
+    prepared(&r, "op-tel").await;
+    let accepted = Writes {
+        accepts: 1,
+        ..Default::default()
+    };
+    assert_eq!(r.sink.writes(), accepted);
+    let original = || "op-tel".to_owned();
+    let owner_only = vec![
+        MediaEffect::MediaPhaseBegun {
+            original: original(),
+            phase: "attach".into(),
+        },
+        MediaEffect::CandidateActivationBegun {
+            original: original(),
+        },
+        MediaEffect::MediaPhaseRecorded {
+            original: original(),
+            phase: "attach".into(),
+            ok: true,
+        },
+        MediaEffect::TelephonePhase {
+            original: original(),
+            phase: "attach".into(),
+        },
+    ];
+    for effect in &owner_only {
+        assert_eq!(
+            r.carriers.record_durable(effect),
+            Err(DurableError::Refused),
+            "{effect:?} is owner memory only"
+        );
+    }
+    r.carriers.report(owner_only);
+    assert_eq!(r.sink.writes(), accepted, "phase effects write nothing");
+    // The dial begin commits (Committing plus the attempt) before the path
+    // sends its INVITE; the cut begin is a second attempt.
+    r.carriers
+        .record_durable(&MediaEffect::DialBegun {
+            original: original(),
+            revision: 3,
+            call_id: "call-1@pbx".into(),
+        })
+        .unwrap();
+    let key = submit("op-tel", 0).key;
+    let record = r.sink.memory.record(&key).unwrap();
+    assert_eq!(record.state, DurableState::Committing);
+    assert!(record
+        .attempts
+        .iter()
+        .any(|a| a.provider == "sip-invite" && a.idempotency_key == "call-1@pbx"));
+    r.carriers.report(vec![MediaEffect::CutBegun {
+        original: original(),
+        revision: 4,
+    }]);
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 2,
+            ..Default::default()
+        }
+    );
+    r.carriers.report(vec![MediaEffect::Finished {
+        original: original(),
+        outcome: FinishOutcome::Unknown,
+    }]);
+    let done = finished(&r, "op-tel").expect("one finish");
+    assert_eq!(done.outcome, Some(Finish::Unknown));
+    let writes = r.sink.writes();
+    assert_eq!(
+        (writes.accepts, writes.externals, writes.finishes),
+        (1, 2, 1)
+    );
+    r.stop.cancel();
+}
+
+/// E1: while the cut is in flight the replace reports Committing, and a
+/// cancel arriving then is refused: the finish follows the cut's result.
+#[tokio::test]
+async fn a_cancel_after_the_cut_starts_is_refused_and_stays_committing() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("op-late-cancel", 60_000))
+        .unwrap();
+    prepared(&r, "op-late-cancel").await;
+    // The takeover reached the adapter and is held there (no result yet).
+    let plan = ready_and_cut(&r, "op-late-cancel").await;
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-late-cancel")),
+        ReplaceStatus::Committing
+    );
+    assert_eq!(
+        r.replacer.cancel(r.slot, &o("op-late-cancel")),
+        ReplaceStatus::Committing,
+        "a cancel after the cut starts is refused"
+    );
+    assert_eq!(
+        r.replacer.status(r.slot, &o("op-late-cancel")),
+        ReplaceStatus::Committing
+    );
+    r.replacer
+        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+    eventually("finish", || finished(&r, "op-late-cancel").is_some()).await;
+    let done = finished(&r, "op-late-cancel").unwrap();
+    assert_eq!(done.state, DurableState::Completed, "not cancelled");
     r.stop.cancel();
 }
