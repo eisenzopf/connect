@@ -87,10 +87,11 @@ normal = ["connect-connector-api"]
 # ---- L4 composition --------------------------------------------------------
 
 [crate.connect-service]
-normal = ["connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
+normal = ["connect-durable", "connect-media", "connect-orchestration", "connect-protocol", "connect-session-runtime", "connect-store"]
 dev = ["connect-session-runtime"]
 [crate.connect-service.why]
 "normal:connect-orchestration" = "exception: orchestration_owner uses the chart at run time; goes when runtime transitions are generated from connect.yaml."
+"normal:connect-durable" = "connect-service wires the runtime to durable storage (D6): accept, effect-begin and finish records."
 "normal:connect-store" = "exception: legacy persistence; replaced by connect-durable as each command switches to the runtime."
 "normal:connect-session-runtime" = "The service hosts the runtime. Enables the store-projection feature (boundary-exceptions.md) until membership is wired."
 
