@@ -354,13 +354,16 @@ async fn phone_hangup_after_transfer_retires_the_phone_leg_and_shuts_down_cleanl
     host.finish().await;
 }
 
-/// Our side tries to end the phone connection. Today there is no public
-/// command for it: HTTP `connection.end` answers unsupported-command and a
-/// signed native client may only end its own connection (403). The refused
-/// attempts must not disturb the phone call. The strict test below pins the
-/// contract for the switch.
+/// Our side tries to end the phone connection over HTTP and over a signed
+/// native client. Today there is no public command for it: HTTP
+/// `connection.end` answers 501 / unsupported-command and a native client may
+/// only end its own connection (403). Either outcome is held to its own
+/// rule: if every attempt was refused, the phone call must be undisturbed
+/// (no BYE, leg ready, audio both ways); if an attempt was accepted, the
+/// phone must get BYE, the leg must retire and the remote must stay. The
+/// strict test below pins that the HTTP end is accepted after the switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn our_side_end_of_the_phone_connection_is_refused_today_without_disturbing_the_call() {
+async fn our_side_end_of_the_phone_connection_is_refused_untouched_or_hangs_up_cleanly() {
     let mut host = Host::start("EdDSA").await;
     let route = configure_phone(&mut host, Phone::new(true).await).await;
     let mut call = establish_call(&host).await;
@@ -425,25 +428,65 @@ async fn our_side_end_of_the_phone_connection_is_refused_today_without_disturbin
             frame.original()["payload"]
         ),
     );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        !route.phone.received(Method::Bye),
-        "a refused end must not hang up the phone"
+    let http_refused = match &http {
+        Err(_) => true,
+        Ok(reply) => reply.frames.iter().any(|f| f.kind() == "error"),
+    } || status.is_err();
+    let native_refused = frame.kind() == "error";
+    observe(
+        "end-outcome",
+        format!("http_refused={http_refused} native_refused={native_refused}"),
     );
-    assert_eq!(
-        connection_state(&transfer.reader, &call.cid, &phone)
+    if http_refused && native_refused {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !route.phone.received(Method::Bye),
+            "a refused end must not hang up the phone"
+        );
+        assert_eq!(
+            connection_state(&transfer.reader, &call.cid, &phone)
+                .await
+                .map(|s| s.0),
+            Some("ready".into()),
+            "a refused end leaves the phone leg ready"
+        );
+        assert!(
+            phone_hears(&mut call.remote, &route.phone).await > 30,
+            "remote→phone"
+        );
+        assert!(
+            hears_phone(&route.phone, &mut call.remote).await > 30,
+            "phone→remote"
+        );
+    } else {
+        assert!(
+            route
+                .phone
+                .wait_for(Method::Bye, Duration::from_secs(5))
+                .await,
+            "an accepted end must hang up the phone with BYE"
+        );
+        assert_eq!(
+            wait_connection(
+                &transfer.reader,
+                &call.cid,
+                &phone,
+                "retired",
+                Duration::from_secs(5)
+            )
             .await
             .map(|s| s.0),
-        Some("ready".into())
-    );
-    assert!(
-        phone_hears(&mut call.remote, &route.phone).await > 30,
-        "remote→phone"
-    );
-    assert!(
-        hears_phone(&route.phone, &mut call.remote).await > 30,
-        "phone→remote"
-    );
+            Some("retired".into()),
+            "an accepted end retires the phone leg"
+        );
+        assert_eq!(
+            connection_state(&transfer.reader, &call.cid, REMOTE)
+                .await
+                .map(|s| s.0),
+            Some("ready".into()),
+            "ending the phone leg leaves the remote party in the call"
+        );
+    }
     let _ = ender.shutdown().await;
     close(call).await;
     host.finish().await;
