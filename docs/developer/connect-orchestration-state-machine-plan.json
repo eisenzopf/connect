@@ -877,7 +877,7 @@
     },
     {
       "path": "connect-orchestration-readiness.html",
-      "sha256": "48758c1fc7c3e22da808d18bd12f4706546e323b3523c48239463fe50386b107"
+      "sha256": "0bd6d1f09387f8066e6aa2f9f0721f215563b67ca29906dc84a090301a1113c8"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
@@ -917,7 +917,7 @@
     },
     {
       "path": "orchestration-readiness/design-reviews.json",
-      "sha256": "d63ac9a46f81eed394009b59bbe51371ffe20bfc12ce0637f3842fea3f92ee30"
+      "sha256": "d058f5ef5df70835d38b8d13e4fa4988a9a422676bfeec31611adda40bfcc06a"
     },
     {
       "path": "orchestration-readiness/gate-porting.json",

@@ -87,7 +87,7 @@
       "inputs": {
         "installed-successor-envelopes.json": "4144015f66db2d34e923b5f6d00fff19c2e969e60dfa96119859ac211628a033"
       },
-      "basis": "The independent validator approved commit 8c55692e: the three envelopes registered by the locked rvoip wire patches (COS-05 publication receipt, CO-R043 takeover) are classified apart from the CR-01 inventory, which stays frozen under its own digest. Inbound handoff.received and handoff.presented normalize to publication-receipt (ORCH-NOTIFY) and move.presented (ORCH-REPLACE). Outbound handoff.published stays unrouted and is classified BOUND-READ like the other server-emitted notices, as the adversarial validator required. Entry roles are derived from each successor's planned direction. This record pins the exact classification file."
+      "basis": "Independent validator reviewed installed-successor-envelopes.json at sha256 4144015f66db2d34e923b5f6d00fff19c2e969e60dfa96119859ac211628a033: three successors installed by locked rvoip patches; inbound handoff.received → publication-receipt (ORCH-NOTIFY), handoff.presented → move.presented (ORCH-REPLACE); outbound handoff.published unrouted, ORCH-NOTIFY + BOUND-READ (server-emitted projection conferring no transition, as conversation.event); roles derived from planned direction; CR-01 inventory unchanged."
     }
   ]
 }
