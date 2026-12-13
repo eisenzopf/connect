@@ -121,6 +121,10 @@ pub(crate) fn config(installation: &str, id_secret: [u8; 32]) -> Config {
     Config {
         installation_id,
         id_secret,
+        // Per-call cost measurements (test builds, opt-in): statement and
+        // VM-step counters on the durable writer.
+        #[cfg(feature = "test-support")]
+        meter: std::env::var_os("CONNECT_DURABLE_METER").is_some(),
         ..Config::default()
     }
 }
