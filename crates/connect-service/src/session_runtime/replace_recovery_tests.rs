@@ -41,6 +41,7 @@ fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> Ac
             tenant: "tnt".into(),
             owner: "idn".into(),
             operation: operation.into(),
+            keys: crate::session_runtime::durable_open::TEST_KEYS,
         },
         command_type: "connection.replace",
         digest: DIGEST.into(),
@@ -77,6 +78,7 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     // sent, one past its deadline.
     {
         let durable = open(&path, 1);
+        crate::session_runtime::durable_open::test_provision(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             Arc::new(NoJournal),
@@ -138,7 +140,11 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
             .rehold(entry.original.clone(), entry.tenant.clone(), entry.kind)
             .unwrap();
     }
-    let tenant = connect_session_runtime::TenantId::new("tnt").unwrap();
+    // Held under the row's own tenant key: no tenant lookup at recovery.
+    let tenant = crate::session_runtime::replace::capacity_tenant(
+        crate::session_runtime::durable_open::TEST_KEYS.tenant,
+    )
+    .unwrap();
     assert_ne!(
         ledger.held(connect_session_runtime::capacity::Scope::Tenant(&tenant)),
         Units::default()
@@ -164,6 +170,7 @@ fn recovery_leaves_the_current_process_alone() {
         .build()
         .unwrap();
     let durable = open(&dir.path().join("state.sqlite"), 4);
+    crate::session_runtime::durable_open::test_provision(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
         Arc::new(NoJournal),

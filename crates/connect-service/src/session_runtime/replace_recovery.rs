@@ -28,13 +28,14 @@ pub(crate) struct Recovered {
 }
 
 /// The terminal reserve the accept recorded, if it is a native command that
-/// took one, under the tenant's text ID.
-fn reservation(record: &durable::OperationRecord, tenant: Option<&str>) -> Option<Reservation> {
+/// took one, under the capacity scope of the row's own tenant key (no
+/// lookup: the replace path scopes capacity by `tenant_k`).
+fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
     if record.command != durable::Command::ConnectionReplace {
         return None;
     }
     Some(Reservation {
-        tenant: TenantId::new(tenant?).ok()?,
+        tenant: super::replace::capacity_tenant(record.tenant().get())?,
         kind: Reserved::Native {
             reserve: record.terminal_reserve?,
         },
@@ -77,7 +78,6 @@ pub(crate) async fn recover_unfinished(
             let mut skipped = 0;
             let mut inputs = Vec::with_capacity(operations.len());
             for record in &operations {
-                let tenant = tx.reads().tenant_id(record.tenant())?;
                 let original = std::str::from_utf8(&record.operation_id)
                     .ok()
                     .and_then(|id| OriginalId::new(id).ok());
@@ -92,7 +92,7 @@ pub(crate) async fn recover_unfinished(
                     phase,
                     epoch: record.owner_epoch.to_string().into(),
                     expires_at: record.expires_at.and_then(|at| u64::try_from(at).ok()),
-                    reservation: reservation(record, tenant.as_deref()),
+                    reservation: reservation(record),
                     cancel_requested: false,
                 });
             }

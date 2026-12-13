@@ -11,6 +11,9 @@ pub struct StoreCredentialBinding {
     pub(crate) credential_id: String,
     pub(crate) issued_at: i64,
     pub(crate) tenant_id: String,
+    /// connect-durable keys provisioning recorded for the identity; a
+    /// switched command's admission takes them from here (ruling 1).
+    pub(crate) durable_keys: Option<connect_session_runtime::binding::DurableKeys>,
     principal: AuthenticatedPrincipal,
 }
 impl StoreCredentialBinding {
@@ -63,6 +66,9 @@ impl StoreCredentialBinding {
             credential_id: id.into(),
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),
+            durable_keys: meta.durable_keys.map(|(tenant, principal)| {
+                connect_session_runtime::binding::DurableKeys { tenant, principal }
+            }),
             principal: p.clone(),
         })
     }

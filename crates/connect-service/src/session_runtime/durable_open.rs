@@ -80,6 +80,36 @@ pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
     }
 }
 
+/// Provision the test tenant `tnt` and owner `idn` once (what credential
+/// provisioning does) and return their keys: `{1, 1}` on a fresh database,
+/// the keys test operation records carry.
+#[cfg(test)]
+pub(crate) fn test_provision(
+    durable: &durable::Durable,
+    runtime: &tokio::runtime::Runtime,
+) -> super::durable_sink::DurableKeys {
+    let owner = runtime
+        .block_on(durable.write(|tx| {
+            let tenant = tx.provision_tenant("tnt")?;
+            tx.provision_principal(tenant, "idn")
+        }))
+        .unwrap()
+        .value;
+    let keys = super::durable_sink::DurableKeys {
+        tenant: owner.tenant().get(),
+        principal: owner.get(),
+    };
+    assert_eq!(keys, TEST_KEYS);
+    keys
+}
+
+/// The keys [`test_provision`] assigns on a fresh database.
+#[cfg(test)]
+pub(crate) const TEST_KEYS: super::durable_sink::DurableKeys = super::durable_sink::DurableKeys {
+    tenant: 1,
+    principal: 1,
+};
+
 /// The stored record of `operation` under the test tenant `tnt` and owner
 /// `idn` (tests).
 #[cfg(test)]
@@ -91,10 +121,10 @@ pub(crate) fn test_stored(
     let operation = operation.to_owned();
     runtime
         .block_on(durable.read(move |r| {
-            let tenant = r.tenant_by_id("tnt")?.ok_or(durable::Error::NotFound)?;
-            let owner = r
-                .principal_by_id(tenant, "idn")?
-                .ok_or(durable::Error::NotFound)?;
+            let owner = durable::PrincipalKey::new(
+                durable::TenantKey::new(TEST_KEYS.tenant),
+                TEST_KEYS.principal,
+            );
             r.operation(owner, operation.as_bytes())
         }))
         .unwrap()

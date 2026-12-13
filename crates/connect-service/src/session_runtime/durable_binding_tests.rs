@@ -59,6 +59,7 @@ fn fixture() -> Fixture {
         )
         .unwrap(),
     );
+    crate::session_runtime::durable_open::test_provision(&durable, &runtime);
     let journal = Arc::new(MemoryJournal::default());
     let sink = DurableBinding::new(durable.clone(), journal.clone(), runtime.handle().clone());
     Fixture {
@@ -76,6 +77,7 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
             tenant: "tnt".into(),
             owner: "idn".into(),
             operation: operation.into(),
+            keys: crate::session_runtime::durable_open::TEST_KEYS,
         },
         command_type: "connection.replace",
         digest: digest.into(),
@@ -112,6 +114,31 @@ fn takeover(operation: &str) -> ExternalAttempt {
 
 fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
     crate::session_runtime::durable_open::test_stored(&f.durable, &f._runtime, operation)
+}
+
+/// Integrator ruling 1: accept takes the keys the credential binding
+/// carries and writes the operation row: exactly one statement, no lookup,
+/// no provisioning. A replay is the only path that reads (the existing row).
+#[test]
+fn accept_is_one_statement_and_reads_nothing() {
+    let f = fixture();
+    let before = f.sink.spent();
+    accept(&f.sink, "op-1");
+    let spent = f.sink.spent();
+    assert_eq!(
+        spent.data_statements() - before.data_statements(),
+        1,
+        "accept statements"
+    );
+    // Counter: keys nobody provisioned are refused, not provisioned here.
+    let mut stray = record("op-2", DIGEST);
+    stray.key.keys.principal = 99;
+    assert!(f.sink.accept(&stray).is_err());
+    assert_eq!(
+        f.sink.spent().data_statements() - spent.data_statements(),
+        0,
+        "a refused accept runs no statement"
+    );
 }
 
 #[test]

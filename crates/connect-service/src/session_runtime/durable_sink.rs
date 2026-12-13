@@ -19,6 +19,7 @@
 //!
 //! The service binds the trait to `connect-durable`
 //! ([`super::durable_binding::DurableBinding`]); tests use [`MemorySink`].
+pub(crate) use connect_session_runtime::binding::DurableKeys;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -30,6 +31,10 @@ pub(crate) struct OperationKey {
     /// The authenticated owner (identity) that submitted the command.
     pub(crate) owner: String,
     pub(crate) operation: String,
+    /// The durable keys of `tenant` and `owner`, from the submitter's
+    /// credential binding (assigned at provisioning). The durable binding
+    /// writes them as they are: no lookup, no provisioning on accept.
+    pub(crate) keys: DurableKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +343,10 @@ mod tests {
                 tenant: "tnt".into(),
                 owner: "idn".into(),
                 operation: operation.into(),
+                keys: DurableKeys {
+                    tenant: 1,
+                    principal: 1,
+                },
             },
             command_type: "connection.replace",
             digest: digest.into(),

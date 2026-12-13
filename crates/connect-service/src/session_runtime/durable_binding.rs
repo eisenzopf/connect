@@ -25,11 +25,12 @@
 //! client failure code travels in the outcome payload (`{"code": ..}`) beside
 //! the coarse stored [`durable::FailureCode`].
 //!
-//! Keys: the tenant and owner are provisioned (`durable_tenants`,
-//! `durable_principals`) inside the accept transaction the first time they
-//! are seen, and read by ID there afterwards, until the credential binding
-//! carries the integer keys (the SIP switch does the same). The client record
-//! ID is the keyed-permutation encoding of `op_k`.
+//! Keys: `tenant_k` and `principal_k` are assigned once at provisioning
+//! (credential or identity creation, [`super::durable_keys`]) and arrive in
+//! the operation key from the submitter's credential binding. Accept is one
+//! INSERT: no lookup and no provisioning (integrator ruling 1, pinned by
+//! `accept_is_one_statement_and_reads_nothing`). The client record ID is the
+//! keyed-permutation encoding of `op_k`.
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableRecord, DurableSink, DurableState,
     ExternalAttempt, Finish, JournalNote, OperationKey,
@@ -152,19 +153,13 @@ impl DurableBinding {
     /// The stored record of `key` (status and replay after this process
     /// finished it, or after a restart): one read on the unique key.
     pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
-        let (tenant, owner, operation) =
-            (key.tenant.clone(), key.owner.clone(), key.operation.clone());
+        let (owner, operation) = (owner_key(key), key.operation.clone());
         let found = self
             .runtime
-            .block_on(self.durable.read(move |r| {
-                let Some(tenant) = r.tenant_by_id(&tenant)? else {
-                    return Ok(None);
-                };
-                let Some(owner) = r.principal_by_id(tenant, &owner)? else {
-                    return Ok(None);
-                };
-                r.operation(owner, operation.as_bytes())
-            }))
+            .block_on(
+                self.durable
+                    .read(move |r| r.operation(owner, operation.as_bytes())),
+            )
             .map(|done| self.charge(done))
             .map_err(error)?;
         Ok(found.map(|record| record_of(&record, key, &self.record_id(record.op))))
@@ -186,6 +181,11 @@ impl DurableBinding {
             }
         }
     }
+}
+
+/// The owner's durable key pair, as the credential binding carried it.
+fn owner_key(key: &OperationKey) -> durable::PrincipalKey {
+    durable::PrincipalKey::new(durable::TenantKey::new(key.keys.tenant), key.keys.principal)
 }
 
 /// The digest as stored: a hex SHA-256 is decoded; anything else is hashed.
@@ -396,20 +396,12 @@ fn entries_of(
 impl DurableSink for DurableBinding {
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
         let command = command_of(record.command_type).ok_or(DurableError::Refused)?;
-        let (tenant_id, owner_id) = (record.key.tenant.clone(), record.key.owner.clone());
+        let owner = owner_key(&record.key);
         let operation = record.key.operation.clone();
         let digest = digest_bytes(&record.digest);
         let reserve = record.terminal_reserve;
         let expires_at = record.expires_at;
         let accepted = self.write(move |tx| {
-            let tenant = match tx.reads().tenant_by_id(&tenant_id)? {
-                Some(tenant) => tenant,
-                None => tx.provision_tenant(&tenant_id)?,
-            };
-            let owner = match tx.reads().principal_by_id(tenant, &owner_id)? {
-                Some(owner) => owner,
-                None => tx.provision_principal(tenant, &owner_id)?,
-            };
             let accept = tx.accept(durable::AcceptIntent {
                 owner,
                 operation_id: operation.as_bytes(),

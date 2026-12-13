@@ -174,8 +174,15 @@ fn grant() -> ReplaceGrant {
         participant_identity: "idn-alice".into(),
         target_identity: "idn-alice".into(),
         revocable_elsewhere: false,
+        keys: KEYS,
     }
 }
+
+/// alice's keys, as her credential binding carries them.
+const KEYS: DurableKeys = DurableKeys {
+    tenant: 3,
+    principal: 5,
+};
 
 fn submit(operation: &str, within: u64) -> ReplaceSubmit {
     ReplaceSubmit {
@@ -183,6 +190,7 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
             tenant: "tnt".into(),
             owner: "idn-alice".into(),
             operation: operation.into(),
+            keys: KEYS,
         },
         digest: format!("digest-{operation}"),
         conversation: "cnv".into(),
@@ -490,8 +498,9 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
     r.stop.cancel();
 }
 
+/// The capacity scope of alice's tenant: its durable key.
 fn tenant() -> TenantId {
-    TenantId::new("tnt").unwrap()
+    capacity_tenant(KEYS.tenant).unwrap()
 }
 
 #[tokio::test]

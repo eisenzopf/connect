@@ -11,8 +11,8 @@
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 use super::durable_sink::{
-    Accept, AcceptRecord, AcceptedRef, DurableError, DurableRecord, DurableSink, DurableState,
-    ExternalAttempt, Finish, JournalNote, OperationKey,
+    Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
+    DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
 };
 use super::{Admitted, Carriers, DurableOutcome, SessionRuntime};
 use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
@@ -72,6 +72,8 @@ pub(crate) struct ReplaceGrant {
     pub(crate) target_identity: String,
     /// Another process may revoke this credential (shared installation).
     pub(crate) revocable_elsewhere: bool,
+    /// The identity's durable keys, carried by its credential binding.
+    pub(crate) keys: DurableKeys,
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +143,12 @@ struct Live {
 /// time up to [`FINISH_RETRY_MAX`].
 const FINISH_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(50);
 const FINISH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The capacity scope of a tenant: its durable key, so start-up recovery
+/// holds again under the same scope from the stored operation row alone.
+pub(crate) fn capacity_tenant(tenant_k: i64) -> Option<TenantId> {
+    TenantId::new(format!("tenant-k{tenant_k}")).ok()
+}
 
 /// The carriers of runtime-owned replaces.
 pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
@@ -476,6 +484,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             || grant.identity != grant.participant_identity
             || grant.identity != grant.target_identity
             || grant.identity != submit.key.owner
+            || grant.keys != submit.key.keys
         {
             return Err(ReplaceRefusal::Forbidden);
         }
@@ -489,7 +498,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 }
             } else {
                 let tenant =
-                    TenantId::new(&submit.key.tenant).map_err(|_| ReplaceRefusal::Invalid)?;
+                    capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
                 let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
                 // One unit per recipient of the finish, plus one (the
                 // runtime's `Resources::reserve` rule), at most 257.
