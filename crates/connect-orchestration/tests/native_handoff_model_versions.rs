@@ -1,5 +1,6 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Release provenance, directional policy, and the unchanged rules that make
-//! the V1 native handoff observation readable under model V2.
+//! the V1 and V2 native handoff observations readable under model V3.
 #[path = "../build_support/recovery.rs"]
 mod recovery;
 
@@ -9,15 +10,152 @@ use connect_orchestration::compiler::{
 use recovery::Catalog;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 const CATALOG: &str = include_str!("../../../orchestration/native-handoff-recovery.json");
 const V1: &[u8] = include_bytes!("../../../orchestration/history/v1.yaml");
+const V2: &[u8] = include_bytes!("../../../orchestration/history/v2.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
 const REVIEW: &str =
     include_str!("../../../docs/developer/orchestration-readiness/design-reviews.json");
 
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn release(releases: &Value, version: u64) -> &str {
+    releases["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["version"] == version)
+        .unwrap()["sha256"]
+        .as_str()
+        .unwrap()
+}
+
+const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows.json");
+
+/// The rows a release may drop: the superseded list, but only when the
+/// release's catalog entry reads no V1 or V2 original. Release 3 reads both,
+/// so in V3 every listed row must stay.
+fn removable(catalog: &Value, version: u64) -> BTreeSet<String> {
+    let entry = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["version"] == version)
+        .unwrap();
+    let reads_v1_or_v2 = entry["readable_predecessors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == 1 || v == 2);
+    if reads_v1_or_v2 {
+        BTreeSet::new()
+    } else {
+        superseded()
+    }
+}
+
+fn superseded() -> BTreeSet<String> {
+    let list: Value = serde_json::from_str(SUPERSEDED).unwrap();
+    list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Every element of `old` is present unchanged in `new`. Regions keep their
+/// initial state and scope and their states as a prefix; transitions keep
+/// their order as a prefix. New rows, events, guards, effects, facts, states
+/// and regions are additions only, so no recorded predecessor rule changes.
+/// The one permitted removal is a row listed in `superseded` (replaced by an
+/// approved rule), with any event, guard or effect only those removed rows used.
+fn assert_superset(old: &Value, new: &Value, superseded: &BTreeSet<String>) {
+    let present: BTreeSet<&str> = new["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    let (kept, removed): (Vec<&Value>, Vec<&Value>) = old["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .partition(|row| present.contains(row["id"].as_str().unwrap()));
+    for row in &removed {
+        let id = row["id"].as_str().unwrap();
+        assert!(superseded.contains(id), "transition {id} removed");
+    }
+    // Names that only removed superseded rows referenced may go with them.
+    let names = |rows: &[&Value]| -> BTreeSet<String> {
+        rows.iter()
+            .flat_map(|row| {
+                let mut names = vec![row["on"].as_str().unwrap().to_owned()];
+                for key in ["guards", "emit"] {
+                    names.extend(
+                        row[key]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|n| n.as_str().unwrap().to_owned()),
+                    );
+                }
+                names
+            })
+            .collect()
+    };
+    let still_used = names(&kept);
+    let orphaned: BTreeSet<String> = names(&removed).difference(&still_used).cloned().collect();
+    for (key, value) in old.as_object().unwrap() {
+        if key == "model_version" {
+            continue;
+        }
+        let next = &new[key];
+        match value {
+            Value::Object(entries) if key == "regions" => {
+                for (name, region) in entries {
+                    let grown = &next[name];
+                    assert_eq!(grown["initial"], region["initial"], "{name}");
+                    assert_eq!(grown["scope"], region["scope"], "{name}");
+                    let states = region["states"].as_array().unwrap();
+                    assert_eq!(
+                        &grown["states"].as_array().unwrap()[..states.len()],
+                        states.as_slice(),
+                        "{name}"
+                    );
+                }
+            }
+            Value::Object(entries) => {
+                for (name, entry) in entries {
+                    let removable = matches!(key.as_str(), "events" | "guards" | "effects")
+                        && orphaned.contains(name)
+                        && next.get(name).is_none();
+                    if !removable {
+                        assert_eq!(&next[name], entry, "{key}.{name} changed");
+                    }
+                }
+            }
+            Value::Array(_) if key == "transitions" => {
+                let rows = next.as_array().unwrap();
+                assert!(rows.len() >= kept.len(), "transitions");
+                for (grown, row) in rows.iter().zip(&kept) {
+                    assert_eq!(grown, *row, "transitions");
+                }
+            }
+            Value::Array(rows) => {
+                assert_eq!(
+                    &next.as_array().unwrap()[..rows.len()],
+                    rows.as_slice(),
+                    "{key}"
+                );
+            }
+            scalar => assert_eq!(next, scalar, "{key}"),
+        }
+    }
 }
 
 #[test]
@@ -33,49 +171,56 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     assert_eq!(one, original["inputs"]["model.yaml"].as_str().unwrap());
 
     let v1: Value = serde_json::from_slice(V1).unwrap();
-    let mut active: Value = serde_json::from_slice(ACTIVE).unwrap();
+    let mut v2: Value = serde_json::from_slice(V2).unwrap();
+    let active: Value = serde_json::from_slice(ACTIVE).unwrap();
     let releases: Value = serde_json::from_str(CATALOG).unwrap();
-    let two = releases["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["version"] == 2)
-        .unwrap()["sha256"]
-        .as_str()
-        .unwrap();
+    let two = release(&releases, 2);
+    let three = release(&releases, 3);
     assert_ne!(one, two);
+    assert_ne!(two, three);
+    assert_eq!(
+        sha(V2),
+        two,
+        "the frozen V2 source is the reviewed V2 release"
+    );
     assert_eq!(sha(ACTIVE), MODEL_HASH);
 
     let catalog: Catalog = serde_json::from_str(CATALOG).unwrap();
     assert!(catalog.predecessors(1, &one).unwrap().is_empty());
     assert_eq!(catalog.predecessors(2, two).unwrap(), [(1, one.as_str())]);
+    assert_eq!(
+        catalog.predecessors(3, three).unwrap(),
+        [(1, one.as_str()), (2, two)]
+    );
     assert!(supports_native_handoff_recovery(1, &one));
     match MODEL_VERSION {
-        1 => {
-            assert_eq!(MODEL_HASH, one);
-            assert!(!supports_native_handoff_recovery(2, two));
-        }
-        2 => {
-            assert_eq!(MODEL_HASH, two);
-            assert_eq!(
-                active.as_object_mut().unwrap().remove("model_version"),
-                Some(json!(2))
-            );
+        3 => {
+            assert_eq!(MODEL_HASH, three);
+            assert_eq!(active["model_version"], json!(3));
             assert!(supports_native_handoff_recovery(2, two));
+            assert!(supports_native_handoff_recovery(3, three));
         }
         version => panic!("review release {version} against its native recovery policy"),
     }
-    assert_eq!(
-        active, v1,
-        "a semantic change needs a new compatibility review"
+    // V3 only adds to V2, and V2 only adds the release number to V1.
+    assert_superset(
+        &v2,
+        &active,
+        &removable(&releases, active["model_version"].as_u64().unwrap()),
     );
+    assert_eq!(
+        v2.as_object_mut().unwrap().remove("model_version"),
+        Some(json!(2))
+    );
+    assert_eq!(v2, v1, "a semantic change needs a new compatibility review");
 
     // Substituting a digest, version, or unknown combination cannot grant recovery.
     for (version, digest) in [
         (1, two),
         (2, one.as_str()),
+        (3, two),
         (0, MODEL_HASH),
-        (3, MODEL_HASH),
+        (4, MODEL_HASH),
         (2, ""),
     ] {
         assert!(!supports_native_handoff_recovery(version, digest));
@@ -112,4 +257,91 @@ fn duplicate_or_unreviewed_recovery_edges_fail_the_build() {
     reused_digest["models"][0]["sha256"] = v2["sha256"].clone();
     reject(reused_digest);
     reject(json!({"models":[v1,v2,v2]}));
+}
+
+fn removing(chart: &Value, id: &str) -> Value {
+    let mut chart = chart.clone();
+    let rows = chart["transitions"].as_array_mut().unwrap();
+    let before = rows.len();
+    rows.retain(|row| row["id"] != id);
+    assert_eq!(rows.len() + 1, before, "{id}");
+    chart
+}
+
+fn superset_holds(old: &Value, new: &Value, catalog: &Value) -> bool {
+    let list = removable(catalog, 3);
+    std::panic::catch_unwind(|| assert_superset(old, new, &list)).is_ok()
+}
+
+#[test]
+fn only_superseded_v2_rows_may_be_removed_later() {
+    let v2: Value = serde_json::from_slice(V2).unwrap();
+    let active: Value = serde_json::from_slice(ACTIVE).unwrap();
+    let shipped: Value = serde_json::from_str(CATALOG).unwrap();
+    // Release 3 reads V1 and V2 originals: no V2 row may go, listed or not.
+    assert!(superset_holds(&v2, &active, &shipped));
+    let listed = superseded();
+    for id in &listed {
+        assert!(
+            !superset_holds(&v2, &removing(&active, id), &shipped),
+            "{id}"
+        );
+    }
+    // A later catalog entry that reads neither may drop the listed rows only.
+    let mut later = shipped.clone();
+    for row in later["models"].as_array_mut().unwrap() {
+        if row["version"] == 3 {
+            row["readable_predecessors"] = json!([]);
+        }
+    }
+    let catalog = &later;
+    for id in &listed {
+        assert!(superset_holds(&v2, &removing(&active, id), catalog), "{id}");
+    }
+    // Every listed row at once, with the event only they consumed.
+    let mut all = active.clone();
+    for id in &listed {
+        all = removing(&all, id);
+    }
+    all["events"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation.cancel:possible-submission")
+        .unwrap();
+    assert!(superset_holds(&v2, &all, catalog));
+    assert!(!superset_holds(&v2, &all, &shipped));
+    // Any unlisted V2 row, or an event a kept row still uses, cannot go.
+    let unlisted = v2["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .filter(|id| !listed.contains(*id))
+        .collect::<Vec<_>>();
+    assert_eq!(unlisted.len() + listed.len(), 145);
+    for id in unlisted {
+        assert!(
+            !superset_holds(&v2, &removing(&active, id), catalog),
+            "{id}"
+        );
+    }
+    let mut kept_event = removing(&active, "ORCH-OPERATION/cancel");
+    kept_event["events"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation.cancel")
+        .unwrap();
+    assert!(
+        !superset_holds(&v2, &kept_event, catalog),
+        "operation.cancel is still used"
+    );
+    // Changing a listed row in place is still a change.
+    let mut edited = active.clone();
+    edited["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "ORCH-OPERATION/cancel")
+        .unwrap()["guards"] = json!(["correlated"]);
+    assert!(!superset_holds(&v2, &edited, catalog));
 }

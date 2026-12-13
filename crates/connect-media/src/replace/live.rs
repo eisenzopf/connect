@@ -325,6 +325,17 @@ pub struct LiveRoute {
     /// Scopes of the credential that owns the route.
     pub credential_scopes: Vec<String>,
     pub target_secret_ref: Option<String>,
+    /// The route credential (was `Store::revalidate(&route.credential_id)`).
+    pub credential_id: String,
+    /// The credential's subject: must be the target's route owner.
+    pub identity_id: String,
+    /// Identities this credential may reach as recipients (was
+    /// `permits_recipient`).
+    pub recipients: BTreeSet<String>,
+    /// The credential's expiry, Unix seconds.
+    pub expires_at: i64,
+    /// The route policy's SIP authority (`sip:{address}@{authority}`).
+    pub sip_authority: String,
 }
 
 impl LiveRoute {
@@ -332,6 +343,23 @@ impl LiveRoute {
     pub fn authorizes_transfer(&self) -> bool {
         self.credential_scopes.iter().any(|s| s == "sip_dial")
             && self.target_secret_ref.as_deref() == Some(self.route_ref.as_str())
+    }
+
+    /// [`authorizes_transfer`](Self::authorizes_transfer) while the route
+    /// credential has not expired at `now` (Unix seconds).
+    pub fn authorizes_transfer_at(&self, now: i64) -> bool {
+        self.authorizes_transfer() && self.expires_at > now
+    }
+
+    /// Whether this route credential may reach `identity` as a recipient.
+    pub fn permits_recipient(&self, identity: &str) -> bool {
+        self.recipients.contains(identity)
+    }
+
+    /// The SIP URI this route dials for the target
+    /// ([`ReplaceContext::target_address`]).
+    pub fn destination(&self, target_address: &str) -> String {
+        format!("sip:{}@{}", target_address, self.sip_authority)
     }
 }
 
@@ -381,9 +409,39 @@ pub struct ReplaceLive {
     pub telephone_replacement: Option<Arc<TelephoneReplacement>>,
     pub telephone_media: Option<Arc<TelephoneMedia>>,
     pub route: Option<LiveRoute>,
+    /// The moving participant's membership as the owner holds it now, not
+    /// as it was at admission ([`ReplaceContext::membership_epoch`]).
+    pub membership: Option<CurrentMembership>,
+}
+
+/// The participant's current membership (was `current_member` plus
+/// `binding.require_current(member, presence)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentMembership {
+    pub participant_id: String,
+    pub membership_epoch: u64,
+    /// The presence role the participant holds now.
+    pub presence: String,
+    /// Still a current member of the conversation.
+    pub current: bool,
 }
 
 impl ReplaceLive {
+    /// The participant's membership if it is still current at `epoch`:
+    /// Missing when the owner has not filled it, Forbidden when the
+    /// participant left, is another participant, or its epoch moved.
+    pub fn current_member(
+        &self,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<&CurrentMembership, LiveRefusal> {
+        let m = Self::need(&self.membership, "membership")?;
+        if !m.current || m.participant_id != participant || m.membership_epoch != epoch {
+            return Err(LiveRefusal::Forbidden);
+        }
+        Ok(m)
+    }
+
     /// Whether an owner-issued lease is still current in this snapshot.
     pub fn current(&self, lease: &Lease) -> bool {
         lease.original == self.original
@@ -410,6 +468,8 @@ pub enum LiveRefusal {
     Busy,
     /// Authorization does not hold.
     Forbidden,
+    /// The replace's deadline has passed; the failure is reported as `expired`.
+    Expired,
 }
 
 #[cfg(test)]
@@ -422,8 +482,18 @@ mod tests {
             route_ref: "route-1".into(),
             credential_scopes: vec!["sip_dial".into()],
             target_secret_ref: Some("route-1".into()),
+            credential_id: "route-credential".into(),
+            identity_id: "carol".into(),
+            recipients: BTreeSet::from(["alice".to_owned()]),
+            expires_at: 100,
+            sip_authority: "pbx.example".into(),
         };
         assert!(route.authorizes_transfer());
+        assert!(route.authorizes_transfer_at(99));
+        assert!(!route.authorizes_transfer_at(100), "expired at its expiry");
+        assert!(route.permits_recipient("alice"));
+        assert!(!route.permits_recipient("mallory"));
+        assert_eq!(route.destination("1001"), "sip:1001@pbx.example");
         let no_scope = LiveRoute {
             credential_scopes: vec!["messaging".into()],
             ..route.clone()
@@ -434,6 +504,39 @@ mod tests {
             ..route
         };
         assert!(!other_ref.authorizes_transfer());
+    }
+
+    #[test]
+    fn membership_refuses_unless_the_same_participant_is_current_at_the_epoch() {
+        let mut live = ReplaceLive::default();
+        assert_eq!(
+            live.current_member("alice", 2).err(),
+            Some(LiveRefusal::Missing("membership"))
+        );
+        let member = CurrentMembership {
+            participant_id: "alice".into(),
+            membership_epoch: 2,
+            presence: "speaker".into(),
+            current: true,
+        };
+        live.membership = Some(member.clone());
+        assert_eq!(live.current_member("alice", 2), Ok(&member));
+        assert_eq!(
+            live.current_member("alice", 3).err(),
+            Some(LiveRefusal::Forbidden)
+        );
+        assert_eq!(
+            live.current_member("bob", 2).err(),
+            Some(LiveRefusal::Forbidden)
+        );
+        live.membership = Some(CurrentMembership {
+            current: false,
+            ..member
+        });
+        assert_eq!(
+            live.current_member("alice", 2).err(),
+            Some(LiveRefusal::Forbidden)
+        );
     }
 
     #[test]

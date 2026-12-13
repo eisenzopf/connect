@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! The Session runtime must keep the reducer's semantics for the move traces
 //! in `docs/developer/orchestration-readiness/model-traces.json` (the guide
 //! requires identical semantics at the selected Rust placement).

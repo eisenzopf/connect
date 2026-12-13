@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Behaviour of the in-memory Session owner: the typed move plan, readiness,
 //! the guarded cut, exact authority withdrawal, receipts and the directory.
 use connect_session_runtime::*;

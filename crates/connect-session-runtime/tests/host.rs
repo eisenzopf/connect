@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! A held Store never delays media: fences, drains and retirements reach the
 //! adapter in the same turn, and established routes keep flowing while a
 //! durable write is outstanding.

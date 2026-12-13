@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! Finite control-plane schedules for two already resolved Session footprints
 //! in one Conversation. The fixture supplies trusted facts, exact completions
 //! and local timer firings. The executor's scheduling and native observations

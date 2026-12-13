@@ -3,9 +3,9 @@
 //! `canonical_replacement/{allocation,start,readiness}.rs`.
 //!
 //! Inputs are the owner's [`ReplaceLive`] snapshot, the owner-held
-//! [`TargetState`] of this replace and plain values the adapter observed
+//! `TargetState` of this replace and plain values the adapter observed
 //! (physical transport, liveness of the replacement connection). Outputs
-//! are [`MediaEffect`]s and definite [`Refusal`]s. Core preparation goes
+//! are [`MediaEffect`]s and definite `Refusal`s. Core preparation goes
 //! through [`ParticipantControl`]; nothing here calls rvoip or the Store.
 //!
 //! - **Owner memory only.** Every effect returned here is per-phase
@@ -16,8 +16,8 @@
 //!   was held. Here a second allocation of the same original while one is
 //!   in flight is [`LiveRefusal::Busy`], and one against a lease the owner
 //!   has since moved is [`LiveRefusal::Stale`]. Nothing waits or spins.
-//! - **No records.** Replays answer [`AllocationStep::Replay`] or
-//!   [`StartStep::Replay`]; the operation record comes from
+//! - **No records.** Replays answer `AllocationStep::Replay` or
+//!   `StartStep::Replay`; the operation record comes from
 //!   `Replacer::status` or `DurableBinding::stored` (ruling 2).
 //!
 //! Expiries and `now` are Unix seconds, as in [`ReplaceLive`].
@@ -53,6 +53,7 @@ impl From<LiveRefusal> for Refusal {
             LiveRefusal::Stale => Self::forbidden(),
             LiveRefusal::Busy => Self::new("authority-busy", "Replacement target is busy"),
             LiveRefusal::Forbidden => Self::forbidden(),
+            LiveRefusal::Expired => Self::new("expired", "The replacement deadline has passed"),
         }
     }
 }
@@ -68,6 +69,7 @@ pub fn refusal_code(code: &str) -> &'static str {
         "not-ready" => "not-ready",
         "forbidden" => "forbidden",
         "conflict" => "conflict",
+        "expired" => "expired",
         "capacity-exceeded" => "capacity-exceeded",
         "reconciliation-required" => "reconciliation-required",
         _ => "other",
@@ -235,8 +237,11 @@ pub fn begin_allocation(
     offer: &TargetOffer<'_>,
 ) -> Result<AllocationStep> {
     let preparation = ReplaceLive::need(&live.preparation, "preparation")?;
-    if offer.cancelled || offer.now >= offer.deadline {
+    if offer.cancelled {
         return Err(Refusal::forbidden());
+    }
+    if offer.now >= offer.deadline {
+        return Err(LiveRefusal::Expired.into());
     }
     let allocation = ReplaceLive::need(&live.allocation, "allocation")?;
     current_member(
@@ -416,7 +421,7 @@ pub fn begin_start(
         &[target.expires_at, credential.expires_at],
     );
     if offer.now >= until {
-        return Err(Refusal::forbidden());
+        return Err(LiveRefusal::Expired.into());
     }
     let lease = owner.issue(LeaseKind::Start, &live.original);
     state.start = Some(Phase::Pending {
