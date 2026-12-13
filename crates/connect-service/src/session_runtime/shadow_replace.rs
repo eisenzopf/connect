@@ -180,21 +180,20 @@ impl ShadowReplace {
         // parity is covered by the Store fixture tests, not by this mode.
         let grant: std::collections::BTreeSet<ConnectionId> = owner
             .turn(slot, |s| {
-                // The candidate's participant was projected with the
-                // incumbent, so it holds a permit; a refusal is reported.
-                let Ok(effects) = s.project_permit(&incoming) else {
-                    return (Err("candidate-refused"), Vec::new());
-                };
+                // No grant here: the candidate attaches only under the
+                // participant's current permit (Store authorization or
+                // membership). A revoked participant's leftover attachment
+                // cannot bring it back; the refusal is reported.
                 match s.attach(new.clone(), incoming.clone()) {
                     Ok(_) | Err(MoveError::Conflict) => {}
-                    Err(_) => return (Err("candidate-refused"), effects),
+                    Err(_) => return (Err("candidate-refused"), Vec::new()),
                 }
                 let grant = s
                     .edges()
                     .filter(|e| e.receiver == old && e.source != new)
                     .map(|e| e.source.clone())
                     .collect();
-                (Ok(grant), effects)
+                (Ok(grant), Vec::new())
             })
             .map_err(|_| "stale-slot")??;
         let request = MoveRequest {

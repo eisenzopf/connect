@@ -806,7 +806,7 @@ fn the_store_projection_never_readmits_a_participant_membership_published_for() 
     s.attach(c("m1"), p("mallory")).unwrap();
     s.permit_for_test(&p("mallory"), None);
     assert_eq!(
-        s.project_permit(&p("mallory")),
+        s.project_permit(&p("mallory"), 4),
         Err(MoveError::NotPermitted)
     );
     assert_eq!(s.permit_of(&p("mallory")), None);
@@ -823,13 +823,25 @@ fn the_store_projection_never_readmits_a_participant_membership_published_for() 
             may_receive: true,
         }),
     );
-    assert_eq!(s.project_permit(&p("olga")), Err(MoveError::NotPermitted));
+    assert_eq!(
+        s.project_permit(&p("olga"), 3),
+        Err(MoveError::NotPermitted)
+    );
     assert!(!s.permit_of(&p("olga")).unwrap().may_send);
     // One membership never touched is projected once; again is a no-op.
-    assert!(s.project_permit(&p("sam")).is_ok());
-    assert_eq!(s.project_permit(&p("sam")), Ok(Vec::new()));
-    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(1));
+    assert!(
+        s.project_permit(&p("sam"), 0).is_err(),
+        "epoch 0 is never an authorization"
+    );
+    assert!(s.project_permit(&p("sam"), 5).is_ok());
+    assert_eq!(s.project_permit(&p("sam"), 5), Ok(Vec::new()));
+    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(5));
+    // The Store's epoch is used, never a fixed one; a stale one is refused
+    // and a rejoin's higher epoch replaces it.
+    assert_eq!(s.project_permit(&p("sam"), 4), Err(MoveError::NotPermitted));
+    assert!(s.project_permit(&p("sam"), 6).is_ok());
+    assert_eq!(s.permit_of(&p("sam")).map(|x| x.epoch), Some(6));
     // Membership publishing for a projected participant takes over for good.
     s.permit_for_test(&p("sam"), None);
-    assert_eq!(s.project_permit(&p("sam")), Err(MoveError::NotPermitted));
+    assert_eq!(s.project_permit(&p("sam"), 7), Err(MoveError::NotPermitted));
 }

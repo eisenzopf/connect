@@ -23,8 +23,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// `Session::project_permit` (feature `store-projection`) is a listed
 /// boundary exception for connect-service's Store-path projection. Feature
 /// unification makes it callable from any crate in the build, so this fails
-/// if anything outside connect-service's session_runtime (or this crate's
-/// definition and tests) calls it.
+/// if anything but connect-service's registry projection
+/// (`session_runtime.rs`, and its unit tests), or this crate's definition
+/// and tests, names it.
 #[test]
 fn only_the_service_projection_calls_project_permit() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -34,7 +35,7 @@ fn only_the_service_projection_calls_project_permit() {
     let allowed = |path: &Path| {
         let p = path.to_string_lossy().replace('\\', "/");
         p.contains("/connect-service/src/session_runtime.rs")
-            || p.contains("/connect-service/src/session_runtime/")
+            || p.ends_with("/connect-service/src/session_runtime/tests.rs")
             || p.contains("/connect-session-runtime/src/session.rs")
             || p.contains("/connect-session-runtime/tests/")
     };

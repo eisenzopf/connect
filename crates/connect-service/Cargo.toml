@@ -40,6 +40,8 @@ hex.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Tests publish membership permits (revocations) with permit_for_test.
+connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection", "test-support"] }
 rvoip-core-traits = { path = "../../.deps/rvoip/crates/foundation/rvoip-core-traits" }
 tracing-subscriber = { workspace = true, features = ["json"] }
 tempfile.workspace = true

@@ -113,8 +113,8 @@ fn two_party(owner: &SessionRuntime) -> SlotRef {
         .turn(slot, |s| {
             // As the registry projection does: the Store path authorized
             // both participants, so their permits are projected first.
-            s.project_permit(&p("alice")).unwrap();
-            s.project_permit(&p("bob")).unwrap();
+            s.project_permit(&p("alice"), 1).unwrap();
+            s.project_permit(&p("bob"), 1).unwrap();
             s.attach(c("laptop"), p("alice")).unwrap();
             s.attach(c("bob"), p("bob")).unwrap();
             s.attach(c("phone"), p("alice")).unwrap();
@@ -330,7 +330,7 @@ async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s3"), c("laptop"), p("alice"))
+        .project_attach(key("s3"), c("laptop"), p("alice"), 1)
         .unwrap();
     // The phone's credential binding was fenced before the registry
     // projected it: the gate refuses and the caller hears why.
@@ -338,7 +338,7 @@ async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
         .turn(slot, |s| ((), s.fence_connection(&c("phone"))))
         .unwrap();
     assert_eq!(
-        owner.project_attach(key("s3"), c("phone"), p("alice")),
+        owner.project_attach(key("s3"), c("phone"), p("alice"), 1),
         Err(super::ProjectError::Refused(MoveError::NotPermitted))
     );
     // The projected participant holds the Store path's permit; the refused
@@ -356,20 +356,64 @@ async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
 }
 
 #[tokio::test]
+async fn a_participant_membership_revoked_is_not_readmitted_by_a_projection() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = owner
+        .project_attach(key("s4"), c("laptop"), p("alice"), 3)
+        .unwrap();
+    // The membership owner revokes Alice.
+    owner
+        .turn(slot, |s| ((), s.permit_for_test(&p("alice"), None)))
+        .unwrap();
+    // The registry projects another of her devices, at her old epoch or a
+    // higher one: refused either way, never re-granted.
+    for epoch in [3, 4] {
+        assert_eq!(
+            owner.project_attach(key("s4"), c("phone"), p("alice"), epoch),
+            Err(super::ProjectError::Refused(MoveError::NotPermitted))
+        );
+    }
+    let (permit, phone) = owner
+        .read(slot, |s| {
+            (
+                s.permit_of(&p("alice")),
+                s.attachment(&c("phone")).is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!((permit, phone), (None, false));
+    // A stale Store authorization below what was projected is refused too.
+    owner
+        .project_attach(key("s4"), c("bob"), p("bob"), 5)
+        .unwrap();
+    assert_eq!(
+        owner.project_attach(key("s4"), c("bob-2"), p("bob"), 4),
+        Err(super::ProjectError::Refused(MoveError::NotPermitted))
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
 async fn registry_projection_attaches_replaces_programmes_and_detaches() {
     let fake = Arc::new(Fake::default());
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s2"), c("laptop"), p("alice"))
+        .project_attach(key("s2"), c("laptop"), p("alice"), 1)
         .unwrap();
     assert_eq!(
-        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        owner
+            .project_attach(key("s2"), c("bob"), p("bob"), 1)
+            .unwrap(),
         slot,
         "one owner per Session"
     );
     assert_eq!(
-        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        owner
+            .project_attach(key("s2"), c("bob"), p("bob"), 1)
+            .unwrap(),
         slot,
         "re-projection is not an error"
     );
@@ -417,9 +461,11 @@ mod shadow {
     fn projected_with(carriers: Arc<ShadowCarriers>) -> (Arc<SessionRuntime>, SlotRef) {
         let owner = SessionRuntime::start(4, 64, carriers, CancellationToken::new());
         let slot = owner
-            .project_attach(key("s"), c("laptop"), p("alice"))
+            .project_attach(key("s"), c("laptop"), p("alice"), 1)
             .unwrap();
-        owner.project_attach(key("s"), c("bob"), p("bob")).unwrap();
+        owner
+            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .unwrap();
         let audio = TrackId::new("audio").unwrap();
         owner
             .project_programme(slot, &c("laptop"), &[(c("bob"), audio.clone())])
@@ -598,6 +644,39 @@ mod status {
     }
 
     #[tokio::test]
+    async fn a_shadow_replace_on_a_revoked_participants_leftover_attachment_grants_nothing() {
+        let owner = SessionRuntime::start(
+            4,
+            64,
+            Arc::new(ShadowCarriers::default()),
+            CancellationToken::new(),
+        );
+        let slot = owner
+            .project_attach(key("s"), c("laptop"), p("alice"), 1)
+            .unwrap();
+        owner
+            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .unwrap();
+        owner
+            .turn(slot, |s| ((), s.permit_for_test(&p("alice"), None)))
+            .unwrap();
+        // The laptop attachment is still known, but Alice is revoked: the
+        // replace is not followed and the phone gets no attachment.
+        assert!(
+            ShadowReplace::follow(&owner, Some("tenant"), "s", "op9", "laptop", "phone").is_none()
+        );
+        let (permit, phone) = owner
+            .read(slot, |s| {
+                (
+                    s.permit_of(&p("alice")),
+                    s.attachment(&c("phone")).is_some(),
+                )
+            })
+            .unwrap();
+        assert_eq!((permit, phone), (None, false));
+    }
+
+    #[tokio::test]
     async fn status_of_a_followed_replacement_is_answered_by_the_owner_without_sql() {
         let owner = SessionRuntime::start(
             4,
@@ -606,9 +685,11 @@ mod status {
             CancellationToken::new(),
         );
         let slot = owner
-            .project_attach(key("s"), c("laptop"), p("alice"))
+            .project_attach(key("s"), c("laptop"), p("alice"), 1)
             .unwrap();
-        owner.project_attach(key("s"), c("bob"), p("bob")).unwrap();
+        owner
+            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .unwrap();
         // Not followed: no comparison is counted.
         owner.shadow_status("other", S::Preparing);
         assert_eq!(owner.status.summary(), [0; 5]);
@@ -651,13 +732,13 @@ mod transfer {
             CancellationToken::new(),
         );
         let slot = owner
-            .project_attach(key("s"), c("agent"), p("alice"))
+            .project_attach(key("s"), c("agent"), p("alice"), 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("caller"), p("carol"))
+            .project_attach(key("s"), c("caller"), p("carol"), 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("expert"), p("erin"))
+            .project_attach(key("s"), c("expert"), p("erin"), 1)
             .unwrap();
         let audio = TrackId::new("audio").unwrap();
         owner

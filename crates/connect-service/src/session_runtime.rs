@@ -248,6 +248,7 @@ impl SessionRuntime {
         key: SessionKey,
         connection: ConnectionId,
         participant: ParticipantId,
+        membership_epoch: u64,
     ) -> Result<SlotRef, ProjectError> {
         let slot = match self.runtime.resolve(&key) {
             Ok(slot) => slot,
@@ -259,7 +260,7 @@ impl SessionRuntime {
             Err(error) => return Err(error.into()),
         };
         self.turn(slot, |s| {
-            let effects = match s.project_permit(&participant) {
+            let effects = match s.project_permit(&participant, membership_epoch) {
                 Ok(effects) => effects,
                 Err(refused) => return (Err(refused), Vec::new()),
             };

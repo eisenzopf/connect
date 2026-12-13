@@ -230,6 +230,9 @@ pub struct Session {
     /// Participants the membership owner has ever published for (granted,
     /// changed or revoked). The Store-path projection never grants to them.
     published: HashSet<ParticipantId>,
+    /// Highest epoch the Store projection granted per participant.
+    #[cfg_attr(not(feature = "store-projection"), allow(dead_code))]
+    projected: HashMap<ParticipantId, u64>,
     /// Connections whose credential binding was fenced (revoked or lease
     /// passed). Permanent: neither direction is ever permitted again, and the
     /// connection id cannot attach again.
@@ -261,6 +264,7 @@ impl Session {
             withdrawn: HashMap::new(),
             floors: HashMap::new(),
             published: HashSet::new(),
+            projected: HashMap::new(),
             fenced: HashSet::new(),
             leases: HashMap::new(),
             now: 0,
@@ -443,31 +447,48 @@ impl Session {
         effects
     }
 
-    /// Boundary exception, feature `store-projection` (connect-service only):
-    /// the Store path authorized `participant` and the service projects that
-    /// into the runtime. Grants the full permit only if membership has not
-    /// published one; it never widens or replaces an existing permit. Goes
-    /// away when the service joins through `membership::SessionMembership`.
+    /// Boundary exception, feature `store-projection`: connect-service's
+    /// registry projection publishes the Store's authorization of
+    /// `participant` at the Store's membership `epoch`
+    /// (`NativeMediaOrigin::membership_epoch`). Goes away when membership
+    /// commands move to the runtime owner and the service joins through
+    /// `membership::SessionMembership`. `tests/boundary.rs` fails if anything
+    /// but `connect-service/src/session_runtime.rs` calls it.
     ///
-    /// Refused (`NotPermitted`) for any participant membership has published
-    /// for, including one it revoked or that departed: membership's word,
-    /// a revocation included, is final and the projection cannot override
-    /// it. A participant this projection already granted gets nothing new.
+    /// Refused (`NotPermitted`):
+    /// * for any participant membership has published for, revoked or
+    ///   departed ones included: membership's word is final;
+    /// * at or below the participant's high-water epoch (the highest epoch
+    ///   this projection ever granted), so a stale authorization never
+    ///   reopens anything, and epoch 0.
+    ///
+    /// The same epoch again is a no-op; a higher one replaces the permit as
+    /// a membership rejoin would.
     #[cfg(feature = "store-projection")]
     pub fn project_permit(
         &mut self,
         participant: &ParticipantId,
+        epoch: u64,
     ) -> Result<Vec<Effect>, MoveError> {
         if self.published.contains(participant) {
             return Err(MoveError::NotPermitted);
         }
-        if self.permits.contains_key(participant) {
+        if self
+            .permits
+            .get(participant)
+            .is_some_and(|p| p.epoch == epoch)
+        {
             return Ok(Vec::new());
         }
+        let floor = self.projected.get(participant).copied().unwrap_or(0);
+        if epoch <= floor {
+            return Err(MoveError::NotPermitted);
+        }
+        self.projected.insert(participant.clone(), epoch);
         Ok(self.apply_permit(
             participant,
             Some(Permit {
-                epoch: 1,
+                epoch,
                 may_send: true,
                 may_receive: true,
             }),
