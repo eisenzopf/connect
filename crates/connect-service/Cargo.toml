@@ -15,6 +15,7 @@ test-support = ["connect-store/test-support", "rvoip-core/test-support", "rvoip-
 connect-orchestration = { path = "../connect-orchestration" }
 connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection"] }
 connect-media = { path = "../connect-media" }
+connect-durable.workspace = true
 arc-swap.workspace = true
 rvoip-infra-common = { path = "../../.deps/rvoip/crates/foundation/infra-common", optional = true }
 connect-protocol.workspace = true
