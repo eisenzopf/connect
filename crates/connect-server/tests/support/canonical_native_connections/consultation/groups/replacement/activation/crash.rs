@@ -27,6 +27,18 @@ async fn captured_replacement_child() {
     panic!("captured child must be killed before final activation");
 }
 
+/// The attempts connect-durable began, by provider and owner epoch (their
+/// settlement may move after capture; their number and identity may not).
+fn begun(effects: &[connect_service::ReplaceDurableEffect]) -> Value {
+    serde_json::to_value(
+        effects
+            .iter()
+            .map(|e| (e.provider.clone(), e.owner_epoch))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+}
+
 pub(crate) async fn pause_after_capture(
     f: &Fixture,
     candidate: &str,
@@ -44,11 +56,26 @@ pub(crate) async fn pause_after_capture(
     let record = status(f, &actor.credential_id, &command.operation_id).await;
     assert_eq!(record.state, OperationState::Preparing);
     assert!(record.result.is_none());
-    assert_eq!(record.effects.len(), 7);
-    assert!(record
-        .effects
+    // E-e: was 7 confirmed Store effects at attempt 1. Each owner phase
+    // through the commit was taken once, none uncertain, and
+    // connect-durable holds exactly the one cut begin (finish not written).
+    let view = inspect(f, &actor.credential_id, &command.operation_id).await;
+    for phase in native_phases(false, "Committed") {
+        assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
+    }
+    assert!(!view
+        .owner
+        .as_ref()
+        .unwrap()
+        .phases
         .iter()
-        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+        .any(|p| phase_name(p).contains("Uncertain")));
+    assert_eq!(
+        view.durable_state.as_deref(),
+        Some("committing"),
+        "{view:?}"
+    );
+    assert_eq!(view.durable_effects.len(), 1, "{view:?}");
     super::unpublished(f, candidate, &record.record_id);
     let mut config = f.config.clone();
     config.bind = f.server.address;
@@ -58,7 +85,7 @@ pub(crate) async fn pause_after_capture(
         command: command.clone(),
         candidate: candidate.into(),
         record: record.record_id,
-        effects: serde_json::to_value(record.effects).unwrap(),
+        effects: begun(&view.durable_effects),
         epoch: f.server.store.runtime_epoch().into(),
         installation: f.server.store.installation_id().unwrap(),
     };
@@ -157,10 +184,15 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     };
     let record = read().await;
     assert_eq!(record.state, OperationState::Completed);
-    assert_eq!(
-        serde_json::to_value(&record.effects).unwrap(),
-        captured.effects
-    );
+    // E-e: was "the recovered Store effects equal the captured ones": the
+    // restart began no attempt beyond the captured cut (connect-durable).
+    let recovered = server
+        .service
+        .replace_inspection_for_test(&actor.credential_id, &captured.command.operation_id)
+        .await
+        .unwrap()
+        .expect("the replace has a durable record");
+    assert_eq!(begun(&recovered.durable_effects), captured.effects);
     let result = record.result.as_ref().unwrap();
     assert_eq!(result["activation_state"], "stopped");
     assert!(result["readiness"].is_null());
@@ -186,6 +218,14 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     let replay = client.transition(captured.command.clone()).await.unwrap();
     assert_eq!(serde_json::to_value(replay).unwrap()["result"], *result);
     assert_eq!(read().await, record);
+    // E-e: the record no longer carries effects; the replay began none.
+    let replayed = server
+        .service
+        .replace_inspection_for_test(&actor.credential_id, &captured.command.operation_id)
+        .await
+        .unwrap()
+        .expect("the replace has a durable record");
+    assert_eq!(begun(&replayed.durable_effects), captured.effects);
     let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(runtime.physical_peers, 0);
     assert_eq!(runtime.connections, 0);

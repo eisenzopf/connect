@@ -113,51 +113,30 @@ pub(in super::super) async fn verify(
         "the exact injected failure was not reached"
     );
     assert!(stopped.result.is_none());
-    assert_eq!(
-        stopped.effects.len(),
-        13,
-        "seven original phases and six preparation compensations"
-    );
-    let movement = stopped
-        .effects
+    // E-e: was 13 Store effects at attempt 1 / generation 1: the seven
+    // phases (the commit failed, not compensating), six confirmed
+    // compensations, none unknown. Now: each phase before the commit taken
+    // once, the commit refused before submission exactly once and never
+    // taken, nothing uncertain, and no cut attempt in connect-durable.
+    let view = inspect(f, credential, &command.operation_id).await;
+    for phase in native_phases(false, "Started") {
+        assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
+    }
+    assert_eq!(phase_count(&view, "CommitNotSubmitted"), 1, "{view:?}");
+    assert_eq!(phase_count(&view, "Committed"), 0, "{view:?}");
+    assert!(!view
+        .owner
+        .as_ref()
+        .unwrap()
+        .phases
         .iter()
-        .filter(|e| e.provider == "native-replacement-commit")
-        .collect::<Vec<_>>();
-    assert_eq!(movement.len(), 1);
-    assert_eq!(movement[0].state, EffectState::Failed);
-    assert!(movement[0].compensates_effect_id.is_none());
-    assert!(stopped
-        .effects
-        .iter()
-        .all(|e| e.attempt == 1 && e.submission_generation == 1));
-    assert_eq!(
-        stopped
-            .effects
-            .iter()
-            .filter(|e| e.state == EffectState::Unknown)
-            .count(),
-        0
-    );
-    assert_eq!(
-        stopped
-            .effects
-            .iter()
-            .filter(|e| e.compensates_effect_id.is_some())
-            .count(),
-        6
-    );
-    assert!(stopped
-        .effects
-        .iter()
-        .filter(|e| e.provider != "native-replacement-commit")
-        .all(|e| e.state == EffectState::Confirmed));
+        .any(|p| phase_name(p).contains("Uncertain")));
+    assert_eq!(view.durable_state.as_deref(), Some("failed"), "{view:?}");
     super::unpublished(f, candidate, &stopped.record_id);
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let observation:String=c.query_row("SELECT observation_json FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&stopped.record_id],|r|r.get(0)).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&observation).unwrap(),
-        json!({"submission":"not-started"})
-    );
+    // E-e: the commit observation {"submission":"not-started"} is the
+    // absence of any cut begin in connect-durable.
+    assert!(view.durable_effects.is_empty(), "{view:?}");
     assert_eq!(
         c.query_row(
             "SELECT count(*) FROM connections WHERE id=?1",
@@ -190,7 +169,10 @@ pub(in super::super) async fn verify(
     assert_eq!(repeated.record_id, stopped.record_id);
     assert_eq!(repeated.state, stopped.state);
     assert_eq!(repeated.revision, stopped.revision);
-    assert_eq!(repeated.effects, stopped.effects);
+    assert_eq!(
+        effects_of(&inspect(f, credential, &command.operation_id).await),
+        effects_of(&view)
+    );
     assert_eq!(repeated.result, stopped.result);
     assert_eq!(original_bindings(f), before);
     super::unpublished(f, candidate, &repeated.record_id);

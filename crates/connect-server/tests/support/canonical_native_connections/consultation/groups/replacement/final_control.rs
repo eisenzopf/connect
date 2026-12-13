@@ -55,8 +55,18 @@ pub(super) async fn verify(
         .expect("reader-free cold preparation did not enter");
     let original_until = custody.original_cutoff().unwrap();
     let original = status(f, key, &command.operation_id).await;
-    let before:usize=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
-    assert_eq!(before, 0, "cold preparation started a final attempt");
+    // E-e: was "no commit step row": no commit phase in owner memory and no
+    // cut begin in connect-durable.
+    let cold = inspect(f, key, &command.operation_id).await;
+    assert_eq!(
+        (
+            phase_count(&cold, "CommitPrepared"),
+            phase_count(&cold, "Committed"),
+            cold.durable_effects.len()
+        ),
+        (0, 0, 0),
+        "cold preparation started a final attempt"
+    );
     // Preserve the once-chosen five-second publication cutoff. These short
     // control observations preserve >10 fresh frames and the same measured
     // 300ms minimum/200ms quiet tail, while reserving decision time explicitly.
@@ -140,18 +150,18 @@ pub(super) async fn verify(
             0,
             "no Core post may be fabricated"
         );
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        let count:usize=db.query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
-        assert_eq!(count, 0, "actual failed transaction must roll back");
-        let effects: usize = db
-            .query_row(
-                "SELECT count(*) FROM operation_effects WHERE id=?1",
-                [&binding.2],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(effects, 0, "original effect INSERT must roll back");
-        drop(db);
+        // E-e: was "no commit step row and no row for the bound effect ID":
+        // connect-durable holds no cut begin and the owner no commit phase.
+        let rolled = inspect(f, key, &command.operation_id).await;
+        assert_eq!(
+            phase_count(&rolled, "Committed"),
+            0,
+            "actual failed transaction must roll back"
+        );
+        assert!(
+            rolled.durable_effects.is_empty(),
+            "original effect INSERT must roll back: {rolled:?}"
+        );
         // Removing the fault must not cause resubmission during the SAME
         // original publication interval: the owned outcome stays uncertain.
         rusqlite::Connection::open(&f.config.database)
@@ -168,22 +178,18 @@ pub(super) async fn verify(
         assert_eq!(custody.actual_begin_submissions(), observed.calls);
         assert_eq!(custody.native_begin_binding_for_test(), binding);
         assert_eq!(custody.actual_unpublished_returns(), 0);
-        let count:usize=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",[&original.record_id],|r|r.get(0)).unwrap();
+        let after = inspect(f, key, &command.operation_id).await;
         assert_eq!(
-            count, 0,
+            (
+                phase_count(&after, "Committed"),
+                phase_count(&after, "CommitNotSubmitted")
+            ),
+            (0, 0),
             "uncertainty cannot become a fresh persisted Started/NotSubmitted"
         );
-        let effects: usize = rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM operation_effects WHERE id=?1",
-                [&binding.2],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            effects, 0,
-            "uncertainty must not recreate the original effect"
+        assert!(
+            after.durable_effects.is_empty(),
+            "uncertainty must not recreate the original effect: {after:?}"
         );
         eprintln!("SERVICE_FINAL_BEGIN real_sql_trigger_after_begin=true typed={observed:?} actual_core_calls=0 original_ids_retained=true");
         return Outcome {
@@ -221,10 +227,16 @@ pub(super) async fn verify(
     )
     .await
     .expect("held actual model did not produce a real opaque StillUnpublished");
-    let started=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation,e.state FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.started=1",[&original.record_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?,r.get::<_,u64>(3)?,r.get::<_,String>(4)?))).unwrap();
-    assert_eq!(
-        (&started.2, &started.3, started.4.as_str()),
-        (&1, &1, "submitting")
+    // E-e: was "one started commit step whose effect is at attempt 1 /
+    // generation 1 and submitting": connect-durable holds exactly one cut
+    // begin, unsettled, and the owner has no known commit yet.
+    let started_view = inspect(f, key, &command.operation_id).await;
+    assert_eq!(started_view.durable_effects.len(), 1, "{started_view:?}");
+    assert_eq!(started_view.durable_effects[0].state, "submitting");
+    assert_eq!(phase_count(&started_view, "Committed"), 0);
+    let started = (
+        started_view.durable_effects[0].provider.clone(),
+        started_view.durable_effects[0].owner_epoch,
     );
     // Actual Store writer acquisition while the SAME model is still excluded.
     // Old Writer-across-Core-wait code cannot satisfy this control.
@@ -315,34 +327,53 @@ pub(super) async fn verify(
                 assert!(starts<=1,"original cleanup submitted more than once");tokio::task::yield_now().await;
             }
         }).await.expect("actual publication unwind lost its post/resource custody");
-        let actual:(String,u64,u64,Option<String>)=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT e.state,e.attempt,e.submission_generation,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",[&original.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        // E-e: was (submitting, attempt 1, generation 1, no observation):
+        // the one cut begin is still unsettled and the owner took no
+        // known commit.
+        let actual = inspect(f, key, &command.operation_id).await;
         assert_eq!(
-            actual,
-            ("submitting".into(), 1, 1, None),
+            (
+                actual
+                    .durable_effects
+                    .iter()
+                    .map(|e| (e.provider.clone(), e.owner_epoch, e.state.clone()))
+                    .collect::<Vec<_>>(),
+                phase_count(&actual, "Committed"),
+            ),
+            (
+                vec![(started.0.clone(), started.1, "submitting".to_owned())],
+                0
+            ),
             "panic cannot manufacture Known capture or replay a possible effect"
         );
     } else if negative {
         let until = tokio::time::Instant::now() + Duration::from_secs(3);
         loop {
-            let db = rusqlite::Connection::open(&f.config.database).unwrap();
-            let actual:(String,String,u64,u64,String,Option<String>)=db.query_row("SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation,e.state,s.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",[&original.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
+            // E-e: was "the same attempt and effect, attempt 1 / generation 1,
+            // no observation, not confirmed, until unknown": still exactly
+            // the one cut begin, no known commit, and it settles unknown.
+            let actual = inspect(f, key, &command.operation_id).await;
+            assert_eq!(actual.durable_effects.len(), 1, "{actual:?}");
             assert_eq!(
-                (&actual.0, &actual.1, actual.2, actual.3),
-                (&started.0, &started.1, 1, 1)
+                (
+                    actual.durable_effects[0].provider.clone(),
+                    actual.durable_effects[0].owner_epoch
+                ),
+                started.clone()
             );
-            assert!(
-                actual.5.is_none(),
+            assert_eq!(
+                phase_count(&actual, "Committed"),
+                0,
                 "invalid final publication acquired a false observation"
             );
-            assert_ne!(actual.4, "confirmed");
-            if actual.4 == "unknown" {
+            assert_ne!(actual.durable_effects[0].state, "confirmed");
+            if actual.durable_effects[0].state == "unknown" {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < until,
                 "same invoked attempt did not retain uncertainty"
             );
-            drop(db);
             tokio::task::yield_now().await;
         }
         evidence.cancelled_original(f, peers, until).await;
@@ -367,6 +398,6 @@ pub(super) async fn verify(
         custody.final_read_released(),
         "actual latest Writer still has an alias after final turn"
     );
-    eprintln!("SERVICE_FINAL_CONTROL case={case:?} actual_unpublished={} writer_free=true original_attempt={} original_effect={} holder_joined={joined} negative={negative}",custody.actual_unpublished_returns(),started.0,started.1);
+    eprintln!("SERVICE_FINAL_CONTROL case={case:?} actual_unpublished={} writer_free=true original_attempt={} original_effect_epoch={} holder_joined={joined} negative={negative}",custody.actual_unpublished_returns(),started.0,started.1);
     Outcome { negative, evidence }
 }

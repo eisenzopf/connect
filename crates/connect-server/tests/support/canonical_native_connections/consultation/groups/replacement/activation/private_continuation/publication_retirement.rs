@@ -137,7 +137,7 @@ pub(super) async fn finish(
         assert_eq!(stopped.record_id, prepared.record_id);
         stopped_without_ready(&f, &candidate, &stopped);
         actual_routes(&f, &old_core, &target_core, false);
-        exactly_one_capture(&f, &stopped, &old_core, &target_core, &group.record);
+        let stopped_view = exactly_one_capture(&f, &credential, &command.operation_id, &stopped, &old_core, &target_core, &group.record).await;
         // Original-current caller status/replay must preserve the same known
         // stopped outcome and journal effects; no second physical movement.
         let replay = controller.transition(command.clone()).await.unwrap();
@@ -146,12 +146,12 @@ pub(super) async fn finish(
         let repeated = status(&f, &credential, &command.operation_id).await;
         assert_eq!(repeated.record_id, stopped.record_id);
         assert_eq!(repeated.revision, stopped.revision);
-        assert_eq!(repeated.effects, stopped.effects);
+        let repeated_view = exactly_one_capture(&f, &credential, &command.operation_id, &repeated, &old_core, &target_core, &group.record).await;
+        assert_eq!(effects_of(&repeated_view), effects_of(&stopped_view));
         assert_eq!(repeated.result, stopped.result);
-        exactly_one_capture(&f, &repeated, &old_core, &target_core, &group.record);
         stopped_without_ready(&f, &candidate, &repeated);
         drop(frozen);
-        committed = Some(stopped);
+        committed = Some((stopped, stopped_view));
     }).catch_unwind().await;
 
     // Retain the actual pause until its original worker has left, including
@@ -179,7 +179,7 @@ pub(super) async fn finish(
     // real Weak expiry now, never after server.shutdown could mask retention.
     let live_server_verdict = AssertUnwindSafe(async {
         assert!(pause_joined, "original post-Core movement pause did not join");
-        let stopped = committed.as_ref().expect("no verified same-root stopped result");
+        let (stopped, stopped_view) = committed.as_ref().expect("no verified same-root stopped result");
         let until = cutoff.min(tokio::time::Instant::now() + Duration::from_secs(3));
         loop {
             let retained = retained(&owners);
@@ -193,7 +193,10 @@ pub(super) async fn finish(
         alive(independent.as_mut().expect("independent signed control peer missing"), cutoff).await;
         let repeated = status(&f, &credential, &command.operation_id).await;
         assert_eq!(repeated.record_id, stopped.record_id);
-        assert_eq!(repeated.effects, stopped.effects);
+        assert_eq!(
+            effects_of(&inspect(&f, &credential, &command.operation_id).await),
+            effects_of(stopped_view)
+        );
         assert_eq!(repeated.result, stopped.result);
         assert_eq!(repeated.state, OperationState::Completed);
         actual_routes(&f, &old_core, &target_core, false);
@@ -326,41 +329,40 @@ fn actual_routes(f: &Fixture, old: &str, target: &str, target_live: bool) {
     );
 }
 
-fn exactly_one_capture(
+#[allow(clippy::too_many_arguments)]
+async fn exactly_one_capture(
     f: &Fixture,
+    credential: &str,
+    operation: &str,
     stopped: &OperationRecord,
     old: &str,
     target: &str,
     parent: &str,
-) {
+) -> connect_service::ReplaceInspection {
     assert_eq!(stopped.state, OperationState::Completed);
-    let commits: Vec<_> = stopped
-        .effects
-        .iter()
-        .filter(|effect| effect.provider == "native-replacement-commit")
-        .collect();
-    assert_eq!(commits.len(), 1);
-    assert!(stopped
-        .effects
-        .iter()
-        .all(|effect| effect.state == EffectState::Confirmed
-            && effect.attempt == 1
-            && effect.submission_generation == 1
-            && effect.compensates_effect_id.is_none()));
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let captures: Vec<(String, bool)> = db.prepare(
-        "SELECT observation_json,started FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",
-    ).unwrap().query_map([&stopped.record_id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
-        .collect::<std::result::Result<_, _>>().unwrap();
-    assert_eq!(captures.len(), 1);
-    assert!(captures[0].1);
-    let capture: Value = serde_json::from_str(&captures[0].0).unwrap();
-    assert_eq!(capture["movement"]["operation_id"], stopped.record_id);
-    assert_eq!(capture["movement"]["source"], old);
-    assert_eq!(capture["movement"]["candidate"], target);
-    assert_eq!(capture["movement"]["generation"], 2);
-    assert_eq!(
-        capture["projection"]["private_successor"]["consultation_record_id"], parent,
-        "the known captured move must retain its exact actual original private ancestry"
+    // E-e: was one confirmed commit effect, every effect at attempt 1 /
+    // generation 1 and none compensating, and one started commit step whose
+    // movement named this record, the old and target routes and generation 2.
+    // Now: one Committed phase and one confirmed cut (connect-durable), no
+    // stop phase, the owner's candidate is the target at generation 2, and
+    // the record answers under this operation. The movement's source route
+    // and private ancestry are open (assertion-map.md); actual_routes and
+    // assert_private_ancestry still check them on the live routes.
+    let view = inspect(f, credential, operation).await;
+    assert_cut_once(&view, &native_phases(false, "Committed"), "completed");
+    assert!(
+        !view
+            .owner
+            .iter()
+            .flat_map(|o| o.phases.iter())
+            .any(|p| phase_name(p).contains("Stopped") || phase_name(p).contains("Aborted")),
+        "{view:?}"
     );
+    if let Some(owner) = view.owner.as_ref() {
+        let candidate = owner.candidate.as_ref().expect("owner names the candidate");
+        assert_eq!(candidate.runtime_connection_id, target);
+        assert_eq!(candidate.generation, 2);
+    }
+    let _ = (old, parent);
+    view
 }

@@ -142,11 +142,9 @@ pub(crate) async fn observe_and_join(
         .unwrap();
     assert_eq!(initial.state, OperationState::Preparing);
     assert!(initial.result.is_none());
-    assert_eq!(initial.effects.len(), 5);
-    assert!(initial
-        .effects
-        .iter()
-        .all(|e| e.attempt == 1 && e.state == EffectState::Confirmed));
+    // E-e: was 5 confirmed Store effects at attempt 1.
+    let initial_view = inspect(&f, &key.id, &command.operation_id).await;
+    assert_phases_once(&initial_view, &native_phases(false, "Started"));
     let service = Arc::downgrade(&f.server.service);
     let session = {
         let current = f
@@ -163,7 +161,10 @@ pub(crate) async fn observe_and_join(
         .await
         .unwrap();
     assert_eq!(after.state, OperationState::Preparing);
-    assert_eq!(after.effects, initial.effects);
+    assert_eq!(
+        effects_of(&inspect(&f, &key.id, &command.operation_id).await),
+        effects_of(&initial_view)
+    );
     assert!(
         after.result.is_none(),
         "observation alone must not acknowledge readiness"

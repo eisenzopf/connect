@@ -142,7 +142,10 @@ pub(in super::super) async fn paused(
     let current = status(f, credential, &command.operation_id).await;
     assert_eq!(current.state, OperationState::Preparing);
     assert!(current.result.is_none());
-    let effects = current.effects.clone();
+    // E-e: the effects a replay must not repeat are the owner's phases and
+    // the durable attempts.
+    let paused_view = inspect(f, credential, &command.operation_id).await;
+    let effects = effects_of(&paused_view);
     let owners = f
         .server
         .service
@@ -151,13 +154,13 @@ pub(in super::super) async fn paused(
     assert!(owners.len() >= 2 && owners.iter().all(|owner| owner.strong_count() > 0));
     let c = rusqlite::Connection::open(&f.config.database).unwrap();
     let old:String=c.query_row("SELECT runtime_connection_id FROM connection_offers WHERE connection_id='codec-target'",[],|r|r.get(0)).unwrap();
-    let target: String = c
-        .query_row(
-            "SELECT candidate_runtime_id FROM native_replacements WHERE operation_record_id=?1",
-            [&current.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // E-e: the planned candidate runtime is owner memory.
+    let target: String = paused_view
+        .owner
+        .as_ref()
+        .and_then(|o| o.candidate.as_ref())
+        .map(|c| c.runtime_connection_id.clone())
+        .unwrap_or_else(|| panic!("owner names no candidate: {paused_view:?}"));
     let retained = if matches!(case, Case::Duplex) {
         Some(c.query_row::<String, _, _>(
             "SELECT runtime_connection_id FROM connection_offers WHERE connection_id='codec-source'",
@@ -172,13 +175,13 @@ pub(in super::super) async fn paused(
         .authenticate(target_credential)
         .unwrap()
         .expires_at;
-    let projection_expiry: i64 = c
-        .query_row(
-            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
-            [&current.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // E-e: the replacement's expiry is the owner's admission expiry (ms).
+    let projection_expiry: i64 = paused_view
+        .owner
+        .as_ref()
+        .and_then(|o| o.expires_at)
+        .map(|ms| ms / 1000)
+        .unwrap_or_else(|| panic!("owner holds no expiry: {paused_view:?}"));
     drop(c);
     let session = f
         .server
@@ -416,7 +419,7 @@ pub(in super::super) async fn paused(
     }
     if !matches!(case, Case::Expire | Case::Writer | Case::Revoke) {
         assert_eq!(
-            status(f, credential, &command.operation_id).await.effects,
+            effects_of(&inspect(f, credential, &command.operation_id).await),
             effects,
             "paused metadata must not replay the original movement"
         );
@@ -540,10 +543,13 @@ pub(in super::super) async fn paused(
             let record = status(f, credential, &command.operation_id).await;
             if record.state == OperationState::Completed {
                 stopped_without_ready(f, candidate, &record);
-                assert!(record
-                    .effects
-                    .iter()
-                    .all(|e| e.attempt == 1 && e.submission_generation == 1));
+                // E-e: was "every Store effect at attempt 1 / generation 1":
+                // no owner phase taken twice and at most one cut begin.
+                let view = inspect(f, credential, &command.operation_id).await;
+                for phase in view.owner.iter().flat_map(|o| o.phases.iter()) {
+                    assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
+                }
+                assert!(view.durable_effects.len() <= 1, "{view:?}");
                 break;
             }
             assert!(

@@ -501,14 +501,13 @@ async fn inner(
     if done.record_id != original.record_id {
         return Err("new original operation substituted".into());
     }
-    if done
-        .effects
-        .iter()
-        .filter(|effect| {
-            effect.provider == "native-replacement-commit" && effect.state == EffectState::Confirmed
-        })
-        .count()
-        != 1
+    // E-e: was "exactly one confirmed native-replacement-commit Store
+    // effect": exactly one Committed owner phase and one confirmed cut
+    // begin in connect-durable.
+    let committed = inspect(f, key, &command.operation_id).await;
+    if phase_count(&committed, "Committed") != 1
+        || committed.durable_effects.len() != 1
+        || committed.durable_effects[0].state != "confirmed"
     {
         return Err("exact original commit effect missing/repeated".into());
     }

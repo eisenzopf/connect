@@ -230,19 +230,15 @@ async fn exercise(case: Case) {
         .expect("actual private source must be accepted without rewriting its context");
     let prepared = wait_prepared(&f, &key.id, &command.operation_id).await;
     let cutoff = decoded_readiness::original_cutoff(&prepared);
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let plan: String = db
-        .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let plan: Value = serde_json::from_str(&plan).unwrap();
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
-    let target_core = plan["candidate_runtime_id"].as_str().unwrap().to_owned();
-    assert_eq!(plan["generation"], 2);
-    drop(db);
+    // E-e: the plan is owner memory: the owner's candidate.
+    let planned = inspect(&f, &key.id, &command.operation_id)
+        .await
+        .owner
+        .and_then(|o| o.candidate)
+        .expect("owner names the private candidate");
+    let candidate = planned.connection_id.clone();
+    let target_core = planned.runtime_connection_id.clone();
+    assert_eq!(planned.generation, 2);
     let mut client = CanonicalClient::open(target.clone()).await.unwrap();
     let offer = json!({"substrate":"quic", "capabilities":capabilities(),
         "streams_offered":[{"id":"private-replacement-voice", "kind":"audio", "direction":"sendrecv", "codec_preferences":["g.711-mu"]}],
@@ -440,10 +436,9 @@ async fn exercise(case: Case) {
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
     assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
-    assert!(done
-        .effects
-        .iter()
-        .all(|effect| effect.state == EffectState::Confirmed && effect.attempt == 1));
+    // E-e: was "every Store effect confirmed at attempt 1".
+    let done_view = inspect(&f, &key.id, &command.operation_id).await;
+    assert_cut_once(&done_view, &native_phases(false, "Committed"), "completed");
     peers[1].live = false;
     // This is a required existing-policy control, not permission to invent a
     // public route for a private source. A stale primary floor must fail here;
@@ -475,8 +470,10 @@ async fn exercise(case: Case) {
         Some(done.record_id.as_str())
     );
     assert_eq!(replay.result, done.result);
-    let replayed = status(&f, &key.id, &command.operation_id).await;
-    assert_eq!(replayed.effects, done.effects);
+    assert_eq!(
+        effects_of(&inspect(&f, &key.id, &command.operation_id).await),
+        effects_of(&done_view)
+    );
     let returning = TransitionCommand {
         operation_id: "private-successor-return-to-held-remote".into(),
         conversation_id: cid.clone(),

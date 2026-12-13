@@ -309,6 +309,160 @@ async fn status(f: &Fixture, key: &str, operation: &str) -> OperationRecord {
         }
     }
 }
+/// One runtime replace as connect-durable and the Session owner hold it
+/// (replace step E-e: the Store replace tables are gone under D6).
+async fn inspect(f: &Fixture, key: &str, operation: &str) -> connect_service::ReplaceInspection {
+    f.server
+        .service
+        .replace_inspection_for_test(key, operation)
+        .await
+        .expect("replace inspection")
+        .unwrap_or_else(|| panic!("{operation} is not a runtime replace of {key}"))
+}
+/// The variant name of an owner phase (its `Debug` form's first word).
+fn phase_name(phase: &str) -> &str {
+    phase
+        .split(|c: char| c == ' ' || c == '{' || c == '(')
+        .next()
+        .unwrap_or_default()
+}
+/// Times the owner took the owner-only media effect `phase`: by variant
+/// name, or by the whole effect when `phase` names its fields too.
+fn phase_count(view: &connect_service::ReplaceInspection, phase: &str) -> usize {
+    view.owner.as_ref().map_or(0, |o| {
+        o.phases
+            .iter()
+            .filter(|p| p.as_str() == phase || phase_name(p) == phase)
+            .count()
+    })
+}
+/// Restates "N Store effects, all confirmed at attempt 1" before the cut:
+/// every listed phase was taken exactly once (a replayed or retried step
+/// takes it twice), no step stayed uncertain, and nothing reached
+/// connect-durable beyond the accept (D6: effect begins are the cut and
+/// the dial only).
+fn assert_phases_once(view: &connect_service::ReplaceInspection, phases: &[&str]) {
+    let owner = view
+        .owner
+        .as_ref()
+        .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"));
+    for phase in phases {
+        assert_eq!(
+            phase_count(view, phase),
+            1,
+            "{phase} not taken once: {view:?}"
+        );
+    }
+    assert!(
+        !owner
+            .phases
+            .iter()
+            .any(|p| phase_name(p).contains("Uncertain")),
+        "uncertain owner phase: {view:?}"
+    );
+    assert!(view.durable_effects.is_empty(), "{view:?}");
+}
+/// Restates "N Store effects, all confirmed at attempt 1" after the cut:
+/// the phases before it were taken once, and connect-durable holds exactly
+/// one cut attempt, settled confirmed (a second begin or an unsettled one
+/// fails).
+fn assert_cut_once(view: &connect_service::ReplaceInspection, phases: &[&str], state: &str) {
+    if let Some(owner) = view.owner.as_ref() {
+        for phase in phases {
+            assert_eq!(
+                phase_count(view, phase),
+                1,
+                "{phase} not taken once: {view:?}"
+            );
+        }
+        assert!(
+            !owner
+                .phases
+                .iter()
+                .any(|p| phase_name(p).contains("Uncertain")),
+            "uncertain owner phase: {view:?}"
+        );
+    }
+    assert_eq!(view.durable_state.as_deref(), Some(state), "{view:?}");
+    assert_eq!(view.durable_effects.len(), 1, "{view:?}");
+    assert_eq!(view.durable_effects[0].state, "confirmed", "{view:?}");
+}
+/// Restates "N telephone-replace Store effects, all confirmed at attempt 1"
+/// (C4): each listed owner phase taken once, nothing uncertain, and
+/// connect-durable holds `begins` attempts (the dial, then the cut), each
+/// begun once and confirmed.
+fn assert_telephone_once(
+    view: &connect_service::ReplaceInspection,
+    phases: &[&str],
+    begins: usize,
+) {
+    let owner = view
+        .owner
+        .as_ref()
+        .unwrap_or_else(|| panic!("owner holds no live replace: {view:?}"));
+    for phase in phases {
+        assert_eq!(
+            phase_count(view, phase),
+            1,
+            "{phase} not taken once: {view:?}"
+        );
+    }
+    assert!(
+        !owner
+            .phases
+            .iter()
+            .any(|p| phase_name(p).contains("Uncertain")),
+        "uncertain owner phase: {view:?}"
+    );
+    assert_eq!(view.durable_effects.len(), begins, "{view:?}");
+    assert!(
+        view.durable_effects.iter().all(|e| e.state == "confirmed"),
+        "{view:?}"
+    );
+}
+/// Owner phases of a telephone replace once it was committed (C4).
+const TELEPHONE_COMMITTED: &[&str] = &[
+    "TelephoneAllocated",
+    "TelephoneSubmitted",
+    "TelephoneResources",
+    "TelephoneProgrammeCommitted",
+];
+/// Whether the owner took a telephone phase step named `step`.
+fn telephone_step(view: &connect_service::ReplaceInspection, step: &str) -> bool {
+    view.owner.as_ref().is_some_and(|o| {
+        o.phases
+            .iter()
+            .any(|p| phase_name(p) == "TelephonePhase" && p.contains(&format!("phase: {step:?}")))
+    })
+}
+/// Owner phases (none durable) of a native replace up to activation, plus
+/// the candidate retirement for a signed-candidate target.
+fn native_phases(candidate_target: bool, upto: &'static str) -> Vec<&'static str> {
+    let mut phases = vec!["Prepared"];
+    if candidate_target {
+        phases.push("CandidateRetired");
+    }
+    for next in ["Allocated", "Started", "Committed"] {
+        if phases.contains(&upto) {
+            break;
+        }
+        phases.push(next);
+    }
+    phases
+}
+/// What replays must leave unchanged: the owner's phases and the durable
+/// attempts.
+fn effects_of(
+    view: &connect_service::ReplaceInspection,
+) -> (
+    Option<Vec<String>>,
+    Vec<connect_service::ReplaceDurableEffect>,
+) {
+    (
+        view.owner.as_ref().map(|o| o.phases.clone()),
+        view.durable_effects.clone(),
+    )
+}
 async fn wait_state(f: &Fixture, key: &str, operation: &str, complete: bool) -> OperationRecord {
     let until = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {

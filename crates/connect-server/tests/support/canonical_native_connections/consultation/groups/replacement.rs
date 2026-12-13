@@ -18,9 +18,11 @@ async fn wait_prepared(f: &Fixture, key: &str, operation: &str) -> OperationReco
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let record = status(f, key, operation).await;
-        if record.effects.iter().any(|e| {
-            e.provider == "native-replacement-prepare" && e.state == EffectState::Confirmed
-        }) {
+        // E-e: the confirmed prepare effect is the owner's Prepared phase;
+        // strict gate 1 lets the public record say Preparing only after it.
+        if record.state == OperationState::Preparing
+            && phase_count(&inspect(f, key, operation).await, "Prepared") == 1
+        {
             return record;
         }
         assert!(
@@ -585,6 +587,16 @@ async fn replacement_with_av_transfer_body(
             None
         };
         let baseline = f.server.service.canonical_runtime_snapshot().unwrap();
+        // E-e: the plan's source_role was the moving participant's role when
+        // the replace was planned; read that role before submitting.
+        let source_role: String = rusqlite::Connection::open(&f.config.database)
+            .unwrap()
+            .query_row(
+                "SELECT role FROM session_participants WHERE session_id='native-session' AND participant_id=?1",
+                [&owner],
+                |r| r.get(0),
+            )
+            .unwrap();
         let command = TransitionCommand {
             operation_id: "actual-managed-replacement".into(),
             conversation_id: cid.clone(),
@@ -641,16 +653,17 @@ async fn replacement_with_av_transfer_body(
         let original_cutoff = decoded_readiness::original_cutoff(&prepared);
         assert_eq!(prepared.state, OperationState::Preparing);
         assert!(prepared.result.is_none());
-        assert_eq!(prepared.effects.len(), 1 + usize::from(candidate_target));
-        assert_eq!(prepared.effects[0].attempt, 1);
+        // E-e: was 1 (+1 candidate retirement) Store effect at attempt 1.
+        let prepared_view = inspect(&f, &key.id, &command.operation_id).await;
+        assert_phases_once(&prepared_view, &native_phases(candidate_target, "Prepared"));
         if let Some(probe) = &mcp_probe {
             probe.replay().await;
         } else {
             controller.transition(command.clone()).await.unwrap();
         }
         assert_eq!(
-            status(&f, &key.id, &command.operation_id).await.effects,
-            prepared.effects
+            effects_of(&inspect(&f, &key.id, &command.operation_id).await),
+            effects_of(&prepared_view)
         );
         let current = f.server.service.canonical_runtime_snapshot().unwrap();
         assert_eq!(current.replacement_preparations, 1);
@@ -666,12 +679,18 @@ async fn replacement_with_av_transfer_body(
         assert_eq!(current.physical_peers, before.1);
         assert_eq!(current.live_sessions, before.2);
         let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (plan,observation):(String,String)=c.query_row("SELECT n.plan_json,s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let plan: Value = serde_json::from_str(&plan).unwrap();
-        let observation: Value = serde_json::from_str(&observation).unwrap();
-        assert_eq!(observation, plan["expected_preparation"]);
-        assert_eq!(plan["generation"], 2);
-        let candidate = plan["candidate_connection_id"].as_str().unwrap();
+        // E-e: the plan and the prepare observation are owner memory. The
+        // media path reports Prepared only for the expected preparation; a
+        // mismatch aborts it instead.
+        let planned = prepared_view.owner.as_ref().unwrap();
+        assert!(planned.prepared, "{prepared_view:?}");
+        assert_eq!(phase_count(&prepared_view, "PreparationAborted"), 0);
+        let planned = planned
+            .candidate
+            .clone()
+            .unwrap_or_else(|| panic!("owner names no candidate: {prepared_view:?}"));
+        assert_eq!(planned.generation, 2);
+        let candidate = planned.connection_id.as_str();
         let exists: bool = c
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
@@ -683,8 +702,13 @@ async fn replacement_with_av_transfer_body(
         if candidate_target {
             assert_eq!(candidate, candidate_id);
             let (original_record, old_runtime, _) = original_candidate.as_ref().unwrap();
-            assert_ne!(plan["candidate_runtime_id"], old_runtime.as_str());
-            let retired:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_candidates q JOIN operation_effects e ON e.id=q.retirement_effect_id JOIN connections v ON v.id=q.candidate_connection_id JOIN connection_offers mapping ON mapping.connection_id=v.id JOIN operations original ON original.record_id=q.original_record_id WHERE q.operation_record_id=?1 AND q.original_record_id=?2 AND json_extract(q.claim_json,'$.core')=?3 AND e.provider='native-candidate-retire' AND e.state='confirmed' AND e.attempt=1 AND json_extract(e.observation_json,'$.core')=?3 AND json_extract(e.observation_json,'$.retired_generation')=2 AND v.state='retired' AND v.generation=2 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND mapping.runtime_connection_id=?3 AND original.state='failed')",rusqlite::params![prepared.record_id,original_record,old_runtime],|row|row.get(0)).unwrap();
+            assert_ne!(planned.runtime_connection_id, old_runtime.as_str());
+            // E-e: the claim and its confirmed retirement were Store rows;
+            // they are the owner's CandidateClaimed and CandidateRetired
+            // phases, taken once. The retired connection itself is unchanged.
+            assert_eq!(phase_count(&prepared_view, "CandidateClaimed"), 1);
+            assert_eq!(phase_count(&prepared_view, "CandidateRetired"), 1);
+            let retired:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN connection_offers mapping ON mapping.connection_id=v.id JOIN operations original ON original.record_id=?1 WHERE v.id=?3 AND v.state='retired' AND v.generation=2 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND mapping.runtime_connection_id=?2 AND original.state='failed')",rusqlite::params![original_record,old_runtime,candidate],|row|row.get(0)).unwrap();
             assert!(retired);
         }
         drop(c);
@@ -786,11 +810,9 @@ async fn replacement_with_av_transfer_body(
                 .unwrap();
             let allocated = status(&f, &key.id, &command.operation_id).await;
             assert_eq!(allocated.state, OperationState::Preparing);
-            assert_eq!(allocated.effects.len(), 2 + usize::from(candidate_target));
-            assert!(allocated
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            // E-e: was 2 (+1) Store effects, all confirmed at attempt 1.
+            let allocated_view = inspect(&f, &key.id, &command.operation_id).await;
+            assert_phases_once(&allocated_view, &native_phases(candidate_target, "Allocated"));
             assert!(allocated.result.is_none());
             client
                 .request_value("connection.offer", offer.clone(), offer_scope.clone())
@@ -799,8 +821,8 @@ async fn replacement_with_av_transfer_body(
                 .ack()
                 .unwrap();
             assert_eq!(
-                status(&f, &key.id, &command.operation_id).await.effects,
-                allocated.effects
+                effects_of(&inspect(&f, &key.id, &command.operation_id).await),
+                effects_of(&allocated_view)
             );
             let mut wrong = offer.clone();
             wrong["streams_offered"][0]["direction"] = json!("sendonly");
@@ -826,17 +848,12 @@ async fn replacement_with_av_transfer_body(
             assert_eq!(snapshot.live_sessions, baseline.live_sessions);
             assert_eq!(snapshot.replacement_preparations, 1);
             let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let captured: String = c
-                .query_row(
-                    "SELECT observation_json FROM native_replacement_steps WHERE phase='allocate'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let captured: Value = serde_json::from_str(&captured).unwrap();
-            assert_eq!(captured["candidate"], plan["candidate_runtime_id"]);
-            assert_eq!(captured["generation"], 2);
-            assert_eq!(captured["allocated"], true);
+            // E-e: the allocate observation is owner memory: the planned
+            // candidate at generation 2, allocated.
+            let captured = allocated_view.owner.as_ref().unwrap().candidate.clone();
+            assert_eq!(captured.as_ref().map(|c| &c.runtime_connection_id), Some(&planned.runtime_connection_id));
+            assert_eq!(captured.as_ref().map(|c| c.generation), Some(2));
+            assert_eq!(phase_count(&allocated_view, "Allocated"), 1);
             assert_eq!(
                 c.query_row("SELECT COUNT(*) FROM connections", [], |r| r
                     .get::<_, u64>(0))
@@ -947,12 +964,8 @@ async fn replacement_with_av_transfer_body(
                     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
                     let started = loop {
                         let current = status(&f, &key.id, &command.operation_id).await;
-                        if current.effects.len() == 5 + usize::from(candidate_target)
-                            && current
-                                .effects
-                                .iter()
-                                .all(|e| e.state == EffectState::Confirmed)
-                        {
+                        // E-e: was 5 (+1) confirmed Store effects.
+                        if phase_count(&inspect(&f, &key.id, &command.operation_id).await, "Started") > 0 {
                             break current;
                         }
                         assert!(
@@ -963,28 +976,18 @@ async fn replacement_with_av_transfer_body(
                     };
                     assert_eq!(started.state, OperationState::Preparing);
                     assert!(started.result.is_none());
-                    assert_eq!(started.effects.len(), 5 + usize::from(candidate_target));
-                    assert!(started
-                        .effects
-                        .iter()
-                        .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
-                    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-                    let actual: String = c
-                    .query_row(
-                        "SELECT observation_json FROM native_replacement_steps WHERE phase='start'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                    let actual: Value = serde_json::from_str(&actual).unwrap();
-                    assert_eq!(actual["generation"], 2);
-                    assert_eq!(actual["stream_revision"], 2);
-                    assert_eq!(actual["prepared_muted"], true);
-                    assert_eq!(actual["media_ready"], false);
+                    let started_view = inspect(&f, &key.id, &command.operation_id).await;
+                    assert_phases_once(&started_view, &native_phases(candidate_target, "Started"));
+                    // E-e: the start observation is owner memory. Generation
+                    // 2 is the owner's candidate; media not ready means the
+                    // owner has not left Preparing. stream_revision 2 and
+                    // prepared_muted are open (assertion-map.md).
+                    let held = started_view.owner.as_ref().unwrap();
+                    assert_eq!(held.candidate.as_ref().map(|c| c.generation), Some(2));
+                    assert_eq!(held.receipt.as_deref(), Some("Preparing"));
                     let mut replay = offer.clone();
                     replay["replacement_preparation"]["profile"] =
                         json!("connect-replacement-media-v1");
-                    drop(c);
                     start_replay::acknowledge_confirmed_start(
                         &mut client,
                         replay,
@@ -994,8 +997,8 @@ async fn replacement_with_av_transfer_body(
                     .await
                     .unwrap();
                     assert_eq!(
-                        status(&f, &key.id, &command.operation_id).await.effects,
-                        started.effects
+                        effects_of(&inspect(&f, &key.id, &command.operation_id).await),
+                        effects_of(&started_view)
                     );
                 }
             }
@@ -1119,9 +1122,17 @@ async fn replacement_with_av_transfer_body(
                         .refuse_canonical_replacement_data_observer_once_for_test(&record.record_id)
                         .unwrap()
                 } else if matches!(activation_audit, ActivationAudit::RetireDuringPublication) {
-                    activation::publication::arm_during(&f, &record.record_id)
+                    activation::publication::arm_during(
+                        &f,
+                        &record.record_id,
+                        &inspect(&f, &key.id, &command.operation_id).await,
+                    )
                 } else {
-                    activation::publication::arm(&f, &record.record_id)
+                    activation::publication::arm(
+                        &f,
+                        &record.record_id,
+                        &inspect(&f, &key.id, &command.operation_id).await,
+                    )
                 };
                 Some((armed, activation::pre_core::original_bindings(&f)))
             } else {
@@ -1159,7 +1170,7 @@ async fn replacement_with_av_transfer_body(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    planned.runtime_connection_id.as_str(),
                     &mut peers,
                     &mut controller,
                     final_control_probe.as_ref().unwrap(),
@@ -1185,7 +1196,7 @@ async fn replacement_with_av_transfer_body(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    planned.runtime_connection_id.as_str(),
                     &mut peers,
                     final_control_probe.as_ref().unwrap(),
                 )
@@ -1210,7 +1221,7 @@ async fn replacement_with_av_transfer_body(
                     &f,
                     &key.id,
                     &command,
-                    plan["candidate_runtime_id"].as_str().unwrap(),
+                    planned.runtime_connection_id.as_str(),
                     &mut peers,
                     probe,
                     case,
@@ -1366,16 +1377,16 @@ async fn replacement_with_av_transfer_body(
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
                 let captured_effects = loop {
                     let r = status(&f, &key.id, &command.operation_id).await;
-                    if r.effects.iter().any(|e| {
-                        e.provider == "native-replacement-commit"
-                            && e.state == EffectState::Confirmed
-                    }) {
+                    // E-e: the confirmed commit effect is the owner's
+                    // Committed phase.
+                    let view = inspect(&f, &key.id, &command.operation_id).await;
+                    if phase_count(&view, "Committed") > 0 {
                         assert_eq!(r.state, OperationState::Preparing);
                         assert!(r.result.is_none());
                         if activation_barrier_audit {
                             activation::unpublished(&f, candidate, &r.record_id);
                         }
-                        break r.effects;
+                        break view;
                     }
                     assert!(
                         tokio::time::Instant::now() < until,
@@ -1409,13 +1420,16 @@ async fn replacement_with_av_transfer_body(
                 loop {
                     let r = status(&f, &key.id, &command.operation_id).await;
                     if r.state == OperationState::Completed {
-                        assert_eq!(r.effects.len(), 7 + usize::from(candidate_target));
-                        assert!(r
-                            .effects
-                            .iter()
-                            .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+                        // E-e: was 7 (+1) confirmed Store effects at attempt 1.
+                        let view = inspect(&f, &key.id, &command.operation_id).await;
+                        assert_cut_once(&view, &native_phases(candidate_target, "Committed"), "completed");
                         if activation_barrier_audit {
-                            assert_eq!(r.effects, captured_effects);
+                            // Recovery added no step after the capture.
+                            assert_eq!(
+                                view.owner.as_ref().map(|o| &o.phases),
+                                captured_effects.owner.as_ref().map(|o| &o.phases)
+                            );
+                            assert_eq!(view.durable_effects.len(), captured_effects.durable_effects.len());
                             activation::stopped_without_ready(&f, candidate, &r);
                         }
                         break;
@@ -1458,12 +1472,11 @@ async fn replacement_with_av_transfer_body(
                 )
                 .await;
                 controller.transition(command.clone()).await.unwrap();
-                assert_eq!(
-                    status(&f, &key.id, &command.operation_id)
-                        .await
-                        .effects
-                        .len(),
-                    7
+                // E-e: was 7 Store effects after the replay.
+                assert_cut_once(
+                    &inspect(&f, &key.id, &command.operation_id).await,
+                    &native_phases(false, "Committed"),
+                    "completed",
                 );
                 for peer in peers {
                     let _ = peer.client.shutdown().await;
@@ -1534,11 +1547,12 @@ async fn replacement_with_av_transfer_body(
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }
-            assert_eq!(done.effects.len(), 7 + usize::from(candidate_target));
-            assert!(done
-                .effects
-                .iter()
-                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            // E-e: was 7 (+1) confirmed Store effects at attempt 1.
+            assert_cut_once(
+                &inspect(&f, &key.id, &command.operation_id).await,
+                &native_phases(candidate_target, "Committed"),
+                "completed",
+            );
             assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
             assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
             peers[1].live = false;
@@ -1693,7 +1707,7 @@ async fn replacement_with_av_transfer_body(
                 if observer {
                     "observer"
                 } else {
-                    plan["source_role"].as_str().unwrap()
+                    source_role.as_str()
                 }
             );
             drop(c);
@@ -1887,35 +1901,30 @@ async fn replacement_with_av_transfer_body(
             )
             .await;
         }
-        assert_eq!(
-            terminal.effects.len(),
-            if start_media && !reject_answer {
-                10
-            } else if start_media {
-                6
-            } else if allocate {
-                4
-            } else {
-                2
-            }
-        );
-        assert!(terminal.effects.iter().all(|e| e.attempt == 1));
-        assert_eq!(
-            terminal
-                .effects
-                .iter()
-                .filter(|e| e.state == EffectState::Unknown)
-                .count(),
-            usize::from(reject_answer)
-        );
-        assert_eq!(
-            terminal
-                .effects
-                .iter()
-                .filter(|e| e.state == EffectState::Confirmed)
-                .count(),
-            terminal.effects.len() - usize::from(reject_answer)
-        );
+        // E-e: was 2/4/6/10 Store effects at attempt 1, one Unknown when the
+        // start answer was rejected and the rest confirmed. Each stage the
+        // owner began is taken once and stopped once; only the rejected
+        // start stays uncertain; nothing was cut, so connect-durable holds
+        // no attempt.
+        let stopped_view = inspect(&f, &key.id, &command.operation_id).await;
+        let started_ok = start_media && !reject_answer;
+        for (phase, taken) in [
+            ("Prepared", true),
+            ("Allocated", allocate),
+            ("Started", started_ok),
+            ("StartUncertain", reject_answer),
+        ] {
+            assert_eq!(phase_count(&stopped_view, phase), usize::from(taken), "{phase}: {stopped_view:?}");
+        }
+        assert!(stopped_view
+            .owner
+            .as_ref()
+            .unwrap()
+            .phases
+            .iter()
+            .filter(|p| phase_name(p).contains("Uncertain"))
+            .all(|p| reject_answer && phase_name(p) == "StartUncertain"));
+        assert!(stopped_view.durable_effects.is_empty(), "{stopped_view:?}");
         controller.transition(command.clone()).await.unwrap();
         assert_eq!(
             status(&f, &key.id, &command.operation_id).await.state,
@@ -1964,7 +1973,7 @@ async fn replacement_with_av_transfer_body(
             if observer {
                 "observer"
             } else {
-                plan["source_role"].as_str().unwrap()
+                source_role.as_str()
             }
         );
         drop(c);
@@ -2024,17 +2033,14 @@ async fn subsequent_move(
     let public = controller.transition(command.clone()).await.unwrap();
     let prepared = wait_prepared(f, &key.id, &command.operation_id).await;
     let original_cutoff = decoded_readiness::original_cutoff(&prepared);
-    let raw: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let plan: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(plan["generation"], 3);
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
+    // E-e: the plan is owner memory: the owner's candidate.
+    let planned = inspect(f, &key.id, &command.operation_id)
+        .await
+        .owner
+        .and_then(|o| o.candidate)
+        .expect("owner names the second candidate");
+    assert_eq!(planned.generation, 3);
+    let candidate = planned.connection_id.clone();
     let mut client = CanonicalClient::open(target).await.unwrap();
     let offer = json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":"replacement-third-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}],"replacement_preparation":{"profile":"connect-replacement-preparation-v1","operation_record_id":prepared.record_id}});
     client
@@ -2059,7 +2065,10 @@ async fn subsequent_move(
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let r = status(f, &key.id, &command.operation_id).await;
-        if r.effects.len() == 5 && r.effects.iter().all(|e| e.state == EffectState::Confirmed) {
+        // E-e: was 5 confirmed Store effects.
+        let view = inspect(f, &key.id, &command.operation_id).await;
+        if phase_count(&view, "Started") > 0 {
+            assert_phases_once(&view, &native_phases(false, "Started"));
             break;
         }
         assert!(
@@ -2093,7 +2102,12 @@ async fn subsequent_move(
         let r = status(f, &key.id, &command.operation_id).await;
         if r.state == OperationState::Completed {
             assert_eq!(r.result.as_ref().unwrap()["generation"], 3);
-            assert_eq!(r.effects.len(), 7);
+            // E-e: was 7 Store effects.
+            assert_cut_once(
+                &inspect(f, &key.id, &command.operation_id).await,
+                &native_phases(false, "Committed"),
+                "completed",
+            );
             break;
         }
         assert!(

@@ -344,9 +344,23 @@ async fn inner(
         }
         tokio::task::yield_now().await;
     };
+    // E-e: was the Store operation state and its confirmed commit effects:
+    // the connect-durable record state and its confirmed cut begins.
+    let settled = f
+        .server
+        .service
+        .replace_inspection_for_test(key, &command.operation_id)
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("the replace has no durable record")?;
     let (durable_state, confirmed_commits, abort_decision): (String, usize, Option<AbortDecision>) = {
         let db = rusqlite::Connection::open(&f.config.database).map_err(|e| e.to_string())?;
-        let (state,confirmed):(String,usize)=db.query_row("SELECT o.state,(SELECT count(*) FROM operation_effects e WHERE e.operation_record_id=o.record_id AND e.provider='native-replacement-commit' AND e.state='confirmed') FROM operations o WHERE o.record_id=?1 AND o.operation_id=?2",rusqlite::params![&original.record_id,&command.operation_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
+        let state = settled.durable_state.clone().unwrap_or_default();
+        let confirmed = settled
+            .durable_effects
+            .iter()
+            .filter(|e| e.state == "confirmed")
+            .count();
         let decision = if let Some(unsettled_before) = abort_unsettled_before {
             let (requested,target_operation,state_at_decision,disposition):(bool,String,String,String)=db.query_row("SELECT target.cancel_requested,json_extract(own.result_json,'$.target_operation_id'),json_extract(own.result_json,'$.state_at_decision'),json_extract(own.result_json,'$.disposition') FROM operations own JOIN operation_decisions d ON d.operation_record_id=own.record_id AND d.action='cancel' JOIN operations target ON target.record_id=d.target_record_id AND target.owner_id=own.owner_id AND target.tenant_id=own.tenant_id AND target.conversation_id=own.conversation_id AND target.session_id=own.session_id WHERE target.record_id=?1 AND target.operation_id=?2 AND own.operation_id='cancel-captured-original-successor' AND own.command_type='operation.cancel' AND own.state='completed'",rusqlite::params![&original.record_id,&command.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|e|e.to_string())?;
             Some(AbortDecision {

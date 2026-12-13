@@ -43,23 +43,38 @@ async fn production_native_retirement_during_publication_orders_ready_before_ret
     .await;
 }
 
-pub(in super::super) fn arm(f: &Fixture, record: &str) -> Arc<AtomicBool> {
-    arm_kind(f, record, false)
+pub(in super::super) fn arm(
+    f: &Fixture,
+    record: &str,
+    view: &connect_service::ReplaceInspection,
+) -> Arc<AtomicBool> {
+    arm_kind(f, record, view, false)
 }
 
-pub(in super::super) fn arm_during(f: &Fixture, record: &str) -> Arc<AtomicBool> {
-    arm_kind(f, record, true)
+pub(in super::super) fn arm_during(
+    f: &Fixture,
+    record: &str,
+    view: &connect_service::ReplaceInspection,
+) -> Arc<AtomicBool> {
+    arm_kind(f, record, view, true)
 }
 
-fn arm_kind(f: &Fixture, record: &str, during: bool) -> Arc<AtomicBool> {
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let raw: String = c.query_row(
-        "SELECT observation_json FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='start' AND started=1",
-        [record], |r| r.get(0),
-    ).unwrap();
-    let observed: Value = serde_json::from_str(&raw).unwrap();
-    let runtime = observed["candidate"].as_str().unwrap();
-    assert_eq!(observed["generation"], 2);
+fn arm_kind(
+    f: &Fixture,
+    record: &str,
+    view: &connect_service::ReplaceInspection,
+    during: bool,
+) -> Arc<AtomicBool> {
+    // E-e: the started start step's observation is owner memory: the
+    // owner took Started and names the generation-2 candidate.
+    assert_eq!(phase_count(view, "Started"), 1, "{view:?}");
+    let observed = view
+        .owner
+        .as_ref()
+        .and_then(|o| o.candidate.clone())
+        .unwrap_or_else(|| panic!("owner names no candidate: {view:?}"));
+    let runtime = observed.runtime_connection_id.as_str();
+    assert_eq!(observed.generation, 2);
     if during {
         f.server
             .service
@@ -108,36 +123,30 @@ pub(in super::super) async fn verify(
         !armed.load(Ordering::Acquire),
         "exact publication interleaving was never reached"
     );
-    assert_eq!(stopped.effects.len(), 7);
-    assert!(stopped
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed
-            && e.attempt == 1
-            && e.submission_generation == 1));
-    assert_eq!(
-        stopped
-            .effects
-            .iter()
-            .filter(|e| e.provider == "native-replacement-commit")
-            .count(),
-        1
+    // E-e: was 7 confirmed Store effects at attempt 1 / generation 1, one
+    // commit, no compensation. Now: each phase once, the commit taken
+    // once, no stop phase, and one confirmed cut in connect-durable.
+    let stopped_view = inspect(f, credential, &command.operation_id).await;
+    assert_cut_once(
+        &stopped_view,
+        &native_phases(false, "Committed"),
+        "completed",
     );
-    assert!(stopped
-        .effects
-        .iter()
-        .all(|e| e.compensates_effect_id.is_none()));
-    let c = rusqlite::Connection::open(&f.config.database).unwrap();
-    let capture: String = c.query_row(
-        "SELECT observation_json FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit'",
-        [&stopped.record_id],|r|r.get(0),
-    ).unwrap();
-    let capture: Value = serde_json::from_str(&capture).unwrap();
     assert!(
-        capture["movement"].is_object(),
+        !stopped_view
+            .owner
+            .iter()
+            .flat_map(|o| o.phases.iter())
+            .any(|p| phase_name(p).contains("Stopped") || phase_name(p).contains("Aborted")),
+        "{stopped_view:?}"
+    );
+    // E-e: "the commit observation is a movement, not a non-submission":
+    // the commit was taken and never refused before submission.
+    assert_eq!(
+        phase_count(&stopped_view, "CommitNotSubmitted"),
+        0,
         "known movement must not become non-submission"
     );
-    drop(c);
     wait_slots(f, 1).await;
     let retained = |rows: Vec<(String, String, u64, Option<String>)>| {
         rows.into_iter()
@@ -164,7 +173,10 @@ pub(in super::super) async fn verify(
     assert_eq!(repeated.record_id, stopped.record_id);
     assert_eq!(repeated.state, stopped.state);
     assert_eq!(repeated.revision, stopped.revision);
-    assert_eq!(repeated.effects, stopped.effects);
+    assert_eq!(
+        effects_of(&inspect(f, credential, &command.operation_id).await),
+        effects_of(&stopped_view)
+    );
     assert_eq!(repeated.result, stopped.result);
     super::stopped_without_ready(f, candidate, &repeated);
     assert_eq!(
@@ -214,20 +226,17 @@ pub(in super::super) async fn verify_during(
     );
     assert_eq!(done.result.as_ref().unwrap()["activation_state"], "ready");
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
-    assert_eq!(done.effects.len(), 7);
-    assert!(done
-        .effects
-        .iter()
-        .all(|e| e.state == EffectState::Confirmed
-            && e.attempt == 1
-            && e.submission_generation == 1
-            && e.compensates_effect_id.is_none()));
-    assert_eq!(
-        done.effects
+    // E-e: was 7 confirmed Store effects at attempt 1, no compensation,
+    // one commit.
+    let done_view = inspect(f, credential, &command.operation_id).await;
+    assert_cut_once(&done_view, &native_phases(false, "Committed"), "completed");
+    assert!(
+        !done_view
+            .owner
             .iter()
-            .filter(|e| e.provider == "native-replacement-commit")
-            .count(),
-        1
+            .flat_map(|o| o.phases.iter())
+            .any(|p| phase_name(p).contains("Stopped") || phase_name(p).contains("Aborted")),
+        "{done_view:?}"
     );
     peers[1].live = false;
     peers[2].live = false;
@@ -280,7 +289,10 @@ pub(in super::super) async fn verify_during(
     assert_eq!(replay.record_id, done.record_id);
     assert_eq!(replay.state, done.state);
     assert_eq!(replay.revision, done.revision);
-    assert_eq!(replay.effects, done.effects);
+    assert_eq!(
+        effects_of(&inspect(f, credential, &command.operation_id).await),
+        effects_of(&done_view)
+    );
     assert_eq!(replay.result, done.result);
     assert_eq!(publication_events(f, candidate), events_before_replay);
     assert_eq!(
