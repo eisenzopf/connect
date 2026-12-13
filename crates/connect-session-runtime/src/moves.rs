@@ -246,6 +246,10 @@ pub(crate) struct Move {
     /// Withdrawals that arrived while the cut was in flight. They are applied
     /// in the same turn that learns the publication outcome.
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,
+    /// The durable profile's reservation has not been answered by the store
+    /// yet (`move.reserved` or `move.reserve-refused`). Cleared by either
+    /// answer, so the store answers each reservation at most once.
+    pub(crate) awaiting_reservation: bool,
 }
 
 /// What the adapter must do at the guarded publication.

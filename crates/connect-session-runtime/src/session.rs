@@ -1081,6 +1081,7 @@ impl Session {
             }
         }
         let readiness = Readiness::new(candidate_generation, &request.required);
+        let durable = request.durable;
         self.moves.insert(
             original,
             Move {
@@ -1090,6 +1091,7 @@ impl Session {
                 expected,
                 plan: None,
                 deferred: Vec::new(),
+                awaiting_reservation: durable,
             },
         );
         Ok(AdmitOutcome::Accepted(effects))
@@ -1102,6 +1104,11 @@ impl Session {
         let Some(m) = self.moves.get_mut(original) else {
             return Vec::new();
         };
+        if !std::mem::take(&mut m.awaiting_reservation) {
+            // No reservation outstanding: an ephemeral move, a duplicate
+            // answer, or a commit after the store already refused it.
+            return Vec::new();
+        }
         match m.phase {
             MovePhase::Reserving => {
                 m.phase = MovePhase::Preparing;
@@ -1121,6 +1128,44 @@ impl Session {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The store refused the durable reservation (duplicate original, quota).
+    /// Model row ORCH-REPLACE/abort-reserve (`move.reserve-refused`, from
+    /// `reserving` or `cancellingReservation`, guards `correlated` and
+    /// `noSubmission`, to `incumbent`, no effects).
+    ///
+    /// Nothing was prepared (`noSubmission` holds: preparation starts only in
+    /// [`Self::reserved`]), so the incumbent simply keeps serving: the
+    /// affected attachments are released for other moves and the original's
+    /// receipt says `Refused("reservation")`. No effect is emitted: there is
+    /// no candidate to discard and no reservation to release or settle.
+    /// Without this input a refused reservation held both attachments busy
+    /// until the preparation deadline.
+    ///
+    /// A move already abandoned while reserving (the model's
+    /// `cancellingReservation`: cancelled, expired or revoked) only learns
+    /// that no late reservation will arrive. An answer for a move that is not
+    /// awaiting its reservation (`correlated` fails) changes nothing.
+    pub fn reserve_refused(&mut self, original: &OriginalId) -> Vec<Effect> {
+        let Some(m) = self.moves.get_mut(original) else {
+            return Vec::new();
+        };
+        if !std::mem::take(&mut m.awaiting_reservation) {
+            return Vec::new();
+        }
+        if m.phase != MovePhase::Reserving {
+            return Vec::new();
+        }
+        let effects = self.abandon(
+            original,
+            MovePhase::Refused,
+            ReceiptState::Refused("reservation"),
+        );
+        // `abandon` from Reserving reports how the reservation ended; here
+        // the store itself refused it, so there is nothing to settle.
+        debug_assert!(matches!(effects[..], [Effect::Settle { .. }]));
+        Vec::new()
     }
 
     /// The adapter definitely refused to prepare the successor.
