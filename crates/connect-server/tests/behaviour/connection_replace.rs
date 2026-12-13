@@ -688,22 +688,30 @@ async fn replace_interrupted_by_restart_does_not_complete_and_clients_rejoin() {
         "an uncommitted move must not survive as completed"
     );
     assert!(after.result.is_none());
-    // A retry with the same ID never reports the interrupted move as done:
-    // without the new device proving readiness again, nothing can complete.
-    // (Contract: in-process work is Interrupted and the client retries; the
-    // retry may start a fresh attempt, so the record is not pinned here.)
-    match controller.http.transition(command.clone()).await {
-        Ok(retried) => {
-            eprintln!(
-                "CONTRACT-OBSERVATION restart-retry state={} same_record={}",
-                state_of(&retried),
-                retried.record_id == root.record_id
-            );
-            assert_ne!(state_of(&retried), "completed");
-            assert!(retried.result.is_none());
-        }
-        Err(error) => eprintln!("CONTRACT-OBSERVATION restart-retry refused={error:?}"),
-    }
+    // Contract: a retry with the same ID after a restart returns the same
+    // record and never starts a fresh attempt; Unknown is never resubmitted.
+    let retried = controller.http.transition(command.clone()).await.unwrap();
+    eprintln!(
+        "CONTRACT-OBSERVATION restart-retry state={} same_record={}",
+        state_of(&retried),
+        retried.record_id == root.record_id
+    );
+    assert_eq!(
+        retried.record_id, root.record_id,
+        "retry after restart must return the original record"
+    );
+    assert_eq!(
+        state_of(&retried),
+        state_of(&after),
+        "retry after restart must not start a fresh attempt"
+    );
+    assert!(retried.result.is_none());
+    let later = controller.status(&command).await.unwrap();
+    assert_eq!(
+        state_of(&later),
+        state_of(&after),
+        "the interrupted move was resubmitted"
+    );
     // Clients rejoin: fresh connections in the same call, audio both ways.
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
@@ -811,6 +819,120 @@ async fn replace_completed_result_survives_restart() {
     assert_eq!(state_of(&replay), "completed");
     assert_eq!(replay.result, done.result);
     assert_eq!(topology_revision(&reader, &call.cid).await, committed);
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// Strict contract (ignored until the replace switch): the acceptance gate for
+// the runtime path. Each documents where f3caf222 differs from the ruling.
+// ---------------------------------------------------------------------------
+
+/// Ruling: once the public status says `preparing`, the new device's
+/// allocation is accepted on the first try. f3caf222 reports `preparing`
+/// before the server will accept it and refuses an early allocation with
+/// `invalid-request`, so the tolerant tests retry that refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "strict replace contract: fails on f3caf222 (early allocation refused while status says preparing)"]
+async fn strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing() {
+    for attempt in 0..5 {
+        let host = Host::start("EdDSA").await;
+        let call = establish_call(&host).await;
+        let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+        let (target_config, endpoint) = host.device(
+            &host.owner.identity_id,
+            "replace-new",
+            &["stream.subscribe"],
+        );
+        let revision = topology_revision(&reader, &call.cid).await;
+        let command = replace_command("replace-strict-allocate", &call.cid, revision, &endpoint);
+        let mut controller = Controller::open(&host, REPLACE_OPS).await;
+        let mut target = Target::open(&target_config).await;
+        controller.http.transition(command.clone()).await.unwrap();
+        let prepared = wait_preparing(&mut controller, &command).await;
+        let allocated = target.allocate(&command, &prepared).await;
+        assert!(
+            allocated.is_ok(),
+            "attempt {attempt}: status said preparing but allocation was refused: {:?}",
+            allocated.err()
+        );
+        let _ = target.client.shutdown().await;
+        let _ = call.old.client.shutdown().await;
+        let _ = call.remote.client.shutdown().await;
+        host.finish().await;
+    }
+}
+
+/// Ruling: a cancel is acknowledged only as "cancel requested"; the client
+/// learns the outcome from the original's finish record, which is
+/// `cancelled` when the move was cancelled before the cut. f3caf222 replies
+/// with a completed cancel operation carrying a decision
+/// (`reconciliation_required`, `state_at_decision`) and finishes the replace
+/// as `unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "strict replace contract: fails on f3caf222 (cancel reply carries a decision; finish is unknown)"]
+async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
+    let host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "replace-reader", &[]);
+    let (target_config, endpoint) = host.device(
+        &host.owner.identity_id,
+        "replace-new",
+        &["stream.subscribe"],
+    );
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("replace-strict-cancel", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&target_config).await;
+    controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    target
+        .allocate_when_prepared(&mut controller, &command, &prepared)
+        .await;
+    target.begin_media(&command, &prepared).await;
+    let reply = controller
+        .http
+        .request_value(
+            "operation.cancel",
+            serde_json::json!({"operation_id":command.operation_id}),
+            connect_client::canonical::CommandScope {
+                operation_id: Some("replace-strict-cancel-request".into()),
+                ..source_scope(&call.cid)
+            },
+        )
+        .await
+        .unwrap();
+    reply.ack().unwrap();
+    for frame in &reply.frames {
+        if frame.kind() != "operation.updated" {
+            continue;
+        }
+        let payload = &frame.original()["payload"];
+        let result = &payload["result"];
+        assert!(
+            result.is_null() || result["disposition"] == "cancel_requested",
+            "cancel reply must only say cancel requested, got {payload}"
+        );
+        assert!(
+            result.get("state_at_decision").is_none(),
+            "cancel reply must not report the original's outcome, got {payload}"
+        );
+    }
+    let done = wait_terminal(&mut controller, &command).await;
+    assert_eq!(
+        state_of(&done),
+        "cancelled",
+        "a move cancelled before the cut must finish cancelled"
+    );
+    assert!(done.result.is_none());
+    assert_eq!(topology_revision(&reader, &call.cid).await, revision);
+    drain(&mut call.old).await;
+    assert!(
+        hears(&mut call.remote, &mut call.old).await,
+        "call stays on the old device"
+    );
+    let _ = target.client.shutdown().await;
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
     host.finish().await;
