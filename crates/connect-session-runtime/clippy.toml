@@ -1,0 +1,34 @@
+# The runtime holds live state in memory and does no I/O: no files, sockets
+# or processes. CI runs `cargo clippy -p connect-session-runtime --lib
+# --all-features -- -D warnings`, so any of these in library code fails.
+# Integration tests (tests/) may read the source tree and are not checked.
+# connect-layering's source scan also refuses std::fs, std::net, std::process
+# and std::os paths in src/ and build.rs.
+disallowed-types = [
+    { path = "std::fs::File", reason = "the runtime does no file I/O" },
+    { path = "std::fs::OpenOptions", reason = "the runtime does no file I/O" },
+    { path = "std::fs::ReadDir", reason = "the runtime does no file I/O" },
+    { path = "std::net::TcpStream", reason = "the runtime does no network I/O" },
+    { path = "std::net::TcpListener", reason = "the runtime does no network I/O" },
+    { path = "std::net::UdpSocket", reason = "the runtime does no network I/O" },
+    { path = "std::process::Command", reason = "the runtime starts no processes" },
+    { path = "std::process::Child", reason = "the runtime starts no processes" },
+]
+disallowed-methods = [
+    { path = "std::fs::read", reason = "the runtime does no file I/O" },
+    { path = "std::fs::read_to_string", reason = "the runtime does no file I/O" },
+    { path = "std::fs::write", reason = "the runtime does no file I/O" },
+    { path = "std::fs::read_dir", reason = "the runtime does no file I/O" },
+    { path = "std::fs::create_dir_all", reason = "the runtime does no file I/O" },
+    { path = "std::fs::remove_file", reason = "the runtime does no file I/O" },
+    { path = "std::fs::rename", reason = "the runtime does no file I/O" },
+    { path = "std::fs::copy", reason = "the runtime does no file I/O" },
+    { path = "std::fs::metadata", reason = "the runtime does no file I/O" },
+    { path = "std::fs::File::open", reason = "the runtime does no file I/O" },
+    { path = "std::fs::File::create", reason = "the runtime does no file I/O" },
+    { path = "std::net::TcpStream::connect", reason = "the runtime does no network I/O" },
+    { path = "std::net::TcpListener::bind", reason = "the runtime does no network I/O" },
+    { path = "std::net::UdpSocket::bind", reason = "the runtime does no network I/O" },
+    { path = "std::process::Command::new", reason = "the runtime starts no processes" },
+    { path = "std::process::exit", reason = "the runtime never ends the process" },
+]

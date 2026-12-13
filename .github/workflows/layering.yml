@@ -1,7 +1,10 @@
 name: Crate layering
 # Enforces the crate dependency rules on every change:
 # - cargo test -p connect-layering: allowed-dependencies.toml plus the
-#   hard-coded closure rules (runtime never links Store, durable or SQLite).
+#   hard-coded closure rules (runtime builds and links only an allow-list of
+#   crates.io packages at pinned versions) and the runtime source I/O scan.
+# - clippy on connect-session-runtime's library with its clippy.toml: no
+#   file, socket or process APIs.
 # - cargo deny check bans: only connect-durable (and connect-store until
 #   retired) reaches SQLite. See deny.toml.
 on:
@@ -26,6 +29,8 @@ jobs:
         run: bash scripts/prepare-dependencies.sh
       - name: Check allowed dependencies and closure rules
         run: cargo test --locked -p connect-layering
+      - name: Runtime library does no I/O (clippy disallowed std::fs/net/process)
+        run: cargo clippy --locked -p connect-session-runtime --lib --all-features -- -D warnings
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny@0.22.3
       - name: Check SQLite bans

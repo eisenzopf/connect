@@ -86,6 +86,7 @@ struct DepKind {
 struct Package {
     id: String,
     name: String,
+    version: String,
     dependencies: Vec<Dependency>,
 }
 
@@ -211,38 +212,50 @@ fn check(meta: &Metadata, rules: &Rules) -> (Vec<String>, Vec<String>) {
 
 /// What a closure rule permits in a crate's dependency closure.
 enum Closure {
-    /// Every package in the closure, external or workspace, must be named here.
-    Only(&'static [&'static str]),
+    /// Every package in the closure must be one of these workspace members or
+    /// one of these crates.io packages at exactly this version.
+    Only {
+        members: &'static [&'static str],
+        registry: &'static [(&'static str, &'static str)],
+    },
     /// None of these packages may appear in the closure.
     Never(&'static [&'static str]),
 }
+
+/// Source prefix of every package that comes from crates.io. A path, git or
+/// other-registry package with the same name does not match.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index#";
 
 /// Design rules that the allowed list cannot override, over each crate's
 /// normal and build dependency closure (build scripts and proc macros
 /// included), however a package is reached.
 ///
-/// The runtime is an allow-list: a deny-list of storage crates cannot keep up
-/// with pure-Rust databases (limbo_core, turso_core, redb, sled, ...). Today it
-/// links arc-swap (with rustversion, arc-swap's build-time helper) and may
-/// gain connect-orchestration with its serde closure. Wiring
-/// connect-orchestration in as a build-dependency will also pull in its build
-/// script's crates (serde_json, sha2 and theirs); add them here deliberately
-/// in that change, where review sees them.
+/// The runtime is an allow-list keyed on source and version, not just name: a
+/// deny-list of storage crates cannot keep up with pure-Rust databases
+/// (limbo_core, turso_core, redb, sled, ...), and a name alone can be reused
+/// by a local path or renamed git crate. Today it links arc-swap and
+/// rustversion (arc-swap's build-time helper); it may gain the workspace's
+/// connect-orchestration with its serde closure. A version bump in Cargo.lock
+/// fails here, so it is seen in review. Wiring connect-orchestration in as a
+/// build-dependency will also pull in its build script's crates (serde_json,
+/// sha2 and theirs); add them here in that change.
 const CLOSURE_RULES: &[(&str, Closure)] = &[
     (
         "connect-session-runtime",
-        Closure::Only(&[
-            "arc-swap",
-            "rustversion",
-            "connect-orchestration",
-            "serde",
-            "serde_core",
-            "serde_derive",
-            "proc-macro2",
-            "quote",
-            "syn",
-            "unicode-ident",
-        ]),
+        Closure::Only {
+            members: &["connect-orchestration"],
+            registry: &[
+                ("arc-swap", "1.9.2"),
+                ("rustversion", "1.0.23"),
+                ("serde", "1.0.229"),
+                ("serde_core", "1.0.229"),
+                ("serde_derive", "1.0.229"),
+                ("proc-macro2", "1.0.107"),
+                ("quote", "1.0.47"),
+                ("syn", "3.0.6"),
+                ("unicode-ident", "1.0.26"),
+            ],
+        },
     ),
     (
         "connect-durable",
@@ -256,6 +269,11 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
         .packages
         .iter()
         .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+    let versions: BTreeMap<&str, &str> = meta
+        .packages
+        .iter()
+        .map(|p| (p.id.as_str(), p.version.as_str()))
         .collect();
     // Normal and build edges: everything compiled for or linked into the crate.
     let linked: BTreeMap<&str, Vec<&str>> = meta
@@ -302,7 +320,18 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
             }
             let name = names.get(id).copied().unwrap_or(id);
             let refused = match rule {
-                Closure::Only(allowed) => !allowed.contains(&name),
+                Closure::Only {
+                    members: allowed_members,
+                    registry,
+                } => {
+                    let is_member = members.contains(id);
+                    if is_member {
+                        !allowed_members.contains(&name)
+                    } else {
+                        let version = versions.get(id).copied().unwrap_or("");
+                        !(id.starts_with(CRATES_IO) && registry.contains(&(name, version)))
+                    }
+                }
                 Closure::Never(forbidden) => forbidden.contains(&name),
             };
             if !refused {
@@ -316,11 +345,11 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
             }
             path.reverse();
             let why = match rule {
-                Closure::Only(_) => "is not on its hard-coded allow-list",
+                Closure::Only { .. } => "is not on its hard-coded allow-list of source and version",
                 Closure::Never(_) => "is forbidden",
             };
             errors.push(format!(
-                "{root_name} must not build or link {name} ({why}), reached through {}",
+                "{root_name} must not build or link {name} [{id}] ({why}), reached through {}",
                 path.join(" -> ")
             ));
         }
@@ -357,4 +386,125 @@ fn workspace_dependencies_follow_the_layering_rule() {
         errors.len(),
         errors.join("\n  ")
     );
+}
+
+/// `std` modules the runtime's library code must not name: it holds live
+/// state in memory and does no file, network or process I/O.
+const RUNTIME_FORBIDDEN_STD: &[&str] = &["fs", "net", "process", "os"];
+
+/// Rust files of the runtime's library and build script (not its tests).
+fn runtime_sources() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir)
+            .expect("runtime source dir")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = crate_dir().join("../connect-session-runtime");
+    let mut out = Vec::new();
+    walk(&root.join("src"), &mut out);
+    let build = root.join("build.rs");
+    if build.exists() {
+        out.push(build);
+    }
+    out
+}
+
+/// Offending uses of forbidden `std` modules in one source text, with line
+/// comments removed and whitespace collapsed so `std :: fs`, `::std::fs`,
+/// `use std::{io, fs}` and `extern crate std as s` are all caught.
+fn forbidden_std_uses(text: &str) -> Vec<String> {
+    let code: String = text
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Collapse whitespace to single spaces, then drop spaces around path and
+    // group punctuation, keeping word boundaries elsewhere.
+    let mut squashed = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    for punct in ["::", "{", "}", ","] {
+        squashed = squashed
+            .replace(&format!(" {punct}"), punct)
+            .replace(&format!("{punct} "), punct);
+    }
+    let mut found = Vec::new();
+    if squashed.contains("extern crate std as") || squashed.contains("use std as") {
+        found.push("renames std".to_string());
+    }
+    let mut rest = squashed.as_str();
+    while let Some(at) = rest.find("std::") {
+        let after = &rest[at + 5..];
+        let before = rest[..at].chars().last();
+        rest = after;
+        // `std::` must start a path segment (not e.g. `my_std::`).
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let names: Vec<&str> = if let Some(group) = after.strip_prefix('{') {
+            let end = group.find('}').unwrap_or(group.len());
+            group[..end]
+                .split(',')
+                .map(|n| n.split("::").next().unwrap_or(""))
+                .collect()
+        } else {
+            vec![after
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("")]
+        };
+        for name in names {
+            if RUNTIME_FORBIDDEN_STD.contains(&name) {
+                found.push(format!("std::{name}"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn runtime_library_code_does_no_io() {
+    let mut errors = Vec::new();
+    for path in runtime_sources() {
+        let text = std::fs::read_to_string(&path).expect("read runtime source");
+        for found in forbidden_std_uses(&text) {
+            errors.push(format!("{}: {found}", path.display()));
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "connect-session-runtime library code must not do I/O:\n  {}",
+        errors.join("\n  ")
+    );
+}
+
+#[test]
+fn forbidden_std_scan_catches_spellings() {
+    for bad in [
+        "use std::fs;",
+        "let f = ::std::fs::read(p);",
+        "use std :: net :: TcpStream;",
+        "use std::{io, process::Command};",
+        "std::os::unix::net::UnixStream::connect(p)",
+        "extern crate std as s;",
+    ] {
+        assert!(!forbidden_std_uses(bad).is_empty(), "missed: {bad}");
+    }
+    for fine in [
+        "use std::sync::Arc;",
+        "use std::{collections::BTreeMap, fmt};",
+        "// std::fs is mentioned in a comment",
+        "use my_std::fs;",
+    ] {
+        assert!(
+            forbidden_std_uses(fine).is_empty(),
+            "false positive: {fine}"
+        );
+    }
 }
