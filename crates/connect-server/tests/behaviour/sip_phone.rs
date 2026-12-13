@@ -309,19 +309,26 @@ impl Phone {
     }
     /// Count audible PCMU frames the phone receives within `duration`.
     pub async fn listen(&self, duration: Duration) -> usize {
+        self.listen_with(duration, audible)
+            .await
+            .into_iter()
+            .filter(|heard| *heard)
+            .count()
+    }
+    /// Apply `check` to each PCMU payload the phone receives within
+    /// `duration`, in arrival order.
+    pub async fn listen_with<T>(&self, duration: Duration, check: impl Fn(&[u8]) -> T) -> Vec<T> {
         let until = Instant::now() + duration;
         let mut bytes = [0; 4096];
-        let mut audible_frames = 0;
+        let mut heard = Vec::new();
         while let Ok(Ok((n, _))) =
             tokio::time::timeout_at(until, self.media.recv_from(&mut bytes)).await
         {
             if let Some(payload) = rtp_payload(&bytes[..n]) {
-                if audible(payload) {
-                    audible_frames += 1;
-                }
+                heard.push(check(payload));
             }
         }
-        audible_frames
+        heard
     }
     /// Drop queued media so a later probe only sees fresh packets.
     pub async fn drain(&self) {
