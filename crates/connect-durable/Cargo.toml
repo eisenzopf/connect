@@ -1,0 +1,24 @@
+[package]
+name = "connect-durable"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Durable results of Connect commands: operations, journal, external effects and call records, written by one ordered worker."
+
+# No dependency on connect-store or connect-session-runtime: the service wires
+# the runtime's durable intents to this crate's worker.
+[dependencies]
+rusqlite = { workspace = true, features = ["trace"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+rusqlite.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
