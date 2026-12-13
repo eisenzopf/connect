@@ -14,6 +14,7 @@
 //! that media work never waits behind a durable write.
 #![cfg_attr(test, allow(clippy::unwrap_used))] // Panics are deliberate assertions in unit tests.
 
+pub mod assistant;
 pub mod binding;
 pub mod capacity;
 pub mod connection;
