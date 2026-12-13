@@ -888,6 +888,80 @@ fn a_failed_or_stale_start_is_uncertain() {
     );
 }
 
+/// Ruling 1: which bound ran out decides the refusal. The credential's
+/// own expiry (earliest, ties included) is forbidden; the reservation
+/// deadline and the target read are Expired.
+#[test]
+fn a_lapsed_credential_is_forbidden_and_a_passed_deadline_or_target_expired() {
+    let i = intent("s-1");
+    // (name, credential expiry, target read expiry, now, expected)
+    let cases: [(&str, i64, i64, i64, Refusal); 6] = [
+        (
+            "credential earliest",
+            NOW - 5,
+            DEADLINE + 60,
+            NOW,
+            Refusal::forbidden(),
+        ),
+        (
+            "credential ties the deadline",
+            DEADLINE,
+            DEADLINE + 60,
+            DEADLINE,
+            Refusal::forbidden(),
+        ),
+        (
+            "credential ties the target",
+            NOW,
+            NOW,
+            NOW,
+            Refusal::forbidden(),
+        ),
+        (
+            "deadline earliest",
+            DEADLINE + 60,
+            DEADLINE + 60,
+            DEADLINE,
+            LiveRefusal::Expired.into(),
+        ),
+        (
+            "target earliest",
+            NOW + 10,
+            NOW - 1,
+            NOW,
+            LiveRefusal::Expired.into(),
+        ),
+        (
+            "target before a lapsed credential",
+            NOW - 1,
+            NOW - 5,
+            NOW,
+            LiveRefusal::Expired.into(),
+        ),
+    ];
+    for (name, credential, target, now, expected) in cases {
+        let mut owner = LiveGenerations::default();
+        let mut state = allocated(&mut owner);
+        let mut snapshot = live(&owner);
+        if let Some(c) = snapshot.credential.as_mut() {
+            c.expires_at = credential;
+        }
+        if let Some(start) = snapshot.start.as_mut() {
+            Arc::make_mut(start).expires_at = target;
+        }
+        let late = StartOffer {
+            now,
+            ..start_offer(&i)
+        };
+        assert_eq!(
+            begin_start(&mut state, &mut owner, &snapshot, &late),
+            Err(expected),
+            "{name}"
+        );
+        assert!(!state.started(), "{name}");
+    }
+}
+
 #[test]
 fn the_start_bound_is_the_earliest_expiry_never_before_now() {
     assert_eq!(start_until(100, 10, &[50, 80]), 50);
@@ -908,7 +982,8 @@ fn the_start_bound_is_the_earliest_expiry_never_before_now() {
     let i = intent("s-1");
     assert_eq!(
         begin_start(&mut state, &mut owner, &expired, &start_offer(&i)),
-        Err(LiveRefusal::Expired.into())
+        Err(Refusal::forbidden()),
+        "Ruling 1: the credential is the earliest bound"
     );
     let late = StartOffer {
         now: DEADLINE,
