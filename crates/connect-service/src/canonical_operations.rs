@@ -323,6 +323,15 @@ impl Service {
         replacer.owner_view_for_test(&original)
     }
 
+    /// How many runtime replaces the Session owner holds. 0 with no
+    /// replacer.
+    pub fn replace_count_for_test(&self) -> usize {
+        self.canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+            .map_or(0, |r| r.owner_count_for_test())
+    }
+
     /// Arm a real connect-durable fault: the next replace external begin
     /// (cut or dial) aborts its transaction inside the durable worker.
     /// False when no runtime replacer is wired.

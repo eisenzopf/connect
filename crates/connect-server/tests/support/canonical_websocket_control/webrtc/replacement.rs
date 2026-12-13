@@ -236,7 +236,7 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
                 .await
                 .unwrap()
                 .expect("runtime replace");
-            if replace_phase_count(&view, "Prepared") == 1 {
+            if view.owner.is_some() && stage_once(&view, "Prepared") {
                 break value;
             }
             assert!(
@@ -291,8 +291,9 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
         .await
         .unwrap()
         .expect("runtime replace");
-    assert_eq!(replace_phase_count(&view, "Allocated"), 1, "{view:?}");
-    assert_eq!(replace_phase_count(&view, "AllocationUncertain"), 0, "{view:?}");
+    // E-e (round 3): the allocation stage took exactly AllocationBegun,
+    // Allocated (no repeat, no uncertainty, no stop).
+    assert!(stage_once(&view, "Allocated"), "{view:?}");
     assert!(view.durable_effects.is_empty(), "{view:?}");
     assert_eq!(host.adapter().route_count(), 3);
     assert_eq!(host.adapter().total_allocations(), 3);
@@ -323,7 +324,7 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
         .await
         .unwrap()
         .expect("runtime replace");
-    assert_eq!(replace_phase_count(&replayed, "Allocated"), 1, "{replayed:?}");
+    assert!(stage_once(&replayed, "Allocated"), "{replayed:?}");
     assert_eq!(
         signed_original_status(&mut target_peer, &cid, operation).await,
         observed
@@ -373,4 +374,3 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
 }
-

@@ -13,17 +13,47 @@ use std::{
     },
 };
 
+/// E-e: per media phase (attach, activate, readiness): (first begin entry,
+/// recorded entry or "", begins taken, state). Was the replace-owned
+/// `native_replacement_media_steps` rows joined to `operation_effects`
+/// (attempt ID, effect ID, attempt, state); D6 keeps these phases in owner
+/// memory. State: recorded `ok: true` = "confirmed", `ok: false` = "failed",
+/// begun and not recorded = "submitting".
 type Rows = std::collections::BTreeMap<String, (String, String, u64, String)>;
-fn rows(f: &Fixture, record: &str) -> Rows {
-    let sql = rusqlite::Connection::open(&f.config.database).unwrap();
-    let mut statement = sql.prepare("SELECT s.phase,s.attempt_id,s.effect_id,e.attempt,e.state FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 ORDER BY s.phase").unwrap();
-    let rows = statement
-        .query_map([record], |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        })
-        .unwrap()
-        .collect::<std::result::Result<_, _>>()
-        .unwrap();
+fn rows(f: &Fixture, operation: &str) -> Rows {
+    let Some(owner) = f.server.service.replace_owner_for_test(operation) else {
+        return Rows::new();
+    };
+    let mut rows = Rows::new();
+    for phase in ["attach", "activate", "readiness"] {
+        let named = format!("phase: {phase:?}");
+        let begun: Vec<&String> = owner
+            .phases
+            .iter()
+            .filter(|p| p.starts_with("MediaPhaseBegun") && p.contains(&named))
+            .collect();
+        if begun.is_empty() {
+            continue;
+        }
+        let recorded = owner
+            .phases
+            .iter()
+            .find(|p| p.starts_with("MediaPhaseRecorded") && p.contains(&named));
+        let state = match recorded {
+            Some(r) if r.contains("ok: true") => "confirmed",
+            Some(_) => "failed",
+            None => "submitting",
+        };
+        rows.insert(
+            phase.to_owned(),
+            (
+                begun[0].clone(),
+                recorded.cloned().unwrap_or_default(),
+                begun.len() as u64,
+                state.to_owned(),
+            ),
+        );
+    }
     rows
 }
 fn same_attempts(before: &Rows, after: &Rows) {
@@ -174,7 +204,7 @@ async fn held_route(
         };
         assert!(read.is_ok(),"actual {:?} Invocation retains exclusive Conversation Write across Core boundary: {:?}", observed.phase,read.as_ref().err().map(|e|&e.code));
         drop(read);
-        let before = rows(f,&original.record_id);
+        let before = rows(f,&original.operation_id);
         assert_eq!(before.len(),if observed.phase == PreparationCustodyPhase::Attach {1} else {2});
         assert_eq!(before["attach"].2,1);
         assert!(!before.contains_key("readiness"));
@@ -239,10 +269,10 @@ async fn held_route(
             // The real production phase Invocation remains held until release;
             // the old epoch is already refused, never a borrowed future grant.
             assert!(!committed.load(Ordering::Acquire));
-            same_attempts(&before,&rows(f,&original.record_id));
+            same_attempts(&before,&rows(f,&original.operation_id));
         } else {
             assert!(snapshot.as_ref().unwrap().admit().unwrap().current());
-            same_attempts(&before,&rows(f,&original.record_id));
+            same_attempts(&before,&rows(f,&original.operation_id));
         }
     }).catch_unwind().await;
     drop(held.take());
@@ -275,12 +305,12 @@ async fn held_route(
         // activation's durable capture, before any final ownership cut.
         tokio::time::timeout_at(original.cutoff, async {
             loop {
-                let captured = rows(f, &original.record_id);
+                let captured = rows(f, &original.operation_id);
                 if let Some(row) = captured.get("activate") {
                     if row.3 == "confirmed" {
                         return Ok(());
                     }
-                    if row.3 == "unknown" {
+                    if row.3 == "unknown" || row.3 == "failed" {
                         return Err("original private activation became uncertain".to_owned());
                     }
                 }
@@ -467,7 +497,7 @@ pub(super) async fn exercise(
         };
         assert_eq!(done["state"], "completed");
         assert_eq!(done["record_id"], original.record_id);
-        let after = rows(f, &original.record_id);
+        let after = rows(f, &original.operation_id);
         assert_eq!(after.len(), 3);
         assert!(after.values().all(|row| row.2 == 1 && row.3 == "confirmed"));
         Ok::<_, String>(())
@@ -483,25 +513,25 @@ pub(super) async fn exercise(
     }
 }
 
+/// E-e: owner memory does not outlive the server, so the caller captures
+/// the media phase rows and the durable begins while the server still runs
+/// (after every SDK owner joined), then asserts them after the server joined.
+pub(super) async fn capture_settled(f: &Fixture, operation: &str) -> (Rows, usize) {
+    let begins = replace_inspection(f, operation)
+        .await
+        .map_or(0, |v| v.durable_effects.len());
+    (rows(f, operation), begins)
+}
+
 /// Called only after target, both SDK owners and the actual server have joined.
-pub(super) fn assert_settled(database: &Path, record: &str, mode: u8) {
-    let db = rusqlite::Connection::open(database).unwrap();
-    let mut statement = db.prepare("SELECT s.phase,e.attempt,e.state FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 ORDER BY s.phase").unwrap();
-    let rows = statement
-        .query_map([record], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .unwrap()
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .unwrap();
+pub(super) fn assert_settled(captured: &(Rows, usize), mode: u8) {
+    let (rows, begins) = captured;
     assert!(!rows.is_empty());
+    // A phase begun and never recorded when the owner ended is the old
+    // "unknown": allowed, as before. A repeated begin or a failure is not.
     assert!(
-        rows.iter()
-            .all(|row| row.1 == 1 && matches!(row.2.as_str(), "confirmed" | "unknown")),
+        rows.values()
+            .all(|row| row.2 == 1 && matches!(row.3.as_str(), "confirmed" | "submitting")),
         "joined original owner left repeated or unrecorded phase custody: {rows:?}"
     );
     if matches!(mode, 28 | 29 | 33) {
@@ -510,12 +540,12 @@ pub(super) fn assert_settled(database: &Path, record: &str, mode: u8) {
             if mode == 28 { 1 } else { 2 },
             "withdrawn authority entered another phase"
         );
-        assert!(!rows.iter().any(|row| row.0 == "readiness"));
-        let commits:u64 = db.query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1",[record],|r|r.get(0)).unwrap();
-        assert_eq!(commits, 0, "revocation authorized a new original movement");
+        assert!(!rows.contains_key("readiness"));
+        // E-e: a started commit step is the durable cut begin.
+        assert_eq!(*begins, 0, "revocation authorized a new original movement");
     } else {
         assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|row| row.2 == "confirmed"));
+        assert!(rows.values().all(|row| row.3 == "confirmed"));
     }
 }
 
@@ -529,16 +559,48 @@ struct AllocationStep {
     observation: bool,
 }
 
-fn allocation_step(f: &Fixture, record: &str) -> rusqlite::Result<AllocationStep> {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    db.busy_timeout(Duration::ZERO)?;
-    db.query_row(
-        "SELECT s.attempt_id,s.effect_id,e.attempt,e.submission_generation,e.state,s.observation_json IS NOT NULL FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.started=1",
-        [record], |row| Ok(AllocationStep {attempt_id:row.get(0)?,effect_id:row.get(1)?,attempt:row.get(2)?,submission_generation:row.get(3)?,state:row.get(4)?,observation:row.get(5)?}),
-    )
+/// E-e: the replace's allocation step in owner memory. Was the started
+/// `native_replacement_steps` allocate row joined to its `operation_effects`
+/// row. attempt_id = the first `AllocationBegun` entry; attempt and
+/// submission generation = begins taken (a resubmission begins again);
+/// state = "confirmed" after `Allocated`, "unknown" after
+/// `AllocationUncertain`, "failed" after `AllocationStopped` with no
+/// `Allocated`, else "submitting"; observation = `Allocated` taken. No begin
+/// yet reads as no row.
+fn allocation_step(f: &Fixture, operation: &str) -> rusqlite::Result<AllocationStep> {
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(operation)
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let named = |name: &str| {
+        owner
+            .phases
+            .iter()
+            .filter(|p| p.split(|c: char| !c.is_alphanumeric()).next() == Some(name))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let begun = named("AllocationBegun");
+    let first = begun.first().ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let allocated = !named("Allocated").is_empty();
+    let state = if allocated {
+        "confirmed"
+    } else if !named("AllocationUncertain").is_empty() {
+        "unknown"
+    } else if !named("AllocationStopped").is_empty() {
+        "failed"
+    } else {
+        "submitting"
+    };
+    Ok(AllocationStep {
+        attempt_id: first.clone(),
+        effect_id: String::new(),
+        attempt: begun.len() as u64,
+        submission_generation: begun.len() as u64,
+        state: state.to_owned(),
+        observation: allocated,
+    })
 }
 
 pub(super) async fn allocation_capture(
@@ -573,7 +635,7 @@ pub(super) async fn allocation_capture(
             if withdraw_operator.is_none() {
                 sql = Some(SqlOwner::acquire(f.server.store.clone()));
             }
-            let step = allocation_step(f, &original.record_id)
+            let step = allocation_step(f, &original.operation_id)
                 .map_err(|e| format!("original allocation metadata while SQL held: {e}"))?;
             assert_eq!(
                 (
@@ -630,7 +692,7 @@ pub(super) async fn allocation_capture(
                 media_until,
             )
             .await?;
-            let held = allocation_step(f, &original.record_id)
+            let held = allocation_step(f, &original.operation_id)
                 .map_err(|e| format!("allocation step after actual old-route decoding: {e}"))?;
             assert_eq!(
                 before.as_ref(),
@@ -675,7 +737,7 @@ pub(super) async fn allocation_capture(
         }
     }
     let before = before.ok_or_else(|| "original started allocation was not observed".to_owned())?;
-    let after = allocation_step(f, &original.record_id)
+    let after = allocation_step(f, &original.operation_id)
         .map_err(|e| format!("confirmed allocation metadata: {e}"))?;
     if (&after.attempt_id, &after.effect_id) != (&before.attempt_id, &before.effect_id)
         || (
@@ -728,7 +790,7 @@ pub(super) async fn allocation_reply(
         let observed = AssertUnwindSafe(async {
             tokio::time::timeout_at(original.cutoff, probe.entered()).await
                 .map_err(|_| "original confirmed allocation never reached final reply boundary".to_owned())?;
-            let captured = allocation_step(f, &original.record_id).map_err(|e| e.to_string())?;
+            let captured = allocation_step(f, &original.operation_id).map_err(|e| e.to_string())?;
             if (&*captured.state, captured.attempt, captured.submission_generation, captured.observation)
                 != ("confirmed", 1, 1, true) {
                 return Err("reply boundary did not follow exactly one confirmed allocation".to_owned());
@@ -843,7 +905,7 @@ pub(super) async fn allocation_reply(
         (false, Err(error)) => return Err(format!("original allocation final reply: {error}")),
     }
     let before = before.ok_or("original confirmed capture was not observed")?;
-    let after = allocation_step(f, &original.record_id).map_err(|e| e.to_string())?;
+    let after = allocation_step(f, &original.operation_id).map_err(|e| e.to_string())?;
     if before != after {
         return Err("final reply repeated or changed original confirmed allocation effect".into());
     }

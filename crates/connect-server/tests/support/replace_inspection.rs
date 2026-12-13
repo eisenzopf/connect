@@ -6,7 +6,13 @@
 //! dropped Store replace tables (`native_replacements`, its steps and
 //! candidates, and `operation_effects` for replace).
 use super::Fixture;
+/// E-e (round 3): the strict helpers, one copy shared with the consultation
+/// groups and sdk_handles suites (replace_confirmed, single_attempts,
+/// stage_once, assert_media_phase, begins).
+#[path = "replace_strict.rs"]
+mod replace_strict;
 use connect_protocol::transitions::{OperationAction, OperationState};
+pub(crate) use replace_strict::*;
 use std::time::Duration;
 
 /// E-e: a runtime replace's record, through the one operation dispatch.
@@ -27,44 +33,6 @@ pub(crate) async fn replace_record(
         .unwrap()
         .expect("runtime replace")
 }
-/// E-e: how often the owner took `phase` (full Debug string or variant name).
-pub(crate) fn replace_phase_count(view: &connect_service::ReplaceInspection, phase: &str) -> usize {
-    view.owner.as_ref().map_or(0, |o| {
-        o.phases
-            .iter()
-            .filter(|p| {
-                *p == phase || p.split(|c: char| !c.is_alphanumeric()).next() == Some(phase)
-            })
-            .count()
-    })
-}
-/// E-e: the old Store effect providers restated against D6. Prepare,
-/// allocate, start and readiness are owner phases (never durable); the commit
-/// is the replace's one durable cut begin, settled confirmed.
-pub(crate) fn replace_confirmed(view: &connect_service::ReplaceInspection, provider: &str) -> bool {
-    match provider {
-        "native-replacement-prepare" => replace_phase_count(view, "Prepared") == 1,
-        "native-replacement-allocate" => replace_phase_count(view, "Allocated") == 1,
-        "native-replacement-start" => replace_phase_count(view, "Started") == 1,
-        "native-replacement-attach" => replace_media_phase(view, "attach"),
-        "native-replacement-activate" => replace_media_phase(view, "activate"),
-        "native-replacement-readiness" => replace_media_phase(view, "readiness"),
-        "native-replacement-commit" => {
-            replace_phase_count(view, "Committed") == 1
-                && view.durable_effects.len() == 1
-                && view.durable_effects[0].state == "confirmed"
-        }
-        other => panic!("no D6 restatement for effect provider {other}"),
-    }
-}
-/// E-e: "every effect attempt <= 1": no owner stage became uncertain (a
-/// retry follows only uncertainty) and at most one durable begin exists.
-pub(crate) fn replace_single_attempts(view: &connect_service::ReplaceInspection) -> bool {
-    view.owner
-        .as_ref()
-        .is_none_or(|o| !o.phases.iter().any(|p| p.contains("Uncertain")))
-        && view.durable_effects.len() <= 1
-}
 pub(crate) async fn replace_view(
     f: &Fixture,
     credential: &str,
@@ -76,19 +44,6 @@ pub(crate) async fn replace_view(
         .await
         .unwrap()
         .expect("runtime replace")
-}
-/// E-e: the owner recorded media `phase` successfully exactly once.
-pub(crate) fn replace_media_phase(view: &connect_service::ReplaceInspection, phase: &str) -> bool {
-    let wanted = format!("phase: {phase:?}");
-    view.owner.as_ref().is_some_and(|o| {
-        o.phases
-            .iter()
-            .filter(|p| {
-                p.starts_with("MediaPhaseRecorded") && p.contains(&wanted) && p.contains("ok: true")
-            })
-            .count()
-            == 1
-    })
 }
 /// E-e: wait for a runtime replace to complete, through the one dispatch.
 pub(crate) async fn replace_completed(
@@ -143,4 +98,10 @@ pub(crate) async fn replace_by_operation(
         replace_view(f, &owner.credential, operation).await,
         candidate,
     )
+}
+/// E-e (round 3 item 2): "every effect attempt <= 1", strictly: see
+/// `single_attempts` (the owner is required; no repeated begin, no
+/// uncertainty, no repeated phase, durable begins of explicit kind).
+pub(crate) fn replace_single_attempts(view: &connect_service::ReplaceInspection) -> bool {
+    single_attempts(view).is_ok()
 }

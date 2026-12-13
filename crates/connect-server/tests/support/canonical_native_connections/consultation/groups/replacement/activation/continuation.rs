@@ -546,18 +546,14 @@ pub(in super::super) async fn paused(
                 // E-e: was "every Store effect at attempt 1 / generation 1":
                 // no owner phase taken twice, no stage begun twice or left
                 // uncertain, and at most the cut begin (never a dial).
+                // Round 3 item 1: the owner view is required (a missing
+                // owner fails in assert_single_attempts).
                 let view = inspect(f, credential, &command.operation_id).await;
-                for phase in view.owner.iter().flat_map(|o| o.phases.iter()) {
+                assert!(view.owner.is_some(), "owner forgot the replace: {view:?}");
+                for phase in &view.owner.as_ref().unwrap().phases {
                     assert_eq!(phase_count(&view, phase), 1, "{phase}: {view:?}");
                 }
-                assert!(
-                    !view
-                        .owner
-                        .iter()
-                        .flat_map(|o| o.phases.iter())
-                        .any(|p| phase_name(p).contains("Uncertain")),
-                    "{view:?}"
-                );
+                assert_single_attempts(&view);
                 assert_at_most_cut(&view);
                 break;
             }

@@ -61,6 +61,11 @@ fn name(effect: &MediaEffect) -> String {
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// Owner memory for `original`, or None when the owner holds no live
     /// replace under that ID.
+    /// Replaces the owner holds (live or retained).
+    pub(crate) fn owner_count_for_test(&self) -> usize {
+        self.carriers.lock().len()
+    }
+
     pub(crate) fn owner_view_for_test(&self, original: &OriginalId) -> Option<ReplaceOwnerView> {
         let (
             phases,

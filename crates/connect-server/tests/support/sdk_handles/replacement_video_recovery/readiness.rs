@@ -35,6 +35,8 @@ pub(super) fn file_sha256(path: &Path) -> String {
 }
 pub(super) struct OriginalPreparation {
     pub(super) record_id: String,
+    /// E-e: the replace's operation ID (owner memory is keyed by it).
+    pub(super) operation_id: String,
     pub(super) reservation_id: String,
     pub(super) expires_at: i64,
     pub(super) candidate_connection_id: String,
@@ -56,7 +58,14 @@ pub(super) fn original_cutoff(
         .replace_owner_for_test(root.operation_id.as_str())
         .expect("owner holds the original replace");
     let candidate = owner.candidate.expect("owner names the candidate");
-    let (record_id, reservation_id, expires_at, candidate_connection_id, candidate_runtime_id, generation) = (
+    let (
+        record_id,
+        reservation_id,
+        expires_at,
+        candidate_connection_id,
+        candidate_runtime_id,
+        generation,
+    ) = (
         root.record_id.as_ref().unwrap().as_str().to_owned(),
         candidate.connection_id.clone(),
         candidate.expires_at,
@@ -74,6 +83,7 @@ pub(super) fn original_cutoff(
         .expect("original replacement preparation expiry already passed");
     OriginalPreparation {
         record_id,
+        operation_id: root.operation_id.as_str().to_owned(),
         reservation_id,
         expires_at,
         candidate_connection_id,
@@ -82,33 +92,39 @@ pub(super) fn original_cutoff(
         cutoff: Instant::now() + remaining,
     }
 }
-#[cfg(feature = "test-support")]
-pub(super) fn original_video_phase_rows(
-    f: &Fixture,
-    record: &str,
-) -> Vec<(String, String, String, bool, String, String)> {
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let mut query = db.prepare("SELECT s.phase,s.attempt_id,s.effect_id,s.started,s.observation_json,e.state FROM native_replacement_media_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase IN ('attach','activate') ORDER BY s.phase").unwrap();
-    let rows: Vec<(String, String, String, bool, String, String)> = query
-        .query_map([record], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-            ))
-        })
-        .unwrap()
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(
-        rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-        vec!["activate", "attach"]
-    );
-    assert!(rows.iter().all(|row| row.3 && row.5 == "confirmed"));
+/// E-e: the replace's media phases in owner memory. Was the
+/// `native_replacement_media_steps` rows (a replace-owned table D6 moves to
+/// the owner) joined to their `operation_effects`. For each listed phase:
+/// begun exactly once and recorded exactly once with `ok: true` (started and
+/// confirmed); returns those owner entries, by phase, so later reads can be
+/// compared unchanged.
+pub(super) fn owner_media_phases(f: &Fixture, operation: &str, phases: &[&str]) -> Vec<String> {
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(operation)
+        .expect("owner holds the original replace");
+    let mut rows = Vec::new();
+    for phase in phases {
+        let named = format!("phase: {phase:?}");
+        for kind in ["MediaPhaseBegun", "MediaPhaseRecorded"] {
+            let taken: Vec<&String> = owner
+                .phases
+                .iter()
+                .filter(|p| p.starts_with(kind) && p.contains(&named))
+                .collect();
+            assert_eq!(taken.len(), 1, "{kind} {phase}: {owner:?}");
+            if kind == "MediaPhaseRecorded" {
+                assert!(taken[0].contains("ok: true"), "{phase}: {owner:?}");
+            }
+            rows.push(taken[0].clone());
+        }
+    }
     rows
+}
+#[cfg(feature = "test-support")]
+pub(super) fn original_video_phase_rows(f: &Fixture, operation: &str) -> Vec<String> {
+    owner_media_phases(f, operation, &["activate", "attach"])
 }
 #[cfg(feature = "test-support")]
 pub(super) fn assert_same_original_preparation(
@@ -749,9 +765,20 @@ pub(super) async fn wait_for_original_expiry(original: &OriginalPreparation) {
 }
 
 fn assert_original_preparation(f: &Fixture, original: &OriginalPreparation) {
-    let actual: (String, i64, String, String, u64) = rusqlite::Connection::open(&f.config.database).unwrap()
-        .query_row("SELECT reservation_id,expires_at,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",
-            [&original.record_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+    // E-e: the reservation is the owner's candidate (see original_cutoff).
+    let c = f
+        .server
+        .service
+        .replace_owner_for_test(&original.operation_id)
+        .and_then(|o| o.candidate)
+        .expect("owner names the candidate");
+    let actual = (
+        c.connection_id.clone(),
+        c.expires_at,
+        c.connection_id,
+        c.runtime_connection_id,
+        c.generation,
+    );
     assert_eq!(
         actual,
         (

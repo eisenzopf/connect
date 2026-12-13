@@ -232,14 +232,14 @@ pub(in super::super) async fn cancelled_owner(
         .await
         .expect("scoped original native owner was not reached");
         original_target_retired_under(f, original, true).await;
-        let root = rusqlite::Connection::open(&f.config.database).unwrap();
-        let committed: usize = root
-            .query_row(
-                "SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",
-                [&original.record_id],
-                |row| row.get(0),
-            )
-            .unwrap();
+        // E-e: a commit effect is the durable cut begin (or an owner commit).
+        let view = replace_inspection(f, &original.operation_id)
+            .await
+            .expect("runtime replace");
+        let committed = view.durable_effects.len()
+            + view.owner.as_ref().map_or(0, |o| {
+                o.phases.iter().filter(|p| p.starts_with("Commit")).count()
+            });
         assert_eq!(committed, 0, "cancelled preparation reached Core commit");
         // Both original public directions remain real and current after the
         // candidate's existing watcher finishes durable compensation.

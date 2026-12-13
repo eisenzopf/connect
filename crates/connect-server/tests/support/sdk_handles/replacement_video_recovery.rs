@@ -471,18 +471,37 @@ async fn phase_state(
     needed: usize,
     require_completed: bool,
 ) -> connect_client::canonical::payloads::OperationUpdated {
-    tokio::time::timeout(Duration::from_secs(10),async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let root=controller.operation_get(&command.operation_id,CommandScope{conversation_id:Some(command.conversation_id.clone()),session_id:Some(command.session_id.clone()),connection_id:command.connection_id.clone(),..Default::default()}).await.unwrap();
-            let state=serde_json::to_value(&root).unwrap();
-            assert!(!matches!(state["state"].as_str(),Some("failed"|"cancelled"|"unknown")),"{state}");
-            let db=rusqlite::Connection::open(&f.config.database).unwrap();
-            let confirmed:usize=db.query_row("SELECT count(*) FROM operation_effects WHERE operation_record_id=?1 AND state='confirmed'",[root.record_id.as_ref().unwrap().as_str()],|r|r.get(0)).unwrap();
-            if confirmed>=needed && (!require_completed || state["state"]=="completed") {return root}
-            drop(db);
+            let root = controller
+                .operation_get(
+                    &command.operation_id,
+                    CommandScope {
+                        conversation_id: Some(command.conversation_id.clone()),
+                        session_id: Some(command.session_id.clone()),
+                        connection_id: command.connection_id.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let state = serde_json::to_value(&root).unwrap();
+            assert!(
+                !matches!(
+                    state["state"].as_str(),
+                    Some("failed" | "cancelled" | "unknown")
+                ),
+                "{state}"
+            );
+            let confirmed = replace_confirmed_steps(f, &command.operation_id).await;
+            if confirmed >= needed && (!require_completed || state["state"] == "completed") {
+                return root;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("original replacement phase did not settle")
+    })
+    .await
+    .expect("original replacement phase did not settle")
 }
 #[tokio::test]
 async fn signed_production_replacement_transfers_video_and_recovers_fresh_frames_in_both_directions(
@@ -1633,17 +1652,15 @@ async fn exercise(mode: u8) {
         drop(io);
         let publisher_closed = publisher.close(options()).await;
         let subscriber_closed = subscriber.close(options()).await;
+        let settled =
+            preparation_custody::capture_settled(&f, &original_preparation.operation_id).await;
         let server_closed = f.server.shutdown().await;
         target_closed.unwrap();
         publisher_closed.unwrap();
         subscriber_closed.unwrap();
         server_closed.unwrap();
         if observed.is_ok() {
-            preparation_custody::assert_settled(
-                &f.config.database,
-                &original_preparation.record_id,
-                mode,
-            );
+            preparation_custody::assert_settled(&settled, mode);
         }
         assert!(
             observed.is_ok(),
@@ -1712,8 +1729,12 @@ async fn exercise(mode: u8) {
             (1, true, 0, 0),
             "actual old-state MetadataBusy must precede any private route publication"
         );
-        let before = readiness::original_video_phase_rows(&f, &original_preparation.record_id);
-        assert_eq!(before.len(), 2);
+        let before = readiness::original_video_phase_rows(&f, &original_preparation.operation_id);
+        assert_eq!(
+            before.len(),
+            4,
+            "attach and activate, each begun and recorded once"
+        );
         // Repacketize the actual original key payload to prove old-route
         // liveness under fresh source authority. This is not another encoder
         // capture: its indices must stay0,1,2... for the later real private/
@@ -2023,7 +2044,7 @@ async fn exercise(mode: u8) {
     #[cfg(feature = "test-support")]
     if let Some(before) = original_video_phase_rows {
         assert_eq!(
-            readiness::original_video_phase_rows(&f, &original_preparation.record_id),
+            readiness::original_video_phase_rows(&f, &original_preparation.operation_id),
             before,
             "video metadata retry replayed Attach or Activate"
         );
@@ -2114,10 +2135,25 @@ async fn exercise(mode: u8) {
     decode(f.temp.path(), &bytes, 6).await;
     if mode == 7 {
         readiness::wait_for_original_expiry(&original_preparation).await;
-        let (record,reservation,expiry,candidate,runtime,reserved_generation,generation,observed_runtime):
-            (String,String,i64,String,String,u64,u64,String)=rusqlite::Connection::open(&f.config.database).unwrap()
-            .query_row("SELECT n.operation_record_id,n.reservation_id,n.expires_at,n.candidate_connection_id,n.candidate_runtime_id,n.generation,c.generation,m.runtime_connection_id FROM native_replacements n JOIN connections c ON c.id=n.candidate_connection_id JOIN connection_offers m ON m.connection_id=c.id WHERE n.operation_record_id=?1",
-                [&original_preparation.record_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?))).unwrap();
+        // E-e: the native_replacements half is the owner's candidate (record
+        // from the public root); connections/connection_offers stay Store.
+        let held = f
+            .server
+            .service
+            .replace_owner_for_test(&original_preparation.operation_id)
+            .and_then(|o| o.candidate)
+            .expect("owner names the candidate");
+        let (record, reservation, expiry, candidate, runtime, reserved_generation) = (
+            root.record_id.as_ref().unwrap().as_str().to_owned(),
+            held.connection_id.clone(),
+            held.expires_at,
+            held.connection_id,
+            held.runtime_connection_id,
+            held.generation,
+        );
+        let (generation,observed_runtime):(u64,String)=rusqlite::Connection::open(&f.config.database).unwrap()
+            .query_row("SELECT c.generation,m.runtime_connection_id FROM connections c JOIN connection_offers m ON m.connection_id=c.id WHERE c.id=?1",
+                [&candidate],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();
         assert_eq!(record, original_preparation.record_id);
         assert_eq!(record, root.record_id.as_ref().unwrap().as_str());
         assert_eq!(reservation, original_preparation.reservation_id);
@@ -2405,4 +2441,34 @@ async fn signed_postcommit_data_subscription_recovers_same_prepared_candidate_af
         began.elapsed() < Duration::from_secs(90),
         "all original owners must join within the original 90-second fixture limit"
     );
+}
+
+/// E-e (round 3): the strict helpers, one copy shared with the
+/// consultation groups and WebTransport suites.
+#[path = "../replace_strict.rs"]
+mod replace_strict;
+use replace_strict::*;
+/// E-e: a runtime replace's inspection, through the submitting credential
+/// the owner holds. None before the owner holds the replace.
+async fn replace_inspection(
+    f: &Fixture,
+    operation: &str,
+) -> Option<connect_service::ReplaceInspection> {
+    let owner = f.server.service.replace_owner_for_test(operation)?;
+    f.server
+        .service
+        .replace_inspection_for_test(&owner.credential, operation)
+        .await
+        .unwrap()
+}
+/// E-e: was "confirmed `operation_effects` rows of the replace" (prepare,
+/// candidate retire, allocate, start, attach, activate, readiness, commit).
+/// Round 3: counted strictly through the shared `replace_confirmed_count`
+/// (each stage exactly its success sequence, each media phase begun once
+/// and recorded once `ok: true`, the commit the one confirmed cut begin on
+/// its explicit provider). No owner counts 0.
+async fn replace_confirmed_steps(f: &Fixture, operation: &str) -> usize {
+    replace_inspection(f, operation)
+        .await
+        .map_or(0, |view| replace_confirmed_count(&view))
 }

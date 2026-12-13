@@ -708,6 +708,10 @@ async fn finish_encoder(encoder: Encoder) -> bool {
 #[derive(Clone)]
 struct RetiredMove {
     record: String,
+    /// E-e: the replace's operation ID (owner memory is keyed by it).
+    operation: String,
+    /// E-e: the replace facts D6 keeps in owner memory, by operation ID.
+    replace: ReplaceFacts,
     reservation: String,
     candidate: String,
     runtime: String,
@@ -724,6 +728,46 @@ struct RetirementWitness {
     database: std::path::PathBuf,
     source: String,
     original: Mutex<Option<RetiredMove>>,
+}
+/// E-e: what the dropped Store replace rows said about a committed move:
+/// the owner committed exactly once with no uncertain commit, and its
+/// candidate (connection as the reservation identity, runtime connection,
+/// generation). Was native_replacements + its commit step + the confirmed
+/// `native-replacement-commit` effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReplaceFact {
+    committed: bool,
+    reservation: String,
+    candidate: String,
+    runtime: String,
+    generation: u64,
+}
+/// A read of owner memory, so asserting it across a caught panic is as
+/// safe as the Store read it replaces.
+#[derive(Clone)]
+struct ReplaceFacts(Arc<dyn Fn(&str) -> Option<ReplaceFact> + Send + Sync>);
+impl std::panic::RefUnwindSafe for ReplaceFacts {}
+impl std::panic::UnwindSafe for ReplaceFacts {}
+fn service_replace_facts(service: Arc<connect_service::Service>) -> ReplaceFacts {
+    ReplaceFacts(Arc::new(move |operation| {
+        let owner = service.replace_owner_for_test(operation)?;
+        // Round 3: the commit stage took exactly CommitPrepared, Committed.
+        let committed = super::replace_strict::stage_once(
+            &connect_service::ReplaceInspection {
+                owner: Some(owner.clone()),
+                ..Default::default()
+            },
+            "Committed",
+        );
+        let c = owner.candidate?;
+        Some(ReplaceFact {
+            committed,
+            reservation: c.connection_id.clone(),
+            candidate: c.connection_id,
+            runtime: c.runtime_connection_id,
+            generation: c.generation,
+        })
+    }))
 }
 impl RetirementWitness {
     // Observes the replacement without changing a source, stopping a reader,
@@ -794,14 +838,22 @@ impl RetirementWitness {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let committed = db.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n
-            JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' AND s.started=1
-            JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id AND e.provider='native-replacement-commit' AND e.state='confirmed'
-            JOIN connections old ON old.id=?1 AND old.state='retired' AND old.generation=?6
-            JOIN connections target ON target.id=n.candidate_connection_id AND target.replaces=old.id AND target.state='ready' AND target.generation=?6
-            JOIN connection_offers media ON media.connection_id=target.id AND media.runtime_connection_id=?5
-            WHERE n.operation_record_id=?2 AND n.reservation_id=?3 AND n.candidate_connection_id=?4 AND n.candidate_runtime_id=?5 AND n.generation=?6)",
-            rusqlite::params![self.source,original.record,original.reservation,original.candidate,original.runtime,original.generation],|row|row.get(0)).unwrap();
+        // E-e: the replace half is owner memory; the connections and
+        // connection_offers half stays a Store read.
+        let replaced = (original.replace.0)(&original.operation).is_some_and(|fact| {
+            fact == ReplaceFact {
+                committed: true,
+                reservation: original.reservation.clone(),
+                candidate: original.candidate.clone(),
+                runtime: original.runtime.clone(),
+                generation: original.generation,
+            }
+        });
+        let committed = replaced && db.query_row("SELECT EXISTS(SELECT 1 FROM connections old
+            JOIN connections target ON target.id=?2 AND target.replaces=old.id AND target.state='ready' AND target.generation=?4
+            JOIN connection_offers media ON media.connection_id=target.id AND media.runtime_connection_id=?3
+            WHERE old.id=?1 AND old.state='retired' AND old.generation=?4)",
+            rusqlite::params![self.source,original.candidate,original.runtime,original.generation],|row|row.get(0)).unwrap();
         if committed {
             // This exact confirmed commit remains historical fact when its
             // target subsequently moves again. It grants no media authority.
@@ -817,16 +869,24 @@ fn capture_retirement(
     generation: u64,
     cutoff: Instant,
 ) -> RetiredMove {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let (record,reservation,candidate,runtime,actual_generation,expires_at,source):
-        (String,String,String,String,u64,i64,String)=db.query_row(
-        "SELECT n.operation_record_id,n.reservation_id,n.candidate_connection_id,n.candidate_runtime_id,n.generation,n.expires_at,o.connection_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND o.operation_id=?2",
-        rusqlite::params![root.record_id.as_ref().unwrap().as_str(),command.operation_id],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap();
+    // E-e: was native_replacements joined to operations. The record and
+    // source are the public root's and the command's connection; the
+    // reservation, candidate, runtime, generation and expiry are owner memory.
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(&command.operation_id)
+        .expect("owner holds the return replace");
+    let c = owner.candidate.expect("owner names the candidate");
+    let (record, reservation, candidate, runtime, actual_generation, expires_at) = (
+        root.record_id.as_ref().unwrap().as_str().to_owned(),
+        c.connection_id.clone(),
+        c.connection_id,
+        c.runtime_connection_id,
+        c.generation,
+        c.expires_at,
+    );
+    let source = command.connection_id.clone().expect("replace names its connection");
     assert_eq!(actual_generation, generation);
     assert_eq!(Some(&source), command.connection_id.as_ref());
     let wall = std::time::SystemTime::now()
@@ -841,6 +901,8 @@ fn capture_retirement(
     );
     RetiredMove {
         record,
+        operation: command.operation_id.clone(),
+        replace: service_replace_facts(f.server.service.clone()),
         reservation,
         candidate,
         runtime,
@@ -850,29 +912,38 @@ fn capture_retirement(
     }
 }
 
-fn retirement_control() -> (tempfile::TempDir, RetirementWitness, rusqlite::Connection) {
+fn retirement_control() -> (
+    tempfile::TempDir,
+    RetirementWitness,
+    rusqlite::Connection,
+    Arc<Mutex<ReplaceFact>>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("retirement.sqlite3");
     let connection = rusqlite::Connection::open(&database).unwrap();
     connection.execute_batch("
-        CREATE TABLE native_replacements(operation_record_id TEXT, reservation_id TEXT,
-            candidate_connection_id TEXT, candidate_runtime_id TEXT, generation INTEGER);
-        CREATE TABLE native_replacement_steps(operation_record_id TEXT, phase TEXT,
-            started INTEGER, effect_id TEXT);
-        CREATE TABLE operation_effects(id TEXT, operation_record_id TEXT, provider TEXT, state TEXT);
         CREATE TABLE connections(id TEXT, state TEXT, generation INTEGER, replaces TEXT);
         CREATE TABLE connection_offers(connection_id TEXT, runtime_connection_id TEXT);
-        INSERT INTO native_replacements VALUES('record','reservation','target','runtime',2);
-        INSERT INTO native_replacement_steps VALUES('record','commit',1,'effect');
-        INSERT INTO operation_effects VALUES('effect','record','native-replacement-commit','confirmed');
         INSERT INTO connections VALUES('source','retired',2,NULL),('target','ready',2,'source');
         INSERT INTO connection_offers VALUES('target','runtime');
     ").unwrap();
+    let fact = Arc::new(Mutex::new(ReplaceFact {
+        committed: true,
+        reservation: "reservation".into(),
+        candidate: "target".into(),
+        runtime: "runtime".into(),
+        generation: 2,
+    }));
+    let held = fact.clone();
     let witness = RetirementWitness {
         database,
         source: "source".into(),
         original: Mutex::new(Some(RetiredMove {
             record: "record".into(),
+            operation: "operation".into(),
+            replace: ReplaceFacts(Arc::new(move |operation| {
+                (operation == "operation").then(|| held.lock().unwrap().clone())
+            })),
             reservation: "reservation".into(),
             candidate: "target".into(),
             runtime: "runtime".into(),
@@ -881,12 +952,12 @@ fn retirement_control() -> (tempfile::TempDir, RetirementWitness, rusqlite::Conn
             successor_playing: None,
         })),
     };
-    (directory, witness, connection)
+    (directory, witness, connection, fact)
 }
 
 #[test]
 fn candidate_retirement_poll_uses_only_observed_exact_commit_and_preserves_history() {
-    let (_directory, witness, connection) = retirement_control();
+    let (_directory, witness, connection, _fact) = retirement_control();
     // Polling must not touch SQLite even when the return has been armed.
     let parked = witness.database.with_extension("parked");
     std::fs::rename(&witness.database, &parked).unwrap();
@@ -919,7 +990,7 @@ fn original_read_deadline_requires_exact_published_successor_playout_while_sql_i
         kind: sdk::ErrorKind::Deadline, certainty: sdk::Certainty::ReadOnly,
         operation: None, problem: None, observation: None,
     });
-    let (_directory, witness, db) = retirement_control();
+    let (_directory, witness, db, _fact) = retirement_control();
     db.execute("UPDATE connections SET state='ready' WHERE id='source'", []).unwrap();
     for (path, wrong) in [
         ("/signed_receiver_video_release/operation_record_id", json!("other")),
@@ -938,7 +1009,7 @@ fn original_read_deadline_requires_exact_published_successor_playout_while_sql_i
     assert!(!witness.observe_public_successor(&rendered, 0));
     assert!(!witness.observe_public_successor(&rendered, 2));
     assert!(std::panic::catch_unwind(|| original_packet(read_deadline(), &witness, "audio")).is_err());
-    let (_other_directory, mut other, _other_db) = retirement_control();
+    let (_other_directory, mut other, _other_db, _other_fact) = retirement_control();
     other.source = "retained".into();
     assert!(!other.observe_public_successor(&rendered, 1));
     assert!(std::panic::catch_unwind(|| original_packet(read_deadline(), &other, "audio")).is_err());
@@ -964,16 +1035,32 @@ fn original_readonly_deadline_requires_exact_confirmed_retirement() {
             observation: None,
         })
     };
+    // E-e: the first four mutants were Store replace rows (commit effect
+    // unknown, commit step not started, other reservation, other runtime);
+    // they are now the same mutations of the owner fact.
+    let replace_mutants: [fn(&mut ReplaceFact); 4] = [
+        |f| f.committed = false,
+        |f| f.committed = false,
+        |f| f.reservation = "other".into(),
+        |f| f.runtime = "other".into(),
+    ];
+    for mutate in replace_mutants {
+        let (_directory, witness, _connection, fact) = retirement_control();
+        mutate(&mut fact.lock().unwrap());
+        assert!(std::panic::catch_unwind(|| original_packet(
+            readonly_deadline(),
+            &witness,
+            "video"
+        ))
+        .is_err());
+        assert!(!witness.observed());
+    }
     for invalid in [
-        "UPDATE operation_effects SET state='unknown'",
-        "UPDATE native_replacement_steps SET started=0",
-        "UPDATE native_replacements SET reservation_id='other'",
-        "UPDATE native_replacements SET candidate_runtime_id='other'",
         "UPDATE connections SET state='ready' WHERE id='source'",
         "UPDATE connections SET generation=1 WHERE id='source'",
         "UPDATE connection_offers SET runtime_connection_id='other'",
     ] {
-        let (_directory, witness, connection) = retirement_control();
+        let (_directory, witness, connection, _fact) = retirement_control();
         connection.execute(invalid, []).unwrap();
         assert!(std::panic::catch_unwind(|| original_packet(
             readonly_deadline(),
@@ -983,7 +1070,7 @@ fn original_readonly_deadline_requires_exact_confirmed_retirement() {
         .is_err());
         assert!(!witness.observed());
     }
-    let (_directory, witness, _connection) = retirement_control();
+    let (_directory, witness, _connection, _fact) = retirement_control();
     assert!(original_packet(readonly_deadline(), &witness, "video").is_none());
     // Mutating/uncertain timeouts and unrelated receive failures still fail.
     for (kind, certainty) in [
@@ -2508,11 +2595,13 @@ async fn representative_with_algorithm(
                     // application Writer aliases must drop or the second peer
                     // admission cannot reach this boundary at all.
                     let records=roots.iter().map(|r|r.record_id.as_ref().unwrap().as_str().to_owned()).collect::<Vec<_>>();
-                    let original_rows=records.iter().map(|record| {
-                        rusqlite::Connection::open(&f.config.database).unwrap().query_row(
-                            "SELECT reservation_id,expires_at,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",
-                            [record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?))).unwrap()
-                    }).collect::<Vec<_>>();
+                    // E-e: the reservation row is the owner's candidate.
+                    let operations=commands.iter().map(|c|c.operation_id.clone()).collect::<Vec<_>>();
+                    let reservation_of=|operation:&str| {
+                        let c=f.server.service.replace_owner_for_test(operation).and_then(|o|o.candidate).expect("owner names the candidate");
+                        (c.connection_id.clone(),c.expires_at,c.connection_id,c.runtime_connection_id,c.generation)
+                    };
+                    let original_rows=operations.iter().map(|operation|reservation_of(operation)).collect::<Vec<_>>();
                     let probes=records.iter().map(|record|f.server.service.arm_canonical_preparation_registry_probe_for_test(
                         &format!("allocation-wait:{record}")).unwrap()).collect::<Vec<_>>();
                     let entered=CancellationToken::new();
@@ -2526,10 +2615,11 @@ async fn representative_with_algorithm(
                             }
                         }).await.expect("both original signed requests must release application custody before coordinator wait");
                         phase_timing("coordinator-probe1-observed",began,Some(round),None);
-                        let db=rusqlite::Connection::open(&f.config.database).unwrap();
-                        for record in &records {
-                            let begun:u64=db.query_row("SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase IN ('allocate','start') AND started=1",
-                                [record],|r|r.get(0)).unwrap();
+                        // E-e: a started allocate/start step is the owner's
+                        // AllocationBegun/StartBegun.
+                        for operation in &operations {
+                            let held=f.server.service.replace_owner_for_test(operation).expect("owner holds the replace");
+                            let begun=held.phases.iter().filter(|p|p.starts_with("AllocationBegun")||p.starts_with("StartBegun")).count();
                             assert_eq!(begun,0,"metadata-only wait must begin no allocation/start effect");
                         }
                         phase_timing("coordinator-release-requested",began,Some(round),None);
@@ -2554,10 +2644,8 @@ async fn representative_with_algorithm(
                     // This is an observation after the original callers join,
                     // not the unobserved instant of the production atomic store.
                     phase_timing("coordinator-probe2-observed-after-callers",began,Some(round),None);
-                    for (record,original) in records.iter().zip(&original_rows) {
-                        let current=rusqlite::Connection::open(&f.config.database).unwrap().query_row(
-                            "SELECT reservation_id,expires_at,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",
-                            [record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?))).unwrap();
+                    for (operation,original) in operations.iter().zip(&original_rows) {
+                        let current=reservation_of(operation);
                         assert_eq!(&current,original,"coordinator contention cannot renew root, reservation, generation or expiry");
                     }
                 }
@@ -2693,11 +2781,14 @@ async fn representative_with_algorithm(
             assert_eq!(status.record_id,record);let value=serde_json::to_value(status).unwrap();
             assert_eq!(value["state"],"completed");assert_eq!(value["result"]["generation"],generation);
             assert_eq!(value["result"],original_result,"later return changed original completed result");
-            let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            let (effects,confirmed,repeated):(u64,u64,u64)=db.query_row(
-                "SELECT count(*),sum(state='confirmed'),sum(attempt>1 OR submission_generation>1) FROM operation_effects WHERE operation_record_id=?1",
-                [record.as_ref().unwrap().as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-            assert_eq!((effects,confirmed,repeated),(7,7,0),"each original movement has exactly one confirmed effect per phase");
+            // E-e: seven confirmed effects, none repeated = the owner's seven
+            // successes plus the confirmed cut (replace_confirmed_steps), and
+            // no stage begun twice or left uncertain.
+            let confirmed=replace_confirmed_steps(&f,&command.operation_id).await;
+            let view=replace_inspection(&f,&command.operation_id).await.expect("runtime replace");
+            // Round 3: strictly through the shared single_attempts.
+            let repeated=usize::from(super::replace_strict::single_attempts(&view).is_err());
+            assert_eq!((confirmed,repeated),(7,0),"each original movement has exactly one confirmed effect per phase: {view:?}");
         }
         if full_programme {
             tokio::time::sleep_until(programme_cutoff).await;

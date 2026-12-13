@@ -56,15 +56,14 @@ pub(super) fn original_root_state(
         "SELECT json_object('state',state,'revision',revision,'cancel_requested',cancel_requested,'lease_expires_at',lease_expires_at,'expires_at',expires_at) FROM operations WHERE record_id=?1 AND operation_id=?2 LIMIT 1",
         rusqlite::params![record,command.operation_id], |row|row.get(0),
     ).optional()?;
-        let mut query = db.prepare(
-        "SELECT json_object('provider',substr(e.provider,1,64),'state',e.state,'attempt',e.attempt,'submission_generation',e.submission_generation) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.record_id=?1 AND o.operation_id=?2 ORDER BY e.id LIMIT 8",
-    )?;
-        let rows = query.query_map(rusqlite::params![record, command.operation_id], |row| {
-            row.get::<_, String>(0)
-        })?;
-        let effects = rows
-            .map(|row| row.map(|text| serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)))
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // E-e: diagnostics of the replace's progress: owner phases (D6 keeps
+        // them in owner memory), at most eight.
+        let effects: Vec<Value> = f
+            .server
+            .service
+            .replace_owner_for_test(&command.operation_id)
+            .map(|o| o.phases.into_iter().take(8).map(Value::String).collect())
+            .unwrap_or_default();
         Ok(
             json!({"original_operation":original.and_then(|text|serde_json::from_str::<Value>(&text).ok()),"effects":effects}),
         )
@@ -205,8 +204,13 @@ pub(super) fn public_uplink(
             .unwrap_or("");
         let original=query(&db,
             "SELECT json_object('state',state,'revision',revision,'cancel_requested',cancel_requested,'lease_expires_at',lease_expires_at,'expires_at',expires_at) FROM operations WHERE record_id=?1 LIMIT 1",[record]);
-        let steps=query(&db,
-            "SELECT json_object('phase',s.phase,'started',s.started,'observed',s.observation_json IS NOT NULL,'effect_state',e.state) FROM (SELECT phase,started,observation_json,effect_id FROM native_replacement_steps WHERE operation_record_id=?1 UNION ALL SELECT phase,started,observation_json,effect_id FROM native_replacement_media_steps WHERE operation_record_id=?1) s LEFT JOIN operation_effects e ON e.id=s.effect_id ORDER BY s.phase LIMIT 16",[record]);
+        // E-e: the replace's steps and media steps are owner phases.
+        let steps: Value = f
+            .server
+            .service
+            .replace_owner_for_test(&command.operation_id)
+            .map(|o| Value::Array(o.phases.into_iter().take(16).map(Value::String).collect()))
+            .unwrap_or(Value::Null);
         let mut connections = serde_json::Map::new();
         for (role, id) in [
             ("source", source),

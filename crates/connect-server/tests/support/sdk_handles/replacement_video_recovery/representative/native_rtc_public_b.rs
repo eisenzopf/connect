@@ -668,17 +668,25 @@ fn wall_millis() -> f64 {
         * 1000.0
 }
 
-fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, candidate: &str) {
-    let (operation, state, actual_target, confirmed, activated): (String, String, String, bool, bool) = db.query_row(
-        "SELECT o.operation_id,o.state,n.candidate_connection_id,
-         EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id
-                WHERE s.operation_record_id=o.record_id AND s.phase='commit' AND e.state='confirmed'),
-         EXISTS(SELECT 1 FROM native_replacement_public_video_phases v
-                WHERE v.operation_record_id=o.record_id AND v.phase='activated')
-         FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1",
-        [record], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+/// E-e: the replace half (operation, state, candidate, confirmed commit) is
+/// the one dispatch's state and owner memory: the candidate is the owner's,
+/// a confirmed commit is a durable cut begin or an owner commit phase. The
+/// `native_replacement_public_video_phases` Activated row stays a Store read
+/// (OPEN: replace-owned, no D6 owner effect yet; assertion-map.md).
+fn require_first_completion_unwritten(f: &Fixture, db: &rusqlite::Connection, record: &str, candidate: &str) {
+    let owner = f
+        .server
+        .service
+        .replace_owner_for_test(MIXED)
+        .expect("owner holds the original replace");
+    let actual_target = owner.candidate.as_ref().map(|c| c.connection_id.clone()).unwrap_or_default();
+    let confirmed = owner.phases.iter().any(|p| p.starts_with("Committed"));
+    let state = owner.receipt.clone().unwrap_or_default().to_lowercase();
+    let activated: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_replacement_public_video_phases v
+                WHERE v.operation_record_id=?1 AND v.phase='activated')",
+        [record], |row| row.get(0),
     ).unwrap();
-    assert_eq!(operation, MIXED);
     assert_eq!(actual_target, candidate);
     assert_eq!(state, "preparing");
     assert!(
@@ -945,10 +953,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     OperationState::Failed|OperationState::Cancelled|OperationState::Completed=>panic!("original replacement cannot allocate before target preparation: state={} revision={} (see same original snapshot)",snapshot.state.as_str(),snapshot.revision),
                     OperationState::Unknown|OperationState::Interrupted=>{}, // never an allocation/readiness success
                     OperationState::Accepted|OperationState::Preparing|OperationState::Ready|OperationState::Committing=>{
-                        let allocation:rusqlite::Result<(String,String,String,u64)>={
-                            let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-                            db.query_row("SELECT reservation_id,candidate_connection_id,candidate_runtime_id,generation FROM native_replacements WHERE operation_record_id=?1",[record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
-                        }; // No SQL handle/statement/Reader remains across the pause.
+                        // E-e: the reservation is the owner's candidate; none yet reads as no row.
+                        let allocation:rusqlite::Result<(String,String,String,u64)>=f.server.service.replace_owner_for_test(MIXED)
+                            .and_then(|o|o.candidate)
+                            .map(|c|(c.connection_id.clone(),c.connection_id,c.runtime_connection_id,c.generation))
+                            .ok_or(rusqlite::Error::QueryReturnedNoRows);
                         match allocation {
                             Ok((reservation,candidate,runtime,generation))=>break (record,reservation,candidate,runtime,generation),
                             Err(rusqlite::Error::QueryReturnedNoRows)=>eprintln!("NATIVE_ORIGINAL_PRIVATE_ALLOCATION_PENDING attempt={attempt} record={} error=QueryReturnedNoRows",record.as_str()),
@@ -961,7 +970,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         }).await.expect("same original8s native allocation observation cutoff");
         assert_eq!(generation,2);
         mark("replace_allocated");
-        *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
+        *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),operation:MIXED.into(),replace:service_replace_facts(f.server.service.clone()),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
         let remaining=cutoff.checked_duration_since(Instant::now()).unwrap();let expires_at_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+remaining.as_millis();
         publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"retained":connections[1].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
         if held_boundaries {
@@ -1011,7 +1020,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         assert_eq!(before_ready["target"],candidate);assert_eq!(before_ready["record_id"],record.as_str());
         let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let phase:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='cut-bound-post-f'",[record.as_str()],|r|r.get(0)).unwrap();assert_eq!(serde_json::from_str::<Value>(&phase).unwrap(),before_ready["phase"]);
-        let commits:u64=db.query_row("SELECT (SELECT count(*) FROM native_replacement_steps WHERE operation_record_id=?1 AND phase='commit' AND started=1)+(SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated'))",[record.as_str()],|r|r.get(0)).unwrap();assert_eq!(commits,0);drop(db);
+        // E-e: a started commit step is the durable cut begin.
+        let begun=replace_inspection(&f,MIXED).await.map_or(0,|v|v.durable_effects.len()) as u64;
+        let commits:u64=begun+db.query_row("SELECT count(*) FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase IN ('decoded-ready','activated')",[record.as_str()],|r|r.get::<_,u64>(0)).unwrap();assert_eq!(commits,0);drop(db);
         assert!(progress[1].lock().unwrap().publisher_feedback_used>feedback_before,"actual retained Native announced-epoch feedback reached original live encoder");
         assert!(progress[1].lock().unwrap().frames>retained_before,"actual Native OLD camera and retained native decoder advance through F/warm");
         assert!(progress[0].lock().unwrap().frames>=old_before);assert!(progress[0].lock().unwrap().audio_samples>=4800);
@@ -1095,7 +1106,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             sql.busy_timeout(cutoff.saturating_duration_since(Instant::now())).unwrap();
             sql.execute_batch("BEGIN IMMEDIATE").expect("actual SQLite write exclusion after physical cut");
             let witness = AssertUnwindSafe(async {
-                require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                require_first_completion_unwritten(&f, &sql, record.as_str(), &candidate);
                 publish_file(&directory,"first-completion-held",&json!({"operation_id":MIXED,"record_id":record.as_str(),"target":candidate}));
                 let released_at_ms = wall_millis();
                 release.release();
@@ -1107,7 +1118,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     assert_eq!(proof["target"], candidate);
                     assert_eq!(proof["public_draws"], 0);
                     assert!(proof["envelope_id"].as_str().is_some_and(|s| !s.is_empty()));
-                    require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                    require_first_completion_unwritten(&f, &sql, record.as_str(), &candidate);
                     eprintln!("CO-R046 dropped first verified connection.ready before SDK delivery under terminal SQL exclusion");
                     Some(proof)
                 } else { None };
@@ -1122,7 +1133,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     assert_eq!(proof["public_audio_samples"],0);
                     assert!(proof["private_decoded_frames"].as_u64().unwrap()>0);
                     await_pooled_advancement(&progress[2..],cutoff).await;
-                    require_first_completion_unwritten(&sql,record.as_str(),&candidate);
+                    require_first_completion_unwritten(&f, &sql,record.as_str(),&candidate);
                     eprintln!("CO-R046 withheld every signed notice under terminal SQL exclusion: zero public video draws and zero public audio samples");
                     return first["signed_receiver_video_release"].clone();
                 }
@@ -1144,7 +1155,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     assert_eq!(pending["acknowledged"],false);
                     assert!(pending["receipt_id"].is_null() && pending["reply_to"].is_null());
                     assert!(pending["attempts"].as_u64().is_some_and(|attempts| (1..=6).contains(&attempts)));
-                    require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                    require_first_completion_unwritten(&f, &sql, record.as_str(), &candidate);
                     publish_file(&directory,"first-receiver-ack-dropped.ack",&json!({"operation_id":MIXED,"server":pending}));
                     Some(first)
                 } else { None };
@@ -1220,7 +1231,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 }
                 publish_file(&directory,"first-public-continuity",&json!({"operation_id":MIXED,"record_id":record.as_str(),"released_under_sql_ms":released_at_ms,"gaps":gaps}));
                 await_pooled_advancement(&progress[2..],cutoff).await;
-                require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                require_first_completion_unwritten(&f, &sql, record.as_str(), &candidate);
                 assert!(!retirements[0].committed(),"original durable retirement still unwritten during visible successor A/V");
                 rendered["signed_receiver_video_release"].clone()
             }).catch_unwind().await;
@@ -1368,11 +1379,20 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "core_publications":1,"signed_wait_target":completed.value.connection.id().as_str()}));
         }
         if drop_first_release || drop_receiver_ack || revoke_pending_ack {
-            let counts: (i64,i64,i64,i64) = db.query_row(
-                "SELECT count(*),sum(e.attempt),sum(e.state='confirmed'),(SELECT count(*) FROM native_replacement_public_video_phases v
-                    WHERE v.operation_record_id=?1 AND v.phase='activated')
-                 FROM operation_effects e WHERE e.operation_record_id=?1 AND e.provider='native-replacement-commit'",
-                [record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            // E-e: one commit effect, one attempt, one confirmation = one
+            // durable cut begin, confirmed, and the owner committed once with
+            // no uncertain commit. The Activated row stays a Store read.
+            let view = replace_inspection(&f, MIXED).await.expect("runtime replace");
+            let committed = view.owner.as_ref().map_or(0, |o| o.phases.iter().filter(|p| p.starts_with("Committed")).count());
+            let uncertain = view.owner.as_ref().map_or(0, |o| o.phases.iter().filter(|p| p.starts_with("CommitUncertain")).count());
+            let activated: i64 = db.query_row("SELECT count(*) FROM native_replacement_public_video_phases v WHERE v.operation_record_id=?1 AND v.phase='activated'",
+                [record.as_str()],|r|r.get(0)).unwrap();
+            let counts: (i64,i64,i64,i64) = (
+                view.durable_effects.len() as i64,
+                (committed + uncertain) as i64,
+                view.durable_effects.iter().filter(|e| e.state == "confirmed").count() as i64,
+                activated,
+            );
             assert_eq!(counts, (1,1,1,1), "one original commit effect, one attempt, one confirmation and one Activated phase");
             if let Some(observer) = revoked_observer.as_ref() {
                 let effect: String = db.query_row(

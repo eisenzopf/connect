@@ -70,7 +70,7 @@ pub(super) async fn audit(
 
         assert_eq!(done["state"], "completed");
         assert_eq!(done["result"]["generation"], 2);
-        let original_phases = readiness::original_video_phase_rows(f, &original.record_id);
+        let original_phases = readiness::original_video_phase_rows(f, &original.operation_id);
         let request = tokio::time::timeout_at(until, replacement.send_value(
             "stream.subscribe",
             json!({"subscriptions":[{"strm_id":"feedback-monitor"},
@@ -193,10 +193,12 @@ pub(super) async fn audit(
             rusqlite::params![OPERATION,record.as_deref().ok_or("missing completed record")?],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
         assert_eq!((rows,effects,attempt,state.as_str(),generation),(1,1,1,"completed",2));
-        let confirmed:u64=sql.query_row("SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=?1 AND state='confirmed'",[&original.record_id],|r|r.get(0))?;
-        assert_eq!(confirmed,7,"original completed movement effect count changed");
         drop(sql);
-        assert_eq!(readiness::original_video_phase_rows(f,&original.record_id),original_phases);
+        // E-e: the replace's seven confirmed effects are owner successes plus
+        // the confirmed durable cut (replace_confirmed_steps).
+        let confirmed=replace_confirmed_steps(f,&original.operation_id).await;
+        assert_eq!(confirmed,7,"original completed movement effect count changed");
+        assert_eq!(readiness::original_video_phase_rows(f,&original.operation_id),original_phases);
         readiness::assert_same_original_preparation(&original,&readiness::original_cutoff(f,&root));
         let recipient: sdk::ParticipantId = participant.parse()?;
         let bytes=(0..65536).map(|n|(n%251)as u8).collect::<Vec<_>>();
