@@ -351,9 +351,10 @@ impl LiveRoute {
         self.authorizes_transfer() && self.expires_at > now
     }
 
-    /// Whether this route credential may reach `identity` as a recipient.
+    /// Whether this route credential may reach `identity` as a recipient
+    /// (`*` reaches every identity, as the credential scope says).
     pub fn permits_recipient(&self, identity: &str) -> bool {
-        self.recipients.contains(identity)
+        self.recipients.contains(identity) || self.recipients.contains("*")
     }
 
     /// The SIP URI this route dials for the target
@@ -493,6 +494,11 @@ mod tests {
         assert!(!route.authorizes_transfer_at(100), "expired at its expiry");
         assert!(route.permits_recipient("alice"));
         assert!(!route.permits_recipient("mallory"));
+        let everyone = LiveRoute {
+            recipients: BTreeSet::from(["*".to_owned()]),
+            ..route.clone()
+        };
+        assert!(everyone.permits_recipient("mallory"));
         assert_eq!(route.destination("1001"), "sip:1001@pbx.example");
         let no_scope = LiveRoute {
             credential_scopes: vec!["messaging".into()],

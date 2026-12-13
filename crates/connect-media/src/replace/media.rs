@@ -19,6 +19,20 @@ pub trait ReplaceMedia: Send + Sync + 'static {
     /// React to an owner event (readiness, role, cut result, target lost).
     /// The only way a path learns of these: there is no polling.
     fn event(&self, slot: SlotRef, event: OwnerEvent, live: &ReplaceLive) -> Vec<MediaEffect>;
+    /// The owner settled the replace (cancelled, expired, revoked, ...).
+    /// `None`: the owner's finish is written as decided. `Some(effects)`:
+    /// this path writes the finish itself, among `effects` or later, because
+    /// something it began must end first (a telephone leg tears its dialed
+    /// call down, then finishes). The default leaves every finish to the
+    /// owner.
+    fn settle(
+        &self,
+        _slot: SlotRef,
+        _state: &connect_session_runtime::ReceiptState,
+        _live: &ReplaceLive,
+    ) -> Option<Vec<MediaEffect>> {
+        None
+    }
 }
 
 #[cfg(test)]
