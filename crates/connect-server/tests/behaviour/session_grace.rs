@@ -35,12 +35,49 @@ async fn everyone_leaves(
     disconnect_device(f, source, &f.client.credential, &call.cid, "source-1").await;
 }
 
+/// Wait until the public snapshot shows every device Connection retired.
+async fn everyone_away(f: &Fixture, call: &Call) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let current = connections(f, &call.cid).await;
+        assert!(!current.is_empty());
+        if current.iter().all(|(_, state)| state == "retired") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the server did not observe every device leaving: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The YAML puts an active Session whose last connection is lost into the
+/// `grace` engagement state. FINDING at 8b1dfc93: the public Session view
+/// keeps reporting `active` while everyone is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "D15 finding: the Session reports active, not grace, while everyone is away"]
+async fn the_session_reports_grace_while_everyone_is_away() {
+    let f = start(30).await;
+    let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
+    everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    everyone_away(&f, &call).await;
+    let view = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(view.state, "grace");
+    source.close();
+    peer.close();
+    f.server.shutdown().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     let f = start(2).await;
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     let before = session_view(&f, &call.cid).await.unwrap();
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
+    // The server must have seen every device leave: otherwise "no end" below
+    // would prove nothing.
+    everyone_away(&f, &call).await;
     // The call does not end at once when the last person leaves.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let during = session_view(&f, &call.cid).await.unwrap();
@@ -50,6 +87,10 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     );
     // A device rejoins inside the window.
     connect_device(&mut source, &call.cid, "source-2").await;
+    assert!(connections(&f, &call.cid)
+        .await
+        .iter()
+        .any(|(id, state)| id == "source-2" && state != "retired"));
     // Past the original deadline the Session is still the same live Session.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let after = session_view(&f, &call.cid).await.unwrap();
@@ -68,6 +109,7 @@ async fn without_a_rejoin_the_session_ends_after_the_grace_window() {
     let (call, mut source, mut peer, peer_credential) = active_call(&f).await;
     everyone_leaves(&f, &call, &mut source, &mut peer, &peer_credential).await;
     let left_at = tokio::time::Instant::now();
+    everyone_away(&f, &call).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_ne!(
         session_view(&f, &call.cid).await.unwrap().state,
