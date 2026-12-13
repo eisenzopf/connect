@@ -771,7 +771,9 @@ fn definitions(
 ) -> Result<Vec<(String, String, String)>> {
     let map: Map =
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
-    let actual = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|_| Error::storage())?
+    // connect-durable's tables share the file and are written only by that
+    // crate: they are not Store tables and get no Store guard triggers.
+    let actual = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'durable\\_%' ESCAPE '\\' ORDER BY name").map_err(|_| Error::storage())?
         .query_map([], |r| r.get::<_, String>(0)).map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| Error::storage())?;
     if actual != map.all_tables.keys().cloned().collect::<Vec<_>>() {

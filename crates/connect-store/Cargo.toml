@@ -39,6 +39,8 @@ tempfile.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+# The shared-file check: connect-durable tables live beside the Store tables.
+connect-durable = { path = "../connect-durable" }
 # Actual Core PCM conformance only; no shipping dependency or public fixture API.
 async-trait.workspace = true
 # RT-6 parity: the Session owner plans against real Store scene fixtures.
