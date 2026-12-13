@@ -1069,6 +1069,7 @@ impl Leg {
                         bindings = controller.active_bindings().len(), "Runtime leg bindings");
                     return Err(ParticipantControlError::Authority);
                 }
+                policy.set_controller(&controller);
                 *kept.lock().map_err(|_| ParticipantControlError::Authority)? =
                     Some((context, controller, policy));
                 Ok(Arc::new(invocation) as Arc<dyn std::any::Any + Send + Sync>)

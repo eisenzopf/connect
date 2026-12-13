@@ -799,6 +799,25 @@ impl Policy {
     pub(super) fn runtime_leg(&self, id: &ConnectionId) -> Option<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
         self.runtime_legs.snapshot().ok()?.get(id).and_then(Weak::upgrade)
     }
+    /// Live runtime legs in one Session.
+    pub(crate) fn runtime_legs_in(
+        &self,
+        conversation: &str,
+        session: &str,
+    ) -> Vec<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
+        self.runtime_legs
+            .snapshot()
+            .map(|legs| {
+                legs.values()
+                    .filter_map(Weak::upgrade)
+                    .filter(|leg| {
+                        let f = leg.facts();
+                        f.conversation.as_str() == conversation && f.session.as_str() == session
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub(crate) fn remove_initial_telephone(&self, id: &ConnectionId) {
         if let Ok(mut targets) = self.initial_targets.lock() {
             targets.remove(id);

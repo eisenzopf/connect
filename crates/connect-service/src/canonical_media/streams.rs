@@ -250,6 +250,12 @@ impl Policy {
                 Err(error) => return Err(error),
             }
         }
+        for leg in self.runtime_sources(&connection) {
+            sources.insert(
+                leg.facts().connection.clone(),
+                StreamSource::Runtime(leg, target.clone()),
+            );
+        }
         let subscription_observation =
             matches!(&plan, Plan::Subscriptions(_) | Plan::RtcSubscriptions(_))
                 .then(|| Arc::new(std::sync::OnceLock::new()));
@@ -588,6 +594,41 @@ impl Policy {
             read.source().ok_or(StreamControlError::Authority)?,
         )?;
         Ok(Box::new(ParticipantStreamRead { owner, _read: read }))
+    }
+}
+
+impl Policy {
+    /// A native receiving a runtime SIP leg's packets (boundary entry 14):
+    /// the leg's side is its Session gate (it may send now) and physical
+    /// source; the native's side is its own published media read.
+    pub(super) fn runtime_leg_native_receive(
+        &self,
+        leg: &crate::sip_legs::media::RuntimeLegPolicy,
+        scope: &MediaScope<'_>,
+        source: &MediaSource,
+        native: &Arc<Connection>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        leg.admits_physical_source(source).inspect_err(|_| {
+            tracing::debug!(target: "connect_service::sip_legs", "Runtime leg packet source refused for a native");
+        })?;
+        let read = self
+            .store
+            .try_native_media_read(&native.origin, None)
+            .map_err(denied)?;
+        if !read.current()
+            || !read.permits_subscriptions()
+            || read.target().handoff_preparation
+            || read.target().publication_suspended
+        {
+            tracing::debug!(target: "connect_service::sip_legs", "Runtime leg packet: native read refused");
+            return Err(StreamControlError::Authority);
+        }
+        let owner = native.owner(read.target(), scope.principal, true)?;
+        let owner = native
+            .activation()?
+            .ok_or(StreamControlError::NotReady)?
+            .current(owner)?;
+        Ok(Box::new(RuntimeLegReceive { owner, _read: read }))
     }
 }
 

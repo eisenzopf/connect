@@ -907,7 +907,13 @@ pub(super) fn stage_sip_selected(
         Some(StreamSource::Telephone(leg, read)) if leg.connection()? == *phone => {
             (CutLeg::Established(leg.clone()), read.native())
         }
+        // A runtime SIP leg carries its audio through Core's mixer, not an
+        // installed RTP cut path: nothing to stage.
+        Some(StreamSource::Runtime(leg, _)) if leg.facts().connection == *phone => {
+            return Ok(None)
+        }
         Some(_) => return Err(StreamControlError::Authority),
+        None if policy.runtime_leg(phone).is_some() => return Ok(None),
         None => {
             let leg = if let Some(initial) = policy.initial_target(phone)? {
                 CutLeg::Initial(initial)

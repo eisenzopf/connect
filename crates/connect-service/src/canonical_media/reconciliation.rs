@@ -403,6 +403,32 @@ impl Policy {
                 Err(_) => return Err(DispatchError::Authority),
             }
         }
+        let runtime_legs = self.runtime_sources(&entry);
+        if !runtime_legs.is_empty() {
+            // The receiver's own read; the runtime legs' side is their
+            // runtime state and Session gate (entry 14).
+            let own = match self
+                .store
+                .try_native_media_read_for_selected_rtp(&entry.origin, None)
+            {
+                Ok(read) => Arc::new(read),
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "authority-busy" | "storage-unavailable"
+                    ) =>
+                {
+                    return Err(DispatchError::StorageUnavailable)
+                }
+                Err(_) => return Err(DispatchError::Authority),
+            };
+            for leg in runtime_legs {
+                sources.insert(
+                    leg.facts().connection.clone(),
+                    StreamSource::Runtime(leg, own.clone()),
+                );
+            }
+        }
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(
                 (source.media().expires_at() - chrono::Utc::now().timestamp()).clamp(0, 30) as u64,

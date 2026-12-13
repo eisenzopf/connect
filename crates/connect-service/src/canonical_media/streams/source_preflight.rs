@@ -28,7 +28,10 @@ impl SourcePreflight {
     }
     fn source(&self, id: &ConnectionId) -> ControlResult<&StreamSource> {
         self.current()?;
-        self.sources.get(id).ok_or(StreamControlError::Authority)
+        self.sources.get(id).ok_or_else(|| {
+            tracing::debug!(target: "connect_service::sip_legs", source = %id.as_str(), "Subscription source unknown");
+            StreamControlError::Authority
+        })
     }
     fn receive(&self, source: &MediaSource, medium: Medium) -> ControlResult<()> {
         let owner = self.source(&source.connection)?.receive(
@@ -134,11 +137,18 @@ impl Policy {
                 Err(error) => return Err(error),
             }
         }
+        let target = Arc::new(target);
+        for leg in self.runtime_sources(&connection) {
+            sources.insert(
+                leg.facts().connection.clone(),
+                StreamSource::Runtime(leg, target.clone()),
+            );
+        }
         let preflight = SourcePreflight {
             policy: self.clone(),
             connection,
             authorized: a,
-            target: Arc::new(target),
+            target,
             sources,
             deadline,
         };
@@ -160,6 +170,11 @@ impl Policy {
                 Ok(())
             },
         )
+        .inspect_err(|error| {
+            tracing::debug!(target: "connect_service::sip_legs", ?error,
+                runtime = preflight.sources.values().any(|s| matches!(s, StreamSource::Runtime(..))),
+                sources = preflight.sources.len(), "Subscription source validation refused");
+        })
         .map_err(|error| match error {
             rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
                 StreamControlError::Backpressure | StreamControlError::MetadataBusy,
@@ -189,6 +204,9 @@ impl Policy {
                 continue;
             }
             self.enroll_selected_route(core, &sid, id, Some(&source))
+                .inspect_err(|error| {
+                    tracing::debug!(target: "connect_service::sip_legs", ?error, "Subscription route enrollment refused");
+                })
                 .map_err(|error| match error {
                     StreamControlError::MetadataBusy | StreamControlError::NotReady => {
                         Error::new("authority-busy", "Subscription route enrollment is pending")

@@ -31,8 +31,8 @@ use rvoip_core::orchestrator::participant_control::{
 use rvoip_core::participant_transitions::ParticipantChange;
 use rvoip_core::staged_streams::{
     reliable_data, ControlResult, MediaAuthorityLease, MediaControl, MediaControlIntent,
-    MediaOwner, MediaParticipantSource, MediaPolicy, MediaPurpose, MediaScope, PacketEpoch,
-    PreparedMediaObservation, StreamControlError,
+    MediaOwner, MediaParticipantSource, MediaPolicy, MediaPurpose, MediaScope, MediaSource,
+    PacketEpoch, PreparedMediaObservation, StreamControlError,
 };
 use rvoip_core::stream_lifecycle::{DesiredStream, Medium, ReadyMediaBinding, StreamDirection};
 use rvoip_core::{AuthenticatedPrincipal, Transport};
@@ -90,6 +90,8 @@ pub(crate) struct RuntimeLegPolicy {
     live: Arc<LegLive>,
     /// Set when Core commits the leg's prepared media; shared with leases.
     proof: Arc<arc_swap::ArcSwapOption<PreparedMediaObservation>>,
+    /// The leg's committed media controller (DTMF audience fences need it).
+    controller: std::sync::OnceLock<Arc<rvoip_core::staged_streams::StreamController>>,
 }
 
 /// The gate's answer for one leg at one instant.
@@ -108,7 +110,33 @@ impl RuntimeLegPolicy {
             view,
             live,
             proof: Default::default(),
+            controller: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Record the committed controller once.
+    pub(crate) fn set_controller(
+        &self,
+        controller: &Arc<rvoip_core::staged_streams::StreamController>,
+    ) {
+        let _ = self.controller.set(controller.clone());
+    }
+
+    /// The committed controller while the leg is not dead.
+    pub(crate) fn controller(&self) -> Option<Arc<rvoip_core::staged_streams::StreamController>> {
+        (!self.live.is_dead())
+            .then(|| self.controller.get().cloned())
+            .flatten()
+    }
+
+    /// The Session lets the phone receive now (DTMF toward the phone).
+    pub(crate) fn may_receive(&self) -> bool {
+        self.gate().downlink
+    }
+
+    /// The leg's owner principal.
+    pub(crate) fn principal(&self) -> &AuthenticatedPrincipal {
+        &self.facts.principal
     }
 
     fn gate_of(&self, table: &RouteTable) -> Gate {
@@ -241,6 +269,28 @@ impl RuntimeLegPolicy {
         Ok(())
     }
 
+    /// A receiver's physical source naming this leg: same connection,
+    /// Session, conversation and member, and the Session gate lets the leg
+    /// send now.
+    pub(crate) fn admits_physical_source(&self, source: &MediaSource) -> ControlResult<()> {
+        let f = &self.facts;
+        if source.connection != f.connection
+            || source.session != f.session
+            || source.conversation != f.conversation
+            || source.participant != *f.owner.member.participant()
+            || source.membership_epoch != f.owner.member.epoch()
+            || !self.gate().uplink
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(())
+    }
+
+    /// The leg's live facts, for source descriptors and registries.
+    pub(crate) fn facts(&self) -> &LegFacts {
+        &self.facts
+    }
+
     /// The one audio stream a telephone leg carries.
     pub(crate) fn desired() -> DesiredStream {
         DesiredStream {
@@ -312,6 +362,7 @@ impl PolicyRef {
             view: self.view.clone(),
             live: self.live.clone(),
             proof: Arc::new(arc_swap::ArcSwapOption::new(self.proof.clone())),
+            controller: std::sync::OnceLock::new(),
         };
         policy.owner(policy.gate())
     }

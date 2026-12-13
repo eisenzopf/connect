@@ -178,6 +178,9 @@ impl Policy {
             if let Some(telephone) = self.telephone_target(&source.connection)? {
                 return telephone.native_receive(scope, source, &entry);
             }
+            if let Some(leg) = self.runtime_leg(&source.connection) {
+                return self.runtime_leg_native_receive(&leg, scope, source, &entry);
+            }
         }
         let source_continuation = match scope.purpose {
             MediaPurpose::Receive { source } => self

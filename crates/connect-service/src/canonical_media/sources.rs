@@ -14,6 +14,9 @@ pub(super) enum StreamSource {
         Arc<crate::telephone_replacement::media::Policy>,
         Arc<TelephoneNativeMediaRead>,
     ),
+    /// A runtime SIP leg (CONNECT_TELEPHONY_PATH=runtime): its side is the
+    /// leg's runtime state and Session gate; the read is the receiver's own.
+    Runtime(Arc<crate::sip_legs::media::RuntimeLegPolicy>, Arc<NativeMediaRead>),
 }
 fn receiver(
     target: &Connection,
@@ -39,6 +42,10 @@ impl StreamSource {
             Self::Telephone(_, read) => {
                 let s = read.telephone().snapshot();
                 json!({"connection_id":s.connection_id,"runtime_connection_id":s.runtime_connection_id,"participant_id":s.participant_id,"membership_epoch":s.membership_epoch,"generation":s.generation})
+            }
+            Self::Runtime(leg, _) => {
+                let f = leg.facts();
+                json!({"connection_id":null,"runtime_connection_id":f.connection.as_str(),"participant_id":f.owner.member.participant().as_str(),"membership_epoch":f.owner.member.epoch(),"generation":1})
             }
         }
     }
@@ -86,6 +93,13 @@ impl StreamSource {
                     read.native().target(),
                     principal,
                 )?))
+            }
+            Self::Runtime(leg, read) => {
+                if !read.current() || !read.permits_subscriptions() {
+                    return Err(StreamControlError::Authority);
+                }
+                leg.admits_physical_source(source)?;
+                Ok(Box::new(receiver(target, read.target(), principal)?))
             }
         }
     }
@@ -153,10 +167,39 @@ impl StreamSource {
                 }
                 Ok(Box::new(owner))
             }
+            Self::Runtime(leg, read) => {
+                if !read.current()
+                    || !read.permits_subscriptions()
+                    || read.target().handoff_preparation
+                    || read.target().publication_suspended
+                {
+                    tracing::debug!(target: "connect_service::sip_legs", current = read.current(),
+                        permits = read.permits_subscriptions(), "Runtime source: receiver read refused");
+                    return Err(StreamControlError::Authority);
+                }
+                leg.admits_source(source).inspect_err(|_| {
+                    tracing::debug!(target: "connect_service::sip_legs", "Runtime source: leg refused the source");
+                })?;
+                let owner = receiver(target, read.target(), principal).inspect_err(|error| {
+                    tracing::debug!(target: "connect_service::sip_legs", ?error, "Runtime source: receiver owner refused");
+                })?;
+                if !owner.send_media.contains(&Medium::Audio) {
+                    return Err(StreamControlError::Authority);
+                }
+                Ok(Box::new(owner))
+            }
         }
     }
 }
 impl Policy {
+    /// Live runtime SIP legs in the receiver's Session, from the in-memory
+    /// registry (entry 14 (a)); no Store read.
+    pub(crate) fn runtime_sources(
+        &self,
+        target: &Connection,
+    ) -> Vec<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
+        self.runtime_legs_in(target.origin.conversation_id(), target.origin.session_id())
+    }
     pub(crate) fn initial_sources(
         &self,
         target: &Connection,

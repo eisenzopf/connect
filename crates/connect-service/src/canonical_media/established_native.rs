@@ -1325,6 +1325,9 @@ impl Policy {
     fn legacy_packet_source(&self, source: &ConnectionId) -> ControlResult<bool> {
         Ok(self.initial_target(source)?.is_some()
             || self.telephone_target(source)?.is_some()
+            // A runtime SIP leg: packets take the generic path, whose
+            // authority is the leg's Session gate (boundary entry 14).
+            || self.runtime_leg(source).is_some()
             || self
                 .replacement_target(source)?
                 .is_some_and(|target| !target.packet_publication_is_ordinary()))

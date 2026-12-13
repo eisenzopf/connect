@@ -43,6 +43,8 @@ enum Endpoint {
     ),
     Initial(Arc<crate::initial_telephone::policy::Leg>),
     Telephone(Arc<crate::telephone_replacement::media::Policy>),
+    /// A runtime SIP leg: its side needs no enrollment (Session gate).
+    Runtime,
 }
 
 impl Policy {
@@ -63,6 +65,9 @@ impl Policy {
         Ok(())
     }
     fn enrollment_endpoint(&self, id: &ConnectionId) -> ControlResult<Endpoint> {
+        if self.runtime_leg(id).is_some() {
+            return Ok(Endpoint::Runtime);
+        }
         if let Some(leg) = self.initial_target(id)? {
             return Ok(Endpoint::Initial(leg));
         }
@@ -94,6 +99,12 @@ impl Policy {
         let target = self.enrollment_endpoint(target)?;
         let source = source.map(|id| self.enrollment_endpoint(id)).transpose()?;
         match (target, source) {
+            // A runtime leg's side is its runtime state and Session gate; a
+            // native receiving from it registers only its own route.
+            (Runtime, _) => Ok(()),
+            (Native(target, phase), Some(Runtime)) => target
+                .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
+                .map_err(packet_authority_error),
             (Initial(leg), None) if leg.uses_installed_rtp() => {
                 let ports = core
                     .try_selected_rtp_publishers(session, target_id)
