@@ -170,6 +170,7 @@ struct Published {
     /// next transaction restarts the WAL.
     backfilled: AtomicBool,
     wal_restarts: AtomicI64,
+    period_close_failures: AtomicI64,
 }
 
 /// The purge ledger and the period catalog's bounds, mirrored in memory.
@@ -205,6 +206,9 @@ pub(crate) enum Undo {
         tenant: i64,
         operations: i64,
         deliveries: i64,
+        /// Also counted in the current period (accepts and deliveries, not
+        /// purges).
+        in_period: bool,
     },
 }
 
@@ -213,15 +217,16 @@ pub(crate) enum Undo {
 #[derive(Default)]
 pub(crate) struct Live {
     pub tenants: HashMap<i64, TenantCounts>,
+    /// The current period's per-tenant accepts and deliveries, written as
+    /// the period's totals rows when it closes (no scan) and then cleared.
+    pub period: HashMap<i64, TenantCounts>,
 }
 
 impl Live {
-    fn tenant_add(&mut self, tenant: i64, operations: i64, deliveries: i64) {
-        let entry = self.tenants.entry(tenant).or_default();
-        entry.operations += operations;
-        entry.deliveries += deliveries;
-        if *entry == TenantCounts::default() {
-            self.tenants.remove(&tenant);
+    fn tenant_add(&mut self, tenant: i64, operations: i64, deliveries: i64, in_period: bool) {
+        add_counts(&mut self.tenants, tenant, operations, deliveries);
+        if in_period {
+            add_counts(&mut self.period, tenant, operations, deliveries);
         }
     }
 
@@ -232,9 +237,19 @@ impl Live {
                     tenant,
                     operations,
                     deliveries,
-                } => self.tenant_add(tenant, -operations, -deliveries),
+                    in_period,
+                } => self.tenant_add(tenant, -operations, -deliveries, in_period),
             }
         }
+    }
+}
+
+fn add_counts(map: &mut HashMap<i64, TenantCounts>, tenant: i64, operations: i64, deliveries: i64) {
+    let entry = map.entry(tenant).or_default();
+    entry.operations += operations;
+    entry.deliveries += deliveries;
+    if *entry == TenantCounts::default() {
+        map.remove(&tenant);
     }
 }
 
@@ -268,12 +283,26 @@ impl Tx<'_> {
 
     /// Count a change to a tenant's live operations or deliveries; undone
     /// if the job rolls back.
+    /// Accepts and deliveries: counted for the tenant and in the current
+    /// period's totals. Undone if the job rolls back.
     pub(crate) fn tenant_add(&mut self, tenant: i64, operations: i64, deliveries: i64) {
-        self.live.tenant_add(tenant, operations, deliveries);
+        self.tenant_change(tenant, operations, deliveries, true);
+    }
+
+    /// Purged operations: leave the tenant's count, not the period's
+    /// accepts.
+    pub(crate) fn tenant_purged(&mut self, tenant: i64, operations: i64) {
+        self.tenant_change(tenant, -operations, 0, false);
+    }
+
+    fn tenant_change(&mut self, tenant: i64, operations: i64, deliveries: i64, in_period: bool) {
+        self.live
+            .tenant_add(tenant, operations, deliveries, in_period);
         self.undo.push(Undo::Tenant {
             tenant,
             operations,
             deliveries,
+            in_period,
         });
     }
 
@@ -346,6 +375,9 @@ pub(crate) struct State {
     group_bytes: usize,
     checkpoint_every: u32,
     period_rows: u64,
+    /// Rows at which the current period next tries to close: `period_rows`,
+    /// or one more `period_rows` past a failed attempt.
+    close_at_rows: i64,
     commits: u32,
     checkpointer: Option<std::sync::mpsc::SyncSender<()>>,
 }
@@ -477,7 +509,8 @@ impl Durable {
                     let (keys, tally, periods) = seed(&connection)?;
                     let cost = meter::since(before);
                     let before = meter::snapshot();
-                    let tenants = journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
+                    let (tenants, period) =
+                        journal::rebuild_tenants(&connection, &tally, &keys, &periods)?;
                     let rebuild = meter::since(before);
                     let checkpoint = if config.checkpoint_every > 0 {
                         Some(checkpointer(&path, &config, shared.clone())?)
@@ -486,18 +519,19 @@ impl Durable {
                     };
                     Ok((
                         connection,
-                        (keys, tally, periods, tenants),
+                        (keys, tally, periods, (tenants, period)),
                         (cost, rebuild),
                         checkpoint,
                     ))
                 });
-                let (connection, (keys, tally, periods, tenants), cost, checkpoint) = match opened {
-                    Ok(opened) => opened,
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
+                let (connection, (keys, tally, periods, (tenants, period)), cost, checkpoint) =
+                    match opened {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                            return;
+                        }
+                    };
                 let mut state = State {
                     connection,
                     installation,
@@ -505,7 +539,7 @@ impl Durable {
                     epoch,
                     keys,
                     tally,
-                    live: Live { tenants },
+                    live: Live { tenants, period },
                     published: shared,
                     outcome_waiters: HashMap::new(),
                     journal_waiters: HashMap::new(),
@@ -513,6 +547,7 @@ impl Durable {
                     group_bytes: config.group_bytes,
                     checkpoint_every: config.checkpoint_every,
                     period_rows: config.period_rows,
+                    close_at_rows: i64::try_from(config.period_rows).unwrap_or(i64::MAX),
                     commits: 0,
                     checkpointer: checkpoint,
                 };
@@ -600,6 +635,13 @@ impl Durable {
     /// one every [`Config::checkpoint_every`] commits.
     pub fn checkpoint_requests(&self) -> i64 {
         self.published.checkpoint_requests.load(Ordering::Acquire)
+    }
+
+    /// Journal period closes at [`Config::period_rows`] that failed (each is
+    /// also logged). The period stays open and the close is retried one
+    /// threshold later.
+    pub fn period_close_failures(&self) -> i64 {
+        self.published.period_close_failures.load(Ordering::Acquire)
     }
 
     /// Catch-up checkpoints after which the next transaction restarts the
@@ -1100,9 +1142,33 @@ impl State {
         if self.period_rows == 0 {
             return;
         }
-        let threshold = i64::try_from(self.period_rows).unwrap_or(i64::MAX);
-        if self.current_period_rows() >= threshold {
-            let _ = self.close_period();
+        let rows = self.current_period_rows();
+        if rows < self.close_at_rows {
+            return;
+        }
+        let step = i64::try_from(self.period_rows).unwrap_or(i64::MAX);
+        match self.close_period() {
+            Ok(_) => self.close_at_rows = step,
+            Err(error) => {
+                // Writes go on in the open period; the next attempt waits
+                // for one more threshold's worth of rows, so a lasting
+                // failure costs one attempt per `period_rows`, not per
+                // commit.
+                let failures = self
+                    .published
+                    .period_close_failures
+                    .fetch_add(1, Ordering::AcqRel)
+                    + 1;
+                self.close_at_rows = rows.saturating_add(step);
+                tracing::warn!(
+                    period = self.tally.period,
+                    rows,
+                    retry_at_rows = self.close_at_rows,
+                    failures,
+                    ?error,
+                    "journal period close failed; writes continue in the open period"
+                );
+            }
         }
     }
 

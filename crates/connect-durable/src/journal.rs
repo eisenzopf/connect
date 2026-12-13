@@ -304,8 +304,9 @@ pub(crate) fn rebuild_tenants(
     tally: &Tally,
     keys: &Keys,
     periods: &[Period],
-) -> Result<HashMap<i64, TenantCounts>> {
+) -> Result<(HashMap<i64, TenantCounts>, HashMap<i64, TenantCounts>)> {
     let mut counts: HashMap<i64, TenantCounts> = HashMap::new();
+    let mut current: HashMap<i64, TenantCounts> = HashMap::new();
     let dropped: Vec<i64> = periods
         .iter()
         .filter(|p| p.dropped)
@@ -334,15 +335,18 @@ pub(crate) fn rebuild_tenants(
     }
     for (tenant, accepted) in operations::tenant_accepts(c, tally.closed_op_k, keys.op)? {
         counts.entry(tenant).or_default().operations += accepted;
+        current.entry(tenant).or_default().operations += accepted;
     }
     for (tenant, deliveries) in tenant_deliveries(c, tally.period)? {
         counts.entry(tenant).or_default().deliveries += deliveries;
+        current.entry(tenant).or_default().deliveries += deliveries;
     }
     for (tenant, purged) in operations::tenant_purges(c)? {
         counts.entry(tenant).or_default().operations -= purged;
     }
     counts.retain(|_, v| *v != TenantCounts::default());
-    Ok(counts)
+    current.retain(|_, v| *v != TenantCounts::default());
+    Ok((counts, current))
 }
 
 /// Delivery rows per tenant in one period: a scan of that period.
@@ -597,22 +601,25 @@ impl State {
     }
 
     /// Close the current period: record its bounds, write each tenant's
-    /// totals for it once, and open the next period's tables.
+    /// totals for it once from the in-memory period counts (no scan, so
+    /// the cost does not grow with the period), and open the next period's
+    /// tables.
     pub(crate) fn close_period(&mut self) -> Result<PeriodReport> {
         let before = crate::meter::snapshot();
         let period = self.tally.period;
+        let first = self
+            .periods
+            .last()
+            .map(|p| p.first_seq)
+            .ok_or(Error::Storage)?;
+        let mut rows: Vec<(i64, (i64, i64))> = self
+            .live
+            .period
+            .iter()
+            .map(|(t, c)| (*t, (c.operations, c.deliveries)))
+            .collect();
+        rows.sort_unstable();
         let report = self.period_transaction(|c, tally, keys| {
-            let mut totals: HashMap<i64, (i64, i64)> = HashMap::new();
-            for (tenant, operations) in
-                operations::tenant_accepts(c, tally.closed_op_k, keys.op)?
-            {
-                totals.entry(tenant).or_default().0 += operations;
-            }
-            for (tenant, deliveries) in tenant_deliveries(c, period)? {
-                totals.entry(tenant).or_default().1 += deliveries;
-            }
-            let mut rows: Vec<(i64, (i64, i64))> = totals.into_iter().collect();
-            rows.sort_unstable();
             for (tenant, (operations, deliveries)) in &rows {
                 c.prepare_cached("INSERT INTO durable_tenant_period_totals(period,tenant_k,operations,deliveries) VALUES(?1,?2,?3,?4)")
                     .map_err(storage)?
@@ -634,7 +641,6 @@ impl State {
             .map_err(storage)?
             .execute(params![period + 1, keys.seq + 1, now_ms()])
             .map_err(storage)?;
-            let first = self_first_seq(c, period)?;
             Ok(PeriodReport {
                 period,
                 events: keys.seq - (first - 1),
@@ -645,7 +651,21 @@ impl State {
         })?;
         self.tally.period = period + 1;
         self.tally.closed_op_k = self.keys.op;
-        self.periods = periods(&self.connection)?;
+        self.live.period.clear();
+        // The catalog in memory follows the two catalog writes; no re-read.
+        if let Some(closed) = self.periods.last_mut() {
+            closed.last_seq = Some(self.keys.seq);
+            closed.last_op_k = Some(self.keys.op);
+            closed.last_delivery_total = Some(self.tally.last_delivery_total);
+        }
+        self.periods.push(Period {
+            period: period + 1,
+            first_seq: self.keys.seq + 1,
+            last_seq: None,
+            last_op_k: None,
+            last_delivery_total: None,
+            dropped: false,
+        });
         self.publish();
         Ok(PeriodReport {
             cost: crate::meter::since(before),
@@ -714,13 +734,6 @@ impl State {
             cost: crate::meter::since(before),
         })
     }
-}
-
-fn self_first_seq(c: &Connection, period: i64) -> Result<i64> {
-    c.prepare_cached("SELECT first_seq FROM durable_journal_periods WHERE period=?1")
-        .map_err(storage)?
-        .query_row([period], |r| r.get(0))
-        .map_err(storage)
 }
 
 impl crate::Durable {

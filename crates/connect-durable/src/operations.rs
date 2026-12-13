@@ -18,6 +18,14 @@
 //! runtime's capacity module made at admission. The writer has no capacity
 //! check and never refuses a terminal write for budget.
 //!
+//! # Operation IDs: time-ordered from our SDKs
+//!
+//! Connect SDKs must generate time-ordered (UUIDv7-style) operation IDs, so
+//! accepts insert at the right edge of `UNIQUE(operation_id, owner_k)`.
+//! Random IDs from third-party clients are accepted at their measured cost
+//! (10 million rows, cache evicted: accept p99 14.7 ms against 312 µs for
+//! time-ordered IDs; same VM steps and pages). See `tests/op_index.rs`.
+//!
 //! # Idempotency: the owner's window first, the index as backstop
 //!
 //! The runtime owner answers a duplicate from its in-memory window (the
@@ -600,7 +608,7 @@ pub(crate) fn purge_batch(
             .map_err(storage)?
             .execute(params![tenant, count])
             .map_err(storage)?;
-        tx.tenant_add(tenant, -count, 0);
+        tx.tenant_purged(tenant, count);
     }
     Ok(removed)
 }

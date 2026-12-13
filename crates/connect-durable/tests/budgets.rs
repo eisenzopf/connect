@@ -57,7 +57,7 @@ mod steps {
     pub const INVITATION_CLOSE: u64 = 85;
     pub const LOAD: u64 = 55;
     pub const PURGE_2_BATCHES: u64 = 4889;
-    pub const PERIOD_CLOSE: u64 = 823;
+    pub const PERIOD_CLOSE: u64 = 583;
     pub const PERIOD_DROP: u64 = 373;
 }
 
@@ -379,6 +379,9 @@ async fn period_close_and_drop_budget() {
     let close = durable.close_period().await.expect("close");
     report("period.close (1 tenant)", close.cost);
     assert_eq!(close.tenant_rows, 1);
+    // One totals row, the catalog UPDATE, the next period's two tables and
+    // index, its catalog row: no scan of the period.
+    assert_eq!(close.cost.data_statements(), 6, "{:?}", close.cost);
     assert!(
         close.cost.vm_steps <= steps::PERIOD_CLOSE,
         "{:?}",
