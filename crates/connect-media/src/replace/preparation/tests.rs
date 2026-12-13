@@ -1249,6 +1249,7 @@ mod snapshot {
             target_capabilities: vec![],
             target_secret_ref: None,
             target_route_owner_id: "o1".into(),
+            sealed: (),
         }
     }
 

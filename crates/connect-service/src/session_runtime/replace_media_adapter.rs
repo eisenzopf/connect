@@ -85,7 +85,16 @@ pub(crate) fn target_member(
     conversation: &str,
     kind: connect_protocol::provisioning::IdentityKind,
 ) -> Option<connect_protocol::membership::MemberView> {
-    let m = live.membership.as_ref()?;
+    member_view(live.membership.as_ref()?, identity, conversation, kind)
+}
+
+/// The same input from the owner's membership itself.
+pub(crate) fn member_view(
+    m: &connect_media::replace::CurrentMembership,
+    identity: &str,
+    conversation: &str,
+    kind: connect_protocol::provisioning::IdentityKind,
+) -> Option<connect_protocol::membership::MemberView> {
     Some(connect_protocol::membership::MemberView {
         participant_id: m.participant_id.clone(),
         conversation_id: conversation.to_owned(),

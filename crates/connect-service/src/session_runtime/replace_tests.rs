@@ -1445,7 +1445,7 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
         target: None,
         route: None,
     };
-    let live = assemble(&original, &held, Default::default(), None, None);
+    let live = assemble(&original, &held, Default::default(), None, None, None);
     assert_eq!((live.original.as_str(), live.revision), ("op-assemble", 3));
     // No scope or target: no context; an unknown expiry is no authority.
     assert!(live.context.is_none() && live.origin.is_none());
@@ -1540,5 +1540,95 @@ async fn the_snapshot_carries_the_telephone_context_route_and_leases() {
         &context,
         0
     ));
+    r.stop.cancel();
+}
+
+/// Project a phone attachment the way phone attach paths do (one value,
+/// role included), or without a role when `role` is None.
+fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
+    let owner = r.replacer.owner();
+    let key = SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    };
+    let public = format!("conn-{phone}");
+    let identity = format!("idn-{participant}");
+    match role {
+        Some(role) => {
+            owner
+                .project_attachment(crate::session_runtime::Attachment {
+                    key,
+                    connection: c(phone),
+                    participant: p(participant),
+                    membership_epoch: 1,
+                    public: &public,
+                    identity: &identity,
+                    role,
+                })
+                .unwrap();
+        }
+        None => {
+            let slot = owner
+                .project_attach(key, c(phone), p(participant), 1)
+                .unwrap();
+            owner.project_owner(c(phone), &public, &identity, slot);
+        }
+    }
+}
+
+fn phone_submit(phone: &str, participant: &str, operation: &str) -> (ReplaceGrant, ReplaceSubmit) {
+    let identity = format!("idn-{participant}");
+    let grant = ReplaceGrant {
+        identity: identity.clone(),
+        participant_identity: identity.clone(),
+        target_identity: identity.clone(),
+        ..grant()
+    };
+    let mut submit = scoped(operation);
+    submit.key.owner = identity.clone();
+    submit.participant = p(participant);
+    submit.old = c(phone);
+    submit.new = c(&format!("{phone}-next"));
+    submit.recipients = vec![identity];
+    if let Some(request) = submit.scope.request.as_mut() {
+        request.connection_id = Some(format!("conn-{phone}"));
+    }
+    (grant, submit)
+}
+
+/// Validator point 1: a replace whose source is a phone carries the role
+/// the phone attach projected. A speaker's phone-source replace proceeds
+/// (context filled, audio allowed); an observer's cannot send audio; a
+/// phone attached without a role has no membership and no context.
+#[tokio::test]
+async fn a_phone_source_replace_carries_the_phone_attach_role() {
+    let r = rig();
+    let owner = r.replacer.owner().clone();
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    for (phone, participant, role, audio) in [
+        ("pstn-carol", "carol", Some("speaker"), Some(true)),
+        ("pstn-dave", "dave", Some("observer"), Some(false)),
+        ("pstn-erin", "erin", None, None),
+    ] {
+        attach_phone(&r, phone, participant, role);
+        let operation = format!("op-{participant}");
+        let (grant, submit) = phone_submit(phone, participant, &operation);
+        r.replacer.submit(r.slot, &grant, submit).unwrap();
+        let original = o(&operation);
+        assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
+        let live = r.carriers.snapshot(Some(&original));
+        match audio {
+            Some(may_send) => {
+                let context = live.context.expect("phone source with its role");
+                assert_eq!(Some(context.role.as_str()), role);
+                assert_eq!(context.source_connection_id, format!("conn-{phone}"));
+                assert_eq!(phone_may_send_audio(&context), may_send, "{participant}");
+            }
+            None => {
+                assert!(live.membership.is_none(), "no role, no membership");
+                assert!(live.context.is_none(), "refused: nothing to act on");
+            }
+        }
+    }
     r.stop.cancel();
 }

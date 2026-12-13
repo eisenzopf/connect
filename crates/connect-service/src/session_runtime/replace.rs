@@ -33,7 +33,9 @@ pub(crate) use connect_media::replace::ReplaceMedia;
 use connect_media::replace::{
     FinishOutcome, LiveGenerations, MediaEffect, OwnerEvent, OwnerEvents, ReplaceLive,
 };
-use connect_media::replace::{OwnerConnection, OwnerScope, ReplaceContext, TargetEndpoint};
+use connect_media::replace::{
+    OwnerConnection, OwnerScope, OwnerSnapshot, ReplaceContext, TargetEndpoint,
+};
 
 /// The one fresh durable permission check at the switch.
 pub(crate) trait FreshAuthority: Send + Sync + 'static {
@@ -321,30 +323,34 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// effects that name no replace).
     pub(crate) fn snapshot(&self, original: Option<&OriginalId>) -> ReplaceLive {
         let Some(original) = original else {
-            return ReplaceLive::default();
+            return ReplaceLive::assemble(OwnerSnapshot::default());
         };
         let held = self.lock().get(original).map(Held::of);
         let Some(held) = held else {
-            return ReplaceLive {
+            return ReplaceLive::assemble(OwnerSnapshot {
                 original: original.as_str().to_owned(),
                 leases: self.lease_snapshot(),
-                ..ReplaceLive::default()
-            };
+                ..OwnerSnapshot::default()
+            });
         };
         let membership = self.membership(held.slot, &held.participant, &held.old);
         let scope = membership
             .as_ref()
             .and_then(|m| self.owner_scope(original, &held, m));
-        let mut live = assemble(original, &held, self.lease_snapshot(), membership, scope);
-        if let Some(target) = self
+        let side = self
             .targets
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(original)
-        {
-            target.fill(&mut live);
-        }
-        live
+            .map(target::TargetLive::side);
+        assemble(
+            original,
+            &held,
+            self.lease_snapshot(),
+            membership,
+            scope,
+            side,
+        )
     }
 
     fn lease_snapshot(
@@ -798,21 +804,22 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 }
 
-/// The one constructor of the media path's snapshot in connect-service. Its
-/// inputs are owner memory ([`Held`]: session-runtime IDs, admission's
-/// request and the bound [`TargetEndpoint`]), the owner's lease generations,
-/// membership and [`OwnerScope`]: owner and connect-media types only.
-/// connect-media cannot name a Store type (no dependency; see the
-/// `compile_fail` example on [`ReplaceLive`]), and this signature admits
-/// none, so no Store row can reach the snapshot.
+/// The media path's snapshot from owner memory ([`Held`]: session-runtime
+/// IDs, admission's request, the bound [`TargetEndpoint`] and route), the
+/// owner's lease generations, membership, [`OwnerScope`] and target side.
+/// `ReplaceLive::assemble` is the only constructor connect-media offers
+/// outside its crate (no `Default`, no literal: see its `compile_fail`
+/// examples), and connect-media cannot name a Store type, so no Store row
+/// can reach the snapshot.
 fn assemble(
     original: &OriginalId,
     held: &Held,
     leases: std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64>,
     membership: Option<CurrentMembership>,
     scope: Option<OwnerScope>,
+    target_side: Option<connect_media::replace::TargetSide>,
 ) -> ReplaceLive {
-    ReplaceLive {
+    ReplaceLive::assemble(OwnerSnapshot {
         original: original.as_str().to_owned(),
         revision: held.revision,
         leases,
@@ -834,13 +841,12 @@ fn assemble(
             // An unknown expiry is no authority (never "forever").
             expires_at: held.credential_expires_at.unwrap_or(i64::MIN),
         }),
-        context: scope
-            .zip(held.target.as_ref())
-            .map(|(scope, target)| ReplaceContext::of(&scope, target)),
+        scope,
+        target: held.target.clone(),
         membership,
         route: held.route.clone(),
-        ..ReplaceLive::default()
-    }
+        target_side,
+    })
 }
 
 /// The problem of an owner refusal code. A code with no problem of its own

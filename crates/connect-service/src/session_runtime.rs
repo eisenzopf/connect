@@ -146,6 +146,20 @@ pub(crate) struct SessionRuntime {
     owners: std::sync::Mutex<Projections>,
 }
 
+/// One attachment as the registry projects it, native or phone: the
+/// Session gate's permit, the identity and public ID behind it, and the
+/// participant's Session role. One value, so no attach path can project an
+/// attachment without its role.
+pub(crate) struct Attachment<'a> {
+    pub(crate) key: SessionKey,
+    pub(crate) connection: ConnectionId,
+    pub(crate) participant: ParticipantId,
+    pub(crate) membership_epoch: u64,
+    pub(crate) public: &'a str,
+    pub(crate) identity: &'a str,
+    pub(crate) role: &'a str,
+}
+
 /// One attached connection as the registry projected it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Attached {
@@ -310,6 +324,21 @@ impl SessionRuntime {
             }
         })?
         .map_err(ProjectError::Refused)?;
+        Ok(slot)
+    }
+
+    /// Projection of one attachment with its owner, public ID and Session
+    /// role (native attach in canonical_media; phone attach paths call the
+    /// same, so a phone-source replace carries its role too).
+    pub(crate) fn project_attachment(&self, a: Attachment<'_>) -> Result<SlotRef, ProjectError> {
+        let slot = self.project_attach(
+            a.key,
+            a.connection.clone(),
+            a.participant,
+            a.membership_epoch,
+        )?;
+        self.project_owner(a.connection.clone(), a.public, a.identity, slot);
+        self.project_role(a.connection, a.role);
         Ok(slot)
     }
 

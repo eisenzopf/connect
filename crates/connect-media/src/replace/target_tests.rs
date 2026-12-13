@@ -39,6 +39,7 @@ fn context(transport: EndpointTransport) -> ReplaceContext {
         target_capabilities: Vec::new(),
         target_secret_ref: None,
         target_route_owner_id: "owner".into(),
+        sealed: (),
     }
 }
 

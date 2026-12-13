@@ -220,6 +220,21 @@ fn endpoint() -> TargetEndpoint {
     }
 }
 
+/// The provisioned endpoints (boundary entry 12), by ID.
+struct Provisioned(Vec<(String, String, TargetEndpoint)>);
+impl TargetEndpoints for Provisioned {
+    fn endpoint(&self, id: &str) -> Option<(String, TargetEndpoint)> {
+        self.0
+            .iter()
+            .find(|(endpoint, _, _)| endpoint == id)
+            .map(|(_, owner, e)| (owner.clone(), e.clone()))
+    }
+}
+
+fn provisioned() -> Provisioned {
+    Provisioned(vec![("end-phone".into(), "idn-alice".into(), endpoint())])
+}
+
 fn view() -> TargetView {
     TargetView {
         session: SessionView {
@@ -271,6 +286,7 @@ fn arrival(r: &Rig, op: &str) -> TargetArrival {
         original: r.original.clone(),
         intent: intent(op),
         principal: "idn-alice".into(),
+        device: "dev-phone".into(),
         physical: QUIC,
         physical_valid: true,
         webrtc: None,
@@ -302,7 +318,7 @@ fn allocate(r: &Rig) -> Result<TargetReply, Refusal> {
     r.replacer.allocate_target(
         r.slot,
         &arrival(r, "t-alloc"),
-        endpoint(),
+        &provisioned(),
         &view(),
         &control,
         || LIVE,
@@ -457,9 +473,9 @@ async fn b2_an_original_that_is_not_live_is_refused() {
     let mut other = arrival(&r, "t-alloc");
     other.original = OriginalId::new("op-nobody").unwrap();
     let control = FakeParticipantControl::default();
-    let refused = r
-        .replacer
-        .allocate_target(r.slot, &other, endpoint(), &view(), &control, || LIVE);
+    let refused =
+        r.replacer
+            .allocate_target(r.slot, &other, &provisioned(), &view(), &control, || LIVE);
     assert_eq!(code(refused), "forbidden");
     assert!(control.calls().is_empty(), "no Core call");
     r.stop.cancel();
@@ -531,7 +547,7 @@ async fn b5_an_unvalidated_physical_binding_is_refused_everywhere() {
     invalid.physical_valid = false;
     let refused =
         r.replacer
-            .allocate_target(r.slot, &invalid, endpoint(), &view(), &control, || LIVE);
+            .allocate_target(r.slot, &invalid, &provisioned(), &view(), &control, || LIVE);
     assert_eq!(code(refused), "forbidden");
     assert!(control.calls().is_empty());
     assert!(
@@ -568,7 +584,7 @@ async fn another_principal_cannot_allocate_the_target() {
     mallory.principal = "idn-mallory".into();
     let refused =
         r.replacer
-            .allocate_target(r.slot, &mallory, endpoint(), &view(), &control, || LIVE);
+            .allocate_target(r.slot, &mallory, &provisioned(), &view(), &control, || LIVE);
     assert_eq!(code(refused), "forbidden");
     assert!(control.calls().is_empty());
     r.stop.cancel();
@@ -588,5 +604,47 @@ async fn a_lost_target_forgets_its_allocation() {
         "forbidden"
     );
     assert!(r.carriers.snapshot(Some(&r.original)).allocation.is_none());
+    r.stop.cancel();
+}
+
+/// Validator point 3: the endpoint comes from the replace's own request and
+/// must belong to the signed binding. A device whose authenticated binding
+/// is another device cannot take the phone's endpoint, and an endpoint
+/// provisioned for another identity is refused, before any Core call.
+#[tokio::test]
+async fn another_devices_endpoint_is_refused() {
+    let r = rig().await;
+    let control = FakeParticipantControl::default();
+    let mut tablet = arrival(&r, "t-alloc");
+    tablet.device = "dev-tablet".into();
+    let refused =
+        r.replacer
+            .allocate_target(r.slot, &tablet, &provisioned(), &view(), &control, || LIVE);
+    assert_eq!(code(refused), "forbidden");
+    let theirs = Provisioned(vec![("end-phone".into(), "idn-bob".into(), endpoint())]);
+    let refused = r.replacer.allocate_target(
+        r.slot,
+        &arrival(&r, "t-alloc"),
+        &theirs,
+        &view(),
+        &control,
+        || LIVE,
+    );
+    assert_eq!(code(refused), "forbidden");
+    let missing = Provisioned(Vec::new());
+    let refused = r.replacer.allocate_target(
+        r.slot,
+        &arrival(&r, "t-alloc"),
+        &missing,
+        &view(),
+        &control,
+        || LIVE,
+    );
+    assert_eq!(code(refused), "forbidden");
+    assert!(control.calls().is_empty(), "no Core call");
+    assert!(
+        r.carriers.snapshot(Some(&r.original)).context.is_none(),
+        "nothing bound"
+    );
     r.stop.cancel();
 }

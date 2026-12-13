@@ -38,6 +38,13 @@ use connect_protocol::session_control::SessionView;
 /// The readiness marker profile (B1).
 pub(crate) const READY_PROFILE: &str = "connect-replacement-ready-v1";
 
+/// Provisioned endpoint configuration, read only (boundary entry 12:
+/// provisioned endpoint config read, transition until provisioning
+/// switches). The identity that owns the endpoint, and the endpoint.
+pub(crate) trait TargetEndpoints {
+    fn endpoint(&self, endpoint_id: &str) -> Option<(String, TargetEndpoint)>;
+}
+
 /// The target's registry view at allocation: the Session and the target
 /// connection as the connection registry projected them for the signed
 /// target, and the signing identity's kind from its credential binding.
@@ -57,6 +64,9 @@ pub(crate) struct TargetArrival {
     pub(crate) intent: OfferIntent,
     /// The authenticated identity that signed the offer.
     pub(crate) principal: String,
+    /// The device of the signed binding (its authenticated peer key), never
+    /// a value the offer names.
+    pub(crate) device: String,
     pub(crate) physical: Physical,
     /// B5: `Physical::validate` held for this invocation.
     pub(crate) physical_valid: bool,
@@ -124,12 +134,14 @@ pub(super) struct TargetLive {
 }
 
 impl TargetLive {
-    /// Fill the snapshot's target-side fields.
-    pub(super) fn fill(&self, live: &mut ReplaceLive) {
-        live.preparation = Some(self.preparation.clone());
-        live.allocation = Some(self.allocation.clone());
-        live.start = self.start.clone();
-        live.ready = Some(self.ready.clone());
+    /// The snapshot's target side.
+    pub(super) fn side(&self) -> connect_media::replace::TargetSide {
+        connect_media::replace::TargetSide {
+            preparation: self.preparation.clone(),
+            allocation: self.allocation.clone(),
+            start: self.start.clone(),
+            ready: self.ready.clone(),
+        }
     }
 }
 
@@ -255,14 +267,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let scope = self
             .owner_scope(original, &held, &membership)
             .ok_or_else(Refusal::forbidden)?;
-        let snapshot = ReplaceLive {
-            membership: Some(membership),
-            ..ReplaceLive::default()
-        };
         // The actor is the owner's membership of the moving participant,
         // never the request's.
-        let actor = crate::session_runtime::replace_media_adapter::target_member(
-            &snapshot,
+        let actor = crate::session_runtime::replace_media_adapter::member_view(
+            &membership,
             &scope.identity_id,
             &scope.conversation_id,
             view.kind.clone(),
@@ -272,7 +280,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             session: view.session.clone(),
             actor,
             conversation_revision: view.conversation_revision,
-            present: snapshot.membership.as_ref().is_some_and(|m| m.present),
+            present: membership.present,
         };
         let context = ReplaceContext::of(&scope, endpoint);
         let source = owned(&session, &scope, &scope.source, endpoint, deadline);
@@ -319,6 +327,18 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         Ok(())
     }
 
+    /// The endpoint the replace's own request named.
+    fn requested_endpoint(&self, original: &OriginalId) -> Option<String> {
+        let live = self.lock();
+        let request = live.get(original)?.scope.request.as_ref()?;
+        match &request.intent {
+            connect_protocol::transitions::TransitionIntent::Replace { endpoint_id, .. } => {
+                endpoint_id.clone()
+            }
+            _ => None,
+        }
+    }
+
     /// Drop the target memory of a replace whose successor is `connection`.
     pub(super) fn forget_target(&self, connection: &ConnectionId) {
         let originals: Vec<OriginalId> = self
@@ -347,7 +367,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         &self,
         slot: SlotRef,
         arrival: &TargetArrival,
-        endpoint: TargetEndpoint,
+        endpoints: &dyn TargetEndpoints,
         view: &TargetView,
         control: &dyn ParticipantControl,
         observed: impl FnOnce() -> Observed,
@@ -358,6 +378,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let carriers = &self.carriers;
         let original = &arrival.original;
         let (deadline, cancelled, _, _) = carriers.live_original(original)?;
+        // The endpoint is the one the replace itself named (admission's
+        // request, owner memory) and must belong to the signed binding:
+        // its identity and its authenticated device. Nothing the caller
+        // supplies picks it.
+        let requested = carriers
+            .requested_endpoint(original)
+            .ok_or_else(Refusal::forbidden)?;
+        let (owner, endpoint) = endpoints
+            .endpoint(&requested)
+            .ok_or_else(Refusal::forbidden)?;
+        if owner != arrival.principal || endpoint.device_id != arrival.device {
+            return Err(Refusal::forbidden());
+        }
         if !carriers.bind_target(original, endpoint.clone()) {
             return Err(Refusal::new(
                 "conflict",

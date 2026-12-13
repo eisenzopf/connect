@@ -58,6 +58,7 @@ fn context() -> ReplaceContext {
         target_capabilities: vec![],
         target_secret_ref: Some("route-a".into()),
         target_route_owner_id: "route-owner".into(),
+        sealed: (),
     }
 }
 

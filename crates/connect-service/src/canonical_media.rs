@@ -1040,15 +1040,16 @@ impl Policy {
         ) else {
             return;
         };
-        match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
+        match owner.project_attachment(crate::session_runtime::Attachment {
+            key,
+            connection: id,
+            participant,
+            membership_epoch: origin.membership_epoch(),
+            public: origin.connection_id(),
+            identity: &connection.principal.subject,
+            role,
+        }) {
             Ok(slot) => {
-                owner.project_owner(
-                    id.clone(),
-                    origin.connection_id(),
-                    &connection.principal.subject,
-                    slot,
-                );
-                owner.project_role(id, role);
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
