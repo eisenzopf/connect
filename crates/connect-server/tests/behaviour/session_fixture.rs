@@ -39,6 +39,8 @@ pub struct SessionFixture {
     config: CanonicalServerConfig,
     pub server: RunningCanonicalServer,
     admin_token: String,
+    /// The installation operator: an administrator, not a Conversation member.
+    pub admin: Party,
     /// Conversation creator and Session initiator.
     pub owner: Party,
     /// Invited Conversation member who accepts.
@@ -144,14 +146,19 @@ impl SessionFixture {
         let peer_id = ClientConfig::load(&state.join("agent.toml"))
             .unwrap()
             .identity_id;
-        let admin_token = ClientConfig::load(&state.join("operator.toml"))
-            .unwrap()
-            .credential;
+        let operator = ClientConfig::load(&state.join("operator.toml")).unwrap();
+        let admin_token = operator.credential.clone();
+        let admin = Party {
+            identity_id: operator.identity_id,
+            credential_id: operator.credential_id,
+            token: operator.credential,
+        };
         let mut f = Self {
             temp,
             config,
             server,
             admin_token,
+            admin,
             owner: Party {
                 identity_id: owner_id,
                 credential_id: String::new(),

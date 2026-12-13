@@ -19,8 +19,37 @@ pub fn mreq(id: &str, cid: &str, revision: u64, change: Value) -> MembershipRequ
 }
 
 pub fn invite_change(identity_id: &str) -> Value {
-    json!({"action":"invite","identity_id":identity_id,"kind":"human","role":"guest",
+    invite_change_as(identity_id, "guest")
+}
+
+pub fn invite_change_as(identity_id: &str, role: &str) -> Value {
+    json!({"action":"invite","identity_id":identity_id,"kind":"human","role":role,
         "expires_at":chrono::Utc::now().timestamp() + 600})
+}
+
+/// The owner invites `party` with `role` and `party` joins.
+pub async fn admit_as(f: &SessionFixture, cid: &str, party: &Party, role: &str, id: &str) {
+    let mut owner = f.app(&f.owner).await;
+    let revision = snapshot(&mut owner, cid).await.unwrap().revision;
+    let request = mreq(
+        &format!("{id}-invite"),
+        cid,
+        revision,
+        invite_change_as(&party.identity_id, role),
+    );
+    let MembershipOutcome::Invitation { invitation, .. } =
+        change(&mut owner, &request).await.unwrap()
+    else {
+        panic!("invitation outcome expected")
+    };
+    join(
+        f,
+        cid,
+        party,
+        &invitation.invitation_id,
+        &format!("{id}-join"),
+    )
+    .await;
 }
 
 /// One membership mutation; Err carries the public error code.

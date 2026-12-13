@@ -114,11 +114,15 @@ async fn revoke_is_refused_without_capability_or_membership() {
     f.close().await;
 }
 
-/// FINDING at f3caf222: a member who joined as `guest` through an invitation
-/// can remove the Conversation's creator (the removal completes).
+// Removal rule decided by Jonathan (2026-12-13): anyone may leave; removing
+// someone else needs the manager role; only an administrator can remove the
+// owner (the Conversation creator). "manager" is the role name these tests
+// use for that authority; adjust if the switch names it differently.
+
+/// FINDING at f3caf222: a guest who joined by invitation can remove the owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "B3 finding: an invited guest can remove the Conversation creator; confirm the intended manager rule"]
-async fn an_invited_guest_cannot_remove_the_conversation_manager() {
+#[ignore = "B3 finding: an invited guest can remove the owner; rule says only an administrator may"]
+async fn a_guest_cannot_remove_the_owner() {
     let f = SessionFixture::start().await;
     let cid = joined_room(&f, "revoke-manager").await;
     let mut owner = f.app(&f.owner).await;
@@ -136,6 +140,115 @@ async fn an_invited_guest_cannot_remove_the_conversation_manager() {
         &snapshot(&mut owner, &cid).await.unwrap(),
         &f.owner.identity_id
     ));
+    f.close().await;
+}
+
+/// FINDING at f3caf222: a guest can remove another guest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "B3 finding: a guest can remove another guest; rule says removing others needs the manager role"]
+async fn a_guest_cannot_remove_another_guest() {
+    let f = SessionFixture::start().await;
+    let cid = joined_room(&f, "revoke-guest").await;
+    let third = f.outsider("revoke-guest-third");
+    admit_as(&f, &cid, &third, "guest", "revoke-guest-third").await;
+    let mut owner = f.app(&f.owner).await;
+    let third_pid = participant_id(
+        &snapshot(&mut owner, &cid).await.unwrap(),
+        &third.identity_id,
+    );
+    assert_eq!(
+        remove(&f, &f.peer, &cid, &third_pid, "revoke-guest-peer")
+            .await
+            .unwrap_err(),
+        "forbidden"
+    );
+    assert!(active(
+        &snapshot(&mut owner, &cid).await.unwrap(),
+        &third.identity_id
+    ));
+    f.close().await;
+}
+
+/// FINDING at f3caf222: a manager can remove the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "B3 finding: a manager can remove the owner; rule says only an administrator may"]
+async fn a_manager_can_remove_a_guest_but_not_the_owner() {
+    let f = SessionFixture::start().await;
+    let cid = joined_room(&f, "revoke-mgr").await;
+    let manager = f.outsider("revoke-mgr-manager");
+    admit_as(&f, &cid, &manager, "manager", "revoke-mgr-manager").await;
+    let mut owner = f.app(&f.owner).await;
+    let seen = snapshot(&mut owner, &cid).await.unwrap();
+    let (owner_pid, peer_pid) = (
+        participant_id(&seen, &f.owner.identity_id),
+        participant_id(&seen, &f.peer.identity_id),
+    );
+    assert_eq!(
+        remove(&f, &manager, &cid, &owner_pid, "revoke-mgr-owner")
+            .await
+            .unwrap_err(),
+        "forbidden",
+        "only an administrator may remove the owner"
+    );
+    assert!(active(
+        &snapshot(&mut owner, &cid).await.unwrap(),
+        &f.owner.identity_id
+    ));
+    remove(&f, &manager, &cid, &peer_pid, "revoke-mgr-guest")
+        .await
+        .unwrap();
+    assert!(!active(
+        &snapshot(&mut owner, &cid).await.unwrap(),
+        &f.peer.identity_id
+    ));
+    f.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_administrator_can_remove_the_owner() {
+    let f = SessionFixture::start().await;
+    let cid = joined_room(&f, "revoke-admin").await;
+    let mut peer = f.app(&f.peer).await;
+    let owner_pid = participant_id(
+        &snapshot(&mut peer, &cid).await.unwrap(),
+        &f.owner.identity_id,
+    );
+    let revision = membership_revision(&f, &f.peer, &cid).await;
+    remove_at(
+        &f,
+        &f.admin,
+        &cid,
+        &owner_pid,
+        "revoke-admin-owner",
+        revision,
+    )
+    .await
+    .unwrap();
+    assert!(!active(
+        &snapshot(&mut peer, &cid).await.unwrap(),
+        &f.owner.identity_id
+    ));
+    f.close().await;
+}
+
+/// "Anyone may leave" includes the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_may_leave() {
+    let f = SessionFixture::start().await;
+    let cid = joined_room(&f, "revoke-owner-leave").await;
+    let revision = membership_revision(&f, &f.owner, &cid).await;
+    let leave = mreq(
+        "revoke-owner-leave-leave",
+        &cid,
+        revision,
+        json!({"action":"leave"}),
+    );
+    let mut owner = f.app(&f.owner).await;
+    change(&mut owner, &leave).await.unwrap();
+    let mut peer = f.app(&f.peer).await;
+    let seen = snapshot(&mut peer, &cid).await.unwrap();
+    assert!(!active(&seen, &f.owner.identity_id));
+    assert!(active(&seen, &f.peer.identity_id));
     f.close().await;
 }
 
