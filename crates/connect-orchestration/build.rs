@@ -1,9 +1,12 @@
+#![allow(clippy::unwrap_used)] // Build-time generator: writing into a String cannot fail, and a malformed chart must abort the build.
 #[path = "build_support/generate.rs"]
 mod generate;
 #[path = "build_support/model.rs"]
 mod model;
 #[path = "build_support/recovery.rs"]
 mod recovery;
+#[path = "build_support/superseded.rs"]
+mod superseded;
 
 use sha2::{Digest, Sha256};
 use std::env;
@@ -15,6 +18,17 @@ fn read_input(root: &Path, path: &str) -> std::io::Result<Vec<u8>> {
     let path = root.join(path);
     println!("cargo:rerun-if-changed={}", path.display());
     fs::read(&path).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+/// V2 row IDs, for the superseded-row list.
+fn v2_row_ids(v2: &[u8]) -> Result<std::collections::BTreeSet<String>, Box<dyn Error>> {
+    let v2: serde_json::Value = serde_json::from_slice(v2)?;
+    Ok(v2["transitions"]
+        .as_array()
+        .ok_or("orchestration/history/v2.yaml: no transitions")?
+        .iter()
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -62,11 +76,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let policy = format!(
         "pub const MODEL_VERSION: u32 = {version};\nconst NATIVE_HANDOFF_PREDECESSORS: &[(u32, &str)] = &{predecessors:?};\n"
     );
-    let output = generate::generate(&chart, &digest)?;
+    let active: std::collections::BTreeSet<String> =
+        chart.transitions.iter().map(|row| row.id.clone()).collect();
+    let superseded = superseded::validate(
+        &read_input(root, "orchestration/superseded-v2-rows.json")?,
+        &v2_row_ids(&read_input(root, "orchestration/history/v2.yaml")?)?,
+        &active,
+        predecessors.iter().any(|(v, _)| matches!(v, 1 | 2)),
+    )?;
+    let output = generate::generate_with(&chart, &digest, &superseded)?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
     fs::write(dir.join("model.rs"), output.dispatch)?;
     fs::write(dir.join("typed.rs"), output.typed)?;
     fs::write(dir.join("native_handoff_recovery.rs"), policy)?;
+    fs::write(
+        dir.join("runtime_groups.rs"),
+        format!("pub const SUPERSEDED_V2_ROWS: &[&str] = &{superseded:?};\n"),
+    )?;
     fs::write(dir.join("registry.json"), output.registry)?;
     fs::write(dir.join("transitions.md"), output.table)?;
     fs::write(dir.join("regions.mmd"), output.diagram)?;

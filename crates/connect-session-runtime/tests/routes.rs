@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Panics are deliberate assertions in these tests.
 //! The owner's published route view: what media delivery may read without
 //! the owner, and when each change becomes visible.
 use connect_session_runtime::*;

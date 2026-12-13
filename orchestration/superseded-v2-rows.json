@@ -1,0 +1,86 @@
+{
+  "description": "V2 transition rows replaced or refused by an approved rule (D1-D14, C2; owner rulings of December 13, 2026). Each row names its V3 replacements in replaced_by, or carries a refused reason where no V3 row states the input. Runtime transition groups and the typed step functions exclude these rows. A row stays in the chart while any release in orchestration/native-handoff-recovery.json reads V1 or V2 originals; only a later release that reads neither may remove it. Any other change to a V2 row is rejected. The file's SHA-256 is pinned by crates/connect-orchestration/tests/v3_runtime_rules.rs and recorded in orchestration/history/v3-changes.md.",
+  "rows": [
+    {
+      "id": "ORCH-OPERATION/cancel",
+      "rule": "D1",
+      "replaced_by": [
+        "ORCH-OPERATION/cancel-requested",
+        "ORCH-OPERATION/cancel-confirmed"
+      ]
+    },
+    {
+      "id": "ORCH-OPERATION/cancel-after-submit",
+      "rule": "D1",
+      "replaced_by": [
+        "ORCH-OPERATION/cancel-requested-submitted",
+        "ORCH-OPERATION/abort-unknown"
+      ]
+    },
+    {
+      "id": "ORCH-OPERATION/cancel-uncertain",
+      "rule": "D1",
+      "refused": "D1: a cancel of an operation whose effect may have been submitted is refused once the outcome is uncertain; V3 has no row for it."
+    },
+    {
+      "id": "ORCH-OPERATION/effect-deadline",
+      "rule": "D2",
+      "replaced_by": [
+        "ORCH-OPERATION/deadline-expire",
+        "ORCH-OPERATION/deadline-abort",
+        "ORCH-OPERATION/expiry-confirmed",
+        "ORCH-OPERATION/restart-expired"
+      ]
+    },
+    {
+      "id": "ORCH-OPERATION/operation.reconcile",
+      "rule": "D7",
+      "refused": "Boundary entry 13: in the runtime, reconciliation reads the durable outcome and is not a transition; an operation that ended Unknown is terminal and only re-held (D7 corrected)."
+    },
+    {
+      "id": "ORCH-OPERATION/unknown",
+      "rule": "D7",
+      "replaced_by": [
+        "ORCH-OPERATION/unknown-terminal"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/definite-no-cut",
+      "rule": "D9",
+      "replaced_by": [
+        "ORCH-REPLACE/cut-unpublished"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/cancel-reserving-move.target-withdrawn",
+      "rule": "D11",
+      "replaced_by": [
+        "ORCH-REPLACE/reservation-withdrawn"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/cancel-reserving-move.prepare-deadline",
+      "rule": "D11",
+      "replaced_by": [
+        "ORCH-REPLACE/reservation-expired"
+      ]
+    },
+    {
+      "id": "ORCH-REPLACE/withdraw-during-cut",
+      "rule": "D12",
+      "replaced_by": [
+        "ORCH-REPLACE/withdraw-during-cut-deferred",
+        "ORCH-REPLACE/cut-unpublished-withdrawn",
+        "ORCH-NOTIFY/after-cut-revoked"
+      ]
+    },
+    {
+      "id": "ORCH-CONNECTION-PREPARE/connection.offer",
+      "rule": "C2",
+      "replaced_by": [
+        "ORCH-CONNECTION-PREPARE/offer-reserve",
+        "ORCH-CONNECTION-PREPARE/offer-reserved"
+      ]
+    }
+  ]
+}

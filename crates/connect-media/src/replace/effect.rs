@@ -41,19 +41,31 @@ pub enum MediaEffect {
         original: String,
     },
     /// Was `try_prepare_replacement_preparation` (register + prepare).
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     PreparationSnapshotRegistered {
         lease: Lease,
     },
     /// Was `begin_native_replacement_candidate_activation`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     CandidateActivationBegun {
         original: String,
     },
     /// Was `begin_native_replacement_scene_media_phase`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     MediaPhaseBegun {
         original: String,
         phase: String,
     },
     /// Was `record_native_replacement_media_phase`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     MediaPhaseRecorded {
         original: String,
         phase: String,
@@ -159,6 +171,57 @@ pub enum MediaEffect {
         original: String,
         stage: String,
     },
+    // Durable (connect-durable, through the single writer, in order). Only
+    // these three and the owner's accept reach connect-durable; every other
+    // variant is owner memory.
+    /// Durable: `begin_effect` for an outbound dial, recorded with its
+    /// Call-ID before the INVITE goes out. A restart that finds it without a
+    /// finish closes the replace Unknown and tears the call down by this
+    /// Call-ID; it never redials.
+    DialBegun {
+        original: String,
+        revision: u64,
+        call_id: String,
+    },
+    /// Durable: `begin_effect` for the physical cut, at this owner revision.
+    CutBegun {
+        original: String,
+        revision: u64,
+    },
+    /// Durable: the replace's one finish record.
+    Finished {
+        original: String,
+        outcome: FinishOutcome,
+    },
+}
+
+impl MediaEffect {
+    /// Whether the owner hands this effect to connect-durable. Everything
+    /// else is applied to owner memory only.
+    pub fn is_durable(&self) -> bool {
+        matches!(
+            self,
+            MediaEffect::DialBegun { .. }
+                | MediaEffect::CutBegun { .. }
+                | MediaEffect::Finished { .. }
+        )
+    }
+}
+
+/// How a replace finished, as the durable finish records it. Exactly one
+/// per replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinishOutcome {
+    /// The cut published. `result_json` is the operation result the record
+    /// carries (for a telephone replace, its movement and stream revision).
+    Committed { result_json: String },
+    /// The cut never began and this stage's outcome was not proven, so the
+    /// replace did not apply. Any dialed call was torn down first.
+    Failed { stage: String },
+    /// The server restarted before anything was dialed.
+    Interrupted,
+    /// A dial or the cut began and its outcome is unknown.
+    Unknown,
 }
 
 /// Effects that complete after the call returned (a physical result).
@@ -199,10 +262,95 @@ pub enum OwnerEvent {
         original: String,
         connection: String,
     },
+    /// The replace's deadline passed in the owner (was the path checking
+    /// `expires_at` itself). A telephone leg cancels its dial or tears it
+    /// down; nothing is retried.
+    Deadline { original: String },
+    /// The route credential was revoked (was the path's
+    /// `Store::revalidate(&route.credential_id)`). A telephone leg stops
+    /// before its next step.
+    RouteRevoked {
+        original: String,
+        credential: String,
+    },
+}
+
+impl OwnerEvent {
+    /// The replace this event is for.
+    pub fn original(&self) -> &str {
+        match self {
+            OwnerEvent::ReadinessChanged { original, .. }
+            | OwnerEvent::RoleChanged { original, .. }
+            | OwnerEvent::CutResult { original, .. }
+            | OwnerEvent::TargetLost { original, .. }
+            | OwnerEvent::Deadline { original }
+            | OwnerEvent::RouteRevoked { original, .. } => original,
+        }
+    }
 }
 
 /// Where the adapter delivers owner events; the owner forwards each to
 /// [`crate::replace::ReplaceMedia::event`] in the replace's turn.
 pub trait OwnerEvents: Send + Sync + 'static {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_dial_begin_cut_begin_and_finish_are_durable() {
+        let o = || "op-1".to_owned();
+        let durable = [
+            MediaEffect::DialBegun {
+                original: o(),
+                revision: 3,
+                call_id: "call-1".into(),
+            },
+            MediaEffect::CutBegun {
+                original: o(),
+                revision: 4,
+            },
+            MediaEffect::Finished {
+                original: o(),
+                outcome: FinishOutcome::Unknown,
+            },
+        ];
+        assert!(durable.iter().all(MediaEffect::is_durable));
+        let owner_only = [
+            MediaEffect::MediaPhaseBegun {
+                original: o(),
+                phase: "attach".into(),
+            },
+            MediaEffect::CandidateActivationBegun { original: o() },
+            MediaEffect::MediaPhaseRecorded {
+                original: o(),
+                phase: "attach".into(),
+                ok: true,
+            },
+            MediaEffect::TelephonePhase {
+                original: o(),
+                phase: "attach".into(),
+            },
+        ];
+        assert!(!owner_only.iter().any(MediaEffect::is_durable));
+    }
+
+    #[test]
+    fn deadline_and_route_revocation_are_events_for_their_replace() {
+        let deadline = OwnerEvent::Deadline {
+            original: "op-1".into(),
+        };
+        let revoked = OwnerEvent::RouteRevoked {
+            original: "op-2".into(),
+            credential: "route-credential".into(),
+        };
+        assert_eq!(deadline.original(), "op-1");
+        assert_eq!(revoked.original(), "op-2");
+        assert!(matches!(
+            revoked,
+            OwnerEvent::RouteRevoked { ref credential, .. } if credential == "route-credential"
+        ));
+    }
 }

@@ -12,8 +12,10 @@
 //!   ([`LiveRefusal::Missing`]); there is no fallback read.
 //! - **Outputs.** What the media files write to the Store today they return
 //!   as [`MediaEffect`] values or report later through [`MediaReports`]
-//!   ([`effect`]). The owner applies them and hands durable results to the
-//!   durable writer. Media files never build operation records.
+//!   ([`effect`]). The owner applies them; only the durable variants
+//!   ([`MediaEffect::is_durable`]: dial begin, cut begin, finish) go to the
+//!   durable writer, beside the owner's accept. Media files never build
+//!   operation records.
 //! - **Leases.** The Store lease objects re-checked with `.current()` become
 //!   owner-held generations ([`Lease`], [`LiveGenerations`]), checked
 //!   against live state with [`ReplaceLive::current`].
@@ -21,7 +23,8 @@
 //!   [`continuation()`] takes the snapshot and a [`Custody`] and returns a
 //!   [`Continuation`]. C1–C4 call it; none of them edits it.
 //! - **Events, no polling.** Readiness per track, role changes, cut
-//!   results and target loss arrive as [`OwnerEvent`]s, delivered by the
+//!   results, target loss, the owner's deadline and route-credential
+//!   revocation arrive as [`OwnerEvent`]s, delivered by the
 //!   connect-service adapter from rvoip callbacks ([`OwnerEvents`]) and
 //!   handled by [`ReplaceMedia::event`]. They replace the Store-driven
 //!   path's 50 ms readiness tick, 100 ms role re-read with 25 ms sleeps and
@@ -63,8 +66,11 @@ pub mod telephone;
 
 pub use self::continuation::{continuation, Continuation, Custody};
 pub use connect_session_runtime::SlotRef;
-pub use control::{ControlCall, FakeParticipantControl, ParticipantControl};
-pub use effect::{MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
+pub use control::{
+    Confirmation, ControlCall, ControlError, FakeParticipantControl, ParticipantControl, Plan,
+    Revisions,
+};
+pub use effect::{FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{LiveRefusal, ReplaceLive};
 pub use media::ReplaceMedia;
