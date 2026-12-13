@@ -56,7 +56,9 @@ use crate::moves::{
     TimerKind,
 };
 use crate::receipts::{Receipt, ReceiptIndex, ReceiptState};
-use crate::session::{AdmitOutcome, AttachmentState, Edge, Effect, MoveError, Session, TrackKey};
+use crate::session::{
+    AdmitOutcome, AttachmentState, Edge, Effect, MoveError, Session, TrackKey, Withdrawal,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What the retained remote hears while the consultation holds the primary.
@@ -337,16 +339,16 @@ struct Link {
     successor_may_receive: BTreeSet<ConnectionId>,
     successor_audience: BTreeSet<ConnectionId>,
     observer_may_receive: BTreeSet<ConnectionId>,
-    /// Epochs when the policy owner resolved the sets above.
-    epochs: BTreeMap<ParticipantId, u64>,
+    /// Permissions as the policy owner resolved the sets above.
+    grants: Grants,
 }
 
 #[derive(Clone, Debug)]
 struct Return {
     request: ReturnRequest,
     phase: ReturnPhase,
-    /// Epochs when the policy owner resolved `request.authorized`.
-    epochs: BTreeMap<ParticipantId, u64>,
+    /// Permissions as the policy owner resolved `request.authorized`.
+    grants: Grants,
 }
 
 /// Per-Session handoff state. Live records only: a consultation or return
@@ -414,26 +416,77 @@ fn set_programmes(
     Ok(effects)
 }
 
-/// The current epoch of each participant behind these connections.
-fn epochs_of<'a>(
-    s: &Session,
-    connections: impl IntoIterator<Item = &'a ConnectionId>,
-) -> BTreeMap<ParticipantId, u64> {
-    connections
-        .into_iter()
-        .filter_map(|c| s.attachment(c))
-        .map(|a| (a.participant.clone(), s.epoch(&a.participant)))
-        .collect()
+/// The participant epochs a set of permissions was resolved under, and the
+/// withdrawals reported since, by direction. A route installed after a wait
+/// needs its source still allowed to send and its receiver still allowed to
+/// receive: a muted customer keeps hearing the person it was handed to.
+#[derive(Clone, Debug, Default)]
+struct Grants {
+    epochs: BTreeMap<ParticipantId, u64>,
+    /// Participant -> (send withdrawn, receive withdrawn, latest epoch).
+    withdrawn: BTreeMap<ParticipantId, (bool, bool, u64)>,
 }
 
-/// Whether the connection's participant still holds the epoch recorded when
-/// the policy owner resolved the permissions. A withdrawal since then (before,
-/// during or after a cut) drops the route.
-fn still_permitted(s: &Session, recorded: &BTreeMap<ParticipantId, u64>, c: &ConnectionId) -> bool {
-    s.attachment(c).is_some_and(|a| {
-        a.state != AttachmentState::Retired
-            && recorded.get(&a.participant) == Some(&s.epoch(&a.participant))
-    })
+impl Grants {
+    /// Record the current epoch of each participant behind these connections.
+    fn resolve<'a>(s: &Session, connections: impl IntoIterator<Item = &'a ConnectionId>) -> Self {
+        let epochs = connections
+            .into_iter()
+            .filter_map(|c| s.attachment(c))
+            .map(|a| (a.participant.clone(), s.epoch(&a.participant)))
+            .collect();
+        Self {
+            epochs,
+            withdrawn: BTreeMap::new(),
+        }
+    }
+
+    fn record(&mut self, participant: &ParticipantId, withdrawal: Withdrawal, epoch: u64) {
+        if !self.epochs.contains_key(participant) {
+            return;
+        }
+        let entry = self
+            .withdrawn
+            .entry(participant.clone())
+            .or_insert((false, false, 0));
+        entry.0 |= matches!(withdrawal, Withdrawal::Send | Withdrawal::All);
+        entry.1 |= matches!(withdrawal, Withdrawal::Receive | Withdrawal::All);
+        entry.2 = entry.2.max(epoch);
+    }
+
+    /// Whether the connection's participant still holds the permission in
+    /// one direction (`send` true for the source end of a route). An epoch
+    /// change that no reported withdrawal explains fails closed.
+    fn allows(&self, s: &Session, c: &ConnectionId, send: bool) -> bool {
+        let Some(a) = s.attachment(c) else {
+            return false;
+        };
+        if a.state == AttachmentState::Retired {
+            return false;
+        }
+        let Some(recorded) = self.epochs.get(&a.participant) else {
+            return false;
+        };
+        let now = s.epoch(&a.participant);
+        if now == *recorded {
+            return true;
+        }
+        match self.withdrawn.get(&a.participant) {
+            Some((send_gone, receive_gone, epoch)) if *epoch == now => {
+                if send {
+                    !send_gone
+                } else {
+                    !receive_gone
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the route source -> receiver may be installed now.
+    fn route(&self, s: &Session, source: &ConnectionId, receiver: &ConnectionId) -> bool {
+        self.allows(s, source, true) && self.allows(s, receiver, false)
+    }
 }
 
 fn session(effects: Vec<Effect>) -> impl Iterator<Item = HandoffEffect> {
@@ -847,7 +900,7 @@ impl Handoffs {
                 }
                 // The epochs the audience sets were resolved under: every
                 // connection a mapped route can touch.
-                let epochs = epochs_of(
+                let grants = Grants::resolve(
                     s,
                     k.held
                         .iter()
@@ -855,7 +908,7 @@ impl Handoffs {
                         .chain([&k.request.primary, &k.request.candidate]),
                 );
                 Some(Link {
-                    epochs,
+                    grants,
                     consultation: cid.clone(),
                     disposition: request.disposition,
                     successor_may_receive: request.successor_may_receive.clone(),
@@ -984,9 +1037,11 @@ impl Handoffs {
         // The successor's connection may have ended while the cut was in
         // flight: then nothing is mapped onto it.
         let successor_live = live(s, successor);
-        // Each mapped route needs both ends still under the epochs recorded
-        // at admission: a withdrawal before, during or after the cut drops it.
-        let ok = |c: &ConnectionId| still_permitted(s, &link.epochs, c);
+        // Each mapped route needs its source still allowed to send and its
+        // receiver still allowed to receive, as resolved at admission: a
+        // withdrawal before, during or after the cut drops only the routes
+        // in the withdrawn direction.
+        let ok = |from: &ConnectionId, to: &ConnectionId| link.grants.route(s, from, to);
         let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
         let mut add =
             |s: &Session, receiver: &ConnectionId, source: &ConnectionId, track: &TrackId| {
@@ -1000,22 +1055,21 @@ impl Handoffs {
                 let y = &edge.receiver;
                 if successor_live
                     && y != successor
-                    && ok(y)
-                    && ok(successor)
+                    && ok(successor, y)
                     && link.successor_audience.contains(y)
                 {
                     add(s, y, successor, &edge.track);
                 }
             } else {
                 let x = &edge.source;
-                if x == successor || !ok(x) {
+                if x == successor || !live(s, x) {
                     continue;
                 }
-                if successor_live && ok(successor) && link.successor_may_receive.contains(x) {
+                if successor_live && ok(x, successor) && link.successor_may_receive.contains(x) {
                     add(s, successor, x, &edge.track);
                 }
                 if link.disposition == Disposition::Observe
-                    && ok(primary)
+                    && ok(x, primary)
                     && link.observer_may_receive.contains(x)
                 {
                     add(s, primary, x, &edge.track);
@@ -1087,13 +1141,13 @@ impl Handoffs {
             verb: Verb::Return,
             linked: Some(request.consultation.clone()),
         }];
-        let epochs = epochs_of(s, k.held.iter().flat_map(|e| [&e.source, &e.receiver]));
+        let grants = Grants::resolve(s, k.held.iter().flat_map(|e| [&e.source, &e.receiver]));
         self.returns.insert(
             original.clone(),
             Return {
                 request,
                 phase: ReturnPhase::Restoring,
-                epochs,
+                grants,
             },
         );
         effects.extend(self.restore_for_return(s, &original));
@@ -1116,8 +1170,7 @@ impl Handoffs {
             changes.insert(primary.clone(), own);
         }
         for edge in &k.held {
-            if still_permitted(s, &r.epochs, &edge.source)
-                && still_permitted(s, &r.epochs, &edge.receiver)
+            if r.grants.route(s, &edge.source, &edge.receiver)
                 && r.request
                     .authorized
                     .contains(&(edge.source.clone(), edge.receiver.clone()))
@@ -1260,7 +1313,21 @@ impl Handoffs {
     /// [`Session::withdraw`]). A consultation that has not applied and
     /// involves the participant is revoked; the executor already withdrew
     /// exactly the affected routes of an applied one.
-    pub fn withdrawn(&mut self, s: &Session, participant: &ParticipantId) -> Vec<HandoffEffect> {
+    /// The direction is recorded for the routes linked handoffs and returns
+    /// install later, so only routes in the withdrawn direction are dropped.
+    pub fn withdrawn(
+        &mut self,
+        s: &Session,
+        participant: &ParticipantId,
+        withdrawal: Withdrawal,
+    ) -> Vec<HandoffEffect> {
+        let epoch = s.epoch(participant);
+        for link in self.links.values_mut() {
+            link.grants.record(participant, withdrawal, epoch);
+        }
+        for r in self.returns.values_mut() {
+            r.grants.record(participant, withdrawal, epoch);
+        }
         let revoked: Vec<OriginalId> = self
             .consultations
             .iter()

@@ -373,7 +373,7 @@ fn revocation_before_apply_ends_the_consultation() {
     let mut h = Handoffs::new(16);
     accepted(h.consult(&s, consult_request("k1", false)));
     s.withdraw(&p("consultant"), Withdrawal::All, 1);
-    let fx = h.withdrawn(&s, &p("consultant"));
+    let fx = h.withdrawn(&s, &p("consultant"), Withdrawal::All);
     assert!(fx.contains(&HandoffEffect::Settle {
         original: o("k1"),
         outcome: Outcome::Revoked
@@ -580,7 +580,7 @@ fn cut_in_flight(s: &mut Session, h: &mut Handoffs, disposition: Disposition) {
 fn withdraw(s: &mut Session, h: &mut Handoffs, who: &str, what: Withdrawal) {
     let epoch = s.epoch(&p(who)) + 1;
     s.withdraw(&p(who), what, epoch);
-    h.withdrawn(s, &p(who));
+    h.withdrawn(s, &p(who), what);
     h.observe_move(s, &o("h1"));
 }
 
@@ -625,6 +625,49 @@ fn revocation_during_the_cut_is_not_undone_by_the_restoration() {
         .edges()
         .any(|x| x.source == c("b") || x.receiver == c("b")));
     assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn a_send_withdrawal_during_the_cut_keeps_the_receive_route() {
+    // The validator's over-fencing case: the customer is muted (send
+    // withdrawn) while the cut is in flight. It must still hear the
+    // consultant it was handed to; only its own sending stops.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "customer", Withdrawal::Send);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(has(&s, "b", "r"), "the muted customer lost the consultant");
+    assert!(!has(&s, "r", "b") && !has(&s, "r", "a") && !has(&s, "r", "x"));
+    assert!(has(&s, "b", "x"));
+
+    // And a receive withdrawal keeps the customer's voice reaching the
+    // consultant.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    withdraw(&mut s, &mut h, "customer", Withdrawal::Receive);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(has(&s, "r", "b"));
+    assert!(!has(&s, "b", "r"));
+}
+
+#[test]
+fn an_unreported_epoch_change_fails_closed() {
+    // A withdrawal the module was not told about cannot be classified by
+    // direction, so every route touching that participant is dropped.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let epoch = s.epoch(&p("customer")) + 1;
+    s.withdraw(&p("customer"), Withdrawal::Send, epoch);
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("r") || x.receiver == c("r")));
 }
 
 #[test]
@@ -697,6 +740,7 @@ fn revocation_while_a_return_waits_drops_the_restored_route() {
     // The customer is revoked while the return waits for the blocking cut.
     let epoch = s.epoch(&p("customer")) + 1;
     s.withdraw(&p("customer"), Withdrawal::All, epoch);
+    h.withdrawn(&s, &p("customer"), Withdrawal::All);
     h.cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
         .unwrap();
     assert!(!has(&s, "a", "r") && !has(&s, "r", "a"));
@@ -1028,8 +1072,9 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                 12 => {
                     let who = p(rng.pick(&["customer", "agent", "consultant", "supervisor"]));
                     let epoch = s.epoch(&who) + 1;
-                    s.withdraw(&who, Withdrawal::All, epoch);
-                    h.withdrawn(&s, &who);
+                    let what = *rng.pick(&[Withdrawal::Send, Withdrawal::Receive, Withdrawal::All]);
+                    s.withdraw(&who, what, epoch);
+                    h.withdrawn(&s, &who, what);
                     h.observe_move(&mut s, &o("h1"));
                 }
                 _ => {
