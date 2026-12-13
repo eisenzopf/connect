@@ -63,6 +63,8 @@ pub enum Refusal {
     Busy,
     /// Authority or order refuses the step.
     Forbidden,
+    /// The replace's deadline has passed; reported as `expired`.
+    Expired,
     /// The step began and its outcome is unknown: reconcile, never retry.
     ReconciliationRequired,
 }
@@ -74,6 +76,7 @@ impl From<LiveRefusal> for Refusal {
             LiveRefusal::Stale => Refusal::Stale,
             LiveRefusal::Busy => Refusal::Busy,
             LiveRefusal::Forbidden => Refusal::Forbidden,
+            LiveRefusal::Expired => Refusal::Expired,
         }
     }
 }

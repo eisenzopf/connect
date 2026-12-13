@@ -2050,3 +2050,15 @@ fn durable_records_become_the_builders_durable_effects() {
     assert_eq!(v["confirmation"]["kind"], "answered_dtmf");
     assert_eq!(v["confirmation"]["digits"], "1");
 }
+
+#[test]
+fn a_live_deadline_refusal_stays_expired() {
+    assert_eq!(
+        Refusal::from(crate::replace::live::LiveRefusal::Expired),
+        Refusal::Expired
+    );
+    assert_eq!(
+        Refusal::from(crate::replace::live::LiveRefusal::Stale),
+        Refusal::Stale
+    );
+}
