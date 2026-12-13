@@ -16,9 +16,8 @@
 //! by the caller and stable across retries: an entry already present is not
 //! written again, so retrying a finish whose journal write failed appends each
 //! entry once.
-use crate::journal_append::{append_all, JournalRow};
+use crate::journal_append::{append_new, JournalRow};
 use connect_protocol::{Error, Result};
-use rusqlite::{params, OptionalExtension};
 
 /// Set by this writer only: the event reader projects a marked operation
 /// entry from its own data instead of connect-store's `operations` table.
@@ -73,21 +72,8 @@ impl crate::Store {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let mut owed = Vec::with_capacity(entries.len());
-        {
-            let mut present = tx
-                .prepare_cached("SELECT 1 FROM journal WHERE id=?1")
-                .map_err(|_| Error::storage())?;
-            for entry in entries {
-                let found: Option<i64> = present
-                    .query_row(params![entry.id], |r| r.get(0))
-                    .optional()
-                    .map_err(|_| Error::storage())?;
-                if found.is_none() {
-                    owed.push(entry);
-                }
-            }
-        }
+        // Entries already appended are skipped by the insert itself.
+        let owed: Vec<&RuntimeJournalEntry> = entries.iter().collect();
         let marked: Vec<String> = owed
             .iter()
             .map(|entry| {
@@ -113,9 +99,9 @@ impl crate::Store {
                 )
             })
             .collect();
-        append_all(&tx, &rows)?;
+        let written = append_new(&tx, &rows)?;
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(rows.len())
+        Ok(written)
     }
 }
 
@@ -123,6 +109,7 @@ impl crate::Store {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use rusqlite::params;
     use crate::{Scope, Store};
     use connect_protocol::events::{EventQuery, SnapshotQuery};
     use connect_protocol::{Limits, Operation, Outcome};
