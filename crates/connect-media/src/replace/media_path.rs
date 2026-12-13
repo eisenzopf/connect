@@ -9,7 +9,7 @@
 //!
 //! No rvoip either. The connect-service adapter implements rvoip's
 //! `MediaPolicy` and translates: rvoip scope, intent and capability values
-//! become the crate-local values below, and the [`OwnerGrant`] returned is
+//! become the crate-local values below, and the `OwnerGrant` returned is
 //! what it builds `MediaOwner` and the identity and endpoint bindings from.
 //! Refusals map as: `Forbidden` and `Stale` to `StreamControlError::Authority`,
 //! `Missing` to `NotReady`, `Busy` to `MetadataBusy` (`authority-busy` on the

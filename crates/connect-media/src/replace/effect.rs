@@ -239,8 +239,9 @@ pub trait MediaReports: Send + Sync + 'static {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnerEvent {
     /// A track's readiness on a connection changed (was the readiness tick).
-    /// C1's duplex wait reacts to this per direction instead of asking Core
-    /// on every audio tick.
+    /// This is per-track readiness only; endpoint media signals (duplex I/O,
+    /// decoder observed, remote audio delivered, confirmation changed) are
+    /// separate events.
     ReadinessChanged {
         original: String,
         connection: String,

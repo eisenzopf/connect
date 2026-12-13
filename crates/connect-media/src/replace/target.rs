@@ -3,9 +3,9 @@
 //! `canonical_replacement/{allocation,start,readiness}.rs`.
 //!
 //! Inputs are the owner's [`ReplaceLive`] snapshot, the owner-held
-//! [`TargetState`] of this replace and plain values the adapter observed
+//! `TargetState` of this replace and plain values the adapter observed
 //! (physical transport, liveness of the replacement connection). Outputs
-//! are [`MediaEffect`]s and definite [`Refusal`]s. Core preparation goes
+//! are [`MediaEffect`]s and definite `Refusal`s. Core preparation goes
 //! through [`ParticipantControl`]; nothing here calls rvoip or the Store.
 //!
 //! - **Owner memory only.** Every effect returned here is per-phase
@@ -16,8 +16,8 @@
 //!   was held. Here a second allocation of the same original while one is
 //!   in flight is [`LiveRefusal::Busy`], and one against a lease the owner
 //!   has since moved is [`LiveRefusal::Stale`]. Nothing waits or spins.
-//! - **No records.** Replays answer [`AllocationStep::Replay`] or
-//!   [`StartStep::Replay`]; the operation record comes from
+//! - **No records.** Replays answer `AllocationStep::Replay` or
+//!   `StartStep::Replay`; the operation record comes from
 //!   `Replacer::status` or `DurableBinding::stored` (ruling 2).
 //!
 //! Expiries and `now` are Unix seconds, as in [`ReplaceLive`].
