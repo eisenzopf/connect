@@ -249,10 +249,17 @@ impl Runtime {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()),
             );
+            let teardown = std::mem::take(
+                &mut *self
+                    .replace_teardown
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
             let (owner, replacer) = crate::session_runtime::replace_wiring::start_owner(
                 self.media.store.clone(),
                 self.durable.clone(),
                 &rehold,
+                &teardown,
                 self.stop.child_token(),
             );
             let _ = self.replacer.set(replacer);

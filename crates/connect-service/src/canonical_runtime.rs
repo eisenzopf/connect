@@ -84,6 +84,9 @@ pub(crate) struct Runtime {
     pub(crate) durable: Arc<connect_durable::Durable>,
     /// Capacity start-up recovery holds again before the owner admits.
     pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
+    /// Begun telephone dials start-up recovery found, torn down by Call-ID
+    /// when the owner starts.
+    pub(crate) replace_teardown: Mutex<Vec<crate::session_runtime::replace_recovery::Teardown>>,
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
         std::sync::OnceLock<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
@@ -371,6 +374,7 @@ impl Runtime {
         Ok(Arc::new(Self {
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
+            replace_teardown: Mutex::new(recovered.teardown),
             replacer: std::sync::OnceLock::new(),
             native_session_observe_owner,
             #[cfg(feature = "test-support")]

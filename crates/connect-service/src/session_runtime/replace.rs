@@ -463,6 +463,13 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         Ok(())
     }
 
+    /// The Session of a live replace and the owner's snapshot of it, for a
+    /// media completion that arrives from an rvoip callback.
+    pub(crate) fn live_of(&self, original: &OriginalId) -> Option<(SlotRef, ReplaceLive)> {
+        let slot = self.lock().get(original).map(|entry| entry.slot)?;
+        Some((slot, self.snapshot(Some(original))))
+    }
+
     /// Whether `original` is a replace this path admitted and still owns.
     pub(crate) fn owns(&self, original: &OriginalId) -> bool {
         self.lock().contains_key(original)
@@ -689,7 +696,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         }
     }
 
-    fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
+    fn durable(&self, slot: SlotRef, effect: &Effect) -> DurableOutcome {
         match effect {
             Effect::RecordIntent { original, .. } => {
                 let Some(record) = self.lock().get(original).map(|l| l.record.clone()) else {
@@ -730,6 +737,13 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 }
             }
             Effect::Settle { original, state } => {
+                // A path that began something which must end first (a
+                // telephone leg's dialed call) writes its own finish.
+                let live = self.snapshot(Some(original));
+                if let Some(effects) = self.media.settle(slot, state, &live) {
+                    self.take_effects(slot, Some(original), effects);
+                    return DurableOutcome::Committed;
+                }
                 let result = self
                     .lock()
                     .get(original)

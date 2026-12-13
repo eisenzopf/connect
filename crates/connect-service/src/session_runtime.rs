@@ -685,6 +685,7 @@ pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
 pub(crate) mod replace_recovery;
 pub(crate) mod replace_submit;
+pub(crate) mod replace_telephone;
 pub(crate) mod replace_wiring;
 pub(crate) mod routed_carriers;
 pub(crate) mod shadow_replace;

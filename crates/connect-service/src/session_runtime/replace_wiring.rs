@@ -8,7 +8,8 @@
 //! applied before the first admission.
 use super::durable_binding::DurableBinding;
 use super::replace::{CapacityBudgets, FreshAuthority, ReplaceCarriers, Replacer};
-use super::replace_recovery::{recover_unfinished, Recovered};
+use super::replace_recovery::{recover_unfinished, Recovered, Teardown};
+use super::replace_telephone::{LegHost, RvoipTelephone, TelephoneLegs};
 use super::routed_carriers::RoutedCarriers;
 use super::{SessionRuntime, ShadowCarriers};
 use connect_durable as durable;
@@ -39,7 +40,49 @@ impl ReplaceMedia for UnwiredMedia {
     }
 }
 
-pub(crate) type ServiceMedia = UnwiredMedia;
+/// The service's media path: telephone replaces go to their C4 leg over
+/// the SIP stack (E-d); every other replace to the native path.
+pub(crate) struct ServiceMedia {
+    pub(crate) native: UnwiredMedia,
+    pub(crate) telephone: Arc<TelephoneLegs<RvoipTelephone>>,
+}
+
+impl ReplaceMedia for ServiceMedia {
+    fn media(&self, slot: SlotRef, effect: Effect, live: &ReplaceLive) -> Vec<MediaEffect> {
+        match effect {
+            Effect::Prepare { .. } if self.telephone.claims(live) => self.telephone.prepare(live),
+            _ if self.telephone.holds(&live.original) => Vec::new(),
+            effect => self.native.media(slot, effect, live),
+        }
+    }
+    fn cut(&self, slot: SlotRef, plan: CutPlan, live: &ReplaceLive) -> Vec<MediaEffect> {
+        if self.telephone.holds(&live.original) {
+            return self.telephone.cut(live);
+        }
+        self.native.cut(slot, plan, live)
+    }
+    fn notice(&self, slot: SlotRef, effect: Effect, live: &ReplaceLive) -> Vec<MediaEffect> {
+        self.native.notice(slot, effect, live)
+    }
+    fn event(&self, slot: SlotRef, event: OwnerEvent, live: &ReplaceLive) -> Vec<MediaEffect> {
+        if self.telephone.holds(&live.original) {
+            return self.telephone.event(live, &event);
+        }
+        self.native.event(slot, event, live)
+    }
+    fn settle(
+        &self,
+        slot: SlotRef,
+        state: &connect_session_runtime::ReceiptState,
+        live: &ReplaceLive,
+    ) -> Option<Vec<MediaEffect>> {
+        if self.telephone.holds(&live.original) {
+            return self.telephone.settle(live, state);
+        }
+        self.native.settle(slot, state, live)
+    }
+}
+
 pub(crate) type ServiceReplacer = Replacer<DurableBinding, ServiceMedia>;
 
 /// Late media effects go back to the carriers once they exist.
@@ -146,6 +189,7 @@ pub(crate) fn start_owner(
     store: Arc<Store>,
     durable: Arc<durable::Durable>,
     rehold: &[connect_session_runtime::recovery::Rehold],
+    teardown: &[Teardown],
     stop: CancellationToken,
 ) -> (Arc<SessionRuntime>, Arc<ServiceReplacer>) {
     let limits = store.limits();
@@ -162,10 +206,19 @@ pub(crate) fn start_owner(
     // Late effects (MediaReports) come back to the carriers once C1–C4
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
-    let media = Arc::new(UnwiredMedia);
+    let telephone = TelephoneLegs::new(Arc::new(RvoipTelephone));
+    let media = Arc::new(ServiceMedia {
+        native: UnwiredMedia,
+        telephone: telephone.clone(),
+    });
     let fresh = Arc::new(StoreFreshAuthority(store));
     let replace = ReplaceCarriers::new(sink, media, fresh, budgets);
     let _ = reports.0.set(Arc::downgrade(&replace));
+    let host: Arc<dyn LegHost> = replace.clone();
+    telephone.set_host(Arc::downgrade(&host));
+    // D4: begun dials an earlier process left are torn down by Call-ID,
+    // never redialed.
+    telephone.recovered(teardown);
     if let Err(error) = replace.rehold(rehold) {
         // Capacity that cannot be held again stays owed to its deadline;
         // new admissions are checked against what was held.
@@ -194,8 +247,13 @@ mod tests {
         assert!(recovered.closed.is_empty());
         assert!(recovered.rehold.is_empty());
         let stop = CancellationToken::new();
-        let (owner, replacer) =
-            start_owner(store.clone(), durable, &recovered.rehold, stop.clone());
+        let (owner, replacer) = start_owner(
+            store.clone(),
+            durable,
+            &recovered.rehold,
+            &recovered.teardown,
+            stop.clone(),
+        );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));
         stop.cancel();
     }
