@@ -1,30 +1,42 @@
-//! Live capacity reservations for native entries, replacing the
-//! `terminal_reserve` column and the SQL sums over it in
-//! `connect-store/src/tasks/budget.rs`.
+//! Live capacity reservations, replacing the `terminal_reserve` column and
+//! every SQL sum and count in `connect-store/src/tasks/budget.rs`.
 //!
-//! Today every journal or receipt admission re-runs a `SUM` over all live
-//! `native_admission_sources` and unretired `native_connection_lifetimes` to
-//! learn how much of the store's journal and receipt budget is promised to
-//! terminal work that must always be able to finish (cleanup facts, audience
-//! fan-out, the first cancel decision). Here each entry holds a typed
-//! reservation and the ledger keeps the running totals, so a check is O(1)
-//! and an entry's transition is O(1). Nothing scans resident entries.
+//! Today every journal or receipt admission re-runs `COUNT(*)` and `SUM`
+//! queries over tasks, ledger-version-1 operations, native offers and
+//! lifetimes, stream operations, data writes and DTMF deliveries, to learn
+//! how much of the store's journal and receipt budget is promised to work
+//! that must always be able to finish (terminal facts, audience fan-out, the
+//! first cancel decision). Here each such entry holds a typed reservation and
+//! the ledger keeps running totals, so a check is O(1) and a transition is
+//! O(1). Nothing scans resident entries.
 //!
-//! Units per entry, with `r` = [`crate::binding::Resources::reserve`]
-//! (resources plus one), exactly as `budget.rs` counts them:
+//! Units per entry, exactly as `budget.rs` counts them (`r` is
+//! [`crate::binding::Resources::reserve`], resources plus one; "c" means a
+//! first explicit cancel decision has been recorded):
 //!
-//! | Phase                               | journal units                       | receipt units |
-//! |-------------------------------------|-------------------------------------|---------------|
-//! | in flight                           | `2r+1`, plus 1 unless cancel requested | 1 unless cancel requested |
-//! | in flight, outcome unknown          | `r`, plus 1 unless cancel requested    | 1 unless cancel requested |
-//! | live (completed, lifetime unretired) | `r`                                 | 0             |
-//! | released                            | 0 (entry removed)                   | 0             |
+//! | [`Kind`]                              | journal units                   | receipt units |
+//! |---------------------------------------|---------------------------------|---------------|
+//! | `Native`, in flight                   | `2r+1` + (c ? 0 : 1)            | c ? 0 : 1     |
+//! | `Native`, in flight, outcome unknown  | `r` + (c ? 0 : 1)               | c ? 0 : 1     |
+//! | `Native`, live (unretired lifetime)   | `r`                             | 0             |
+//! | `Stream`, accepted / preparing / later | 3 / 2 / 1 + (c ? 0 : 2)        | c ? 0 : 1     |
+//! | `Task` (ready, running or waiting)    | 1                               | 1             |
+//! | `Operation` (ledger v1, not terminal) | 1                               | 1             |
+//! | `DataWrite`, `DtmfDelivery` (no disposition yet) | 1                    | 0             |
+//!
+//! An entry leaves the ledger when its row would leave the sum (terminal
+//! operation, retired lifetime, task done, disposition recorded).
 //!
 //! Totals are kept for the whole ledger and per tenant. `budget.rs` sums
-//! store-wide; a per-tenant quota can use [`Scope::Tenant`] without another
-//! scan. The other terms of `budget.rs` (tasks, ledger-version-1 operations,
-//! stream operations, data and DTMF writes) are not entries of this runtime
-//! yet: the caller passes them in [`Budget::other`].
+//! store-wide ([`Scope::All`]); [`Scope::Tenant`] gives per-tenant quotas
+//! without another scan. The rows already stored (`consumed`) are the
+//! durable side's running counters; see the R5b report for that contract.
+//!
+//! After a restart the service re-adds, before admitting new work, every
+//! entry whose reservation must survive (open tasks, open ledger-v1
+//! operations, writes without a disposition, and operations left Unknown
+//! whose terminal facts are still owed) with [`CapacityLedger::rehold`],
+//! which never refuses for budget.
 //!
 //! Pure memory: no I/O, clock or storage.
 #[cfg(test)]
@@ -34,6 +46,7 @@ use crate::binding::Holder;
 use crate::ids::TenantId;
 use std::collections::HashMap;
 
+/// Phase of a native offer or replacement entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     InFlight {
@@ -41,6 +54,108 @@ pub enum Phase {
         cancel_requested: bool,
     },
     Live,
+}
+
+/// Stage of a native stream operation (`operations.state` of its record).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StreamStage {
+    Accepted,
+    Preparing,
+    /// Any later non-terminal state.
+    Later,
+}
+
+/// What an entry is, with the state its units depend on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A native offer or replacement source (`native_admission_sources`).
+    Native { reserve: u16, phase: Phase },
+    Stream {
+        stage: StreamStage,
+        cancel_requested: bool,
+    },
+    /// A task in `ready`, `running` or `waiting`.
+    Task,
+    /// A ledger-version-1 operation that is not terminal.
+    Operation,
+    /// A native data write without a disposition.
+    DataWrite,
+    /// A native DTMF delivery without a disposition.
+    DtmfDelivery,
+}
+
+impl Kind {
+    /// A newly admitted native entry.
+    pub fn native(reserve: u16) -> Self {
+        Self::Native {
+            reserve,
+            phase: Phase::InFlight {
+                unknown: false,
+                cancel_requested: false,
+            },
+        }
+    }
+
+    /// A newly admitted stream operation.
+    pub fn stream() -> Self {
+        Self::Stream {
+            stage: StreamStage::Accepted,
+            cancel_requested: false,
+        }
+    }
+
+    /// The units this entry holds.
+    pub fn units(&self) -> Units {
+        match *self {
+            Self::Native { reserve, phase } => {
+                let r = u64::from(reserve);
+                match phase {
+                    Phase::InFlight {
+                        unknown,
+                        cancel_requested,
+                    } => Units {
+                        journal: if unknown { r } else { 2 * r + 1 } + u64::from(!cancel_requested),
+                        receipts: u64::from(!cancel_requested),
+                    },
+                    Phase::Live => Units {
+                        journal: r,
+                        receipts: 0,
+                    },
+                }
+            }
+            Self::Stream {
+                stage,
+                cancel_requested,
+            } => Units {
+                journal: match stage {
+                    StreamStage::Accepted => 3,
+                    StreamStage::Preparing => 2,
+                    StreamStage::Later => 1,
+                } + if cancel_requested { 0 } else { 2 },
+                receipts: u64::from(!cancel_requested),
+            },
+            Self::Task | Self::Operation => Units {
+                journal: 1,
+                receipts: 1,
+            },
+            Self::DataWrite | Self::DtmfDelivery => Units {
+                journal: 1,
+                receipts: 0,
+            },
+        }
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Native { reserve, .. } => (1..=257).contains(reserve),
+            _ => true,
+        }
+    }
+}
+
+/// Units a native entry with terminal reserve `reserve` holds in `phase`.
+pub fn units(reserve: u16, phase: Phase) -> Units {
+    Kind::Native { reserve, phase }.units()
 }
 
 /// Journal and receipt units.
@@ -65,31 +180,15 @@ impl Units {
     }
 }
 
-/// Units an entry with terminal reserve `reserve` holds in `phase`.
-pub fn units(reserve: u16, phase: Phase) -> Units {
-    let r = u64::from(reserve);
-    match phase {
-        Phase::InFlight {
-            unknown,
-            cancel_requested,
-        } => Units {
-            journal: if unknown { r } else { 2 * r + 1 } + u64::from(!cancel_requested),
-            receipts: u64::from(!cancel_requested),
-        },
-        Phase::Live => Units {
-            journal: r,
-            receipts: 0,
-        },
-    }
-}
-
 /// One of the store's budgets as the caller knows it at the admission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Budget {
     pub limit: u64,
-    /// Rows already stored (journal events, operation receipts).
+    /// Rows already stored: the durable side's running counter (journal
+    /// events; operation plus task-request receipts).
     pub consumed: u64,
-    /// Reservations held outside this ledger (see the module notes).
+    /// Reservations held outside this ledger. Every term of `budget.rs` is an
+    /// entry kind here, so this is 0 once all writers report their entries.
     pub other: u64,
 }
 
@@ -118,16 +217,15 @@ pub enum CapacityError {
     Receipts,
     AlreadyReserved,
     Unknown,
-    /// The transition does not apply to the entry's phase.
+    /// The transition does not apply to the entry's kind or phase.
     WrongPhase,
-    /// A reserve outside 1..=257.
+    /// A native reserve outside 1..=257.
     InvalidReserve,
 }
 
 struct Reservation {
     tenant: TenantId,
-    reserve: u16,
-    phase: Phase,
+    kind: Kind,
 }
 
 pub struct CapacityLedger<H: Holder> {
@@ -151,10 +249,15 @@ impl<H: Holder> CapacityLedger<H> {
         }
     }
 
-    /// Admit a new in-flight entry. `immediate` is what the admission itself
-    /// writes now (the accepted fact, the root receipt); it is checked with
-    /// the reservation but not held by the ledger, because the caller's
+    /// Admit a new native entry (offer or replacement source) with terminal
+    /// reserve `reserve`. `immediate` is what the admission itself writes now
+    /// (the accepted fact, the root receipt); it is checked with the
+    /// reservation but not held by the ledger, because the caller's
     /// `consumed` counts it once written. Admission is all-or-nothing.
+    ///
+    /// Today's checks: a native offer passes `Kind::native(r)` and
+    /// immediate (1, 1), which is `1 + 2r + 2` journal and 2 receipts as in
+    /// `native_offers.rs`.
     #[allow(clippy::too_many_arguments)]
     pub fn admit(
         &mut self,
@@ -166,17 +269,36 @@ impl<H: Holder> CapacityLedger<H> {
         journal: Budget,
         receipts: Budget,
     ) -> Result<Units, CapacityError> {
-        if !(1..=257).contains(&reserve) {
+        self.admit_kind(
+            holder,
+            tenant,
+            Kind::native(reserve),
+            immediate,
+            scope,
+            journal,
+            receipts,
+        )
+    }
+
+    /// Admit a new entry of any kind; see [`admit`](Self::admit).
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_kind(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        kind: Kind,
+        immediate: Units,
+        scope: Scope<'_>,
+        journal: Budget,
+        receipts: Budget,
+    ) -> Result<Units, CapacityError> {
+        if !kind.valid() {
             return Err(CapacityError::InvalidReserve);
         }
         if self.entries.contains_key(&holder) {
             return Err(CapacityError::AlreadyReserved);
         }
-        let phase = Phase::InFlight {
-            unknown: false,
-            cancel_requested: false,
-        };
-        let new = units(reserve, phase);
+        let new = kind.units();
         let held = self.held(scope);
         if !journal.fits(held.journal, new.journal + immediate.journal) {
             return Err(CapacityError::Journal);
@@ -185,20 +307,63 @@ impl<H: Holder> CapacityLedger<H> {
             return Err(CapacityError::Receipts);
         }
         self.credit(&tenant, new);
-        self.entries.insert(
-            holder,
-            Reservation {
-                tenant,
-                reserve,
-                phase,
-            },
-        );
+        self.entries.insert(holder, Reservation { tenant, kind });
         Ok(new)
     }
 
+    /// Re-hold the reservation of an entry the durable records show is still
+    /// owed, at start-up and before any new admission: open tasks, open
+    /// ledger-v1 operations, writes without a disposition, and operations the
+    /// recovery decision left Unknown (`Kind::Native` with
+    /// `Phase::InFlight { unknown: true, .. }`). No budget check: the work
+    /// already exists, and if the totals now exceed a limit, new admissions
+    /// are refused until releases bring them back under it. Released by the
+    /// same calls as an admitted entry (reconciliation calls `release`).
+    pub fn rehold(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        kind: Kind,
+    ) -> Result<Units, CapacityError> {
+        if !kind.valid() {
+            return Err(CapacityError::InvalidReserve);
+        }
+        if self.entries.contains_key(&holder) {
+            return Err(CapacityError::AlreadyReserved);
+        }
+        let units = kind.units();
+        self.credit(&tenant, units);
+        self.entries.insert(holder, Reservation { tenant, kind });
+        Ok(units)
+    }
+
+    /// Start-up form of [`rehold`](Self::rehold) for the recovery plan's
+    /// `rehold` entries: an operation left Unknown is inserted directly in
+    /// the in-flight, outcome-unknown phase (`r`, plus 1 unless its first
+    /// cancel decision is already written). It never passes through the
+    /// in-flight `2r+1` amount and is never refused for budget.
+    pub fn rehold_unknown(
+        &mut self,
+        holder: H,
+        tenant: TenantId,
+        reserve: u16,
+        cancel_requested: bool,
+    ) -> Result<Units, CapacityError> {
+        self.rehold(
+            holder,
+            tenant,
+            Kind::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    unknown: true,
+                    cancel_requested,
+                },
+            },
+        )
+    }
+
     /// Would `additional` units of other work fit beside what is reserved?
-    /// For every other writer that today calls `budget::journal` or
-    /// `budget::receipts`.
+    /// For a writer that appends without holding an entry here.
     pub fn fits(
         &self,
         scope: Scope<'_>,
@@ -211,44 +376,84 @@ impl<H: Holder> CapacityLedger<H> {
             && receipts.fits(held.receipts, additional.receipts)
     }
 
-    /// The physical outcome became unknown (`operations.state='unknown'`).
+    /// A native entry's physical outcome became unknown
+    /// (`operations.state='unknown'`).
     pub fn uncertain(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |p| match p {
-            Phase::InFlight {
-                cancel_requested, ..
-            } => Some(Phase::InFlight {
-                unknown: true,
-                cancel_requested,
+        self.transition(holder, |k| match k {
+            Kind::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    cancel_requested, ..
+                },
+            } => Some(Kind::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    unknown: true,
+                    cancel_requested,
+                },
             }),
-            Phase::Live => None,
+            _ => None,
         })
     }
 
-    /// The first explicit cancel decision was recorded; its reserved receipt
-    /// and journal unit are now spent. Repeating it changes nothing.
+    /// The first explicit cancel decision of a native or stream entry was
+    /// recorded; its reserved units are now spent. Repeating it changes
+    /// nothing.
     pub fn cancel_requested(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |p| match p {
-            Phase::InFlight { unknown, .. } => Some(Phase::InFlight {
-                unknown,
+        self.transition(holder, |k| match k {
+            Kind::Native {
+                reserve,
+                phase: Phase::InFlight { unknown, .. },
+            } => Some(Kind::Native {
+                reserve,
+                phase: Phase::InFlight {
+                    unknown,
+                    cancel_requested: true,
+                },
+            }),
+            Kind::Stream { stage, .. } => Some(Kind::Stream {
+                stage,
                 cancel_requested: true,
             }),
-            Phase::Live => None,
+            _ => None,
         })
     }
 
-    /// The original completed and the entry is live (an unretired lifetime).
+    /// A native original completed and the entry is live (an unretired
+    /// lifetime).
     pub fn live(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |p| match p {
-            Phase::InFlight { .. } => Some(Phase::Live),
-            Phase::Live => None,
+        self.transition(holder, |k| match k {
+            Kind::Native {
+                reserve,
+                phase: Phase::InFlight { .. },
+            } => Some(Kind::Native {
+                reserve,
+                phase: Phase::Live,
+            }),
+            _ => None,
         })
     }
 
-    /// The entry ended: a terminal original without a lifetime, or a retired
-    /// lifetime. Returns the units released.
+    /// A stream operation moved forward. Stages never go back.
+    pub fn advance(&mut self, holder: &H, to: StreamStage) -> Result<(), CapacityError> {
+        self.transition(holder, |k| match k {
+            Kind::Stream {
+                stage,
+                cancel_requested,
+            } if to >= stage => Some(Kind::Stream {
+                stage: to,
+                cancel_requested,
+            }),
+            _ => None,
+        })
+    }
+
+    /// The entry ended: a terminal operation without a lifetime, a retired
+    /// lifetime, a finished task, a recorded disposition. Returns the units
+    /// released.
     pub fn release(&mut self, holder: &H) -> Option<Units> {
         let r = self.entries.remove(holder)?;
-        let u = units(r.reserve, r.phase);
+        let u = r.kind.units();
         self.debit(&r.tenant, u);
         Some(u)
     }
@@ -260,8 +465,16 @@ impl<H: Holder> CapacityLedger<H> {
         }
     }
 
+    /// The phase of a native entry.
     pub fn phase(&self, holder: &H) -> Option<Phase> {
-        self.entries.get(holder).map(|r| r.phase)
+        match self.entries.get(holder)?.kind {
+            Kind::Native { phase, .. } => Some(phase),
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self, holder: &H) -> Option<Kind> {
+        self.entries.get(holder).map(|r| r.kind)
     }
 
     pub fn len(&self) -> usize {
@@ -280,21 +493,22 @@ impl<H: Holder> CapacityLedger<H> {
     fn transition(
         &mut self,
         holder: &H,
-        next: impl FnOnce(Phase) -> Option<Phase>,
+        next: impl FnOnce(Kind) -> Option<Kind>,
     ) -> Result<(), CapacityError> {
         let r = self.entries.get(holder).ok_or(CapacityError::Unknown)?;
-        let to = next(r.phase).ok_or(CapacityError::WrongPhase)?;
-        if to == r.phase {
+        let to = next(r.kind).ok_or(CapacityError::WrongPhase)?;
+        if to == r.kind {
             return Ok(());
         }
-        let (before, after) = (units(r.reserve, r.phase), units(r.reserve, to));
+        let (before, after) = (r.kind.units(), to.units());
         let tenant = r.tenant.clone();
         // Every transition only lowers the held units, so the totals can
         // never overflow after admission.
+        debug_assert!(after.journal <= before.journal && after.receipts <= before.receipts);
         self.debit(&tenant, before);
         self.credit(&tenant, after);
         if let Some(r) = self.entries.get_mut(holder) {
-            r.phase = to;
+            r.kind = to;
         }
         Ok(())
     }
@@ -315,8 +529,8 @@ impl<H: Holder> CapacityLedger<H> {
         }
     }
 
-    /// Recompute the totals from the entries, as the SQL `SUM` did. O(n);
-    /// tests compare it with the running totals.
+    /// Recompute the totals from the entries. O(n); tests compare it with
+    /// the running totals.
     #[cfg(test)]
     pub(crate) fn recount(&self, scope: Scope<'_>) -> Units {
         self.entries
@@ -325,8 +539,6 @@ impl<H: Holder> CapacityLedger<H> {
                 Scope::All => true,
                 Scope::Tenant(t) => &r.tenant == t,
             })
-            .fold(Units::default(), |acc, r| {
-                acc.add(units(r.reserve, r.phase))
-            })
+            .fold(Units::default(), |acc, r| acc.add(r.kind.units()))
     }
 }
