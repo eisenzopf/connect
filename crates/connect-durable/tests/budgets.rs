@@ -1,5 +1,7 @@
-//! Statement and VM-step budgets per call, counted by SQLite's trace hook and
-//! a progress handler with period 1 on the worker connection.
+//! Statement and VM-step budgets for every write, counted by SQLite's trace
+//! hook and a progress handler with period 1 on the worker connection. Each
+//! measured job is a lone job (BEGIN IMMEDIATE ... COMMIT, counted in its
+//! cost) after a warm-up, so the numbers are steady-state.
 mod common;
 use common::*;
 use connect_durable::*;
@@ -13,187 +15,418 @@ fn report(name: &str, cost: Cost) {
     );
 }
 
-fn within(name: &str, cost: Cost, data: u64, vm_steps: u64) {
+/// Exactly `data` data statements, one transaction, at most `vm_steps`.
+fn exact(name: &str, cost: Cost, data: u64, vm_steps: u64) {
     report(name, cost);
-    assert!(cost.data_statements() <= data, "{name}: {cost:?}");
-    // Every write is BEGIN IMMEDIATE ... COMMIT; a read runs none.
-    assert!(cost.control_statements <= 2, "{name}: {cost:?}");
-    assert!(cost.vm_steps <= vm_steps, "{name}: {cost:?}");
+    assert_eq!(cost.data_statements(), data, "{name}: {cost:?}");
+    assert_eq!(cost.control_statements, 2, "{name}: BEGIN and COMMIT");
+    assert!(
+        cost.vm_steps <= vm_steps,
+        "{name}: {cost:?} over {vm_steps}"
+    );
 }
 
-/// A replace's durable writes: accept with its journal append, then finish
-/// with its journal append. At most four data statements in total.
+/// VM-step ceilings: the steps measured December 13, 2026 (debug build,
+/// BEGIN and COMMIT included) plus about 25 percent.
+mod steps {
+    pub const TENANT_PROVISION: u64 = 37;
+    pub const PRINCIPAL_PROVISION: u64 = 40;
+    pub const BLOCK_RESERVE: u64 = 34;
+    pub const CONVERSATION_NEW: u64 = 30;
+    pub const SESSION_NEW: u64 = 28;
+    pub const ACCEPT: u64 = 92;
+    pub const ACCEPT_DUPLICATE: u64 = 109;
+    pub const FINISH: u64 = 159;
+    pub const FINISH_PAYLOAD: u64 = 177;
+    pub const REPLACE_ACCEPT: u64 = 92;
+    pub const REPLACE_FINISH: u64 = 234;
+    pub const EFFECT_BEGIN: u64 = 144;
+    pub const EFFECT_SETTLE: u64 = 98;
+    pub const CLOSE: u64 = 168;
+    pub const RECONCILE: u64 = 163;
+    pub const APPEND_1: u64 = 85;
+    pub const APPEND_16: u64 = 412;
+    pub const APPEND_256: u64 = 5512;
+    pub const CALL_ANSWERED: u64 = 47;
+    pub const CALL_ENDED: u64 = 30;
+    pub const MEMBER_READMIT: u64 = 102;
+    pub const MEMBER_ADMIT: u64 = 74;
+    pub const MEMBER_DEPART: u64 = 83;
+    pub const MEMBER_ROLE: u64 = 83;
+    pub const INVITATION_ISSUE: u64 = 77;
+    pub const INVITATION_CLOSE: u64 = 85;
+    pub const LOAD: u64 = 55;
+    pub const PURGE_2_BATCHES: u64 = 4889;
+    pub const PERIOD_CLOSE: u64 = 583;
+    pub const PERIOD_DROP: u64 = 373;
+}
+
+async fn cost<R: Send + 'static>(
+    durable: &Durable,
+    body: impl for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+) -> (R, Cost) {
+    let done = durable.write(body).await.expect("write");
+    (done.value, done.cost)
+}
+
+/// A native connection.replace: accept (1 statement), then finish with its
+/// journal fact (1 + 2). Four data statements in two transactions.
 #[tokio::test]
-async fn replace_writes_at_most_four_statements() {
+async fn replace_is_four_statements() {
     let durable = open(&db("budget-replace"));
-    // Warm the statement cache so the measured pair is a steady-state one.
-    for warm in ["warm-1", "warm-2"] {
-        replace(&durable, warm).await;
-    }
-    let (accept, finish) = replace(&durable, "op-measured").await;
-    within("replace.accept", accept, 2, ACCEPT_STEPS);
-    within("replace.finish", finish, 2, FINISH_STEPS);
-    let total = accept + finish;
-    report("replace.total", total);
-    assert!(total.data_statements() <= 4, "{total:?}");
-    assert_eq!(total.control_statements, 4, "two transactions");
-}
-
-/// Measured December 12, 2026 (156 and 213 steps, BEGIN/COMMIT included)
-/// plus about 25 percent.
-const ACCEPT_STEPS: u64 = 195;
-const FINISH_STEPS: u64 = 265;
-
-async fn replace(durable: &Durable, operation: &str) -> (Cost, Cost) {
-    let key = key(operation);
-    let accepted_id = format!("{operation}-accepted");
-    let done = durable
-        .write(move |tx| {
-            let handle = accepted(tx.accept(intent(&key))?);
+    let fx = fixture(&durable).await;
+    let mut measured = (Cost::default(), Cost::default());
+    for round in 0..3 {
+        let id = format!("op-{round}").into_bytes();
+        let (handle, accept) =
+            cost(&durable, move |tx| tx.accept(intent(fx, &id)).map(accepted)).await;
+        let (_, finish) = cost(&durable, move |tx| {
             let link = handle.link();
-            let mut e = entry(&accepted_id, Some(&link));
-            e.kind = "operation_accepted";
-            tx.append(&[e])?;
-            Ok(handle)
-        })
-        .await
-        .expect("accept");
-    let accept_cost = done.cost;
-    let handle = done.value;
-    let finished_id = format!("{operation}-finished");
-    let done = durable
-        .write(move |tx| {
-            let link = handle.link();
-            let mut e = entry(&finished_id, Some(&link));
-            e.kind = "operation_completed";
-            tx.append(&[e])?;
+            let r = [member(fx)];
+            tx.append(&event(fx, EventKind::OperationCompleted, Some(&link), &r))?;
             tx.finish(handle, Outcome::Succeeded(None))
         })
-        .await
-        .expect("finish");
-    (accept_cost, done.cost)
+        .await;
+        measured = (accept, finish);
+    }
+    exact("replace.accept", measured.0, 1, steps::REPLACE_ACCEPT);
+    exact(
+        "replace.finish_with_journal",
+        measured.1,
+        3,
+        steps::REPLACE_FINISH,
+    );
+    let total = measured.0 + measured.1;
+    report("replace.total", total);
+    assert_eq!(total.data_statements(), 4);
 }
 
 #[tokio::test]
-async fn every_call_has_a_measured_budget() {
-    let durable = open(&db("budget-calls"));
-    for round in 0..3 {
-        let handle = std::sync::Arc::new(accept(&durable, &format!("op-{round}")).await);
-        let effect_id = format!("fx-{round}");
-        let call_id = format!("call-{round}");
-        let h = handle.clone();
-        let id = effect_id.clone();
-        let begin = durable
-            .write(move |tx| {
-                tx.begin_effect(
-                    &h,
-                    EffectIntent {
-                        id: &id,
-                        provider: "sip-initial",
-                        idempotency_key: &id,
-                        provider_ref: None,
-                    },
-                )
+async fn every_write_has_a_measured_budget() {
+    let durable = open(&db("budget-writes"));
+    let fx = fixture(&durable).await;
+    let audience = principals(&durable, fx, "viewer", 256).await;
+    let members = principals(&durable, fx, "member", 3).await;
+    // Warm every statement once.
+    for round in 0..3u32 {
+        let last = round == 2;
+        // Provisioning (rare, never per call).
+        let name = format!("tenant-new-{round}");
+        let (_, c) = cost(&durable, move |tx| tx.provision_tenant(&name)).await;
+        if last {
+            exact("provision.tenant", c, 1, steps::TENANT_PROVISION);
+        }
+        let name = format!("principal-{round}");
+        let (_, c) = cost(&durable, move |tx| tx.provision_principal(fx.tenant, &name)).await;
+        if last {
+            exact("provision.principal", c, 1, steps::PRINCIPAL_PROVISION);
+        }
+        // Runtime keys: one block reservation per 2^20 keys.
+        let (_, c) = cost(&durable, |tx| tx.reserve_block(KeyKind::Call)).await;
+        if last {
+            exact(
+                "key_block.reserve (once per 2^20 keys)",
+                c,
+                1,
+                steps::BLOCK_RESERVE,
+            );
+        }
+        let key = fx.new_conversation_key();
+        let (conversation, c) = cost(&durable, move |tx| tx.new_conversation(fx.tenant, key)).await;
+        if last {
+            exact("conversation.new", c, 1, steps::CONVERSATION_NEW);
+        }
+        let key = fx.new_session_key();
+        let (_, c) = cost(&durable, move |tx| tx.new_session(conversation, key)).await;
+        if last {
+            exact("session.new (SessionOpened)", c, 1, steps::SESSION_NEW);
+        }
+
+        // Operations.
+        let id = format!("op-{round}").into_bytes();
+        let dup = id.clone();
+        let (handle, c) = cost(&durable, move |tx| tx.accept(intent(fx, &id)).map(accepted)).await;
+        if last {
+            exact("operation.accept", c, 1, steps::ACCEPT);
+        }
+        let (_, c) = cost(&durable, move |tx| tx.accept(intent(fx, &dup)).map(|_| ())).await;
+        if last {
+            exact(
+                "operation.accept_duplicate (window missed; 0 writes)",
+                c,
+                2,
+                steps::ACCEPT_DUPLICATE,
+            );
+        }
+        let (_, c) = cost(&durable, move |tx| {
+            tx.finish(handle, Outcome::Succeeded(None))
+        })
+        .await;
+        if last {
+            exact("operation.finish", c, 1, steps::FINISH);
+        }
+        let id = format!("op-payload-{round}").into_bytes();
+        let handle = durable
+            .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+            .await
+            .expect("accept")
+            .value;
+        let (_, c) = cost(&durable, move |tx| {
+            tx.finish(handle, Outcome::Cancelled(Some(b"c-1,c-2")))
+        })
+        .await;
+        if last {
+            exact(
+                "operation.finish_with_payload (cancelled)",
+                c,
+                2,
+                steps::FINISH_PAYLOAD,
+            );
+        }
+
+        // External effects, close-out, reconciliation.
+        let id = format!("op-effect-{round}").into_bytes();
+        let mut handle = durable
+            .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+            .await
+            .expect("accept")
+            .value;
+        let ((effect, handle), c) = cost(&durable, move |tx| {
+            let effect = tx.begin_effect(
+                &mut handle,
+                EffectIntent {
+                    provider: Provider::SipInitial,
+                    provider_ref: None,
+                },
+            )?;
+            Ok((effect, handle))
+        })
+        .await;
+        if last {
+            exact(
+                "effect.begin (+ operation committing)",
+                c,
+                2,
+                steps::EFFECT_BEGIN,
+            );
+        }
+        let (_, c) = cost(&durable, move |tx| {
+            tx.settle_effect(effect, Settlement::Confirmed, Some("dialog-1"))
+        })
+        .await;
+        if last {
+            exact("effect.settle", c, 1, steps::EFFECT_SETTLE);
+        }
+        let op = handle.op();
+        let revision = handle.revision();
+        let (closed, c) = cost(&durable, move |tx| {
+            tx.close_operation(op, OperationState::Committing, revision, Close::Unknown)
+        })
+        .await;
+        if last {
+            exact("operation.close_out", c, 1, steps::CLOSE);
+        }
+        let (_, c) = cost(&durable, move |tx| {
+            tx.reconcile_operation(op, closed.revision, Outcome::Succeeded(None))
+        })
+        .await;
+        if last {
+            exact("operation.reconcile", c, 1, steps::RECONCILE);
+        }
+
+        // Journal facts at 1, 16 and 256 recipients.
+        for (n, ceiling) in [
+            (1usize, steps::APPEND_1),
+            (16, steps::APPEND_16),
+            (256, steps::APPEND_256),
+        ] {
+            let who = audience[..n].to_vec();
+            let (_, c) = cost(&durable, move |tx| {
+                let r: Vec<Recipient> = who
+                    .iter()
+                    .map(|p| Recipient {
+                        recipient: *p,
+                        epoch: None,
+                        membership: None,
+                    })
+                    .collect();
+                tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
             })
-            .await
-            .expect("begin")
-            .cost;
-        let id = effect_id.clone();
-        let settle = durable
-            .write(move |tx| tx.settle_effect(&id, Settlement::Confirmed, Some("ref"), None))
-            .await
-            .expect("settle")
-            .cost;
-        let id = call_id.clone();
-        let link = handle.link();
-        let answer = durable
-            .write(move |tx| {
-                tx.call_answered(CallAnswered {
-                    call_id: &id,
-                    tenant_id: "tenant-1",
-                    conversation_id: "conversation-1",
-                    session_id: None,
-                    operation: Some(&link),
-                    direction: Direction::Outbound,
-                    from_uri: "sip:a@example.test",
-                    to_uri: "sip:b@example.test",
-                    answered_at: 1_000,
-                })
+            .await;
+            if last {
+                exact(&format!("journal.append_{n}"), c, 2, ceiling);
+            }
+        }
+
+        // Call records.
+        let call_key = fx.new_call_key();
+        let (call, c) = cost(&durable, move |tx| {
+            tx.call_answered(CallAnswered {
+                call: call_key,
+                call_id: "a84b4c76e66710@pc33.example.test",
+                tenant: fx.tenant,
+                conversation: fx.conversation,
+                session: Some(fx.session),
+                operation: None,
+                parent: None,
+                direction: Direction::Outbound,
+                from_uri: "sip:a@example.test",
+                to_uri: "sip:b@example.test",
+                answered_at: 1_000,
             })
-            .await
-            .expect("answer")
-            .cost;
-        let id = call_id.clone();
-        let end = durable
-            .write(move |tx| tx.call_ended(&id, 2_000, "hangup"))
-            .await
-            .expect("end")
-            .cost;
-        let k = key(&format!("op-{round}"));
-        let outcome = durable
-            .read(move |r| r.operation(&k))
-            .await
-            .expect("read")
-            .cost;
-        let journal = durable
-            .read(|r| r.journal_after("identity-1", 0, 100))
-            .await
-            .expect("journal")
-            .cost;
-        if round == 2 {
-            // Begin also marks the operation Committing.
-            within("effect.begin", begin, 2, BEGIN_STEPS);
-            within("effect.settle", settle, 1, SETTLE_STEPS);
-            within("call.answered", answer, 1, ANSWER_STEPS);
-            within("call.ended", end, 1, END_STEPS);
-            within("operation.read", outcome, 1, READ_STEPS);
-            within("journal.read_empty", journal, 1, JOURNAL_READ_STEPS);
-            assert_eq!(outcome.control_statements, 0);
+        })
+        .await;
+        if last {
+            exact("call.answered", c, 1, steps::CALL_ANSWERED);
+        }
+        let (_, c) = cost(&durable, move |tx| {
+            tx.call_ended(call, 2_000, EndReason::Hangup)
+        })
+        .await;
+        if last {
+            exact("call.ended", c, 1, steps::CALL_ENDED);
+        }
+
+        // Membership: conditional revision UPDATE, then the record. Two
+        // statements on every path; no cache, no read.
+        let member_p = members[round as usize];
+        let w = move |base| MemberWrite {
+            conversation,
+            principal: member_p,
+            base_revision: base,
+        };
+        let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(0), Role::Member, 1)).await;
+        if last {
+            exact("member.admit", c, 2, steps::MEMBER_ADMIT);
+        }
+        let load = durable.load_conversation(conversation).await.expect("load");
+        if last {
+            report("conversation.load_snapshot", load.cost);
+            assert_eq!(load.cost.data_statements(), 3);
+            assert!(load.cost.vm_steps <= steps::LOAD, "{:?}", load.cost);
+        }
+        let (rev, c) = cost(&durable, move |tx| tx.member_role(w(rev), Role::Moderator)).await;
+        if last {
+            exact("member.role", c, 2, steps::MEMBER_ROLE);
+        }
+        let (rev, c) = cost(&durable, move |tx| tx.member_depart(w(rev))).await;
+        if last {
+            exact("member.depart", c, 2, steps::MEMBER_DEPART);
+        }
+        let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(rev), Role::Member, 2)).await;
+        if last {
+            exact("member.readmit", c, 2, steps::MEMBER_READMIT);
+        }
+        let expires = 4_000_000_000_000;
+        let ((invite, rev), c) = cost(&durable, move |tx| {
+            tx.invitation_issue(w(rev), Role::Observer, expires)
+        })
+        .await;
+        if last {
+            exact("invitation.issue", c, 2, steps::INVITATION_ISSUE);
+        }
+        let (_, c) = cost(&durable, move |tx| {
+            tx.invitation_close(invite, w(rev), InvitationState::Accepted)
+        })
+        .await;
+        if last {
+            exact("invitation.close", c, 2, steps::INVITATION_CLOSE);
         }
     }
 }
 
-/// Measured December 12, 2026 (135, 90, 40, 78, 30, 16) plus about 25
-/// percent.
-const BEGIN_STEPS: u64 = 170;
-const SETTLE_STEPS: u64 = 115;
-const ANSWER_STEPS: u64 = 55;
-const END_STEPS: u64 = 100;
-const READ_STEPS: u64 = 40;
-const JOURNAL_READ_STEPS: u64 = 24;
+/// A purge batch that removes rows is the DELETE (with RETURNING), the
+/// outcome DELETE, the ledger upsert and one upsert per tenant touched.
+#[tokio::test]
+async fn purge_batch_budget() {
+    let path = db("budget-purge");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    for n in 0..64 {
+        let handle = accept(&durable, fx, &format!("op-{n}")).await;
+        durable
+            .write(move |tx| tx.finish(handle, Outcome::Succeeded(None)))
+            .await
+            .expect("finish");
+    }
+    durable.close_period().await.expect("close");
+    let purged = durable.purge_operations(i64::MAX, 32).await.expect("purge");
+    assert_eq!(purged.removed, 64);
+    assert_eq!(purged.batches, 2);
+    assert_eq!(durable.counters().live_operations, 0);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    report("purge.2_batches", purged.cost);
+    assert_eq!(purged.cost.data_statements(), 2 * 4);
+    assert!(purged.cost.vm_steps <= steps::PURGE_2_BATCHES);
+}
 
-/// The counter is real: a journal batch of sixteen costs more steps than one
-/// entry, and one INSERT either way.
+/// Closing a period: the scans of that period, one totals row per tenant,
+/// the catalog update, the next period's DDL and its catalog row. Dropping
+/// one: read its totals, two DROP TABLEs, the catalog update.
+#[tokio::test]
+async fn period_close_and_drop_budget() {
+    let durable = open(&db("budget-period"));
+    let fx = fixture(&durable).await;
+    for _ in 0..8 {
+        durable
+            .write(move |tx| {
+                let r = [member(fx)];
+                tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
+            })
+            .await
+            .expect("append");
+    }
+    let close = durable.close_period().await.expect("close");
+    report("period.close (1 tenant)", close.cost);
+    assert_eq!(close.tenant_rows, 1);
+    // One totals row, the catalog UPDATE, the next period's two tables and
+    // index, its catalog row: no scan of the period.
+    assert_eq!(close.cost.data_statements(), 6, "{:?}", close.cost);
+    assert!(
+        close.cost.vm_steps <= steps::PERIOD_CLOSE,
+        "{:?}",
+        close.cost
+    );
+    let dropped = durable.drop_period(1).await.expect("drop");
+    report("period.drop", dropped.cost);
+    assert_eq!((dropped.events, dropped.deliveries), (8, 8));
+    assert!(
+        dropped.cost.vm_steps <= steps::PERIOD_DROP,
+        "{:?}",
+        dropped.cost
+    );
+}
+
+/// The counter is real: sixteen deliveries cost more steps than one, in the
+/// same two statements; with metering off nothing is counted.
 #[tokio::test]
 async fn the_meter_counts_sqlite_work_not_calls() {
     let durable = open(&db("budget-meter"));
-    durable
-        .write(|tx| tx.append(&[entry("warm", None)]))
-        .await
-        .expect("warm");
-    let one = durable
-        .write(|tx| tx.append(&[entry("one", None)]))
-        .await
-        .expect("one")
-        .cost;
-    let ids: Vec<String> = (0..16).map(|i| format!("many-{i}")).collect();
-    let many = durable
-        .write(move |tx| {
-            let entries: Vec<_> = ids.iter().map(|id| entry(id, None)).collect();
-            tx.append(&entries)
+    let fx = fixture(&durable).await;
+    let mut audience = vec![fx.owner];
+    audience.extend(principals(&durable, fx, "viewer", 15).await);
+    let mut costs = Vec::new();
+    for n in [1usize, 16, 1, 16] {
+        let who = audience[..n].to_vec();
+        let (_, c) = cost(&durable, move |tx| {
+            let r: Vec<Recipient> = who
+                .iter()
+                .map(|p| Recipient {
+                    recipient: *p,
+                    epoch: None,
+                    membership: None,
+                })
+                .collect();
+            tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
         })
-        .await
-        .expect("many")
-        .cost;
-    report("journal.append_1", one);
-    report("journal.append_16", many);
-    assert_eq!(one.data_statements(), 1);
-    assert_eq!(many.data_statements(), 1);
-    assert!(many.vm_steps > one.vm_steps * 4, "{one:?} {many:?}");
-    // With metering off nothing is counted.
-    let plain = Durable::open(&db("budget-off"), Config::default()).expect("open");
-    let off = plain
-        .write(|tx| tx.append(&[entry("off", None)]))
+        .await;
+        costs.push(c);
+    }
+    assert_eq!(costs[2].data_statements(), costs[3].data_statements());
+    assert!(costs[3].vm_steps > costs[2].vm_steps + 15 * 3, "{costs:?}");
+    let plain_durable = Durable::open(&db("budget-off"), plain()).expect("open");
+    let off = plain_durable
+        .write(|tx| tx.provision_tenant("t").map(|_| ()))
         .await
         .expect("off")
         .cost;

@@ -845,3 +845,111 @@ fn the_store_projection_never_readmits_a_participant_membership_published_for() 
     s.permit_for_test(&p("sam"), None);
     assert_eq!(s.project_permit(&p("sam"), 7), Err(MoveError::NotPermitted));
 }
+
+// ---- ORCH-REPLACE/abort-reserve: move.reserve-refused ---------------------
+
+fn durable_replace(original: &str) -> MoveRequest {
+    MoveRequest {
+        durable: true,
+        ..replace(original, None)
+    }
+}
+
+/// Model row ORCH-REPLACE/abort-reserve: from `reserving`, the store refuses
+/// the reservation; selection returns to `incumbent` with no effects.
+#[test]
+fn a_refused_move_reservation_returns_to_the_incumbent_at_once() {
+    let mut s = two_party();
+    let before = edges(&s);
+    let AdmitOutcome::Accepted(_) = s.admit(durable_replace("op1")).unwrap() else {
+        panic!()
+    };
+    assert_eq!(s.phase(&o("op1")), Some(&MovePhase::Reserving));
+
+    // move.reserve-refused → ORCH-REPLACE/abort-reserve: emit []
+    assert!(s.reserve_refused(&o("op1")).is_empty());
+    assert_eq!(s.phase(&o("op1")), Some(&MovePhase::Refused));
+    assert_eq!(
+        s.receipt(&o("op1")).unwrap().state,
+        ReceiptState::Refused("reservation")
+    );
+    // The incumbent never stopped: same routes, the phone is no candidate.
+    assert_eq!(edges(&s), before);
+    assert_eq!(
+        s.attachment(&c("phone")).unwrap().state,
+        AttachmentState::Active
+    );
+    assert!(!s.in_move(&c("laptop")) && !s.in_move(&c("phone")));
+    // Released now, not at the preparation deadline: a new move admits.
+    assert!(matches!(
+        s.admit(durable_replace("op2")).unwrap(),
+        AdmitOutcome::Accepted(_)
+    ));
+
+    // A contradictory late commit and a duplicate refusal change nothing,
+    // and the preparation timer finds nothing to expire.
+    assert!(s.reserved(&o("op1")).is_empty());
+    assert!(s.reserve_refused(&o("op1")).is_empty());
+    assert!(s
+        .expire(&o("op1"), TimerKind::Preparation, 1_000)
+        .is_empty());
+    assert_eq!(s.phase(&o("op1")), Some(&MovePhase::Refused));
+    // A replay of the same original reads the refusal.
+    assert!(matches!(
+        s.admit(durable_replace("op1")).unwrap(),
+        AdmitOutcome::Replay(Receipt {
+            state: ReceiptState::Refused("reservation"),
+            ..
+        })
+    ));
+}
+
+/// The same row from `cancellingReservation`: the move was cancelled while
+/// reserving; the refusal ends the wait for a late reservation.
+#[test]
+fn a_refusal_after_cancelling_a_reservation_ends_the_wait() {
+    let mut s = two_party();
+    s.admit(durable_replace("op1")).unwrap();
+    let cancelled = s.cancel(&o("op1")).unwrap();
+    assert!(matches!(cancelled[..], [Effect::Settle { .. }]));
+    assert!(s.reserve_refused(&o("op1")).is_empty());
+    assert_eq!(s.phase(&o("op1")), Some(&MovePhase::Cancelled));
+    assert_eq!(s.receipt(&o("op1")).unwrap().state, ReceiptState::Cancelled);
+    // The store answered: a later commit is contradictory and releases
+    // nothing twice.
+    assert!(s.reserved(&o("op1")).is_empty());
+}
+
+/// Without a refusal the late reservation is still released
+/// (ORCH-REPLACE/late-reservation), so that row is unchanged.
+#[test]
+fn a_late_reservation_after_a_cancel_is_still_released() {
+    let mut s = two_party();
+    s.admit(durable_replace("op1")).unwrap();
+    s.cancel(&o("op1")).unwrap();
+    assert!(matches!(
+        s.reserved(&o("op1"))[..],
+        [Effect::ReleaseReservation { .. }]
+    ));
+    assert!(s.reserved(&o("op1")).is_empty(), "answered once");
+}
+
+/// `correlated`/`noSubmission`: once the reservation committed and
+/// preparation started, a refusal is not this row and changes nothing.
+#[test]
+fn a_refusal_after_the_reservation_committed_changes_nothing() {
+    let mut s = two_party();
+    s.admit(durable_replace("op1")).unwrap();
+    assert!(matches!(
+        s.reserved(&o("op1"))[..],
+        [Effect::Prepare { .. }]
+    ));
+    assert!(s.reserve_refused(&o("op1")).is_empty());
+    assert_eq!(s.phase(&o("op1")), Some(&MovePhase::Preparing));
+    assert!(s.in_move(&c("phone")));
+    // An ephemeral move has no reservation to refuse.
+    let mut e = two_party();
+    e.admit(replace("op9", None)).unwrap();
+    assert!(e.reserve_refused(&o("op9")).is_empty());
+    assert_eq!(e.phase(&o("op9")), Some(&MovePhase::Preparing));
+}

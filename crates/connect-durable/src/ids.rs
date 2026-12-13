@@ -1,0 +1,108 @@
+//! External IDs: a keyed permutation of the integer key.
+//!
+//! A server-issued ID is `prefix` + 16 lowercase hex digits of a 64-bit
+//! block cipher applied to the key under the installation's secret. The
+//! cipher is a balanced Feistel network over two 32-bit halves with ten
+//! rounds (the round count of NIST SP 800-38G FF1); each round function is
+//! HMAC-SHA-256 (the workspace's RustCrypto `hmac` and `sha2` crates) keyed
+//! with the secret, over the keyspace tweak, the round number and the right
+//! half. Luby-Rackoff: a Feistel network with at least four rounds of a
+//! pseudorandom function is a strong pseudorandom permutation, so no
+//! primitive is invented here; only the construction is.
+//!
+//! Consequences:
+//! - IDs cannot be enumerated: neighbouring keys have unrelated IDs.
+//! - A forged or enumerated ID decodes to a uniformly random 64-bit value,
+//!   which is a live key with probability `live keys / 2^64`; writers and
+//!   reads then find no row (or refuse a key outside every reserved
+//!   block), so it is refused.
+//! - Decoding needs no read and no map.
+use crate::keys::ServerKey;
+use crate::{Error, Result};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+const ROUNDS: u8 = 10;
+
+/// Encodes and decodes server-issued IDs under the installation secret.
+#[derive(Clone)]
+pub struct IdCodec {
+    mac: Hmac<Sha256>,
+}
+
+impl std::fmt::Debug for IdCodec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IdCodec(redacted)")
+    }
+}
+
+impl IdCodec {
+    /// The codec for this installation's 32-byte secret. An all-zero secret
+    /// is refused: it would make IDs predictable.
+    pub fn new(secret: &[u8; 32]) -> Result<Self> {
+        if secret.iter().all(|b| *b == 0) {
+            return Err(Error::Invalid("installation secret"));
+        }
+        let mac = <Hmac<Sha256> as Mac>::new_from_slice(secret)
+            .map_err(|_| Error::Invalid("installation secret"))?;
+        Ok(Self { mac })
+    }
+
+    fn round(&self, tweak: u8, round: u8, half: u32) -> u32 {
+        let mut mac = self.mac.clone();
+        mac.update(&[tweak, round]);
+        mac.update(&half.to_be_bytes());
+        let out = mac.finalize().into_bytes();
+        u32::from_be_bytes([out[0], out[1], out[2], out[3]])
+    }
+
+    /// The permutation of one 64-bit block.
+    pub fn permute(&self, tweak: u8, block: u64) -> u64 {
+        let (mut left, mut right) = ((block >> 32) as u32, block as u32);
+        for round in 0..ROUNDS {
+            let next = left ^ self.round(tweak, round, right);
+            left = right;
+            right = next;
+        }
+        (u64::from(left) << 32) | u64::from(right)
+    }
+
+    /// The inverse permutation.
+    pub fn unpermute(&self, tweak: u8, block: u64) -> u64 {
+        let (mut left, mut right) = ((block >> 32) as u32, block as u32);
+        for round in (0..ROUNDS).rev() {
+            let previous = right ^ self.round(tweak, round, left);
+            right = left;
+            left = previous;
+        }
+        (u64::from(left) << 32) | u64::from(right)
+    }
+
+    /// The external ID of a key.
+    pub fn encode<K: ServerKey>(&self, key: K) -> String {
+        let block = self.permute(K::TWEAK, key.raw() as u64);
+        format!("{}{block:016x}", K::PREFIX)
+    }
+
+    /// The key an external ID names. Checks only the format and that the
+    /// decoded value is a positive key; whether that key is live is the
+    /// writer's or the read's answer.
+    pub fn decode<K: ServerKey>(&self, text: &str) -> Result<K> {
+        let digits = text
+            .strip_prefix(K::PREFIX)
+            .ok_or(Error::Invalid("external ID prefix"))?;
+        if digits.len() != 16
+            || !digits
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Error::Invalid("external ID"));
+        }
+        let block = u64::from_str_radix(digits, 16).map_err(|_| Error::Invalid("external ID"))?;
+        let key = i64::try_from(self.unpermute(K::TWEAK, block))
+            .ok()
+            .filter(|k| *k > 0)
+            .ok_or(Error::Invalid("external ID"))?;
+        Ok(K::from_raw(key))
+    }
+}

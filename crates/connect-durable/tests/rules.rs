@@ -4,9 +4,20 @@ mod common;
 use common::*;
 use connect_durable::*;
 
-async fn journal_count(durable: &Durable) -> usize {
+async fn journal_count(durable: &Durable, fx: Fixture) -> usize {
     durable
-        .read(|r| r.journal_after("identity-1", 0, 1000).map(|e| e.len()))
+        .read(move |r| {
+            r.journal_after(fx.owner, &[fx.conversation], 0, 1000)
+                .map(|e| e.len())
+        })
+        .await
+        .expect("read")
+        .value
+}
+
+async fn stored(durable: &Durable, fx: Fixture, op: &'static [u8]) -> Option<OperationRecord> {
+    durable
+        .read(move |r| r.operation(fx.owner, op))
         .await
         .expect("read")
         .value
@@ -14,72 +25,224 @@ async fn journal_count(durable: &Durable) -> usize {
 
 // ---- operations ----
 
-type MakeIntent = Box<dyn Fn(&OperationKey) -> AcceptIntent<'_> + Send>;
-
 #[tokio::test]
-async fn o1_to_o4_malformed_accept_is_refused() {
-    let durable = open(&db("o1"));
-    let cases: Vec<(&str, MakeIntent)> = vec![
-        ("operation_id", Box::new(intent)),
-        (
-            "command_type",
-            Box::new(|k| AcceptIntent {
-                command_type: "Connection Replace",
-                ..intent(k)
-            }),
-        ),
-        (
-            "digest",
-            Box::new(|k| AcceptIntent {
-                digest: "abc",
-                ..intent(k)
-            }),
-        ),
-        (
-            "intent_json",
-            Box::new(|k| AcceptIntent {
-                intent_json: Some("{not json"),
-                ..intent(k)
-            }),
-        ),
-        (
-            "conversation_id",
-            Box::new(|k| AcceptIntent {
-                conversation_id: Some(""),
-                ..intent(k)
-            }),
-        ),
-    ];
-    for (what, make) in cases {
-        let key = if what == "operation_id" {
-            key("")
-        } else {
-            key("op-1")
-        };
+async fn o1_operation_id_is_1_to_128_bytes_and_longer_is_refused() {
+    let path = db("o1");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    for (what, len) in [("empty", 0usize), ("129 bytes", 129), ("4 KiB", 4096)] {
+        let id = vec![0xA5u8; len];
         let error = durable
-            .write(move |tx| tx.accept(make(&key)).map(|_| ()))
+            .write(move |tx| tx.accept(intent(fx, &id)).map(|_| ()))
             .await
             .expect_err(what);
-        assert!(matches!(error, Error::Invalid(_)), "{what}: {error:?}");
+        assert_eq!(error, Error::Invalid("operation_id"), "{what}");
     }
-    let stored = durable
-        .read(|r| r.operation(&key("op-1")))
+    // The boundary itself: exactly 128 bytes, binary, is accepted.
+    let id = vec![0xFFu8; MAX_KEY_BYTES];
+    let check = id.clone();
+    let handle = durable
+        .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+        .await
+        .expect("128 bytes")
+        .value;
+    let record = durable
+        .read(move |r| r.operation(fx.owner, &check))
         .await
         .expect("read")
-        .value;
-    assert_eq!(stored, None);
+        .value
+        .expect("row");
+    assert_eq!(record.operation_id.len(), 128);
+    assert_eq!(record.op, handle.op());
+    assert_eq!(count(&path, "durable_operations"), 1);
+}
+
+#[tokio::test]
+async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
+    let path = db("o2");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                terminal_reserve: None,
+                ..intent(fx, b"op-1")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("native without reserve");
+    assert!(matches!(error, Error::Invalid(_)), "{error:?}");
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                command: Command::MessageSend,
+                ..intent(fx, b"op-2")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("non-native with reserve");
+    assert!(matches!(error, Error::Invalid(_)), "{error:?}");
+    durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                command: Command::MessageSend,
+                terminal_reserve: None,
+                ..intent(fx, b"op-3")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect("non-native, NULL reserve");
+    let record = stored(&durable, fx, b"op-3").await.expect("row");
+    assert_eq!(record.terminal_reserve, None);
+    assert_eq!(
+        record.capacity().kind,
+        None,
+        "message.send writes no budget term"
+    );
+    durable.close();
+    let c = rusqlite::Connection::open(&path).expect("open");
+    let nulls: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM durable_operations WHERE terminal_reserve IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(nulls, 1);
+    assert_eq!(count(&path, "durable_operations"), 1);
+}
+
+/// The capacity table follows what each command's path writes in
+/// connect-store, per `budget.rs`. This pins it: a change to any row is a
+/// deliberate edit here.
+#[test]
+fn o2_capacity_kind_is_one_table_derived_from_what_each_command_writes() {
+    use CapacityKind::*;
+    let pinned: &[(Command, &[CapacityKind])] = &[
+        (Command::ConnectionOffer, &[Native]),
+        (Command::ConnectionReplace, &[Native]),
+        (Command::ConnectionUpdate, &[Stream]),
+        (Command::ConnectionEnd, &[Stream]),
+        (Command::SessionInvite, &[]),
+        (Command::SessionAccept, &[]),
+        (Command::SessionReject, &[]),
+        (Command::SessionCancel, &[]),
+        (Command::SessionEnd, &[]),
+        (Command::SessionHandoff, &[Operation]),
+        (Command::SessionConsult, &[Operation]),
+        (Command::SessionConsultReturn, &[Operation]),
+        (Command::SessionUpdate, &[]),
+        (Command::MessageSend, &[]),
+        (Command::ConversationParticipantAdd, &[]),
+        (Command::ConversationParticipantUpdate, &[]),
+        (Command::ConversationParticipantRemove, &[]),
+        (Command::ConversationHistoryShare, &[]),
+        (Command::ConversationClose, &[]),
+        (Command::ParticipantProvision, &[]),
+        (Command::StreamData, &[Stream, DataWrite]),
+        (Command::StreamDtmf, &[Stream, Dtmf]),
+        (Command::StreamSubscribe, &[Stream]),
+        (Command::StreamUnsubscribe, &[Stream]),
+        (Command::CapabilityAdvertise, &[Stream]),
+        (Command::StreamReconcile, &[Stream]),
+        (Command::TelephoneOffer, &[Operation]),
+        (Command::ReceivedDtmf, &[]),
+    ];
+    // Every command code appears exactly once, in the crate's table and in
+    // the pinned copy, with the same terms.
+    assert_eq!(CAPACITY.len(), Command::ALL.len());
+    assert_eq!(pinned.len(), Command::ALL.len());
+    for command in Command::ALL {
+        let rows: Vec<_> = CAPACITY.iter().filter(|(c, _)| c == command).collect();
+        assert_eq!(rows.len(), 1, "{command:?} appears once");
+        let expected = pinned
+            .iter()
+            .find(|(c, _)| c == command)
+            .map(|(_, t)| *t)
+            .expect("pinned");
+        let capacity = command.capacity();
+        assert_eq!(capacity.terms, expected, "{command:?}");
+        // The operation's own kind is its first term.
+        assert_eq!(capacity.kind, expected.first().copied(), "{command:?}");
+        assert_eq!(command.capacity_kind(), capacity.kind);
+        // Per-target kinds never hold an operation row.
+        assert!(
+            !matches!(capacity.kind, Some(DataWrite | Dtmf)),
+            "{command:?}"
+        );
+        assert_eq!(Command::from_code(command.code()), Ok(*command));
+    }
+    // Ruling: connection.replace is Native only. Its one operation row is
+    // covered by the native reserve (finish and receipt); it is never also
+    // counted as an Operation term.
+    let replace = Command::ConnectionReplace.capacity();
+    assert_eq!(replace.kind, Some(Native));
+    assert_eq!(replace.terms, &[Native][..]);
+    assert!(!replace.terms.contains(&Operation));
+    // Native is not assumed for handoff or consult: they write only their
+    // ledger-version-1 operation row.
+    for command in [
+        Command::SessionHandoff,
+        Command::SessionConsult,
+        Command::SessionConsultReturn,
+    ] {
+        assert_eq!(command.capacity_kind(), Some(Operation), "{command:?}");
+    }
+    let native: Vec<Command> = Command::ALL
+        .iter()
+        .copied()
+        .filter(|c| c.capacity_kind() == Some(Native))
+        .collect();
+    assert_eq!(
+        native,
+        vec![Command::ConnectionOffer, Command::ConnectionReplace]
+    );
+    assert!(Command::from_code(0).is_err());
+}
+
+#[tokio::test]
+async fn o3_keys_the_writer_never_assigned_are_refused() {
+    let durable = open(&db("o3"));
+    let fx = fixture(&durable).await;
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                session: Some(SessionKey::new(5)),
+                ..intent(fx, b"op-1")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("unassigned session");
+    assert_eq!(error, Error::Invalid("session key"));
+    // A key in a block nobody reserved yet is refused the same way.
+    let beyond = fx.blocks[1].end() + BLOCK_KEYS * 8;
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                session: Some(SessionKey::new(beyond)),
+                ..intent(fx, b"op-2")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("unreserved block");
+    assert_eq!(error, Error::Invalid("session key"));
 }
 
 #[tokio::test]
 async fn o5_same_operation_id_with_another_digest_conflicts() {
     let durable = open(&db("o5"));
-    let _open = accept(&durable, "op-1").await;
-    let key = key("op-1");
+    let fx = fixture(&durable).await;
+    let _open = accept(&durable, fx, "op-1").await;
     let error = durable
         .write(move |tx| {
             tx.accept(AcceptIntent {
-                digest: OTHER_DIGEST,
-                ..intent(&key)
+                digest: &OTHER_DIGEST,
+                ..intent(fx, b"op-1")
             })
             .map(|_| ())
         })
@@ -93,49 +256,59 @@ async fn o5_same_operation_id_with_another_digest_conflicts() {
 
 #[tokio::test]
 async fn o6_replay_of_a_finished_operation_returns_its_outcome_without_writing() {
-    let durable = open(&db("o6"));
-    let handle = accept(&durable, "op-1").await;
+    let path = db("o6");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
     durable
-        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(r#"{"ok":true}"#))))
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"created:c-9"))))
         .await
         .expect("finish");
-    let key = key("op-1");
     let done = durable
-        .write(move |tx| tx.accept(intent(&key)))
+        .write(move |tx| tx.accept(intent(fx, b"op-1")))
         .await
         .expect("replay");
     let Accept::Replay(record) = done.value else {
         panic!("expected replay")
     };
     assert_eq!(record.state, OperationState::Succeeded);
-    assert_eq!(record.outcome_json.as_deref(), Some(r#"{"ok":true}"#));
-    // The replay read the row; it wrote nothing (one INSERT that did nothing,
-    // one SELECT).
+    assert_eq!(record.outcome.as_deref(), Some(&b"created:c-9"[..]));
+    // One INSERT that did nothing, one read on the unique key.
     assert_eq!(done.cost.data_statements(), 2);
+    assert_eq!(count(&path, "durable_operations"), 1);
+    assert_eq!(count(&path, "durable_operation_outcomes"), 1);
 }
 
 #[tokio::test]
-async fn o6_replay_of_an_open_operation_returns_it_open() {
-    let durable = open(&db("o6open"));
-    let _handle = accept(&durable, "op-1").await;
-    let key = key("op-1");
+async fn o7_a_finish_without_payload_writes_no_outcome_row() {
+    let path = db("o7");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
     let done = durable
-        .write(move |tx| tx.accept(intent(&key)))
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(None)))
         .await
-        .expect("replay");
-    let Accept::Replay(record) = done.value else {
-        panic!("expected replay")
-    };
-    assert_eq!(record.state, OperationState::Accepted);
+        .expect("finish");
+    assert_eq!(done.cost.data_statements(), 1);
+    assert_eq!(count(&path, "durable_operation_outcomes"), 0);
+    // An empty payload is malformed, not "no payload".
+    let handle = accept(&durable, fx, "op-2").await;
+    let error = durable
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b""))))
+        .await
+        .expect_err("empty payload");
+    assert_eq!(error, Error::Invalid("outcome"));
+    let record = stored(&durable, fx, b"op-2").await.expect("row");
+    assert_eq!(record.state, OperationState::Accepted, "stays open");
 }
 
 #[tokio::test]
 async fn o8_finish_of_an_attempt_that_is_no_longer_open_conflicts() {
     let path = db("o8");
     let durable = open(&path);
-    let stale = accept(&durable, "op-1").await;
+    let fx = fixture(&durable).await;
+    let stale = accept(&durable, fx, "op-1").await;
     durable.close();
-    // Restart closes the attempt the handle names.
     let durable = open(&path);
     let (closed, _) = recover(&durable).await;
     assert_eq!(closed.len(), 1);
@@ -148,25 +321,27 @@ async fn o8_finish_of_an_attempt_that_is_no_longer_open_conflicts() {
         Error::Conflict("operation attempt is no longer open")
     );
     let record = durable
-        .read(|r| r.operation(&key("op-1")))
+        .read(move |r| r.operation_by_key(closed[0].op))
         .await
         .expect("read")
         .value
         .expect("row");
     assert_eq!(record.state, OperationState::Failed);
-    assert_eq!(record.code.as_deref(), Some(INTERRUPTED));
+    assert_eq!(record.code, Some(FailureCode::Interrupted));
 }
 
 #[tokio::test]
-async fn o8_finish_from_a_newer_attempt_refuses_the_older_handle() {
+async fn o8_a_retry_after_interruption_refuses_the_older_handle() {
     let path = db("o8b");
     let durable = open(&path);
-    let first = accept(&durable, "op-1").await;
+    let fx = fixture(&durable).await;
+    let first = accept(&durable, fx, "op-1").await;
     durable.close();
     let durable = open(&path);
     recover(&durable).await;
-    let second = accept(&durable, "op-1").await;
-    assert_eq!(second.attempt(), 2);
+    let second = accept(&durable, fx, "op-1").await;
+    assert_eq!(second.op(), first.op(), "the same row, a new attempt");
+    assert_eq!(second.revision(), 3);
     let error = durable
         .write(move |tx| tx.finish(first, Outcome::Succeeded(None)))
         .await
@@ -181,30 +356,48 @@ async fn o8_finish_from_a_newer_attempt_refuses_the_older_handle() {
 #[tokio::test]
 async fn o9_close_out_codes_are_reserved() {
     let durable = open(&db("o9"));
-    for (n, code) in [INTERRUPTED, EXPIRED, "Not A Token"].into_iter().enumerate() {
-        let handle = accept(&durable, &format!("op-{n}")).await;
+    let fx = fixture(&durable).await;
+    for (n, code) in [FailureCode::Interrupted, FailureCode::Expired]
+        .into_iter()
+        .enumerate()
+    {
+        let handle = accept(&durable, fx, &format!("op-{n}")).await;
         let error = durable
             .write(move |tx| {
                 tx.finish(
                     handle,
                     Outcome::Failed {
                         code,
-                        outcome_json: None,
+                        payload: None,
                     },
                 )
             })
             .await
-            .expect_err(code);
-        assert!(matches!(error, Error::Invalid(_)), "{code}: {error:?}");
+            .expect_err("reserved");
+        assert!(matches!(error, Error::Invalid(_)), "{code:?}: {error:?}");
     }
+}
+
+#[tokio::test]
+async fn o9_a_cancel_is_learned_only_from_the_committed_finish() {
+    let durable = open(&db("o9c"));
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
+    let op = handle.op();
+    durable
+        .write(move |tx| tx.finish(handle, Outcome::Cancelled(None)))
+        .await
+        .expect("finish cancelled");
+    let record = durable.wait_outcome(op).await.expect("outcome");
+    assert_eq!(record.state, OperationState::Cancelled);
 }
 
 #[tokio::test]
 async fn o10_close_out_applies_only_to_its_state_and_read_revision() {
     let durable = open(&db("o10"));
-    let handle = accept(&durable, "op-1").await;
-    let record_id = handle.record_id();
-    // Unknown closes only Committing; Interrupted and Expired only Accepted.
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-1").await;
+    let op = handle.op();
     for (from, close) in [
         (OperationState::Accepted, Close::Unknown),
         (OperationState::Committing, Close::Interrupted),
@@ -212,57 +405,35 @@ async fn o10_close_out_applies_only_to_its_state_and_read_revision() {
         (OperationState::Succeeded, Close::Interrupted),
     ] {
         let error = durable
-            .write(move |tx| tx.close_operation(record_id, from, 1, close))
+            .write(move |tx| tx.close_operation(op, from, 1, close))
             .await
             .expect_err("wrong pair");
         assert!(matches!(error, Error::Invalid(_)), "{from:?} {close:?}");
     }
     let error = durable
-        .write(move |tx| {
-            tx.close_operation(record_id, OperationState::Accepted, 7, Close::Interrupted)
-        })
+        .write(move |tx| tx.close_operation(op, OperationState::Accepted, 7, Close::Interrupted))
         .await
         .expect_err("stale revision");
     assert_eq!(
         error,
         Error::Conflict("operation changed since it was read")
     );
-    // Committing raised the revision, so a close-out read before it conflicts.
-    let handle = std::sync::Arc::new(handle);
-    let h = handle.clone();
-    durable
+    handle = durable
         .write(move |tx| {
-            tx.begin_effect(
-                &h,
-                EffectIntent {
-                    id: "fx-1",
-                    provider: "sip-initial",
-                    idempotency_key: "k-1",
-                    provider_ref: None,
-                },
-            )
+            tx.begin_effect(&mut handle, effect())?;
+            Ok(handle)
         })
         .await
-        .expect("begin");
+        .expect("begin")
+        .value;
+    assert_eq!(handle.revision(), 2);
     let error = durable
-        .write(move |tx| {
-            tx.close_operation(record_id, OperationState::Accepted, 1, Close::Interrupted)
-        })
+        .write(move |tx| tx.close_operation(op, OperationState::Accepted, 1, Close::Interrupted))
         .await
         .expect_err("state changed");
     assert!(matches!(error, Error::Conflict(_)));
-    let record = durable
-        .read(|r| r.operation(&key("op-1")))
-        .await
-        .expect("read")
-        .value
-        .expect("row");
-    assert_eq!(record.state, OperationState::Committing);
-    assert_eq!(record.revision, 2);
     let closed = durable
-        .write(move |tx| {
-            tx.close_operation(record_id, OperationState::Committing, 2, Close::Unknown)
-        })
+        .write(move |tx| tx.close_operation(op, OperationState::Committing, 2, Close::Unknown))
         .await
         .expect("close")
         .value;
@@ -270,183 +441,209 @@ async fn o10_close_out_applies_only_to_its_state_and_read_revision() {
 }
 
 #[tokio::test]
-async fn o10_an_expired_accepted_operation_fails_expired_and_is_not_retried() {
-    let path = db("o10e");
-    let durable = open(&path);
-    let k = key("op-1");
-    durable
-        .write(move |tx| {
-            tx.accept(AcceptIntent {
-                expires_at: Some(1_000),
-                ..intent(&k)
-            })
-            .map(|_| ())
-        })
-        .await
-        .expect("accept");
-    durable.close();
-    let durable = open(&path);
-    let (closed, _) = recover(&durable).await;
-    assert_eq!(closed[0].code.as_deref(), Some(EXPIRED));
-    let k = key("op-1");
-    let replay = durable
-        .write(move |tx| {
-            tx.accept(AcceptIntent {
-                expires_at: Some(1_000),
-                ..intent(&k)
-            })
-        })
-        .await
-        .expect("retry")
-        .value;
-    assert!(matches!(replay, Accept::Replay(ref r) if r.state == OperationState::Failed));
-}
-
-#[tokio::test]
 async fn o11_only_an_unknown_operation_is_reconciled() {
     let durable = open(&db("o11"));
-    let handle = accept(&durable, "op-1").await;
-    let record_id = handle.record_id();
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
+    let op = handle.op();
     let error = durable
-        .write(move |tx| tx.reconcile_operation(record_id, 1, Outcome::Succeeded(None)))
+        .write(move |tx| tx.reconcile_operation(op, 1, Outcome::Succeeded(None)))
         .await
         .expect_err("not unknown");
     assert!(matches!(error, Error::Conflict(_)));
 }
 
 #[tokio::test]
-async fn o4_malformed_outcome_is_refused_and_the_operation_stays_open() {
-    let durable = open(&db("o4"));
-    let handle = accept(&durable, "op-1").await;
-    let error = durable
-        .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some("not json"))))
+async fn o12_terminal_writes_are_never_refused_for_capacity() {
+    // The writer carries no budget check on terminal writes: an operation
+    // admitted with the largest reserve finishes, and so does one admitted
+    // with none, whatever the live counters say.
+    let durable = open(&db("o12"));
+    let fx = fixture(&durable).await;
+    for n in 0..50 {
+        accept(&durable, fx, &format!("filler-{n}")).await;
+    }
+    let big = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                terminal_reserve: Some(u16::MAX),
+                ..intent(fx, b"op-big")
+            })
+            .map(accepted)
+        })
         .await
-        .expect_err("bad outcome");
-    assert_eq!(error, Error::Invalid("outcome_json"));
-    let record = durable
-        .read(|r| r.operation(&key("op-1")))
-        .await
-        .expect("read")
+        .expect("accept")
         .value;
-    assert_eq!(record.map(|r| r.state), Some(OperationState::Accepted));
+    let link = big.link();
+    durable
+        .write(move |tx| {
+            let r = [member(fx)];
+            tx.append(&event(fx, EventKind::OperationCompleted, Some(&link), &r))?;
+            tx.finish(big, Outcome::Succeeded(None))
+        })
+        .await
+        .expect("terminal write");
+    let source =
+        include_str!("../src/operations.rs").to_owned() + include_str!("../src/journal.rs");
+    for budget in [
+        "conversations::capacity",
+        "fn budget",
+        "QuotaExceeded",
+        "journal_limit",
+        "receipt_limit",
+    ] {
+        assert!(!source.contains(budget), "writer mentions {budget}");
+    }
 }
 
 // ---- journal ----
 
 #[tokio::test]
-async fn j1_malformed_entries_are_refused() {
+async fn j1_malformed_events_are_refused_before_any_statement() {
     let durable = open(&db("j1"));
-    for (what, change) in [
-        ("id", 0),
-        ("kind", 1),
-        ("body", 2),
-        ("resource", 3),
-        ("observed_at", 4),
-        ("source", 5),
-    ] {
-        let error = durable
+    let fx = fixture(&durable).await;
+    for change in 0..6 {
+        let done = durable
             .write(move |tx| {
-                let mut e = entry("j-1", None);
+                let r = [member(fx)];
+                let long = [1u8; 129];
+                let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
                 match change {
-                    0 => e.id = "",
-                    1 => e.kind = "Connection Replaced",
-                    2 => e.body_json = Some("{"),
-                    3 => e.resource.id = "",
-                    4 => e.observed_at = Some(0),
-                    _ => {
+                    0 => e.body = Some(b""),
+                    1 => e.resource.key = 0,
+                    2 => e.observed_at = Some(0),
+                    3 => e.recipients = &[],
+                    4 => {
                         e.source = Some(Source {
-                            kind: "connect-journal",
-                            correlation_id: "",
+                            kind: SourceKind::Provider,
+                            correlation: &long,
                         })
                     }
+                    _ => e.conversation = ConversationKey::new(7),
                 }
-                tx.append(&[e])
+                Ok(tx.append(&e))
             })
             .await
-            .expect_err(what);
-        assert!(matches!(error, Error::Invalid(_)), "{what}: {error:?}");
+            .expect("job");
+        assert!(
+            matches!(done.value, Err(Error::Invalid(_))),
+            "{change}: {:?}",
+            done.value
+        );
+        assert_eq!(done.cost.data_statements(), 0, "{change}");
     }
-    assert_eq!(journal_count(&durable).await, 0);
+    assert_eq!(journal_count(&durable, fx).await, 0);
+}
+
+#[tokio::test]
+async fn j2_correlation_is_up_to_128_bytes_and_stored_binary() {
+    let durable = open(&db("j2c"));
+    let fx = fixture(&durable).await;
+    let seq = durable
+        .write(move |tx| {
+            let r = [member(fx)];
+            let correlation = [0xEEu8; 128];
+            let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
+            e.source = Some(Source {
+                kind: SourceKind::Provider,
+                correlation: &correlation,
+            });
+            tx.append(&e)
+        })
+        .await
+        .expect("128 bytes")
+        .value;
+    let stored = durable
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
+        .await
+        .expect("read")
+        .value;
+    assert_eq!(stored[0].seq, seq);
+    assert_eq!(stored[0].correlation, vec![0xEE; 128]);
+    assert_eq!(stored[0].event(), EventKey::seq(seq));
 }
 
 #[tokio::test]
 async fn j2_recipient_membership_must_match_the_basis() {
     let durable = open(&db("j2"));
+    let fx = fixture(&durable).await;
     let cases = [
         (
-            "other participant",
-            0,
-            Error::Forbidden("recipient participant is not the active one"),
-        ),
-        (
             "epoch above membership",
-            1,
+            0,
             Error::Forbidden("recipient epoch is outside the membership"),
         ),
         (
             "epoch zero",
-            2,
+            1,
             Error::Forbidden("recipient epoch is outside the membership"),
         ),
         (
-            "missing membership",
-            3,
+            "missing epoch",
+            2,
             Error::Invalid("entry must name the recipient's membership"),
         ),
         (
             "no membership but named",
-            4,
+            3,
             Error::Forbidden("recipient has no active membership"),
+        ),
+        (
+            "recipient twice",
+            4,
+            Error::Invalid("recipient named twice"),
         ),
     ];
     for (what, change, expected) in cases {
         let error = durable
             .write(move |tx| {
-                let mut e = entry("j-1", None);
+                let mut r = vec![member(fx)];
                 match change {
-                    0 => e.recipient_participant_id = Some("p-2"),
-                    1 => e.recipient_epoch = Some(3),
-                    2 => e.recipient_epoch = Some(0),
-                    3 => e.recipient_epoch = None,
-                    _ => e.basis.membership = None,
+                    0 => r[0].epoch = Some(3),
+                    1 => r[0].epoch = Some(0),
+                    2 => r[0].epoch = None,
+                    3 => r[0].membership = None,
+                    _ => r.push(member(fx)),
                 }
-                tx.append(&[e])
+                tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
             })
             .await
             .expect_err(what);
         assert_eq!(error, expected, "{what}");
     }
-    // An earlier epoch of the same membership is kept, as the old append kept it.
+    // An earlier epoch of the same membership is kept; a recipient without
+    // membership is delivered without one.
     durable
-        .write(|tx| {
-            let mut e = entry("j-earlier", None);
-            e.recipient_epoch = Some(1);
-            tx.append(&[e])
+        .write(move |tx| {
+            let mut r = [member(fx)];
+            r[0].epoch = Some(1);
+            tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))?;
+            r[0].epoch = None;
+            r[0].membership = None;
+            tx.append(&event(fx, EventKind::ConnectionReplaced, None, &r))
         })
         .await
-        .expect("earlier epoch");
-    // A recipient without membership appends without naming one.
-    durable
-        .write(|tx| {
-            let mut e = entry("j-outside", None);
-            e.basis.membership = None;
-            e.recipient_participant_id = None;
-            e.recipient_epoch = None;
-            tx.append(&[e])
-        })
+        .expect("kept");
+    let stored = durable
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
         .await
-        .expect("no membership");
-    assert_eq!(journal_count(&durable).await, 2);
+        .expect("read")
+        .value;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].recipient_epoch, Some(1));
+    assert_eq!(stored[1].recipient_epoch, None);
 }
 
 #[tokio::test]
 async fn j3_resource_revision_must_be_present_and_current() {
     let durable = open(&db("j3"));
+    let fx = fixture(&durable).await;
     let error = durable
-        .write(|tx| {
-            let mut e = entry("j-1", None);
+        .write(move |tx| {
+            let r = [member(fx)];
+            let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
             e.resource_revision = 6;
-            tx.append(&[e])
+            tx.append(&e)
         })
         .await
         .expect_err("stale revision");
@@ -455,242 +652,223 @@ async fn j3_resource_revision_must_be_present_and_current() {
         Error::Conflict("resource revision is not the current one")
     );
     let error = durable
-        .write(|tx| {
-            let mut e = entry("j-1", None);
+        .write(move |tx| {
+            let r = [member(fx)];
+            let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
             e.resource_revision = 0;
             e.basis.resource_revision = 0;
-            tx.append(&[e])
+            tx.append(&e)
         })
         .await
         .expect_err("missing revision");
     assert_eq!(error, Error::Invalid("resource revision is required"));
-    assert_eq!(journal_count(&durable).await, 0);
+    assert_eq!(journal_count(&durable, fx).await, 0);
 }
 
 #[tokio::test]
-async fn j5_operation_entries_name_their_operation_and_carry_its_id() {
+async fn j5_operation_events_name_their_operation_and_derive_provenance() {
     let durable = open(&db("j5"));
+    let fx = fixture(&durable).await;
     let error = durable
-        .write(|tx| {
-            let mut e = entry("j-1", None);
-            e.kind = "operation_completed";
-            tx.append(&[e])
+        .write(move |tx| {
+            let r = [member(fx)];
+            tx.append(&event(fx, EventKind::OperationCompleted, None, &r))
         })
         .await
-        .expect_err("unlinked operation entry");
+        .expect_err("unlinked operation event");
     assert_eq!(
         error,
         Error::Invalid("operation entry must name its operation")
     );
-    let handle = accept(&durable, "op-1").await;
+    let handle = accept(&durable, fx, "op-1").await;
     let link = handle.link();
     durable
         .write(move |tx| {
-            let mut e = entry("j-2", Some(&link));
-            e.kind = "operation_completed";
-            tx.append(&[e])
+            let r = [member(fx)];
+            tx.append(&event(fx, EventKind::OperationCompleted, Some(&link), &r))
         })
         .await
-        .expect("linked entry");
+        .expect("linked event");
     let stored = durable
-        .read(|r| r.journal_after("identity-1", 0, 10))
+        .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 10))
         .await
         .expect("read")
         .value;
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].operation_id.as_deref(), Some("op-1"));
-    assert_eq!(stored[0].operation_record_id, Some(handle.record_id()));
-    // J8: provenance derived as the old append derived it.
-    assert_eq!(stored[0].source_kind, "operation-ledger");
-    assert_eq!(stored[0].correlation_id, "op-1");
+    assert_eq!(stored[0].op, Some(handle.op()));
+    assert_eq!(stored[0].source_kind, SourceKind::OperationLedger);
+    assert_eq!(stored[0].correlation, b"op-1".to_vec());
 }
 
 #[tokio::test]
-async fn j9_duplicate_entry_id_conflicts_and_rolls_back_the_whole_transaction() {
-    let durable = open(&db("j9"));
-    durable
-        .write(|tx| tx.append(&[entry("j-1", None)]))
-        .await
-        .expect("first");
-    let error = durable
-        .write(|tx| {
-            tx.accept(intent(&key("op-1")))?;
-            tx.append(&[entry("j-1", None)])
-        })
-        .await
-        .expect_err("duplicate");
-    assert_eq!(error, Error::Conflict("journal entry ID already exists"));
-    assert_eq!(journal_count(&durable).await, 1);
-    let record = durable
-        .read(|r| r.operation(&key("op-1")))
-        .await
-        .expect("read")
-        .value;
-    assert_eq!(
-        record, None,
-        "the accept in the refused transaction rolled back"
-    );
-}
-
-#[tokio::test]
-async fn j6_one_bad_entry_refuses_the_batch_before_any_insert() {
-    let durable = open(&db("j6"));
+async fn j6_a_fact_is_one_event_and_one_delivery_row_per_recipient() {
+    let path = db("j6");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut recipients = vec![member(fx)];
+    for p in principals(&durable, fx, "viewer", 15).await {
+        recipients.push(Recipient {
+            recipient: p,
+            epoch: None,
+            membership: None,
+        });
+    }
     let done = durable
-        .write(|tx| {
-            let mut bad = entry("j-2", None);
-            bad.resource_revision = 1;
-            let result = tx.append(&[entry("j-1", None), bad]);
-            Ok(result)
-        })
-        .await
-        .expect("transaction");
-    assert!(done.value.is_err());
-    assert_eq!(
-        done.cost.data_statements(),
-        0,
-        "checks run before the INSERT"
-    );
-    assert_eq!(journal_count(&durable).await, 0);
-}
-
-#[tokio::test]
-async fn j7_sequences_are_ordered_across_batches() {
-    let durable = open(&db("j7"));
-    let ids: Vec<String> = (0..40).map(|i| format!("j-{i}")).collect();
-    let done = durable
-        .write(move |tx| {
-            let entries: Vec<_> = ids.iter().map(|id| entry(id, None)).collect();
-            tx.append(&entries)
-        })
+        .write(move |tx| tx.append(&event(fx, EventKind::ConnectionReplaced, None, &recipients)))
         .await
         .expect("append");
-    assert_eq!(done.value.len(), 40);
-    assert!(done.value.windows(2).all(|w| w[0] < w[1]));
-    // 40 rows in batches of 16: three INSERTs.
-    assert_eq!(done.cost.data_statements(), 3);
+    assert_eq!(done.cost.data_statements(), 2);
+    assert_eq!(count(&path, "durable_journal_events_p1"), 1);
+    assert_eq!(count(&path, "durable_journal_deliveries_p1"), 16);
+    assert_eq!(durable.counters().journal_deliveries, 16);
+    assert_eq!(durable.counters().journal_events, 1);
 }
 
 // ---- external effects ----
 
-fn effect(id: &str) -> EffectIntent<'_> {
+fn effect() -> EffectIntent<'static> {
     EffectIntent {
-        id,
-        provider: "sip-initial",
-        idempotency_key: id,
+        provider: Provider::SipInitial,
         provider_ref: None,
     }
+}
+
+async fn begun(durable: &Durable, fx: Fixture, op: &str) -> EffectKey {
+    let mut handle = accept(durable, fx, op).await;
+    durable
+        .write(move |tx| tx.begin_effect(&mut handle, effect()))
+        .await
+        .expect("begin")
+        .value
 }
 
 #[tokio::test]
 async fn e1_malformed_effect_is_refused() {
     let durable = open(&db("e1"));
-    let handle = std::sync::Arc::new(accept(&durable, "op-1").await);
-    for what in ["id", "provider"] {
-        let h = handle.clone();
-        let error = durable
-            .write(move |tx| {
-                let mut e = effect("fx-1");
-                if what == "id" {
-                    e.id = ""
-                } else {
-                    e.provider = "SIP"
-                }
-                tx.begin_effect(&h, e)
-            })
-            .await
-            .expect_err(what);
-        assert!(matches!(error, Error::Invalid(_)), "{what}");
-    }
-}
-
-#[tokio::test]
-async fn e3_an_effect_key_is_never_submitted_twice() {
-    let durable = open(&db("e3"));
-    let handle = std::sync::Arc::new(accept(&durable, "op-1").await);
-    let h = handle.clone();
-    durable
-        .write(move |tx| tx.begin_effect(&h, effect("fx-1")))
-        .await
-        .expect("begin");
-    let h = handle.clone();
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-1").await;
     let error = durable
         .write(move |tx| {
             tx.begin_effect(
-                &h,
+                &mut handle,
                 EffectIntent {
-                    id: "fx-2",
-                    ..effect("fx-1")
+                    provider_ref: Some(""),
+                    ..effect()
                 },
             )
         })
         .await
-        .expect_err("same provider key");
-    assert_eq!(
-        error,
-        Error::Conflict("external effect was already submitted")
+        .expect_err("empty provider ref");
+    assert_eq!(error, Error::Invalid("provider_ref"));
+}
+
+#[tokio::test]
+async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() {
+    let path = db("e2");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-1").await;
+    let done = durable
+        .write(move |tx| tx.begin_effect(&mut handle, effect()))
+        .await
+        .expect("begin");
+    assert_eq!(done.cost.data_statements(), 2);
+    let record = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!(record.state, OperationState::Committing);
+    // Committed as Submitting before the write returned.
+    let other = rusqlite::Connection::open(&path).expect("independent connection");
+    let state: i64 = other
+        .query_row(
+            "SELECT state FROM durable_external_effects WHERE effect_k=?1",
+            [done.value.get()],
+            |r| r.get(0),
+        )
+        .expect("committed row");
+    assert_eq!(state, EffectState::Submitting.code());
+}
+
+/// The idempotency key is derived from the installation ID and effect_k:
+/// distinct for every attempt by construction, with no unique index.
+#[tokio::test]
+async fn e3_the_idempotency_key_is_derived_and_never_indexed() {
+    let path = db("e3");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let first = begun(&durable, fx, "op-1").await;
+    let second = begun(&durable, fx, "op-2").await;
+    let read = durable
+        .read(move |r| Ok((r.effect(first)?, r.effect(second)?)))
+        .await
+        .expect("read")
+        .value;
+    let (a, b) = (read.0.expect("first"), read.1.expect("second"));
+    assert_ne!(a.idempotency_key, b.idempotency_key);
+    assert_eq!(a.idempotency_key, durable.idempotency_key(first));
+    assert_eq!(a.idempotency_key[..16], TEST_INSTALLATION);
+    assert_eq!(a.idempotency_key[16..], first.get().to_be_bytes());
+    durable.close();
+    let c = rusqlite::Connection::open(&path).expect("open");
+    let columns: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('durable_external_effects') WHERE name='idempotency_key'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("columns");
+    assert_eq!(columns, 0, "derived, not stored");
+    let unique: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_list('durable_external_effects') WHERE \"unique\"=1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("indexes");
+    assert_eq!(unique, 0, "no UNIQUE(provider, idempotency_key)");
+    // Another installation derives different keys for the same effect_k.
+    assert_ne!(
+        idempotency_key(&[0x22; 16], first),
+        idempotency_key(&TEST_INSTALLATION, first)
     );
-    // Also after it settled.
-    durable
-        .write(|tx| tx.settle_effect("fx-1", Settlement::Failed, None, None))
-        .await
-        .expect("settle");
-    let h = handle.clone();
-    let error = durable
-        .write(move |tx| tx.begin_effect(&h, effect("fx-1")))
-        .await
-        .expect_err("resubmission");
-    assert!(matches!(error, Error::Conflict(_)));
 }
 
 #[tokio::test]
 async fn e4_settle_once() {
     let durable = open(&db("e4"));
-    let handle = accept(&durable, "op-1").await;
+    let fx = fixture(&durable).await;
+    let fx_key = begun(&durable, fx, "op-1").await;
     durable
-        .write(move |tx| tx.begin_effect(&handle, effect("fx-1")))
-        .await
-        .expect("begin");
-    durable
-        .write(|tx| tx.settle_effect("fx-1", Settlement::Confirmed, Some("ref-1"), None))
+        .write(move |tx| tx.settle_effect(fx_key, Settlement::Confirmed, Some("ref-1")))
         .await
         .expect("settle");
     for settlement in [Settlement::Confirmed, Settlement::Failed] {
         let error = durable
-            .write(move |tx| tx.settle_effect("fx-1", settlement, None, None))
+            .write(move |tx| tx.settle_effect(fx_key, settlement, None))
             .await
             .expect_err("second settle");
         assert_eq!(error, Error::Conflict("external effect is already settled"));
     }
-    let stored = durable
-        .read(|r| r.effect("fx-1"))
-        .await
-        .expect("read")
-        .value
-        .expect("row");
-    assert_eq!(stored.state, EffectState::Confirmed);
 }
 
 #[tokio::test]
 async fn e6_known_provider_reference_is_never_replaced_even_if_the_error_is_ignored() {
-    let path = db("e6");
-    let durable = open(&path);
-    let handle = accept(&durable, "op-1").await;
-    durable
+    let durable = open(&db("e6"));
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-1").await;
+    let fx_key = durable
         .write(move |tx| {
             tx.begin_effect(
-                &handle,
+                &mut handle,
                 EffectIntent {
                     provider_ref: Some("ref-1"),
-                    ..effect("fx-1")
+                    ..effect()
                 },
             )
         })
         .await
-        .expect("begin");
-    // The caller swallows the refusal and returns Ok: the worker still rolls back.
+        .expect("begin")
+        .value;
     let error = durable
-        .write(|tx| {
-            let _ignored = tx.settle_effect("fx-1", Settlement::Confirmed, Some("ref-2"), None);
+        .write(move |tx| {
+            let _ignored = tx.settle_effect(fx_key, Settlement::Confirmed, Some("ref-2"));
             Ok(())
         })
         .await
@@ -700,7 +878,7 @@ async fn e6_known_provider_reference_is_never_replaced_even_if_the_error_is_igno
         Error::Conflict("provider reference is already known")
     );
     let stored = durable
-        .read(|r| r.effect("fx-1"))
+        .read(move |r| r.effect(fx_key))
         .await
         .expect("read")
         .value
@@ -712,8 +890,15 @@ async fn e6_known_provider_reference_is_never_replaced_even_if_the_error_is_igno
 #[tokio::test]
 async fn e7_settling_an_unknown_effect_is_not_found() {
     let durable = open(&db("e7"));
+    let fx = fixture(&durable).await;
+    let _real = begun(&durable, fx, "op-1").await;
+    // A forged ID decodes to a key that is not live.
+    // (About half of all 64-bit values decode to a positive key.)
+    let forged: EffectKey = (0xffu64..)
+        .find_map(|n| durable.ids().decode(&format!("fx_{n:016x}")).ok())
+        .expect("well-formed");
     let error = durable
-        .write(|tx| tx.settle_effect("fx-none", Settlement::Confirmed, None, None))
+        .write(move |tx| tx.settle_effect(forged, Settlement::Confirmed, None))
         .await
         .expect_err("unknown id");
     assert_eq!(error, Error::NotFound);
@@ -722,51 +907,32 @@ async fn e7_settling_an_unknown_effect_is_not_found() {
 #[tokio::test]
 async fn e8_close_out_never_touches_an_attempt_of_this_process() {
     let durable = open(&db("e8"));
-    let handle = accept(&durable, "op-1").await;
-    durable
-        .write(move |tx| tx.begin_effect(&handle, effect("fx-1")))
-        .await
-        .expect("begin");
-    let current = durable.owner_epoch().to_owned();
+    let fx = fixture(&durable).await;
+    let fx_key = begun(&durable, fx, "op-1").await;
+    let current = durable.owner_epoch();
     let error = durable
-        .write(move |tx| tx.close_effect_unknown("fx-1", &current))
+        .write(move |tx| tx.close_effect_unknown(fx_key, current))
         .await
         .expect_err("own epoch");
     assert!(matches!(error, Error::Invalid(_)));
     let error = durable
-        .write(|tx| tx.close_effect_unknown("fx-1", "another-epoch"))
+        .write(move |tx| tx.close_effect_unknown(fx_key, 42))
         .await
         .expect_err("epoch differs from the row");
     assert!(matches!(error, Error::Conflict(_)));
 }
 
-#[tokio::test]
-async fn e2_begin_effect_marks_the_operation_committing() {
-    let durable = open(&db("e2"));
-    let handle = accept(&durable, "op-1").await;
-    let done = durable
-        .write(move |tx| tx.begin_effect(&handle, effect("fx-1")))
-        .await
-        .expect("begin");
-    assert_eq!(done.cost.data_statements(), 2);
-    let record = durable
-        .read(|r| r.operation(&key("op-1")))
-        .await
-        .expect("read")
-        .value
-        .expect("row");
-    assert_eq!(record.state, OperationState::Committing);
-}
-
 // ---- call records ----
 
-fn answered(call_id: &str, answered_at: i64) -> CallAnswered<'_> {
+fn answered(fx: Fixture, call_id: &str, answered_at: i64) -> CallAnswered<'_> {
     CallAnswered {
+        call: fx.new_call_key(),
         call_id,
-        tenant_id: "tenant-1",
-        conversation_id: "conversation-1",
-        session_id: Some("session-1"),
+        tenant: fx.tenant,
+        conversation: fx.conversation,
+        session: Some(fx.session),
         operation: None,
+        parent: None,
         direction: Direction::Inbound,
         from_uri: "sip:+15550100@example.test",
         to_uri: "sip:+15550199@example.test",
@@ -777,14 +943,15 @@ fn answered(call_id: &str, answered_at: i64) -> CallAnswered<'_> {
 #[tokio::test]
 async fn c1_malformed_call_is_refused() {
     let durable = open(&db("c1"));
-    for what in ["call_id", "answered_at"] {
+    let fx = fixture(&durable).await;
+    for what in ["call_id", "answered_at", "parent"] {
         let error = durable
             .write(move |tx| {
-                let mut call = answered("call-1", 1_000);
-                if what == "call_id" {
-                    call.call_id = ""
-                } else {
-                    call.answered_at = 0
+                let mut call = answered(fx, "call-1", 1_000);
+                match what {
+                    "call_id" => call.call_id = "",
+                    "answered_at" => call.answered_at = 0,
+                    _ => call.parent = Some(CallKey::new(5)),
                 }
                 tx.call_answered(call)
             })
@@ -795,92 +962,685 @@ async fn c1_malformed_call_is_refused() {
 }
 
 #[tokio::test]
-async fn c2_a_call_is_answered_once() {
-    let durable = open(&db("c2"));
-    durable
-        .write(|tx| tx.call_answered(answered("call-1", 1_000)))
+async fn c2_call_id_is_plain_text_and_every_answered_leg_appends() {
+    let path = db("c2");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let (first, consult) = durable
+        .write(move |tx| {
+            let first = tx.call_answered(answered(fx, "call-1", 1_000))?;
+            // A consult leg sharing the Call-ID is its own row.
+            let consult = tx.call_answered(CallAnswered {
+                parent: Some(first.call()),
+                ..answered(fx, "call-1", 1_500)
+            })?;
+            Ok((first, consult))
+        })
         .await
-        .expect("answer");
-    let error = durable
-        .write(|tx| tx.call_answered(answered("call-1", 2_000)))
-        .await
-        .expect_err("second answer");
-    assert_eq!(error, Error::Conflict("call was already answered"));
-    let stored = durable
-        .read(|r| r.call("call-1"))
+        .expect("answers")
+        .value;
+    assert_ne!(first.call(), consult.call());
+    let record = durable
+        .read(move |r| r.call(consult.call()))
         .await
         .expect("read")
         .value
         .expect("row");
-    assert_eq!(stored.answered_at, 1_000);
+    assert_eq!(record.parent, Some(first.call()));
+    assert_eq!(count(&path, "durable_call_answers"), 2);
+    durable.close();
+    let c = rusqlite::Connection::open(&path).expect("open");
+    let indexes: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_list('durable_call_answers')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("indexes");
+    assert_eq!(indexes, 0, "no index, UNIQUE or otherwise, on call_id");
 }
 
 #[tokio::test]
-async fn c3_a_call_ends_once_and_only_after_its_answer() {
-    let durable = open(&db("c3"));
+async fn c3_a_call_ends_once_with_one_insert_and_never_before_its_answer() {
+    let path = db("c3");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let call = durable
+        .write(move |tx| tx.call_answered(answered(fx, "call-1", 5_000)))
+        .await
+        .expect("answer")
+        .value;
     let error = durable
-        .write(|tx| tx.call_ended("call-1", 2_000, "hangup"))
+        .write(move |tx| tx.call_ended(call, 4_000, EndReason::Hangup))
         .await
-        .expect_err("never answered");
-    assert_eq!(error, Error::NotFound);
-    durable
-        .write(|tx| tx.call_answered(answered("call-1", 1_000)))
-        .await
-        .expect("answer");
-    durable
-        .write(|tx| tx.call_ended("call-1", 2_000, "hangup"))
+        .expect_err("before answer");
+    assert_eq!(error, Error::Invalid("call cannot end before its answer"));
+    let done = durable
+        .write(move |tx| tx.call_ended(call, 6_000, EndReason::Hangup))
         .await
         .expect("end");
+    assert_eq!(done.cost.data_statements(), 1);
     let error = durable
-        .write(|tx| tx.call_ended("call-1", 3_000, "hangup"))
+        .write(move |tx| tx.call_ended(call, 7_000, EndReason::Hangup))
         .await
         .expect_err("second end");
     assert_eq!(error, Error::Conflict("call has already ended"));
+    let record = durable
+        .read(move |r| r.call(call.call()))
+        .await
+        .expect("read")
+        .value
+        .expect("row");
+    assert_eq!(record.ended_at, Some(6_000));
+    assert_eq!(record.end_reason, Some(EndReason::Hangup));
+    assert_eq!(count(&path, "durable_call_ends"), 1);
+}
+
+// ---- provisioning and runtime keys ----
+
+#[tokio::test]
+async fn p1_provisioning_writes_keys_once_and_the_write_path_takes_integers() {
+    let path = db("p1");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    // Provisioning a known name is refused; it never returns the old key.
+    let error = durable
+        .write(|tx| tx.provision_tenant("tenant-1"))
+        .await
+        .expect_err("duplicate tenant");
+    assert_eq!(error, Error::Conflict("tenant is already provisioned"));
+    let error = durable
+        .write(move |tx| tx.provision_principal(fx.tenant, "identity-1"))
+        .await
+        .expect_err("duplicate principal");
+    assert_eq!(error, Error::Conflict("principal is already provisioned"));
+    // The call path takes the integer keys the binding carries: no read.
+    let owner = PrincipalKey::new(TenantKey::new(fx.tenant.get()), fx.owner.get());
+    let done = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                owner,
+                ..intent(fx, b"op-1")
+            })
+            .map(accepted)
+        })
+        .await
+        .expect("accept");
+    assert_eq!(done.cost.data_statements(), 1);
+    // The writer keeps no name map and no cache: only tenant counts are
+    // live.
+    assert_eq!(
+        durable.live_sizes().await.expect("sizes"),
+        LiveSizes { tenants: 1 }
+    );
+    // An unprovisioned principal key is refused without a read.
+    let error = durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                owner: PrincipalKey::new(fx.tenant, 999),
+                ..intent(fx, b"op-2")
+            })
+            .map(|_| ())
+        })
+        .await
+        .expect_err("unprovisioned");
+    assert_eq!(error, Error::Invalid("owner key"));
 }
 
 #[tokio::test]
-async fn c4_a_call_cannot_end_before_its_answer() {
-    let durable = open(&db("c4"));
-    durable
-        .write(|tx| tx.call_answered(answered("call-1", 5_000)))
+async fn p2_a_rolled_back_provisioning_leaves_no_key_gap() {
+    let durable = open(&db("p2"));
+    let fx = fixture(&durable).await;
+    let error = durable
+        .write(move |tx| {
+            tx.provision_principal(fx.tenant, "ghost")?;
+            Err::<(), _>(Error::Invalid("caller gave up"))
+        })
         .await
-        .expect("answer");
+        .expect_err("rolled back");
+    assert_eq!(error, Error::Invalid("caller gave up"));
+    let next = durable
+        .write(move |tx| tx.provision_principal(fx.tenant, "real"))
+        .await
+        .expect("next")
+        .value;
+    assert_eq!(next.get(), fx.owner.get() + 1, "keys stay dense");
+}
+
+/// Runtime keys: one INSERT per block of 2^20, a restart skips to a fresh
+/// block, and a key outside every reserved block is refused.
+#[tokio::test]
+async fn b1_runtime_keys_come_from_reserved_blocks_and_a_restart_skips_ahead() {
+    let path = db("b1");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut allocator = KeyAllocator::new(KeyKind::Conversation);
+    assert_eq!(allocator.take(), None, "an empty allocator needs a block");
+    let reserved = durable
+        .write(|tx| tx.reserve_block(KeyKind::Conversation))
+        .await
+        .expect("reserve");
+    assert_eq!(reserved.cost.data_statements(), 1);
+    allocator.fill(reserved.value).expect("fill");
+    assert_eq!(allocator.remaining(), BLOCK_KEYS);
+    let first = allocator.take().expect("key");
+    let second = allocator.take().expect("key");
+    assert_eq!(second, first + 1);
+    durable
+        .write(move |tx| {
+            tx.new_conversation(fx.tenant, ConversationKey::new(first))?;
+            tx.new_conversation(fx.tenant, ConversationKey::new(second))
+        })
+        .await
+        .expect("two conversations, no block write");
+    // A reused key is refused by the primary key.
+    let error = durable
+        .write(move |tx| tx.new_conversation(fx.tenant, ConversationKey::new(first)))
+        .await
+        .expect_err("reused");
+    assert_eq!(error, Error::Conflict("conversation key is already used"));
+    // Beyond every reserved block: refused before any statement.
+    let beyond = reserved.value.end() + BLOCK_KEYS;
+    let done = durable
+        .write(move |tx| Ok(tx.new_conversation(fx.tenant, ConversationKey::new(beyond))))
+        .await
+        .expect("job");
+    assert_eq!(done.value, Err(Error::Invalid("conversation key")));
+    assert_eq!(done.cost.data_statements(), 0);
+    // Restart: the runtime reserves a fresh block before assigning, so the
+    // keys handed out before the crash (committed or not) never repeat.
+    durable.close();
+    let durable = open(&path);
+    let fresh = durable
+        .write(|tx| tx.reserve_block(KeyKind::Conversation))
+        .await
+        .expect("reserve")
+        .value;
+    assert_eq!(fresh.block, reserved.value.block + 1);
+    assert!(fresh.first() > second);
+    // A rolled-back reservation returns its number.
     let error = durable
         .write(|tx| {
-            let _ignored = tx.call_ended("call-1", 4_000, "hangup");
+            tx.reserve_block(KeyKind::Session)?;
+            Err::<(), _>(Error::Invalid("gave up"))
+        })
+        .await
+        .expect_err("rolled back");
+    assert_eq!(error, Error::Invalid("gave up"));
+    let session = durable
+        .write(|tx| tx.reserve_block(KeyKind::Session))
+        .await
+        .expect("reserve")
+        .value;
+    assert_eq!(session.block, fx.blocks[1].block + 1);
+    assert_eq!(count(&path, "durable_key_blocks"), 6);
+}
+
+/// IDs are a keyed permutation: round-trip, not enumerable, keyspaces
+/// separated, and forged or enumerated IDs decode to keys that are not
+/// live.
+#[tokio::test]
+async fn b2_external_ids_are_a_keyed_permutation_and_forgeries_are_not_live() {
+    let path = db("b2");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let ids = durable.ids().clone();
+    let id = ids.encode(fx.conversation);
+    assert!(id.starts_with("cv_") && id.len() == 3 + 16, "{id}");
+    assert_eq!(ids.decode::<ConversationKey>(&id), Ok(fx.conversation));
+    // The same integer encodes differently per keyspace, and neighbours are
+    // unrelated.
+    let as_session = ids.encode(SessionKey::new(fx.conversation.get()));
+    assert_ne!(&as_session[3..], &id[3..]);
+    let next = ids.encode(ConversationKey::new(fx.conversation.get() + 1));
+    let differing = id[3..]
+        .bytes()
+        .zip(next[3..].bytes())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(differing >= 8, "{id} vs {next}");
+    // Another secret, another permutation.
+    let other = IdCodec::new(&[0x43; 32]).expect("codec");
+    assert_ne!(other.encode(fx.conversation), id);
+    assert!(
+        IdCodec::new(&[0; 32]).is_err(),
+        "an all-zero secret is refused"
+    );
+    // Malformed IDs.
+    for bad in [
+        "cv_",
+        "cv_1",
+        "se_0123456789abcdef",
+        "cv_0123456789ABCDEF",
+        &id[..18],
+    ] {
+        assert!(ids.decode::<ConversationKey>(bad).is_err(), "{bad}");
+    }
+    // Permutation: encode/decode round-trips over a sample of the domain.
+    for raw in [1u64, 2, 3, 1 << 20, (1 << 40) + 7, u64::MAX, u64::MAX - 1] {
+        let block = ids.permute(1, raw);
+        assert_eq!(ids.unpermute(1, block), raw);
+    }
+    // Enumerate 200,000 sequential IDs (and the flipped-bit neighbours of the
+    // real one): none decodes to a live conversation key.
+    let live = fx.conversation.get();
+    let lo = fx.blocks[0].first();
+    let hi = fx.blocks[0].end();
+    let mut in_block = 0;
+    for n in 0..200_000u64 {
+        let forged = format!("cv_{n:016x}");
+        if let Ok(key) = ids.decode::<ConversationKey>(&forged) {
+            assert_ne!(key.get(), live, "{forged}");
+            if (lo..hi).contains(&key.get()) {
+                in_block += 1;
+            }
+        }
+    }
+    assert_eq!(in_block, 0, "no forged ID lands in a reserved block");
+    let block = u64::from_str_radix(&id[3..], 16).expect("hex");
+    for bit in 0..64 {
+        let forged = format!("cv_{:016x}", block ^ (1 << bit));
+        if let Ok(key) = ids.decode::<ConversationKey>(&forged) {
+            assert!(!(lo..hi).contains(&key.get()), "{forged}");
+        }
+    }
+    // A forged ID resolves to nothing: no row, and the writer refuses it.
+    let forged: ConversationKey = (0xaau64..)
+        .find_map(|n| ids.decode(&format!("cv_{n:016x}")).ok())
+        .expect("a well-formed forgery");
+    let snapshot = durable.load_conversation(forged).await;
+    assert!(
+        matches!(snapshot, Err(Error::Invalid(_) | Error::NotFound)),
+        "{snapshot:?}"
+    );
+}
+
+// ---- membership ----
+
+fn write(fx: Fixture, principal: PrincipalKey, base_revision: u64) -> MemberWrite {
+    MemberWrite {
+        conversation: fx.conversation,
+        principal,
+        base_revision,
+    }
+}
+
+#[tokio::test]
+async fn m2_a_stale_base_revision_is_refused_with_a_typed_error() {
+    let durable = open(&db("m2"));
+    let fx = fixture(&durable).await;
+    let revision = durable
+        .write(move |tx| tx.member_admit(write(fx, fx.owner, 0), Role::Owner, 1))
+        .await
+        .expect("admit")
+        .value;
+    assert_eq!(revision, 1);
+    let error = durable
+        .write(move |tx| tx.member_role(write(fx, fx.owner, 0), Role::Member))
+        .await
+        .expect_err("stale");
+    assert_eq!(error, Error::Stale { current: 1 });
+    // Loading keeps nothing: the stale check is the conditional UPDATE.
+    let snapshot = durable
+        .load_conversation(fx.conversation)
+        .await
+        .expect("load");
+    assert_eq!(snapshot.value.revision, 1);
+    assert_eq!(snapshot.cost.data_statements(), 3, "one query per table");
+    let error = durable
+        .write(move |tx| tx.member_role(write(fx, fx.owner, 0), Role::Member))
+        .await
+        .expect_err("stale after a load");
+    assert_eq!(error, Error::Stale { current: 1 });
+    assert_eq!(
+        durable.live_sizes().await.expect("sizes"),
+        LiveSizes { tenants: 0 },
+        "a load keeps no entry"
+    );
+    let done = durable
+        .write(move |tx| tx.member_role(write(fx, fx.owner, 1), Role::Moderator))
+        .await
+        .expect("current");
+    assert_eq!(done.value, 2);
+    assert_eq!(done.cost.data_statements(), 2, "revision UPDATE + record");
+    // A rolled-back write rolls the raised revision back with it.
+    let error = durable
+        .write(move |tx| {
+            tx.member_role(write(fx, fx.owner, 2), Role::Member)?;
+            Err::<(), _>(Error::Invalid("caller gave up"))
+        })
+        .await
+        .expect_err("rolled back");
+    assert_eq!(error, Error::Invalid("caller gave up"));
+    durable
+        .write(move |tx| tx.member_role(write(fx, fx.owner, 2), Role::Member))
+        .await
+        .expect("revision 2 is still current");
+    // The revision is raised first. A record that is then refused poisons
+    // the job, so even a closure that swallows the refusal cannot commit
+    // the raised revision without its record.
+    let error = durable
+        .write(move |tx| {
+            let refused = tx.member_admit(write(fx, fx.owner, 3), Role::Member, 1);
+            assert_eq!(
+                refused,
+                Err(Error::Conflict(
+                    "member is active or the epoch is not newer"
+                ))
+            );
             Ok(())
         })
         .await
         .expect_err("poisoned");
-    assert_eq!(error, Error::Invalid("call cannot end before its answer"));
-    let stored = durable
-        .read(|r| r.call("call-1"))
+    assert_eq!(
+        error,
+        Error::Conflict("member is active or the epoch is not newer")
+    );
+    let error = durable
+        .write(move |tx| tx.member_role(write(fx, fx.owner, 4), Role::Member))
         .await
-        .expect("read")
-        .value
-        .expect("row");
-    assert_eq!(stored.ended_at, None);
+        .expect_err("still 3");
+    assert_eq!(error, Error::Stale { current: 3 });
+    // A conversation key in a reserved block with no row is NotFound; the
+    // miss read is the only read, and only on refusal.
+    let unknown = MemberWrite {
+        conversation: fx.new_conversation_key(),
+        ..write(fx, fx.owner, 0)
+    };
+    let error = durable
+        .write(move |tx| tx.member_role(unknown, Role::Member))
+        .await
+        .expect_err("no row");
+    assert_eq!(error, Error::NotFound);
 }
 
-// ---- worker ----
+#[tokio::test]
+async fn m3_admission_depart_and_return_follow_the_epoch() {
+    let durable = open(&db("m3"));
+    let fx = fixture(&durable).await;
+    durable
+        .write(move |tx| tx.member_admit(write(fx, fx.owner, 0), Role::Member, 1))
+        .await
+        .expect("admit");
+    let error = durable
+        .write(move |tx| tx.member_admit(write(fx, fx.owner, 1), Role::Member, 2))
+        .await
+        .expect_err("already active");
+    assert!(matches!(error, Error::Conflict(_)));
+    durable
+        .write(move |tx| tx.member_depart(write(fx, fx.owner, 1)))
+        .await
+        .expect("depart");
+    let error = durable
+        .write(move |tx| tx.member_depart(write(fx, fx.owner, 2)))
+        .await
+        .expect_err("not active");
+    assert!(matches!(error, Error::Conflict(_)));
+    let error = durable
+        .write(move |tx| tx.member_admit(write(fx, fx.owner, 2), Role::Member, 1))
+        .await
+        .expect_err("epoch not newer");
+    assert!(matches!(error, Error::Conflict(_)));
+    durable
+        .write(move |tx| tx.member_admit(write(fx, fx.owner, 2), Role::Member, 2))
+        .await
+        .expect("return at epoch 2");
+    let snapshot = durable
+        .load_conversation(fx.conversation)
+        .await
+        .expect("load")
+        .value;
+    assert_eq!(snapshot.revision, 3);
+    assert_eq!(
+        snapshot.members,
+        vec![Member {
+            principal: fx.owner,
+            role: Role::Member,
+            epoch: 2,
+            active: true
+        }]
+    );
+}
 
 #[tokio::test]
-async fn waiters_are_woken_by_the_commit_not_by_polling() {
+async fn m4_a_principal_of_another_tenant_is_refused() {
+    let durable = open(&db("m4"));
+    let fx = fixture(&durable).await;
+    let stranger = provisioned(&durable, "tenant-2", "identity-1").await;
+    let error = durable
+        .write(move |tx| tx.member_admit(write(fx, stranger, 0), Role::Member, 1))
+        .await
+        .expect_err("foreign tenant");
+    assert_eq!(
+        error,
+        Error::Forbidden("principal belongs to another tenant")
+    );
+}
+
+#[tokio::test]
+async fn m6_invitations_close_once_and_expiry_is_computed() {
+    let durable = open(&db("m6"));
+    let fx = fixture(&durable).await;
+    let soon = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64
+        + 300;
+    let error = durable
+        .write(move |tx| tx.invitation_issue(write(fx, fx.owner, 0), Role::Member, 1_000))
+        .await
+        .expect_err("already expired");
+    assert_eq!(error, Error::Invalid("invitation expiry"));
+    let (invite, revision) = durable
+        .write(move |tx| tx.invitation_issue(write(fx, fx.owner, 0), Role::Member, soon))
+        .await
+        .expect("issue")
+        .value;
+    let (later, revision) = durable
+        .write(move |tx| {
+            tx.invitation_issue(write(fx, fx.owner, revision), Role::Observer, soon + 60_000)
+        })
+        .await
+        .expect("issue")
+        .value;
+    let revision = durable
+        .write(move |tx| {
+            tx.invitation_close(
+                later,
+                write(fx, fx.owner, revision),
+                InvitationState::Rejected,
+            )
+        })
+        .await
+        .expect("reject")
+        .value;
+    let error = durable
+        .write(move |tx| {
+            tx.invitation_close(
+                later,
+                write(fx, fx.owner, revision),
+                InvitationState::Accepted,
+            )
+        })
+        .await
+        .expect_err("closed once");
+    assert_eq!(error, Error::Conflict("invitation is not pending"));
+    // After expires_at passes, the pending invitation is not loaded and
+    // cannot be accepted; nothing wrote an "expired" state.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let snapshot = durable
+        .load_conversation(fx.conversation)
+        .await
+        .expect("load")
+        .value;
+    assert!(snapshot.invitations.is_empty());
+    let error = durable
+        .write(move |tx| {
+            tx.invitation_close(
+                invite,
+                write(fx, fx.owner, revision),
+                InvitationState::Accepted,
+            )
+        })
+        .await
+        .expect_err("expired");
+    assert_eq!(error, Error::Conflict("invitation is not pending"));
+    durable
+        .write(move |tx| {
+            tx.invitation_close(
+                invite,
+                write(fx, fx.owner, revision),
+                InvitationState::Revoked,
+            )
+        })
+        .await
+        .expect("an expired invitation may still be revoked");
+}
+
+#[tokio::test]
+async fn m8_the_load_refuses_a_conversation_beyond_its_bounds() {
+    let durable = open(&db("m8"));
+    let fx = fixture(&durable).await;
+    let members = principals(&durable, fx, "member", 257).await;
+    durable
+        .write(move |tx| {
+            let mut revision = 0;
+            for p in members {
+                revision = tx.member_admit(write(fx, p, revision), Role::Member, 1)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("257 members");
+    let error = durable
+        .load_conversation(fx.conversation)
+        .await
+        .expect_err("over bounds");
+    assert_eq!(
+        error,
+        Error::Invalid("conversation exceeds the load bounds")
+    );
+}
+
+// ---- worker and group commit ----
+
+#[tokio::test]
+async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
+    let path = db("w1");
+    let durable = std::sync::Arc::new(open(&path));
+    let fx = fixture(&durable).await;
+    let (hold, release) = std::sync::mpsc::channel::<()>();
+    // Block the worker so the next jobs queue up and drain as one group.
+    let blocker = durable
+        .try_write(move |_tx| {
+            let _ = release.recv();
+            Ok(())
+        })
+        .expect("blocker");
+    let mut pending = Vec::new();
+    for n in 0..10 {
+        let id = format!("op-{n}").into_bytes();
+        let job = durable
+            .try_write(move |tx| {
+                let handle = tx.accept(intent(fx, &id)).map(accepted)?;
+                if n % 3 == 0 {
+                    // Fails after its INSERT ran: only its savepoint rolls back.
+                    return Err(Error::Invalid("job failed"));
+                }
+                Ok(handle)
+            })
+            .expect("queued");
+        pending.push((n, job));
+    }
+    hold.send(()).expect("release");
+    blocker.wait().await.expect("blocker");
+    let mut committed = 0;
+    for (n, job) in pending {
+        match job.wait().await {
+            Ok(done) => {
+                assert!(n % 3 != 0);
+                assert!(done.group > 1, "drained as a group: {}", done.group);
+                committed += 1;
+            }
+            Err(error) => {
+                assert_eq!(n % 3, 0);
+                assert_eq!(error, Error::Invalid("job failed"));
+            }
+        }
+    }
+    assert_eq!(committed, 6);
+    assert_eq!(count(&path, "durable_operations"), 6);
+    assert_eq!(durable.counters().live_operations, 6);
+    // Keys stayed dense across the rolled-back savepoints.
+    let c = rusqlite::Connection::open(&path).expect("open");
+    let max: i64 = c
+        .query_row("SELECT max(op_k) FROM durable_operations", [], |r| r.get(0))
+        .expect("max");
+    assert_eq!(max, 6);
+}
+
+#[tokio::test]
+async fn w2_a_group_stops_at_the_byte_cap_without_a_hold_timer() {
+    let path = db("w2");
+    let durable = std::sync::Arc::new(
+        Durable::open(
+            &path,
+            Config {
+                group_bytes: 1,
+                ..metered()
+            },
+        )
+        .expect("open"),
+    );
+    let fx = fixture(&durable).await;
+    let (hold, release) = std::sync::mpsc::channel::<()>();
+    let blocker = durable
+        .try_write(move |_tx| {
+            let _ = release.recv();
+            Ok(())
+        })
+        .expect("blocker");
+    let jobs: Vec<_> = (0..4)
+        .map(|n| {
+            let id = format!("op-{n}").into_bytes();
+            durable
+                .try_write(move |tx| tx.accept(intent(fx, &id)).map(|_| ()))
+                .expect("queued")
+        })
+        .collect();
+    hold.send(()).expect("release");
+    blocker.wait().await.expect("blocker");
+    for job in jobs {
+        // Each job exceeds the 1-byte cap, so each commits its transaction.
+        // The blocker (no bytes) may share the first transaction.
+        assert!(job.wait().await.expect("job").group <= 2);
+    }
+}
+
+#[tokio::test]
+async fn w3_waiters_are_woken_by_the_commit_not_by_polling() {
     let durable = std::sync::Arc::new(open(&db("wake")));
-    let handle = accept(&durable, "op-1").await;
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
+    let op = handle.op();
     let waiting = {
         let durable = durable.clone();
-        tokio::spawn(async move { durable.wait_outcome(key("op-1")).await })
+        tokio::spawn(async move { durable.wait_outcome(op).await })
     };
     let journal = {
         let durable = durable.clone();
-        tokio::spawn(async move { durable.wait_journal("identity-1".into(), 0).await })
+        tokio::spawn(async move {
+            durable
+                .wait_journal(fx.owner, vec![fx.conversation], 0)
+                .await
+        })
     };
     tokio::task::yield_now().await;
     let link = handle.link();
     durable
         .write(move |tx| {
-            tx.append(&[entry("j-done", Some(&link))])?;
+            let r = [member(fx)];
+            tx.append(&event(fx, EventKind::OperationCompleted, Some(&link), &r))?;
             tx.finish(handle, Outcome::Succeeded(None))
         })
         .await
@@ -889,18 +1649,18 @@ async fn waiters_are_woken_by_the_commit_not_by_polling() {
     assert_eq!(record.state, OperationState::Succeeded);
     let entries = journal.await.expect("join").expect("journal");
     assert_eq!(entries.len(), 1);
-    let error = durable
-        .wait_outcome(key("never"))
-        .await
-        .expect_err("unknown");
+    let forged: OpKey = durable
+        .ids()
+        .decode("op_0000000000000099")
+        .expect("well-formed");
+    let error = durable.wait_outcome(forged).await.expect_err("unknown");
     assert_eq!(error, Error::NotFound);
 }
 
 #[tokio::test]
-async fn a_full_queue_refuses_try_write_instead_of_waiting() {
-    let path = db("busy");
+async fn w4_a_full_queue_refuses_try_write_instead_of_waiting() {
     let durable = Durable::open(
-        &path,
+        &db("busy"),
         Config {
             queue: 1,
             ..metered()
@@ -908,7 +1668,6 @@ async fn a_full_queue_refuses_try_write_instead_of_waiting() {
     )
     .expect("open");
     let (hold, release) = std::sync::mpsc::channel::<()>();
-    // The worker runs this job and blocks, so the queue then fills.
     let first = durable
         .try_write(move |_tx| {
             let _ = release.recv();
@@ -916,9 +1675,10 @@ async fn a_full_queue_refuses_try_write_instead_of_waiting() {
         })
         .expect("first");
     let mut refused = false;
+    let mut queued = Vec::new();
     for _ in 0..1000 {
         match durable.try_write(|_tx| Ok(())) {
-            Ok(_) => continue,
+            Ok(job) => queued.push(job),
             Err(Error::Busy) => {
                 refused = true;
                 break;
@@ -929,4 +1689,419 @@ async fn a_full_queue_refuses_try_write_instead_of_waiting() {
     assert!(refused, "a bounded queue refuses once full");
     hold.send(()).expect("release");
     first.wait().await.expect("first completes");
+    for job in queued {
+        job.wait().await.expect("queued completes");
+    }
+}
+
+// ---- mutation follow-ups: group cap, lone failure, checkpoint cadence,
+// cross-conversation waiters, per-tenant counts, owner epoch ----
+
+/// Queue `n` jobs behind a running blocker and return each job's group
+/// size. The blocker commits alone, so the queued jobs drain together.
+async fn groups_of(n: usize, cap: usize) -> Vec<usize> {
+    let durable = std::sync::Arc::new(
+        Durable::open(
+            &db(&format!("cap-{n}-{cap}")),
+            Config {
+                group_jobs: cap,
+                queue: 2048,
+                ..metered()
+            },
+        )
+        .expect("open"),
+    );
+    let fx = fixture(&durable).await;
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let (hold, release) = std::sync::mpsc::channel::<()>();
+    let blocker = durable
+        .try_write(move |_tx| {
+            let _ = started_tx.send(());
+            let _ = release.recv();
+            Ok(())
+        })
+        .expect("blocker");
+    started.recv().expect("the blocker is running");
+    let jobs: Vec<_> = (0..n)
+        .map(|_| {
+            durable
+                .try_write(move |tx| {
+                    tx.append(&event(
+                        fx,
+                        EventKind::ConnectionReplaced,
+                        None,
+                        &[member(fx)],
+                    ))
+                })
+                .expect("queued")
+        })
+        .collect();
+    hold.send(()).expect("release");
+    assert_eq!(blocker.wait().await.expect("blocker").group, 1);
+    let mut groups = Vec::new();
+    for job in jobs {
+        groups.push(job.wait().await.expect("job").group);
+    }
+    groups
+}
+
+#[tokio::test]
+async fn w5_a_group_never_exceeds_the_job_cap_at_255_256_and_257() {
+    let groups = groups_of(255, 256).await;
+    assert!(groups.iter().all(|g| *g == 255), "one group of 255");
+    let groups = groups_of(256, 256).await;
+    assert!(groups.iter().all(|g| *g == 256), "one group of 256");
+    let groups = groups_of(257, 256).await;
+    assert_eq!(groups.iter().filter(|g| **g == 256).count(), 256);
+    assert_eq!(groups.iter().filter(|g| **g == 1).count(), 1);
+    assert_eq!(
+        *groups.last().expect("last"),
+        1,
+        "the 257th waits for the next group"
+    );
+    // A small cap is a cap too.
+    let groups = groups_of(7, 3).await;
+    assert_eq!(groups, vec![3, 3, 3, 3, 3, 3, 1]);
+}
+
+#[tokio::test]
+async fn w6_a_lone_job_that_fails_or_aborts_leaves_no_transaction_open() {
+    let path = db("w6");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let append = move |tx: &mut Tx<'_>| {
+        tx.append(&event(
+            fx,
+            EventKind::ConnectionReplaced,
+            None,
+            &[member(fx)],
+        ))
+    };
+    // A lone job returns an error after writing.
+    let error = durable
+        .write(move |tx| {
+            append(tx)?;
+            Err::<(), _>(Error::Invalid("lone failure"))
+        })
+        .await
+        .expect_err("fails");
+    assert_eq!(error, Error::Invalid("lone failure"));
+    assert_eq!(durable.write(append).await.expect("next").value, 1);
+    // A lone job whose transaction SQLite aborted.
+    let error = durable
+        .write(move |tx| {
+            append(tx)?;
+            tx.fault_abort_transaction();
+            Ok(())
+        })
+        .await
+        .expect_err("aborted");
+    assert_eq!(error, Error::Storage);
+    let done = durable.write(append).await.expect("the next job commits");
+    assert_eq!(done.value, 2, "the aborted fact left no trace");
+    assert_eq!(count(&path, "durable_journal_events_p1"), 2);
+    // A lone job that is poisoned and swallows its error.
+    let error = durable
+        .write(move |tx| {
+            append(tx)?;
+            let _ = tx.member_role(write(fx, fx.owner, 99), Role::Member);
+            let _ = tx.member_admit(write(fx, fx.owner, 0), Role::Owner, 1);
+            let _ = tx.member_admit(write(fx, fx.owner, 1), Role::Owner, 1);
+            Ok(())
+        })
+        .await
+        .expect_err("poisoned");
+    assert_eq!(
+        error,
+        Error::Conflict("member is active or the epoch is not newer")
+    );
+    assert_eq!(durable.write(append).await.expect("next").value, 3);
+    assert_eq!(durable.counters().journal_events, 3);
+}
+
+#[tokio::test]
+async fn w7_checkpoints_are_requested_every_n_commits_and_bound_the_wal() {
+    let run = |every: u32, name: &'static str| async move {
+        let path = db(name);
+        let durable = Durable::open(
+            &path,
+            Config {
+                checkpoint_every: every,
+                ..metered()
+            },
+        )
+        .expect("open");
+        let fx = fixture(&durable).await;
+        let base = durable.checkpoint_requests();
+        for _ in 0..300 {
+            durable
+                .write(move |tx| {
+                    tx.append(&event(
+                        fx,
+                        EventKind::ConnectionReplaced,
+                        None,
+                        &[member(fx)],
+                    ))
+                })
+                .await
+                .expect("append");
+        }
+        let requests = durable.checkpoint_requests() - base;
+        let wal = std::fs::metadata(format!("{}-wal", path.display()))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let side = rusqlite::Connection::open(&path).expect("side");
+        let frames: (i64, i64, i64) = side
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("frames");
+        let restarts = durable.wal_restarts();
+        println!(
+            "w7 every={every} requests={requests} restarts={restarts} wal_bytes={wal} frames={frames:?}"
+        );
+        durable.close();
+        (requests, (wal, frames.1, restarts))
+    };
+    let (requests, _) = run(7, "w7-every-7").await;
+    // The fixture's own commits count too: 300 more commits cross 300/7
+    // multiples, give or take the fixture's offset.
+    assert!((42..=44).contains(&requests), "{requests}");
+    let (requests, bounded) = run(10, "w7-every-10").await;
+    assert!((30..=31).contains(&requests), "{requests}");
+    let (requests, unbounded) = run(0, "w7-never").await;
+    assert_eq!(requests, 0);
+    assert_eq!(unbounded.2, 0);
+    // Without checkpoints the WAL holds every commit's frames. With them the
+    // WAL restarts even though the writer never pauses between commits, and
+    // holds a fraction of that.
+    assert!(bounded.2 > 0, "the WAL restarted: {bounded:?}");
+    assert!(
+        bounded.1 * 4 < unbounded.1 && bounded.0 * 4 < unbounded.0,
+        "checkpointed WAL {bounded:?} against {unbounded:?}"
+    );
+}
+
+#[tokio::test]
+async fn w8_a_journal_waiter_ignores_facts_in_conversations_it_did_not_name() {
+    let durable = std::sync::Arc::new(open(&db("w8")));
+    let fx = fixture(&durable).await;
+    let key = fx.new_conversation_key();
+    let other = durable
+        .write(move |tx| tx.new_conversation(fx.tenant, key))
+        .await
+        .expect("conversation")
+        .value;
+    let waiting = {
+        let durable = durable.clone();
+        tokio::spawn(async move {
+            durable
+                .wait_journal(fx.owner, vec![fx.conversation], 0)
+                .await
+        })
+    };
+    // Make sure the waiter is registered: a read runs after it.
+    tokio::task::yield_now().await;
+    durable.read(|_| Ok(())).await.expect("barrier");
+    // A fact for the same recipient in another conversation.
+    let elsewhere = durable
+        .write(move |tx| {
+            let r = [member(fx)];
+            let mut e = event(fx, EventKind::ConnectionReplaced, None, &r);
+            e.conversation = other;
+            tx.append(&e)
+        })
+        .await
+        .expect("elsewhere")
+        .value;
+    // Then one in the named conversation.
+    let here = durable
+        .write(move |tx| {
+            tx.append(&event(
+                fx,
+                EventKind::ConnectionReplaced,
+                None,
+                &[member(fx)],
+            ))
+        })
+        .await
+        .expect("here")
+        .value;
+    let entries = tokio::time::timeout(std::time::Duration::from_secs(30), waiting)
+        .await
+        .expect("the waiter was kept, not dropped")
+        .expect("join")
+        .expect("journal");
+    let seqs: Vec<i64> = entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, vec![here], "woken by its own conversation only");
+    assert!(elsewhere < here);
+}
+
+#[tokio::test]
+async fn w9_per_tenant_counts_through_the_public_call() {
+    let durable = open(&db("w9"));
+    let fx = fixture(&durable).await;
+    let stranger = provisioned(&durable, "tenant-2", "identity-2").await;
+    assert_eq!(
+        durable
+            .tenant_counts(stranger.tenant())
+            .await
+            .expect("counts"),
+        TenantCounts::default()
+    );
+    for n in 0..3 {
+        let handle = accept(&durable, fx, &format!("op-{n}")).await;
+        durable
+            .write(move |tx| {
+                let link = handle.link();
+                let r = [member(fx)];
+                tx.append(&event(fx, EventKind::OperationCompleted, Some(&link), &r))?;
+                tx.finish(handle, Outcome::Succeeded(None))
+            })
+            .await
+            .expect("pair");
+    }
+    let counts = durable.tenant_counts(fx.tenant).await.expect("counts");
+    assert_eq!(
+        counts,
+        TenantCounts {
+            operations: 3,
+            deliveries: 3
+        }
+    );
+    assert_eq!(
+        durable
+            .tenant_counts(stranger.tenant())
+            .await
+            .expect("counts"),
+        TenantCounts::default(),
+        "another tenant's counts are its own"
+    );
+    // A rolled-back accept is not counted.
+    let error = durable
+        .write(move |tx| {
+            tx.accept(intent(fx, b"rolled"))?;
+            Err::<(), _>(Error::Invalid("rolled back"))
+        })
+        .await
+        .expect_err("rolled back");
+    assert_eq!(error, Error::Invalid("rolled back"));
+    assert_eq!(
+        durable.tenant_counts(fx.tenant).await.expect("counts"),
+        counts
+    );
+    // Purged operations leave the count; deliveries stay until their
+    // period is dropped.
+    durable.close_period().await.expect("close");
+    durable.purge_operations(i64::MAX, 16).await.expect("purge");
+    assert_eq!(
+        durable.tenant_counts(fx.tenant).await.expect("counts"),
+        TenantCounts {
+            operations: 0,
+            deliveries: 3
+        }
+    );
+    durable.drop_period(1).await.expect("drop");
+    assert_eq!(
+        durable.tenant_counts(fx.tenant).await.expect("counts"),
+        TenantCounts::default()
+    );
+}
+
+#[test]
+fn w10_owner_epoch_zero_is_refused_and_one_is_accepted() {
+    let refused = Durable::open(
+        &db("w10-zero"),
+        Config {
+            owner_epoch: 0,
+            ..metered()
+        },
+    )
+    .err();
+    assert_eq!(refused, Some(Error::Invalid("owner epoch")));
+    let durable = Durable::open(
+        &db("w10-one"),
+        Config {
+            owner_epoch: 1,
+            ..metered()
+        },
+    )
+    .expect("epoch 1");
+    assert_eq!(durable.owner_epoch(), 1);
+}
+
+/// A new conversation with `active` active members, `departed` departed
+/// member records and `invited` pending invitations, written in one job.
+async fn bounded_conversation(
+    durable: &Durable,
+    fx: Fixture,
+    pool: &[PrincipalKey],
+    active: usize,
+    departed: usize,
+    invited: usize,
+) -> ConversationKey {
+    let key = fx.new_conversation_key();
+    let pool = pool.to_vec();
+    durable
+        .write(move |tx| {
+            let conversation = tx.new_conversation(fx.tenant, key)?;
+            let mut revision = 0;
+            let w = |principal, base_revision| MemberWrite {
+                conversation,
+                principal,
+                base_revision,
+            };
+            for p in &pool[..active + departed] {
+                revision = tx.member_admit(w(*p, revision), Role::Member, 1)?;
+            }
+            for p in &pool[active..active + departed] {
+                revision = tx.member_depart(w(*p, revision))?;
+            }
+            for p in pool.iter().take(invited) {
+                let (_, next) =
+                    tx.invitation_issue(w(*p, revision), Role::Observer, 4_000_000_000_000)?;
+                revision = next;
+            }
+            Ok(conversation)
+        })
+        .await
+        .expect("conversation")
+        .value
+}
+
+/// The activation load's bounds are exact: 256 active members, 1,024 member
+/// records and 256 pending invitations load; one more of each is refused.
+#[tokio::test]
+async fn m9_the_load_bounds_are_exact() {
+    assert_eq!(
+        (MAX_MEMBERS, MAX_MEMBER_RECORDS, MAX_PENDING_INVITATIONS),
+        (256, 1024, 256)
+    );
+    let durable = open(&db("m9"));
+    let fx = fixture(&durable).await;
+    let pool = principals(&durable, fx, "member", 1025).await;
+    let refused = Err(Error::Invalid("conversation exceeds the load bounds"));
+    let load = |c| {
+        let durable = &durable;
+        async move { durable.load_conversation(c).await.map(|d| d.value) }
+    };
+    // Active members: 256 load, 257 do not.
+    let c = bounded_conversation(&durable, fx, &pool, 256, 0, 0).await;
+    let snapshot = load(c).await.expect("256 active members load");
+    assert_eq!(snapshot.members.iter().filter(|m| m.active).count(), 256);
+    let c = bounded_conversation(&durable, fx, &pool, 257, 0, 0).await;
+    assert_eq!(load(c).await, refused, "257 active members");
+    // Member records: 1,024 load (256 active + 768 departed), 1,025 do not
+    // (with only 256 active, so the record bound alone refuses it).
+    let c = bounded_conversation(&durable, fx, &pool, 256, 768, 0).await;
+    let snapshot = load(c).await.expect("1,024 records load");
+    assert_eq!(snapshot.members.len(), 1024);
+    let c = bounded_conversation(&durable, fx, &pool, 256, 769, 0).await;
+    assert_eq!(load(c).await, refused, "1,025 member records");
+    // Pending invitations: 256 load, 257 do not.
+    let c = bounded_conversation(&durable, fx, &pool, 1, 0, 256).await;
+    let snapshot = load(c).await.expect("256 invitations load");
+    assert_eq!(snapshot.invitations.len(), 256);
+    let c = bounded_conversation(&durable, fx, &pool, 1, 0, 257).await;
+    assert_eq!(load(c).await, refused, "257 pending invitations");
 }

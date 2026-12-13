@@ -1,0 +1,118 @@
+//! The only writer of `durable_tenants` and `durable_principals`.
+//!
+//! Tenants and principals are written by provisioning, when a tenant,
+//! identity, credential or device is created: rare, never per call. Each is
+//! one INSERT with a writer-assigned key; the text ID's UNIQUE index lets
+//! provisioning refuse a duplicate, and nothing on the call path reads it.
+//! The runtime holds the keys in its credential binding and passes them to
+//! every write, so the durable writer keeps no string-to-key map.
+use crate::check::{self, storage};
+use crate::keys::{Keys, PrincipalKey, TenantKey};
+use crate::worker::{Reads, Tx};
+use crate::{Error, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+
+pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
+    let max = |sql: &str| -> Result<i64> {
+        c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))
+            .map(|v| v.unwrap_or(0))
+            .map_err(storage)
+    };
+    keys.tenant = max("SELECT max(tenant_k) FROM durable_tenants")?;
+    keys.principal = max("SELECT max(principal_k) FROM durable_principals")?;
+    Ok(())
+}
+
+impl Tx<'_> {
+    /// Rule P1: provision a tenant. One INSERT; a known `tenant_id` is
+    /// refused with a conflict.
+    pub fn provision_tenant(&mut self, id: &str) -> Result<TenantKey> {
+        check::id(id, "tenant_id")?;
+        let key = self.keys.tenant + 1;
+        let inserted = self
+            .sql
+            .prepare_cached("INSERT INTO durable_tenants(tenant_k,tenant_id) VALUES(?1,?2)")
+            .map_err(storage)?
+            .execute(params![key, id]);
+        match inserted {
+            Ok(1) => {}
+            Err(error) if check::is_unique_violation(&error) => {
+                return Err(Error::Conflict("tenant is already provisioned"))
+            }
+            _ => return Err(Error::Storage),
+        }
+        self.keys.tenant = key;
+        self.bytes += id.len() + 8;
+        Ok(TenantKey(key))
+    }
+
+    /// Rule P2: provision a principal within its tenant. One INSERT; a known
+    /// `(tenant, principal_id)` is refused with a conflict.
+    pub fn provision_principal(&mut self, tenant: TenantKey, id: &str) -> Result<PrincipalKey> {
+        check::id(id, "principal_id")?;
+        check::assigned(tenant.0, self.keys.tenant, "tenant key")?;
+        let key = self.keys.principal + 1;
+        let inserted = self
+            .sql
+            .prepare_cached(
+                "INSERT INTO durable_principals(principal_k,tenant_k,principal_id) VALUES(?1,?2,?3)",
+            )
+            .map_err(storage)?
+            .execute(params![key, tenant.0, id]);
+        match inserted {
+            Ok(1) => {}
+            Err(error) if check::is_unique_violation(&error) => {
+                return Err(Error::Conflict("principal is already provisioned"))
+            }
+            _ => return Err(Error::Storage),
+        }
+        self.keys.principal = key;
+        self.bytes += id.len() + 16;
+        Ok(PrincipalKey {
+            key,
+            tenant: tenant.0,
+        })
+    }
+}
+
+impl Reads<'_> {
+    /// Provisioning and administration only, never the call path: the key
+    /// of a provisioned tenant.
+    pub fn tenant_by_id(&self, id: &str) -> Result<Option<TenantKey>> {
+        self.sql
+            .prepare_cached("SELECT tenant_k FROM durable_tenants WHERE tenant_id=?1")
+            .map_err(storage)?
+            .query_row([id], |r| r.get(0))
+            .optional()
+            .map(|k| k.map(TenantKey))
+            .map_err(storage)
+    }
+
+    /// Provisioning and administration only: a principal's key.
+    pub fn principal_by_id(&self, tenant: TenantKey, id: &str) -> Result<Option<PrincipalKey>> {
+        self.sql
+            .prepare_cached(
+                "SELECT principal_k FROM durable_principals WHERE tenant_k=?1 AND principal_id=?2",
+            )
+            .map_err(storage)?
+            .query_row(params![tenant.0, id], |r| r.get(0))
+            .optional()
+            .map(|k| {
+                k.map(|key| PrincipalKey {
+                    key,
+                    tenant: tenant.0,
+                })
+            })
+            .map_err(storage)
+    }
+
+    /// A principal's text ID, for presenting a stored key.
+    pub fn principal_id(&self, principal: PrincipalKey) -> Result<Option<String>> {
+        self.sql
+            .prepare_cached("SELECT principal_id FROM durable_principals WHERE principal_k=?1")
+            .map_err(storage)?
+            .query_row([principal.key], |r| r.get(0))
+            .optional()
+            .map_err(storage)
+    }
+}

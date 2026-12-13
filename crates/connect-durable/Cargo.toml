@@ -9,14 +9,23 @@ description = "Durable results of Connect commands: operations, journal, externa
 
 # No dependency on connect-store or connect-session-runtime: the service wires
 # the runtime's durable intents to this crate's worker.
+[features]
+# Test-only fault hooks (Tx::fault_abort_transaction). Enabled for this
+# crate's own tests through the self dev-dependency below.
+fault-injection = []
+
 [dependencies]
+hmac.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+connect-durable = { path = ".", features = ["fault-injection"] }
 rusqlite.workspace = true
 tokio.workspace = true
 

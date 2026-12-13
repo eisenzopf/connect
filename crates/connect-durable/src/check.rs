@@ -1,10 +1,12 @@
 //! Rust checks shared by the writers. Each writer calls them before its SQL.
 use crate::{Error, Result};
 
-/// Longest identifier any durable row accepts.
+/// Longest client text identifier (tenant, principal, URI, provider ref).
 pub(crate) const MAX_ID: usize = 256;
-/// Largest intent, outcome or observation document.
-pub(crate) const MAX_DOCUMENT: usize = 64 * 1024;
+/// Longest operation ID, correlation or idempotency key, in bytes.
+pub const MAX_KEY_BYTES: usize = 128;
+/// Largest stored outcome payload.
+pub(crate) const MAX_OUTCOME: usize = 64 * 1024;
 /// Largest journal body.
 pub(crate) const MAX_BODY: usize = 1024 * 1024;
 
@@ -19,41 +21,31 @@ pub(crate) fn optional_id(value: Option<&str>, what: &'static str) -> Result<()>
     value.map_or(Ok(()), |value| id(value, what))
 }
 
-/// Lowercase names such as `connection.replace` or `sip-initial`.
-pub(crate) fn token(value: &str, what: &'static str) -> Result<()> {
-    let valid = (1..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
-    if !valid {
+/// A variable-length binary key: 1 to [`MAX_KEY_BYTES`] bytes.
+pub(crate) fn key_bytes(value: &[u8], what: &'static str) -> Result<()> {
+    if value.is_empty() || value.len() > MAX_KEY_BYTES {
         return Err(Error::Invalid(what));
     }
     Ok(())
 }
 
-/// A SHA-256 digest in lowercase hex.
-pub(crate) fn digest(value: &str) -> Result<()> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(Error::Invalid("digest"));
-    }
-    Ok(())
-}
-
-pub(crate) fn json(value: Option<&str>, max: usize, what: &'static str) -> Result<()> {
-    if let Some(text) = value {
-        if text.len() > max || serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
-            return Err(Error::Invalid(what));
-        }
+pub(crate) fn payload(value: Option<&[u8]>, max: usize, what: &'static str) -> Result<()> {
+    if value.is_some_and(|v| v.is_empty() || v.len() > max) {
+        return Err(Error::Invalid(what));
     }
     Ok(())
 }
 
 pub(crate) fn time(value: i64, what: &'static str) -> Result<()> {
     if value <= 0 {
+        return Err(Error::Invalid(what));
+    }
+    Ok(())
+}
+
+/// A key the writer assigned: between 1 and the highest key assigned so far.
+pub(crate) fn assigned(key: i64, high: i64, what: &'static str) -> Result<()> {
+    if key < 1 || key > high {
         return Err(Error::Invalid(what));
     }
     Ok(())

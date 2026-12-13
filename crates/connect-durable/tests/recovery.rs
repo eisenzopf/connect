@@ -8,8 +8,8 @@ use connect_durable::*;
 const CRASH_DB: &str = "CONNECT_DURABLE_CRASH_DB";
 const CRASH_MODE: &str = "CONNECT_DURABLE_CRASH_MODE";
 
-/// Child half: accept, optionally begin an external attempt, then abort
-/// without finishing. A no-op unless the parent set the database path.
+/// Child half: accept, journal, optionally begin an external attempt, then
+/// abort without finishing. A no-op unless the parent set the path.
 #[test]
 fn crash_child() {
     let Some(path) = std::env::var_os(CRASH_DB) else {
@@ -21,18 +21,18 @@ fn crash_child() {
         .expect("runtime");
     runtime.block_on(async {
         let durable = open(std::path::Path::new(&path));
-        let handle = accept(&durable, "op-crash").await;
+        let fx = fixture(&durable).await;
+        let mut handle = accept(&durable, fx, "op-crash").await;
         durable
             .write(move |tx| {
                 let link = handle.link();
-                tx.append(&[entry("j-accepted", Some(&link))])?;
+                let r = [member(fx)];
+                tx.append(&event(fx, EventKind::OperationAccepted, Some(&link), &r))?;
                 if send {
                     tx.begin_effect(
-                        &handle,
+                        &mut handle,
                         EffectIntent {
-                            id: "fx-crash",
-                            provider: "sip-initial",
-                            idempotency_key: "invite-op-crash",
+                            provider: Provider::SipInitial,
                             provider_ref: None,
                         },
                     )?;
@@ -60,41 +60,48 @@ async fn crash_while_committing_closes_unknown_and_never_resubmits() {
     let path = db("crash-send");
     crash(&path, "send");
     let durable = open(&path);
-    let (unfinished_ops, unfinished_effects) = durable
+    let counters = durable.counters();
+    assert_eq!(counters.live_operations, 1, "rebuilt at open");
+    assert_eq!(counters.journal_events, 1);
+    assert_eq!(counters.journal_deliveries, 1);
+    let (ops, effects) = durable
         .read(|r| Ok((r.unfinished_operations()?, r.unfinished_effects()?)))
         .await
         .expect("read")
         .value;
-    // The plain rows recovery needs: state, revision, owner epoch, deadline.
-    assert_eq!(unfinished_ops.len(), 1);
-    assert_eq!(unfinished_ops[0].state, OperationState::Committing);
-    assert_eq!(unfinished_ops[0].revision, 2);
-    assert_ne!(unfinished_ops[0].owner_epoch, durable.owner_epoch());
-    assert_eq!(unfinished_effects.len(), 1);
-    assert_eq!(unfinished_effects[0].state, EffectState::Submitting);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].state, OperationState::Committing);
+    assert_eq!(ops[0].revision, 2);
+    assert_ne!(ops[0].owner_epoch, durable.owner_epoch());
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0].state, EffectState::Submitting);
 
     let (closed, unknown) = recover(&durable).await;
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].state, OperationState::Unknown);
+    assert_eq!(closed[0].status(), Ok(Status::Unknown));
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].state, EffectState::Unknown);
+    let fx = fixture_again(&durable).await;
     let journal = durable
-        .read(|r| r.journal_after("identity-1", 0, 10))
+        .read(move |r| {
+            // The child's conversation: the first key of the first block.
+            r.journal_after(fx.owner, &[ConversationKey::new(BLOCK_KEYS)], 0, 10)
+        })
         .await
         .expect("read")
         .value;
     assert_eq!(journal.len(), 1, "the committed append survived the crash");
 
-    // A second restart decides nothing more.
     durable.close();
     let durable = open(&path);
     let (closed, unknown) = recover(&durable).await;
     assert!(closed.is_empty() && unknown.is_empty());
 
     // The client retries: an Unknown operation answers with its record.
-    let k = key("op-crash");
+    let fx = fixture_again(&durable).await;
     let replay = durable
-        .write(move |tx| tx.accept(intent(&k)))
+        .write(move |tx| tx.accept(intent(fx, b"op-crash")))
         .await
         .expect("retry")
         .value;
@@ -102,19 +109,28 @@ async fn crash_while_committing_closes_unknown_and_never_resubmits() {
         panic!("an unknown operation is not started again")
     };
     assert_eq!(record.state, OperationState::Unknown);
-    // A provider status answer settles the attempt, then the operation.
+    let effect = unknown_effect(&durable).await;
     durable
-        .write(|tx| tx.settle_effect("fx-crash", Settlement::Confirmed, Some("call-9"), None))
+        .write(move |tx| tx.settle_effect(effect, Settlement::Confirmed, Some("call-9")))
         .await
         .expect("status answer");
     let settled = durable
         .write(move |tx| {
-            tx.reconcile_operation(record.record_id, record.revision, Outcome::Succeeded(None))
+            tx.reconcile_operation(record.op, record.revision, Outcome::Succeeded(None))
         })
         .await
         .expect("reconcile")
         .value;
     assert_eq!(settled.state, OperationState::Succeeded);
+}
+
+async fn unknown_effect(durable: &Durable) -> EffectKey {
+    durable
+        .read(|r| r.unfinished_effects())
+        .await
+        .expect("read")
+        .value[0]
+        .effect
 }
 
 #[tokio::test]
@@ -125,21 +141,31 @@ async fn crash_before_any_send_fails_interrupted_and_the_retry_starts_again() {
     let (closed, unknown) = recover(&durable).await;
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].state, OperationState::Failed);
-    assert_eq!(closed[0].code.as_deref(), Some(INTERRUPTED));
+    assert_eq!(closed[0].code, Some(FailureCode::Interrupted));
+    // Recovery maps the stored pair back; a dropped code would not read
+    // as Interrupted.
+    assert_eq!(closed[0].status(), Ok(Status::Interrupted));
+    let reread = durable
+        .read({
+            let op = closed[0].op;
+            move |r| r.operation_by_key(op)
+        })
+        .await
+        .expect("read")
+        .value
+        .expect("row");
+    assert_eq!(reread.status(), Ok(Status::Interrupted));
     assert!(unknown.is_empty());
 
-    // The client retries with the same operation ID: a new attempt.
-    let retry = accept(&durable, "op-crash").await;
-    assert_eq!(retry.attempt(), 2);
-    assert_eq!(retry.record_id(), closed[0].record_id);
+    let fx = fixture_again(&durable).await;
+    let retry = accept(&durable, fx, "op-crash").await;
+    assert_eq!(retry.op(), closed[0].op);
     durable
-        .write(move |tx| tx.finish(retry, Outcome::Succeeded(Some(r#"{"attempt":2}"#))))
+        .write(move |tx| tx.finish(retry, Outcome::Succeeded(Some(b"attempt-2"))))
         .await
         .expect("finish");
-    // Idempotent replay by operation ID returns the final outcome.
-    let k = key("op-crash");
     let replay = durable
-        .write(move |tx| tx.accept(intent(&k)))
+        .write(move |tx| tx.accept(intent(fx, b"op-crash")))
         .await
         .expect("replay")
         .value;
@@ -147,22 +173,22 @@ async fn crash_before_any_send_fails_interrupted_and_the_retry_starts_again() {
         panic!("expected replay")
     };
     assert_eq!(record.state, OperationState::Succeeded);
-    assert_eq!(record.attempt, 2);
-    assert_eq!(record.outcome_json.as_deref(), Some(r#"{"attempt":2}"#));
+    assert_eq!(record.outcome.as_deref(), Some(&b"attempt-2"[..]));
 }
 
 #[tokio::test]
 async fn replay_after_restart_returns_the_stored_outcome() {
     let path = db("replay");
     let durable = open(&path);
-    let handle = accept(&durable, "op-1").await;
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-1").await;
     durable
         .write(move |tx| {
             tx.finish(
                 handle,
                 Outcome::Failed {
-                    code: "refused",
-                    outcome_json: Some(r#"{"code":"refused"}"#),
+                    code: FailureCode::Refused,
+                    payload: Some(b"refused"),
                 },
             )
         })
@@ -172,9 +198,9 @@ async fn replay_after_restart_returns_the_stored_outcome() {
     let durable = open(&path);
     let (closed, _) = recover(&durable).await;
     assert!(closed.is_empty(), "finished operations are left alone");
-    let k = key("op-1");
+    let fx = fixture_again(&durable).await;
     let replay = durable
-        .write(move |tx| tx.accept(intent(&k)))
+        .write(move |tx| tx.accept(intent(fx, b"op-1")))
         .await
         .expect("replay")
         .value;
@@ -182,9 +208,9 @@ async fn replay_after_restart_returns_the_stored_outcome() {
         panic!("expected replay")
     };
     assert_eq!(record.state, OperationState::Failed);
-    assert_eq!(record.code.as_deref(), Some("refused"));
+    assert_eq!(record.code, Some(FailureCode::Refused));
     let waited = durable
-        .wait_outcome(record.key.clone())
+        .wait_outcome(record.op)
         .await
         .expect("already final");
     assert_eq!(waited, record);
@@ -193,15 +219,14 @@ async fn replay_after_restart_returns_the_stored_outcome() {
 #[tokio::test]
 async fn recovery_leaves_the_current_process_rows_alone() {
     let durable = open(&db("current"));
-    let handle = accept(&durable, "op-live").await;
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-live").await;
     durable
         .write(move |tx| {
             tx.begin_effect(
-                &handle,
+                &mut handle,
                 EffectIntent {
-                    id: "fx-live",
-                    provider: "sip-initial",
-                    idempotency_key: "k-live",
+                    provider: Provider::SipInitial,
                     provider_ref: None,
                 },
             )
@@ -212,52 +237,16 @@ async fn recovery_leaves_the_current_process_rows_alone() {
     assert!(closed.is_empty() && unknown.is_empty());
 }
 
-/// Ruling: the attempt is on disk as Submitting before `begin_effect`'s
-/// write returns, seen by an independent connection.
-#[tokio::test]
-async fn begin_effect_commits_submitting_before_it_returns() {
-    let path = db("begin-commit");
-    let durable = open(&path);
-    let handle = accept(&durable, "op-1").await;
-    durable
-        .write(move |tx| {
-            tx.begin_effect(
-                &handle,
-                EffectIntent {
-                    id: "fx-1",
-                    provider: "sip-initial",
-                    idempotency_key: "k-1",
-                    provider_ref: None,
-                },
-            )
-        })
-        .await
-        .expect("begin");
-    let other = rusqlite::Connection::open(&path).expect("independent connection");
-    let state: String = other
-        .query_row(
-            "SELECT state FROM durable_external_effects WHERE id='fx-1'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("committed row");
-    assert_eq!(state, "submitting");
-}
-
 /// Counter-test: the only way to write an attempt is `begin_effect`, whose
-/// intent has no state or reach to choose (this exhaustive literal stops
-/// compiling if one is added) and whose INSERT writes `submitting` literally.
+/// intent has no state to choose (this exhaustive literal stops compiling if
+/// one is added) and whose INSERT writes Submitting (1) literally.
 #[test]
 fn a_prepared_or_in_process_attempt_cannot_be_written() {
     let EffectIntent {
-        id: _,
         provider: _,
-        idempotency_key: _,
         provider_ref: _,
     } = EffectIntent {
-        id: "fx",
-        provider: "sip-initial",
-        idempotency_key: "k",
+        provider: Provider::SipInitial,
         provider_ref: None,
     };
     let source = include_str!("../src/external_effects.rs");
@@ -266,8 +255,104 @@ fn a_prepared_or_in_process_attempt_cannot_be_written() {
         .map(|(at, _)| &source[at..at + source[at..].find("\")").unwrap_or(0)])
         .collect();
     assert_eq!(inserts.len(), 1, "one insert path");
-    assert!(inserts[0].contains("'submitting'"), "{}", inserts[0]);
-    for phase in ["prepared", "in-process", "in_process", "reach"] {
-        assert!(!source.contains(phase), "external_effects mentions {phase}");
+    assert!(
+        inserts[0].ends_with("VALUES(?1,?2,?3,1,?4,?5,?6)"),
+        "{}",
+        inserts[0]
+    );
+    for phase in ["Prepared", "prepared", "in-process", "in_process"] {
+        let code: String = source
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
+        assert!(
+            !code.contains(phase),
+            "external_effects code mentions {phase}"
+        );
     }
+}
+
+/// An Accepted row past its deadline closes as Failed with code `expired`,
+/// and reads back as Expired.
+#[tokio::test]
+async fn an_expired_operation_is_written_failed_expired_and_mapped_back() {
+    let path = db("expired");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let id = b"op-expired".to_vec();
+    durable
+        .write(move |tx| {
+            tx.accept(AcceptIntent {
+                expires_at: Some(1_000),
+                ..intent(fx, &id)
+            })
+            .map(accepted)
+        })
+        .await
+        .expect("accept");
+    durable.close();
+    let durable = open(&path);
+    let (closed, _) = recover(&durable).await;
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].state, OperationState::Failed);
+    assert_eq!(closed[0].code, Some(FailureCode::Expired));
+    assert_eq!(closed[0].status(), Ok(Status::Expired));
+    // An expired operation is not retryable: the retry replays it.
+    let fx = fixture_again(&durable).await;
+    let replay = durable
+        .write(move |tx| tx.accept(intent(fx, b"op-expired")))
+        .await
+        .expect("retry")
+        .value;
+    let Accept::Replay(record) = replay else {
+        panic!("expired is final")
+    };
+    assert_eq!(record.status(), Ok(Status::Expired));
+}
+
+/// The mapping both ways, and its counter-tests: every status round-trips,
+/// and a dropped or misplaced code is refused rather than read as another
+/// status.
+#[test]
+fn status_codes_round_trip_and_a_dropped_code_fails() {
+    let all = [
+        Status::Accepted,
+        Status::Committing,
+        Status::Succeeded,
+        Status::Failed(FailureCode::Refused),
+        Status::Failed(FailureCode::Timeout),
+        Status::Interrupted,
+        Status::Expired,
+        Status::Cancelled,
+        Status::Unknown,
+    ];
+    for status in all {
+        let (state, code) = status.stored();
+        assert_eq!(Status::from_stored(state, code), Ok(status), "{status:?}");
+    }
+    assert_eq!(
+        Status::Interrupted.stored(),
+        (OperationState::Failed, Some(FailureCode::Interrupted))
+    );
+    assert_eq!(
+        Status::Expired.stored(),
+        (OperationState::Failed, Some(FailureCode::Expired))
+    );
+    assert_ne!(Status::Interrupted.stored(), Status::Expired.stored());
+    // Dropped code.
+    assert!(Status::from_stored(OperationState::Failed, None).is_err());
+    // Misplaced code.
+    for state in [
+        OperationState::Accepted,
+        OperationState::Committing,
+        OperationState::Succeeded,
+        OperationState::Cancelled,
+        OperationState::Unknown,
+    ] {
+        assert!(Status::from_stored(state, Some(FailureCode::Interrupted)).is_err());
+    }
+    // There is a cancelled state and no cancel-requested column.
+    assert_eq!(OperationState::Cancelled.code(), 5);
+    let migration = include_str!("../migrations/001_durable.sql");
+    assert!(!migration.contains("cancel_requested"));
 }

@@ -3,179 +3,175 @@
 Durable results of Connect commands. Live call state stays in
 `connect-session-runtime`. This crate stores only what must survive a restart:
 
-- operations (accepted record and final outcome)
-- journal entries
-- external effects
-- call records
+- operations (accepted record and final outcome, with an outcome payload only
+  when there is one)
+- journal facts (one event row, one narrow delivery row per recipient)
+- external effects (attempts that leave the process)
+- call records (answer and end, append-only)
+- sessions, conversation membership and invitations
 
 The service turns the runtime's durable intents into calls here. This crate
 depends on neither the runtime nor `connect-store`, and `tests/boundaries.rs`
 checks that.
 
+## Schema v3: normalized for carrier write rates
+
+`migrations/001_durable.sql` (the v3 design, replaced in place before any
+production writer existed):
+
+- **No string-to-key map on the write path.** Provisioning writes `tenant_k`
+  and `principal_k` (`tx.provision_tenant`, `tx.provision_principal`: one
+  INSERT each, rare); the runtime carries them in its credential binding and
+  passes `TenantKey::new` / `PrincipalKey::new` to every write.
+- **Runtime keys in durable blocks.** `conversation_k`, `session_k` and
+  `call_k` come from a `KeyAllocator` the runtime holds. Each block of 2^20
+  keys costs one INSERT (`tx.reserve_block(kind)`); a restart reserves a
+  fresh block before assigning, so no key is reused. Writers refuse a key
+  outside every reserved block (in memory, no read).
+- **Writer keys** `op_k`, `effect_k`, `seq`, `invite_k` are dense, assigned
+  inside the transaction from counters seeded at open from `max(key)`; any
+  rollback (savepoint, transaction, failed group) restores them.
+- **IDs that cannot be guessed.** `durable.ids()` is an `IdCodec`: a 64-bit
+  Feistel permutation (10 rounds, HMAC-SHA-256 round function) under the
+  per-installation `Config::id_secret`. `ids.encode(key)` gives
+  `cv_<16 hex>`; `ids.decode::<ConversationKey>(text)` needs no read. A
+  forged or enumerated ID decodes to a key that is not live.
+- **Derived idempotency keys.** The provider idempotency key is
+  `installation_id ‖ effect_k` (`durable.idempotency_key(effect)`), never
+  stored and never indexed.
+- **Operation-ID index as backstop.** The runtime owner answers duplicates
+  from its in-memory window first; `UNIQUE(operation_id, owner_k)` catches
+  the rest. It leads with `operation_id`, so time-ordered IDs (UUIDv7, as
+  our SDKs generate) insert at its right edge.
+- **Operation IDs must be time-ordered from our SDKs.** Every Connect SDK
+  generates UUIDv7-style operation IDs (millisecond clock first), so new
+  IDs land at the right edge of `UNIQUE(operation_id, owner_k)`. Random IDs
+  from third-party clients are accepted, at the measured cost: with 10
+  million existing rows and the file evicted from the OS cache, a lone
+  accept is p50/p99 169/312 µs with time-ordered IDs and 265/14,656 µs
+  (p99 14.7 ms) with random IDs; the same 73 VM steps and about 3.3 pages
+  written either way (`tests/op_index.rs`).
+- **Journal clustered by sequence**, in per-period tables: events keyed by
+  `seq` with one `(conversation_k, seq)` index; deliveries `WITHOUT ROWID`
+  with `PRIMARY KEY (seq, recipient_k)`, so a fact's delivery rows are
+  appended together.
+- Fixed vocabularies are INTEGER codes in `src/codes.rs`, including
+  `CAPACITY`, the one table of budget terms per command derived from what
+  each path writes in connect-store's `budget.rs`.
+- **No caches.** Membership and invitation writes run the conditional
+  `UPDATE durable_conversations SET revision=revision+1 WHERE
+  conversation_k=? AND revision=? AND tenant_k=?` first, then the record:
+  two statements on every path. Only a refusal reads the row, to answer
+  `NotFound`, `Forbidden` or `Stale { current }`. The only in-memory map is
+  the per-tenant counts.
+- No triggers, views, CHECK constraints or foreign-key enforcement. Every
+  rule is a Rust check in the table's one writer module, with a counter-test
+  in `tests/rules.rs`.
+
 ## Opening
 
 ```rust
-let durable = Durable::open(&state_path, Config { owner_epoch, ..Config::default() })?;
+let durable = Durable::open(&state_path, Config {
+    owner_epoch, installation_id, id_secret, ..Config::default()
+})?;
 ```
 
-`owner_epoch` identifies this process. It is stamped on every operation and
-attempt row the process writes.
+`owner_epoch` (a positive `u64`) identifies this process. `installation_id`
+(16 bytes) and `id_secret` (32 bytes) come from the installation's private
+state; all-zero values are refused, and the secret is never stored in the
+database. Opening rebuilds the counters in O(1) (9 bound, ledger and catalog
+reads, the same at any size; `durable.open_cost()`) and the per-tenant
+counts from the closed periods' totals plus a scan of the current period
+(`durable.tenant_rebuild_cost()`). WAL with `synchronous=FULL`; a separate
+thread checkpoints.
 
-## Restart recovery: the runtime decides, this crate writes
+## Writing: one closure is one job; queued jobs share a commit
 
-Opening the store changes no rows. At start-up the service does the
-following in one `write`:
+`durable.write(|tx| ...)` runs the closure on the single worker thread. The
+worker drains the write jobs already queued, up to `Config::group_jobs`
+(256), into one `BEGIN IMMEDIATE ... COMMIT`, with no hold timer: a lone job
+commits at once. Each job in a group runs in its own SAVEPOINT; a job that
+fails rolls back alone. The group commits early when its jobs bound
+`Config::group_bytes` (1 MiB). If the transaction itself fails, every job of
+the group fails and every counter is restored. `try_write` returns
+`Error::Busy` when the queue is full.
 
-1. Read `tx.reads().unfinished_operations()` and `unfinished_effects()`. These
-   are plain rows: record ID, key, state, revision, owner epoch, deadline, and
-   the effect's state and epoch.
-2. Map the rows to the runtime's `recovery::RecoveryInput` and call
-   `recover`.
-3. Apply each decision as a conditional write:
-   - `tx.close_operation(record_id, from_state, from_revision, Close::Interrupted)`
-     for an Accepted row. It becomes Failed with code `interrupted`, and the
-     client may retry it.
-   - `Close::Expired` for an Accepted row past its deadline. It becomes Failed
-     with code `expired`.
-   - `Close::Unknown` for a Committing row.
-   - `tx.close_effect_unknown(id, row_epoch)` for every submitting attempt of
-     a dead process.
+After the checkpoint thread backfills the WAL, the writer copies the few
+frames committed meanwhile, between transactions and after replying, so
+its next transaction restarts the WAL; under sustained writes the WAL
+stays bounded (`durable.wal_restarts()`).
 
-Each write applies only if the row still has the state and revision that
-were read. Rows of the current epoch are refused. Nothing is ever
-resubmitted. When reconciliation later learns the result, call
-`tx.settle_effect` and `tx.reconcile_operation(record_id, revision, outcome)`.
+A native `connection.replace` is four data statements: accept (1 INSERT),
+then its finish with the journal fact (event INSERT, delivery INSERT,
+finish UPDATE).
 
-The file is the same SQLite file connect-store uses. The crate owns only
-`durable_*` tables. See `lib.rs` for how the file is shared and when the
-journal moves here.
+## Retention: periods dropped whole
 
-## Writing: one closure is one transaction
+Closing a period is a **coarse retention-schedule call**, never per-request
+work. It does not scan the period: the writer keeps the current period's
+per-tenant accepts and deliveries in memory (undone with their job, seeded
+at open by the one current-period scan the rebuild already does) and
+writes them as the totals rows, so a close costs the same 8 statements and
+about 510 VM steps (3 tenants) whatever the period's size. A close at
+`period_rows` that fails is logged, counted in
+`durable.period_close_failures()`, and retried one threshold later; writes
+continue in the open period meanwhile. Close rarely (for example daily, from the service's
+retention schedule) or by size. This is entry 9 of the boundary exceptions
+list.
 
-`durable.write(|tx| ...)` runs on the single worker thread inside
-`BEGIN IMMEDIATE ... COMMIT`. It commits when the closure returns `Ok`. If a
-writer refuses a change after its statement already ran, the transaction rolls
-back even when the closure ignores the error. `write` waits for queue space.
-`try_write` returns `Error::Busy` when the queue is full and never waits. Use
-`try_write` on any path that must not wait on storage. Media never calls this
-crate.
+With `Config::period_rows` set, the worker closes the current journal
+period right after the commit that brings it to that many rows (events
+plus deliveries); no clock is involved. `durable.close_period()` closes it
+explicitly. Closing it writes each
+tenant's totals for the period once, records the period's bounds and opens
+the next period's tables. `durable.drop_period(p)` drops the oldest closed
+period's tables whole. `durable.purge_operations(..)` and
+`purge_operation_range(..)` remove finished operations of closed periods and
+add what they actually deleted (`changes()`) to the purge ledger and each
+tenant's purge row.
 
-A replace is two short transactions and four data statements:
+## Counters
 
-```rust
-// At accept: one operation row and its journal entry.
-let key = OperationKey::new(tenant, owner, operation_id);
-let done = durable.write(move |tx| {
-    match tx.accept(AcceptIntent { key: &key, command_type: "connection.replace",
-        digest: &digest, conversation_id: Some(&cid), session_id: Some(&sid),
-        intent_json: None, expires_at: None })? {
-        Accept::New(handle) => {
-            tx.append(&[entry_for(&handle.link(), basis)])?;
-            Ok(Some(handle))
-        }
-        // Same operation ID and digest: answer with the stored record. Check
-        // current authorization before acting on it.
-        Accept::Replay(record) => { reply_with(record); Ok(None) }
-    }
-}).await?;
-
-// At the finish: one update and its journal entry. `finish` consumes the
-// handle, so nothing can finish twice or begin an effect afterwards.
-durable.write(move |tx| {
-    tx.append(&[finished_entry(&handle.link(), basis)])?;
-    tx.finish(handle, Outcome::Succeeded(Some(&outcome_json)))
-}).await?;
-```
-
-A different digest under the same operation ID returns `Error::Conflict`.
-Suppose an operation failed `interrupted` and the client retries it with the
-same digest. The retry is accepted again as a new attempt
-(`handle.attempt()`). A handle from an older attempt can no longer finish it.
-Any other stored row, Unknown included, answers the retry with its record.
-`Outcome::Failed { code, outcome_json }` refuses the codes `interrupted` and
-`expired`, which only close-out writes.
-
-The operations table holds results only: Accepted, then a final outcome.
-Committing is written only by `begin_effect`, immediately before an external
-attempt is sent. Work in memory never writes here.
-
-### Journal
-
-`tx.append(&[JournalEntry { .. }])` runs every check before one INSERT per 16
-rows and returns the assigned sequences. The entry carries
-`Basis { membership, resource_revision }`: the recipient's current membership
-and the resource's current revision, as the runtime knew them when it decided.
-The writer checks the following:
-
-- The frozen participant is the active participant.
-- The epoch is between 1 and the current epoch.
-- No membership is named when none is active.
-- The revision equals the current one.
-- `operation_*` kinds link their operation.
-- The body is valid JSON of at most 1 MiB.
-
-When the entry gives no provenance, the writer derives it the way the old
-`journal_append` did.
-
-### External effects (SIP INVITE, assistant provider calls)
-
-```rust
-durable.write(move |tx| tx.begin_effect(&handle, EffectIntent {
-    id: &effect_id, provider: "sip-initial", idempotency_key: &call_id,
-    provider_ref: None })).await?;      // committed (Submitting) BEFORE sending
-send_invite().await;
-durable.write(move |tx| tx.settle_effect(&effect_id, Settlement::Confirmed,
-    Some(&dialog_id), None)).await?;   // once
-```
-
-`begin_effect` is the only way to write an attempt. It writes the attempt as
-Submitting and marks the operation Committing, so it costs two statements.
-The intent has no field for a state or a reach, so a prepared attempt or an
-in-process effect cannot be recorded. A repeated `(provider, idempotency_key)` is refused, also after the effect
-becomes Unknown or settled. A second settle is refused. A provider reference
-that is already known is never replaced.
-
-### Call records
-
-`tx.call_answered(CallAnswered { .. })` writes the record once, at answer.
-`tx.call_ended(call_id, ended_at, reason)` updates it once, at the end, and
-`ended_at` must not be earlier than `answered_at`. A running call writes
-nothing.
+`durable.counters()`: `live_operations = max(op_k) - purged_total`,
+`journal_events = max(seq) - dropped_seq`, `journal_deliveries = last
+delivery_total - dropped_total`; one atomic load each, published after the
+commit. `durable.tenant_counts(t)`: per-tenant operations and deliveries,
+kept in memory, undone with their job. `tests/counters.rs` checks all of
+them against COUNT(*) under random accept, finish, cancel, close-out,
+rollback, out-of-order purge, period close/drop and reopen.
 
 ## Reading and waiting (no polling)
 
-- `durable.read(|r| r.operation(&key))` returns the record, for status and
-  replay. The read is ordered after every earlier queued write. The other
-  readers are `r.journal_after(recipient, after, limit)`, `r.effect(id)` and
-  `r.call(id)`.
-- `durable.wait_outcome(key).await` returns once the operation is no longer
-  Accepted. The commit that finishes it wakes the caller.
-- `durable.wait_journal(recipient, after).await` returns the recipient's next
-  entries. The commit that appends them wakes the caller.
+`durable.read(|r| ...)` runs after every earlier queued write committed.
+A recipient catching up names its conversations:
+`r.journal_after(recipient, &conversations, after, limit)` range-scans
+events by `(conversation_k, seq)` and point-checks `(seq, recipient_k)`.
+`durable.wait_outcome(op)` and `durable.wait_journal(recipient,
+conversations, after)` are woken by the commit that satisfies them.
 
-## Budgets
+## Restart recovery: the runtime decides, this crate writes
 
-Set `Config { meter: true, .. }` and every `Done` carries a `Cost`. SQLite's
-trace hook counts the statements (`data_statements()` excludes
-BEGIN/COMMIT). A progress handler with period 1 counts the VM steps.
-`tests/budgets.rs` asserts the budget for every call.
+The service reads `unfinished_operations()` and `unfinished_effects()`
+(partial indexes), and applies the runtime's decisions with
+`tx.close_operation(.., Close::Interrupted | Expired | Unknown)` and
+`tx.close_effect_unknown(..)`. Interrupted is written as Failed with code
+`interrupted`, Expired as Failed with code `expired`; `record.status()` maps
+them back and refuses a dropped or misplaced code. There is a Cancelled
+state and no cancel-requested column.
 
-| Call | Data statements | VM steps |
-|---|---|---|
-| Replace (accept and finish, each with one journal entry) | 4 | 369 |
-| Effect begin (marks the operation Committing) | 2 | 135 |
-| Effect settle | 1 | 90 |
-| Call answered | 1 | 40 |
-| Call ended | 1 | 78 |
-| Outcome read | 1 | 30 |
+## Budgets and measurements
 
-VM steps include BEGIN and COMMIT. In a release build, 10,000 accept-plus-finish
-pairs (20,000 commits, WAL, `synchronous=FULL`) take about 3.6 s on the Mac
-Studio.
+`Config { meter: true, .. }` puts SQLite's own statement and VM-step counts
+in every `Done::cost`. `tests/budgets.rs` asserts data statements exactly
+and VM steps against a ceiling for every write. `tests/pages.rs` compares
+the v2 and v3 journal layouts, `tests/op_index.rs` measures the
+operation-ID index at 10 million rows, and `tests/wall_time.rs` measures
+release wall time. The numbers are recorded in
+`.local/wait-tests/durable-v3-progress.txt`.
 
 ## Adding a table
 
-Give it a `durable_` name, one writer module and a migration in
-`migrations/`. Do not add a trigger, view or CHECK constraint. Write a Rust
-check for each rule, a counter-test for each check, and a budget for each
-call.
+Give it a `durable_` name, an INTEGER key, one writer module and a line in
+`migrations/`. No trigger, view, CHECK, REFERENCES or JSON column. Write a
+Rust check for each rule, a counter-test for each check, and a budget for
+each write.
