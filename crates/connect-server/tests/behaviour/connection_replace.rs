@@ -17,6 +17,9 @@ use replace_harness::*;
 
 use connect_client::sdk::{self, MoveInput, MoveTarget, MutationOptions};
 
+#[path = "connection_replace_retired.rs"]
+mod retired;
+
 const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel"];
 
 fn mutation(id: &str) -> MutationOptions {
