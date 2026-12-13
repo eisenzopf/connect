@@ -26,6 +26,7 @@ use crate::replace::effect::MediaEffect;
 use crate::replace::lease::{Lease, LeaseKind, LiveGenerations};
 use crate::replace::live::{LiveRefusal, ReadyInputs, ReplaceLive};
 use connect_protocol::connection_control::OfferIntent;
+use connect_protocol::membership::MemberView;
 use connect_protocol::provisioning::EndpointTransport;
 use connect_protocol::replacement_readiness::Observation;
 
@@ -182,6 +183,11 @@ pub fn check_target_transport(
 #[derive(Clone)]
 pub struct TargetOffer<'a> {
     pub intent: &'a OfferIntent,
+    /// The authenticated identity that signed the offer.
+    pub principal: &'a str,
+    /// The owner's current membership of that principal in the target
+    /// conversation (was `current_member(principal, read.target())`).
+    pub member: Option<&'a MemberView>,
     pub physical: Physical,
     pub webrtc_host: bool,
     /// The original reservation was cancelled.
@@ -189,6 +195,22 @@ pub struct TargetOffer<'a> {
     pub now: i64,
     /// The original reservation's deadline.
     pub deadline: i64,
+}
+
+/// The signing principal must be a current, active member of the target
+/// conversation, at the membership epoch the snapshot's target holds.
+/// Checked before any Core call.
+fn current_member(offer: &TargetOffer<'_>, conversation: &str, actor: &MemberView) -> Result<()> {
+    let member = offer.member.ok_or_else(Refusal::forbidden)?;
+    if !member.active
+        || member.identity_id != offer.principal
+        || member.conversation_id != conversation
+        || member.participant_id != actor.participant_id
+        || member.membership_epoch != actor.membership_epoch
+    {
+        return Err(Refusal::forbidden());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +238,12 @@ pub fn begin_allocation(
     if offer.cancelled || offer.now >= offer.deadline {
         return Err(Refusal::forbidden());
     }
+    let allocation = ReplaceLive::need(&live.allocation, "allocation")?;
+    current_member(
+        offer,
+        &preparation.context.conversation_id,
+        &allocation.target.actor,
+    )?;
     match &state.allocation {
         Some(Phase::Done { intent, physical })
             if intent == offer.intent && *physical == offer.physical.id =>
@@ -283,11 +311,11 @@ pub fn complete_allocation(
         }) if held == lease => intent.clone(),
         _ => return Err((Vec::new(), LiveRefusal::Stale.into())),
     };
-    let device = live
-        .preparation
-        .as_ref()
-        .map(|p| p.context.target_device_id.clone())
-        .unwrap_or_default();
+    // A missing field refuses; there is no fallback (and no Core call).
+    let device = match ReplaceLive::need(&live.preparation, "preparation") {
+        Ok(preparation) => preparation.context.target_device_id.clone(),
+        Err(refusal) => return Err((Vec::new(), refusal.into())),
+    };
     let prepared = control.prepare(&original, &device).is_ok();
     let seen = observed();
     let valid = prepared

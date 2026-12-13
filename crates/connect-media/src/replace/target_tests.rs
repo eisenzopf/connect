@@ -1,7 +1,7 @@
 use super::*;
 use crate::replace::control::FakeParticipantControl;
 use crate::replace::live::{
-    ConnectionProjection, LiveCredential, NativeMedia, Preparation, ReplaceContext,
+    Allocation, ConnectionProjection, LiveCredential, NativeMedia, Preparation, ReplaceContext,
     SessionProjection, SourceMedia, TargetMedia,
 };
 use connect_protocol::connection_control::PreparedConnection;
@@ -42,6 +42,22 @@ fn context(transport: EndpointTransport) -> ReplaceContext {
     }
 }
 
+fn member() -> MemberView {
+    MemberView {
+        participant_id: "p1".into(),
+        conversation_id: "c1".into(),
+        identity_id: "i1".into(),
+        kind: IdentityKind::Human,
+        role: "member".into(),
+        membership_epoch: 1,
+        active: true,
+        removal_reason: None,
+    }
+}
+
+/// The owner's current membership of the signing principal.
+static MEMBER: std::sync::LazyLock<MemberView> = std::sync::LazyLock::new(member);
+
 fn session() -> SessionProjection {
     SessionProjection {
         session: SessionView {
@@ -59,16 +75,7 @@ fn session() -> SessionProjection {
             updated_at: 1,
             ended_reason: None,
         },
-        actor: MemberView {
-            participant_id: "p1".into(),
-            conversation_id: "c1".into(),
-            identity_id: "i1".into(),
-            kind: IdentityKind::Human,
-            role: "member".into(),
-            membership_epoch: 1,
-            active: true,
-            removal_reason: None,
-        },
+        actor: member(),
         conversation_revision: 1,
         present: true,
     }
@@ -137,6 +144,11 @@ fn live(owner: &LiveGenerations) -> ReplaceLive {
             target: connection("phone", 5, EndpointTransport::Quic),
             expires_at: DEADLINE + 60,
         })),
+        allocation: Some(Arc::new(Allocation {
+            source: prepared.clone(),
+            target: session(),
+            target_intent: None,
+        })),
         preparation: Some(prepared),
         credential: Some(LiveCredential {
             credential_id: "cred-1".into(),
@@ -175,6 +187,8 @@ const QUIC: Physical = Physical {
 fn offer(intent: &OfferIntent) -> TargetOffer<'_> {
     TargetOffer {
         intent,
+        principal: "i1",
+        member: Some(&MEMBER),
         physical: QUIC,
         webrtc_host: false,
         cancelled: false,
@@ -459,6 +473,119 @@ fn a_start_lease_moved_after_the_snapshot_makes_the_start_uncertain() {
     owner.revoke(LeaseKind::Start, "op-1");
     assert!(complete_start(&mut state, &owner, &snapshot, &lease, true, false).is_err());
     assert!(!state.started());
+}
+
+/// The adversarial review's fix: a completion whose snapshot lacks the
+/// preparation refuses before Core; it never prepares an empty device.
+#[test]
+fn a_completion_without_the_preparation_refuses_before_core() {
+    let mut owner = LiveGenerations::default();
+    let mut state = TargetState::default();
+    let i = intent("t-1");
+    let (lease, _) = begun(alloc(&mut state, &mut owner, &offer(&i)).expect("begun"));
+    let unprepared = ReplaceLive {
+        preparation: None,
+        ..live(&owner)
+    };
+    let fake = FakeParticipantControl::default();
+    let refused = complete_allocation(&mut state, &owner, &unprepared, &lease, QUIC, &fake, || {
+        LIVE_OBSERVED
+    });
+    assert_eq!(
+        refused.expect_err("refused"),
+        (Vec::new(), LiveRefusal::Missing("preparation").into())
+    );
+    assert!(fake.calls().is_empty(), "no Core call");
+    assert!(!state.allocated());
+    // Still pending: a full snapshot completes it.
+    complete_allocation(
+        &mut state,
+        &owner,
+        &live(&owner),
+        &lease,
+        QUIC,
+        &fake,
+        || LIVE_OBSERVED,
+    )
+    .expect("allocated");
+    assert_eq!(fake.calls().len(), 1);
+}
+
+/// Was `current_member(principal, read.target())` before Core: the signer
+/// must be the current, active member the target holds.
+#[test]
+fn an_allocation_needs_the_signer_to_be_a_current_member() {
+    let i = intent("t-1");
+    let cases: Vec<(&str, MemberView, &str)> = vec![
+        (
+            "inactive",
+            MemberView {
+                active: false,
+                ..member()
+            },
+            "i1",
+        ),
+        ("other identity", member(), "i2"),
+        (
+            "other conversation",
+            MemberView {
+                conversation_id: "c2".into(),
+                ..member()
+            },
+            "i1",
+        ),
+        (
+            "other participant",
+            MemberView {
+                participant_id: "p2".into(),
+                ..member()
+            },
+            "i1",
+        ),
+        (
+            "stale epoch",
+            MemberView {
+                membership_epoch: 2,
+                ..member()
+            },
+            "i1",
+        ),
+    ];
+    for (name, m, principal) in &cases {
+        let mut owner = LiveGenerations::default();
+        let mut state = TargetState::default();
+        let signed = TargetOffer {
+            principal,
+            member: Some(m),
+            ..offer(&i)
+        };
+        assert_eq!(
+            alloc(&mut state, &mut owner, &signed),
+            Err(Refusal::forbidden()),
+            "{name}"
+        );
+        assert_eq!(state, TargetState::default(), "{name}: nothing begun");
+    }
+    let mut owner = LiveGenerations::default();
+    let mut state = TargetState::default();
+    let no_member = TargetOffer {
+        member: None,
+        ..offer(&i)
+    };
+    assert_eq!(
+        alloc(&mut state, &mut owner, &no_member),
+        Err(Refusal::forbidden())
+    );
+    let no_allocation = ReplaceLive {
+        allocation: None,
+        ..live(&owner)
+    };
+    let refused = begin_allocation(&mut state, &mut owner, &no_allocation, &offer(&i));
+    assert_eq!(refused.expect_err("refused").code, "not-ready");
+    assert!(
+        alloc(&mut state, &mut owner, &offer(&i)).is_ok(),
+        "the current member"
+    );
 }
 
 #[test]
