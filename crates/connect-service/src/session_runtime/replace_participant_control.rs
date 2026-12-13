@@ -127,6 +127,18 @@ pub(crate) struct Staged {
     pub(crate) host: Arc<dyn ControllerHost>,
 }
 
+/// A registered replace's Core handle, as another adapter uses it.
+#[derive(Clone)]
+pub(crate) struct CoreReplacement {
+    pub(crate) slot: SlotRef,
+    pub(crate) core: Arc<Orchestrator>,
+    pub(crate) session: SessionId,
+    pub(crate) handle: Arc<DeviceReplacementPreparation>,
+    pub(crate) authority: Arc<dyn HeldAuthority>,
+    /// The replacement's runtime connection.
+    pub(crate) connection: String,
+}
+
 struct Entry {
     original: String,
     connection: String,
@@ -198,7 +210,9 @@ pub(crate) fn core_available_on_release(
     cancel: CancellationToken,
 ) {
     runtime.spawn(async move {
+        // A cancelled replace raises nothing, even when a release is ready.
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => {}
             _ = metadata_release::released_after(epoch) => {
                 events.send(slot, OwnerEvent::CoreAvailable { original });
@@ -251,6 +265,24 @@ impl RvoipParticipantControl {
         self.watch_confirmation(&entry);
         entries.insert(original.to_owned(), entry);
         Ok(())
+    }
+
+    /// The Core replacement handle of `original`, for the telephone legs
+    /// (C4 `SipLegs`): the canonical Core, the Session, the staged device
+    /// replacement and the owner's held authority, so the SIP adapter can
+    /// allocate, invite, run resources and phases and cut on the same
+    /// handle C1 prepared. `None` until the replace is registered.
+    pub(crate) fn core_replacement(&self, original: &str) -> Option<CoreReplacement> {
+        let entry = self.entry(original, None)?;
+        let s = &entry.staged;
+        Some(CoreReplacement {
+            slot: s.slot,
+            core: s.core.clone(),
+            session: s.session.clone(),
+            handle: s.handle.clone(),
+            authority: s.authority.clone(),
+            connection: entry.connection.clone(),
+        })
     }
 
     /// Ends a replace: stops its probe and watchers and drops its rvoip

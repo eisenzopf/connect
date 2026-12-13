@@ -16,7 +16,7 @@ const QUANTUM: Duration = Duration::from_millis(20);
 
 /// Samples per 20 ms frame, if the rate has an exact 20 ms quantum.
 pub(crate) fn samples_per_frame(rate: u32) -> Option<u32> {
-    (rate != 0 && rate % 50 == 0).then_some(rate / 50)
+    (rate != 0 && rate.is_multiple_of(50)).then_some(rate / 50)
 }
 
 /// Sends silence until `stop`. Missed frames stay gaps; the RTP timestamp

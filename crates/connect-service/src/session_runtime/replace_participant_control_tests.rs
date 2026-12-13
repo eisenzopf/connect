@@ -40,6 +40,7 @@ async fn an_unregistered_replace_is_refused_and_nothing_is_sent() {
             control.observe("op-1", "phone"),
             control.start_endpoint("op-1", "phone"),
         );
+        assert!(control.core_replacement("op-1").is_none());
         control.probe("op-1", "phone", true);
         control.decoder_observed("op-1", true);
         control.interrupt("op-1");
@@ -133,7 +134,10 @@ async fn core_available_comes_from_the_metadata_release() {
         epoch,
         CancellationToken::new(),
     );
+    // Releases elsewhere in this process may already be past `epoch`; a
+    // cancelled replace still raises nothing.
     let cancelled = CancellationToken::new();
+    cancelled.cancel();
     core_available_on_release(
         &runtime,
         pump,
@@ -142,7 +146,6 @@ async fn core_available_comes_from_the_metadata_release() {
         epoch,
         cancelled.clone(),
     );
-    cancelled.cancel();
     drop(held);
     seen.1.notified().await;
     tokio::time::sleep(Duration::from_millis(10)).await;

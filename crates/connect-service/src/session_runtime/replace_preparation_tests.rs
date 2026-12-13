@@ -419,9 +419,10 @@ async fn preparation_settles_from_callbacks_with_no_timer() {
 async fn a_busy_core_waits_for_its_release_never_for_a_timer() {
     let metadata = Arc::new(ReleaseMutex::new(()));
     let held = metadata.lock().expect("hold Core metadata");
+    // Counted from before the first refusal took its own epoch.
+    let refused = metadata_release::epoch();
     let mut rig = rig(metadata.clone(), false);
     rig.until("activate").await;
-    let refused = metadata_release::epoch();
     tokio::time::sleep(Duration::from_secs(1)).await;
     // Only a release may cause a retry. Releases elsewhere in this process
     // (other tests' Core locks) are counted; with none there is no retry.
@@ -451,17 +452,17 @@ async fn a_busy_core_waits_for_its_release_never_for_a_timer() {
     assert!(available(&rig) >= 1);
 
     // Readiness: busy again while the endpoint shows duplex media.
+    let refused = metadata_release::epoch();
     let held = metadata.lock().expect("hold Core metadata");
     rig.media.signal(EndpointSignal::DuplexIo);
     rig.media.signal(EndpointSignal::DecoderObserved);
     rig.until("observe").await;
-    let refused = metadata_release::epoch();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let releases = (metadata_release::epoch() - refused) as usize;
     let retries = rig.calls().iter().filter(|m| **m == "observe").count() - 1;
     assert!(
         retries <= releases,
-        "{retries} retries after {releases} releases"
+        "readiness: {retries} retries after {releases} releases"
     );
     drop(held);
     let settled = (&mut rig.run).await.expect("run");
