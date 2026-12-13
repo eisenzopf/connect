@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70`
+Model SHA-256 `72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -156,11 +156,12 @@ Model SHA-256 `50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70`
 | ORCH-OPERATION/cancel-confirmed | effect-completion:not-applied | Operation.effect ∈ {cancelling} | correlated, notApplied | Operation.effect = cancelled | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/expiry-confirmed | effect-completion:not-applied | Operation.effect ∈ {expiring} | correlated, notApplied | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/abort-unknown | effect-completion:unknown | Operation.effect ∈ {cancelling, expiring} | correlated | Operation.effect = unknown | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/unknown-terminal | effect-completion:unknown-terminal | Operation.effect ∈ {pending} | correlated | Operation.effect = unknown | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-interrupted | operation.restart:interrupted | Operation.effect ∈ {pending, cancelling, expiring} | correlated, noSubmission, effectInTime | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-expired | operation.restart:expired | Operation.effect ∈ {pending, cancelling, expiring} | correlated, noSubmission, effectExpired | Operation.effect = failed | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-unknown | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {pending, cancelling, expiring} | correlated, possibleSubmission | Capacity.hold = unknown; Operation.effect = unknown | journal.finishOriginalOperation | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
-| ORCH-OPERATION/restart-unknown-kept | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain, unknown} | correlated | Capacity.hold = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
-| ORCH-OPERATION/restart-effect-unknown | effect.restart:unknown | Operation.effect ∈ {pending} | correlated, possibleSubmission | Operation.effect = uncertain | journal.closeOriginalAttempt | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-unknown-kept | operation.restart:unknown | Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain, unknown} | correlated | Capacity.hold = unknown; Operation.effect = unknown |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
+| ORCH-OPERATION/restart-effect-unknown | effect.restart:unknown | Operation.effect ∈ {pending} | correlated, possibleSubmission |  | journal.closeOriginalAttempt | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/restart-effect-lost | effect.restart:lost-with-process | Operation.effect ∈ {pending} | correlated, noSubmission | Operation.effect = failed | journal.closeOriginalAttempt | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T06 |
 | ORCH-OPERATION/capacity-admit | capacity.admit | Capacity.hold ∈ {absent} | finiteCapacity | Capacity.hold = held |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |
 | ORCH-OPERATION/capacity-admit-native | capacity.admit-native | Capacity.hold ∈ {absent} | finiteCapacity | Capacity.hold = inFlight |  | contracts/connect-operations.md, contracts/connect-transitions.md | COS-T09 |

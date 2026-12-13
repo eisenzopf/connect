@@ -4,6 +4,8 @@ mod generate;
 mod model;
 #[path = "build_support/recovery.rs"]
 mod recovery;
+#[path = "build_support/superseded.rs"]
+mod superseded;
 
 use sha2::{Digest, Sha256};
 use std::env;
@@ -17,56 +19,15 @@ fn read_input(root: &Path, path: &str) -> std::io::Result<Vec<u8>> {
     fs::read(&path).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Superseded {
-    #[allow(dead_code)]
-    description: String,
-    rows: Vec<SupersededRow>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SupersededRow {
-    id: String,
-    rule: String,
-    replaced_by: Vec<String>,
-}
-
-/// V2 rows replaced by an approved rule. Each must be a frozen V2 row and
-/// each replacement a V3 row of the active chart. A listed row may already be
-/// absent from the active chart; runtime groups exclude it either way.
-fn superseded_rows(
-    chart: &model::Chart,
-    v2: &[u8],
-    list: &[u8],
-) -> Result<Vec<String>, Box<dyn Error>> {
+/// V2 row IDs, for the superseded-row list.
+fn v2_row_ids(v2: &[u8]) -> Result<std::collections::BTreeSet<String>, Box<dyn Error>> {
     let v2: serde_json::Value = serde_json::from_slice(v2)?;
-    let v2_ids: std::collections::BTreeSet<&str> = v2["transitions"]
+    Ok(v2["transitions"]
         .as_array()
         .ok_or("orchestration/history/v2.yaml: no transitions")?
         .iter()
-        .filter_map(|row| row["id"].as_str())
-        .collect();
-    let active: std::collections::BTreeSet<&str> = chart
-        .transitions
-        .iter()
-        .map(|row| row.id.as_str())
-        .collect();
-    let list: Superseded = serde_json::from_slice(list)?;
-    let mut seen = std::collections::BTreeSet::new();
-    for row in &list.rows {
-        let id = row.id.as_str();
-        if !seen.insert(id) || !v2_ids.contains(id) || row.rule.is_empty() {
-            return Err(format!("superseded-v2-rows.json: {id} is not a distinct V2 row").into());
-        }
-        for next in &row.replaced_by {
-            if v2_ids.contains(next.as_str()) || !active.contains(next.as_str()) {
-                return Err(format!("superseded-v2-rows.json: {id} replacement {next}").into());
-            }
-        }
-    }
-    Ok(list.rows.into_iter().map(|row| row.id).collect())
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -114,12 +75,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let policy = format!(
         "pub const MODEL_VERSION: u32 = {version};\nconst NATIVE_HANDOFF_PREDECESSORS: &[(u32, &str)] = &{predecessors:?};\n"
     );
-    let superseded = superseded_rows(
-        &chart,
-        &read_input(root, "orchestration/history/v2.yaml")?,
+    let active: std::collections::BTreeSet<String> =
+        chart.transitions.iter().map(|row| row.id.clone()).collect();
+    let superseded = superseded::validate(
         &read_input(root, "orchestration/superseded-v2-rows.json")?,
+        &v2_row_ids(&read_input(root, "orchestration/history/v2.yaml")?)?,
+        &active,
+        predecessors.iter().any(|(v, _)| matches!(v, 1 | 2)),
     )?;
-    let output = generate::generate(&chart, &digest)?;
+    let output = generate::generate_with(&chart, &digest, &superseded)?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
     fs::write(dir.join("model.rs"), output.dispatch)?;
     fs::write(dir.join("typed.rs"), output.typed)?;

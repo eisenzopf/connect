@@ -217,8 +217,16 @@ def validate_traces(model, index, traces):
 
 
 def superseded_rows():
-    """V2 rows replaced by an approved rule; a later release may remove them."""
+    """V2 rows replaced by an approved rule (see superseded-v2-rows.json)."""
     return {row["id"] for row in read(ROOT / "orchestration" / "superseded-v2-rows.json")["rows"]}
+
+
+def removable_rows(catalog, version):
+    """Listed rows a release may drop: none while it reads V1 or V2 originals."""
+    entry, = [row for row in catalog["models"] if row["version"] == version]
+    if {1, 2} & set(entry["readable_predecessors"]):
+        return set()
+    return superseded_rows()
 
 
 def contains(model, reference, superseded=frozenset()):
@@ -270,7 +278,8 @@ def load():
     reference = read(DIRECTORY / "model.yaml")
     check(
         contains({k: v for k, v in model.items() if k != "model_version"}, reference,
-                 superseded_rows()),
+                 removable_rows(read(ROOT / "orchestration" / "native-handoff-recovery.json"),
+                                model["model_version"])),
         "orchestration/connect.yaml changes or removes an element of orchestration-readiness/model.yaml",
     )
     model = reference

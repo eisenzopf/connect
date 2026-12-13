@@ -1051,6 +1051,13 @@
         "custody": "token"
       }
     },
+    "effect-completion:unknown-terminal": {
+      "origin": "normalized",
+      "source": "effect-completion:unknown-terminal",
+      "fields": {
+        "custody": "token"
+      }
+    },
     "dtmf.send": {
       "origin": "normalized-control-input",
       "source": "dtmf.send",
@@ -6803,6 +6810,30 @@
       "proof": "COS-T06"
     },
     {
+      "id": "ORCH-OPERATION/unknown-terminal",
+      "family": "ORCH-OPERATION",
+      "on": "effect-completion:unknown-terminal",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "assign": {
+        "Operation.effect": "unknown"
+      },
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "proof": "COS-T06"
+    },
+    {
       "id": "ORCH-OPERATION/restart-interrupted",
       "family": "ORCH-OPERATION",
       "on": "operation.restart:interrupted",
@@ -6906,7 +6937,8 @@
         "correlated"
       ],
       "assign": {
-        "Capacity.hold": "unknown"
+        "Capacity.hold": "unknown",
+        "Operation.effect": "unknown"
       },
       "emit": [],
       "contract_paths": [
@@ -6928,9 +6960,7 @@
         "correlated",
         "possibleSubmission"
       ],
-      "assign": {
-        "Operation.effect": "uncertain"
-      },
+      "assign": {},
       "emit": [
         "journal.closeOriginalAttempt"
       ],

@@ -1,6 +1,6 @@
 //! The typed steps decide exactly as the string interpreter and its compiled
 //! tables do.
-use crate::{production_model, Model, Outcome, Value, ValueType, Values};
+use crate::{production_model, Model, Outcome, Value, ValueType, Values, SUPERSEDED_V2_ROWS};
 use std::collections::BTreeMap;
 
 /// A valid payload for the event: one well-typed value per declared field.
@@ -146,16 +146,19 @@ macro_rules! check_group {
             for state in State::all() {
                 let names = state.names();
                 let reference = interpreter_state(model, &names);
+                // The typed steps are runtime groups: superseded V2 rows are
+                // never selected, as in `Model::decide_runtime`.
                 let matched = definition.rows.iter().position(|row| {
-                    row.from.iter().all(|source| {
-                        reference
-                            .get(source.region)
-                            .is_some_and(|s| source.states.contains(&s))
-                    })
+                    !SUPERSEDED_V2_ROWS.contains(&row.id)
+                        && row.from.iter().all(|source| {
+                            reference
+                                .get(source.region)
+                                .is_some_and(|s| source.states.contains(&s))
+                        })
                 });
                 let Some(index) = matched else {
                     let interpreted = model
-                        .decide_typed(&reference, event.id(), &args, &Values::new())
+                        .decide_runtime(&reference, event.id(), &args, &Values::new())
                         .expect("no guard runs out of state");
                     assert_eq!(
                         interpreted.outcome,
@@ -170,7 +173,7 @@ macro_rules! check_group {
                 covered.insert(row.id);
                 for binding in &rows[index] {
                     let interpreted = model
-                        .decide_typed(&reference, event.id(), &binding.args, &binding.facts)
+                        .decide_runtime(&reference, event.id(), &binding.args, &binding.facts)
                         .unwrap_or_else(|e| panic!("{}: {e}", row.id));
                     let typed = step(state, event, &Script(&binding.falses));
                     cases += 1;
@@ -211,8 +214,12 @@ macro_rules! check_group {
                     );
                 }
             }
-            // Every row of the event is reached from some state of the group.
-            for row in definition.rows {
+            // Every runtime row of the event is reached from some state of the group.
+            for row in definition
+                .rows
+                .iter()
+                .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id))
+            {
                 assert!(covered.contains(row.id), "row {} never matched", row.id);
             }
         }
@@ -256,4 +263,48 @@ fn every_region_and_row_belongs_to_exactly_one_group() {
     let mut chart: Vec<&str> = model.regions.iter().map(|r| r.name).collect();
     chart.sort();
     assert_eq!(regions, chart);
+}
+
+#[test]
+fn typed_steps_leave_out_every_superseded_v2_row() {
+    let mut events = std::collections::BTreeSet::new();
+    let mut steps = 0u64;
+    macro_rules! check {
+        ($group:ident) => {{
+            use super::$group::{step, Event, Script, State};
+            for &event in Event::ALL {
+                events.insert(event.id().id());
+                for state in State::all() {
+                    // Every guard passes: any row the step can select, it does.
+                    if let Ok((_, taken)) = step(state, event, &Script(&[])) {
+                        steps += 1;
+                        assert!(
+                            !SUPERSEDED_V2_ROWS.contains(&taken.id),
+                            "typed step selects {}",
+                            taken.id
+                        );
+                    }
+                }
+            }
+        }};
+    }
+    for_each_group!(check);
+    assert!(steps > 0);
+    // An event whose rows are all superseded has no typed input at all.
+    for &event in crate::EventId::ALL {
+        let rows = event.definition().rows;
+        let runtime = rows.iter().any(|row| !SUPERSEDED_V2_ROWS.contains(&row.id));
+        assert_eq!(events.contains(event.id()), runtime, "{}", event.id());
+    }
+    for gone in ["operation.reconcile", "effect-deadline", "move.not-applied"] {
+        let id = crate::EventId::parse(gone).unwrap();
+        if id
+            .definition()
+            .rows
+            .iter()
+            .all(|r| SUPERSEDED_V2_ROWS.contains(&r.id))
+        {
+            assert!(!events.contains(gone), "{gone}");
+        }
+    }
 }

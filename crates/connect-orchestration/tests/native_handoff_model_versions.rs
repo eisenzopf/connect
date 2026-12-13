@@ -35,6 +35,28 @@ fn release(releases: &Value, version: u64) -> &str {
 
 const SUPERSEDED: &str = include_str!("../../../orchestration/superseded-v2-rows.json");
 
+/// The rows a release may drop: the superseded list, but only when the
+/// release's catalog entry reads no V1 or V2 original. Release 3 reads both,
+/// so in V3 every listed row must stay.
+fn removable(catalog: &Value, version: u64) -> BTreeSet<String> {
+    let entry = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["version"] == version)
+        .unwrap();
+    let reads_v1_or_v2 = entry["readable_predecessors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == 1 || v == 2);
+    if reads_v1_or_v2 {
+        BTreeSet::new()
+    } else {
+        superseded()
+    }
+}
+
 fn superseded() -> BTreeSet<String> {
     let list: Value = serde_json::from_str(SUPERSEDED).unwrap();
     list["rows"]
@@ -180,7 +202,11 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
         version => panic!("review release {version} against its native recovery policy"),
     }
     // V3 only adds to V2, and V2 only adds the release number to V1.
-    assert_superset(&v2, &active, &superseded());
+    assert_superset(
+        &v2,
+        &active,
+        &removable(&releases, active["model_version"].as_u64().unwrap()),
+    );
     assert_eq!(
         v2.as_object_mut().unwrap().remove("model_version"),
         Some(json!(2))
@@ -241,8 +267,8 @@ fn removing(chart: &Value, id: &str) -> Value {
     chart
 }
 
-fn superset_holds(old: &Value, new: &Value) -> bool {
-    let list = superseded();
+fn superset_holds(old: &Value, new: &Value, catalog: &Value) -> bool {
+    let list = removable(catalog, 3);
     std::panic::catch_unwind(|| assert_superset(old, new, &list)).is_ok()
 }
 
@@ -250,10 +276,26 @@ fn superset_holds(old: &Value, new: &Value) -> bool {
 fn only_superseded_v2_rows_may_be_removed_later() {
     let v2: Value = serde_json::from_slice(V2).unwrap();
     let active: Value = serde_json::from_slice(ACTIVE).unwrap();
-    assert!(superset_holds(&v2, &active));
+    let shipped: Value = serde_json::from_str(CATALOG).unwrap();
+    // Release 3 reads V1 and V2 originals: no V2 row may go, listed or not.
+    assert!(superset_holds(&v2, &active, &shipped));
     let listed = superseded();
     for id in &listed {
-        assert!(superset_holds(&v2, &removing(&active, id)), "{id}");
+        assert!(
+            !superset_holds(&v2, &removing(&active, id), &shipped),
+            "{id}"
+        );
+    }
+    // A later catalog entry that reads neither may drop the listed rows only.
+    let mut later = shipped.clone();
+    for row in later["models"].as_array_mut().unwrap() {
+        if row["version"] == 3 {
+            row["readable_predecessors"] = json!([]);
+        }
+    }
+    let catalog = &later;
+    for id in &listed {
+        assert!(superset_holds(&v2, &removing(&active, id), catalog), "{id}");
     }
     // Every listed row at once, with the event only they consumed.
     let mut all = active.clone();
@@ -265,7 +307,8 @@ fn only_superseded_v2_rows_may_be_removed_later() {
         .unwrap()
         .remove("operation.cancel:possible-submission")
         .unwrap();
-    assert!(superset_holds(&v2, &all));
+    assert!(superset_holds(&v2, &all, catalog));
+    assert!(!superset_holds(&v2, &all, &shipped));
     // Any unlisted V2 row, or an event a kept row still uses, cannot go.
     let unlisted = v2["transitions"]
         .as_array()
@@ -276,7 +319,10 @@ fn only_superseded_v2_rows_may_be_removed_later() {
         .collect::<Vec<_>>();
     assert_eq!(unlisted.len() + listed.len(), 145);
     for id in unlisted {
-        assert!(!superset_holds(&v2, &removing(&active, id)), "{id}");
+        assert!(
+            !superset_holds(&v2, &removing(&active, id), catalog),
+            "{id}"
+        );
     }
     let mut kept_event = removing(&active, "ORCH-OPERATION/cancel");
     kept_event["events"]
@@ -285,7 +331,7 @@ fn only_superseded_v2_rows_may_be_removed_later() {
         .remove("operation.cancel")
         .unwrap();
     assert!(
-        !superset_holds(&v2, &kept_event),
+        !superset_holds(&v2, &kept_event, catalog),
         "operation.cancel is still used"
     );
     // Changing a listed row in place is still a change.
@@ -296,5 +342,5 @@ fn only_superseded_v2_rows_may_be_removed_later() {
         .iter_mut()
         .find(|row| row["id"] == "ORCH-OPERATION/cancel")
         .unwrap()["guards"] = json!(["correlated"]);
-    assert!(!superset_holds(&v2, &edited));
+    assert!(!superset_holds(&v2, &edited, catalog));
 }

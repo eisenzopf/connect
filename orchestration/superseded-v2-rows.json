@@ -1,5 +1,5 @@
 {
-  "description": "V2 transition rows replaced by an approved rule (owner rulings of December 13, 2026). Each row stays in the chart for the existing service path until that path is retired. Runtime transition groups exclude these rows, and a later release may remove them; any other change to a V2 row is rejected. Source: orchestration/history/v3-changes.md, 'Approved rules that replace a V2 rule for the same input'.",
+  "description": "V2 transition rows replaced or refused by an approved rule (D1-D14, C2; owner rulings of December 13, 2026). Each row names its V3 replacements in replaced_by, or carries a refused reason where no V3 row states the input. Runtime transition groups and the typed step functions exclude these rows. A row stays in the chart while any release in orchestration/native-handoff-recovery.json reads V1 or V2 originals; only a later release that reads neither may remove it. Any other change to a V2 row is rejected. The file's SHA-256 is pinned by crates/connect-orchestration/tests/v3_runtime_rules.rs and recorded in orchestration/history/v3-changes.md.",
   "rows": [
     {
       "id": "ORCH-OPERATION/cancel",
@@ -20,7 +20,7 @@
     {
       "id": "ORCH-OPERATION/cancel-uncertain",
       "rule": "D1",
-      "replaced_by": []
+      "refused": "D1: a cancel of an operation whose effect may have been submitted is refused once the outcome is uncertain; V3 has no row for it."
     },
     {
       "id": "ORCH-OPERATION/effect-deadline",
@@ -33,17 +33,22 @@
       ]
     },
     {
+      "id": "ORCH-OPERATION/operation.reconcile",
+      "rule": "D7",
+      "refused": "Boundary entry 13: in the runtime, reconciliation reads the durable outcome and is not a transition; an operation that ended Unknown is terminal and only re-held (D7 corrected)."
+    },
+    {
+      "id": "ORCH-OPERATION/unknown",
+      "rule": "D7",
+      "replaced_by": [
+        "ORCH-OPERATION/unknown-terminal"
+      ]
+    },
+    {
       "id": "ORCH-REPLACE/definite-no-cut",
       "rule": "D9",
       "replaced_by": [
         "ORCH-REPLACE/cut-unpublished"
-      ]
-    },
-    {
-      "id": "ORCH-NOTIFY/after-cut",
-      "rule": "D10",
-      "replaced_by": [
-        "ORCH-NOTIFY/after-cut-no-drain"
       ]
     },
     {

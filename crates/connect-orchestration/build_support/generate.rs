@@ -361,7 +361,14 @@ fn html(m: &Chart, digest: &str) -> String {
     html
 }
 
+#[allow(dead_code)] // Used by tests that include this file.
 pub fn generate(m: &Chart, digest: &str) -> Result<Generated, String> {
+    generate_with(m, digest, &[])
+}
+
+/// As `generate`, with the typed step functions leaving out `superseded`
+/// rows (the V2 rows an approved rule replaced; see superseded.rs).
+pub fn generate_with(m: &Chart, digest: &str, superseded: &[String]) -> Result<Generated, String> {
     let registry = serde_json::json!({
         "model_version": m.model_version, "model_sha256": digest, "format": m.format, "regions": m.regions, "events": m.events,
         "facts": m.facts, "guards": m.guards, "effects": m.effects, "transitions": m.transitions,
@@ -369,7 +376,7 @@ pub fn generate(m: &Chart, digest: &str) -> Result<Generated, String> {
     });
     Ok(Generated {
         dispatch: dispatch(m, digest)?,
-        typed: typed(m)?,
+        typed: typed(m, superseded)?,
         registry: serde_json::to_string_pretty(&registry).map_err(|e| e.to_string())? + "\n",
         table: table(m, digest),
         diagram: diagram(m, digest),
@@ -445,12 +452,20 @@ fn group_name(m: &Chart, regions: &[String]) -> String {
     snake(best)
 }
 
-fn typed_group(rust: &mut String, m: &Chart, regions: &[String]) -> Result<(), String> {
+fn typed_group(
+    rust: &mut String,
+    m: &Chart,
+    regions: &[String],
+    superseded: &[String],
+) -> Result<(), String> {
     let name = group_name(m, regions);
+    // Runtime rows only: superseded V2 rows stay in the interpreter's tables
+    // for the existing service path but never in a typed step.
     let rows: Vec<&Row> = m
         .transitions
         .iter()
         .filter(|row| row.from.keys().any(|r| regions.contains(r)))
+        .filter(|row| !superseded.contains(&row.id))
         .collect();
     let events: BTreeSet<&String> = rows.iter().map(|row| &row.on).collect();
     let mut guards: Vec<&String> = Vec::new();
@@ -702,7 +717,7 @@ fn typed_group(rust: &mut String, m: &Chart, regions: &[String]) -> Result<(), S
 }
 
 /// Typed per-region-group step functions, beside the string interpreter.
-pub fn typed(m: &Chart) -> Result<String, String> {
+pub fn typed(m: &Chart, superseded: &[String]) -> Result<String, String> {
     let mut rust = String::from(
         "// Generated from orchestration/connect.yaml by build_support/generate.rs.\n",
     );
@@ -711,7 +726,7 @@ pub fn typed(m: &Chart) -> Result<String, String> {
         if !names.insert(group_name(m, &regions)) {
             return Err(format!("duplicate group module for {regions:?}"));
         }
-        typed_group(&mut rust, m, &regions)?;
+        typed_group(&mut rust, m, &regions, superseded)?;
     }
     rust.push_str("/// Invoke `$mac!(group_module)` for every group.\n#[cfg(test)]\nmacro_rules! for_each_group { ($mac:ident) => {\n");
     for name in &names {

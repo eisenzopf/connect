@@ -1,4 +1,4 @@
-%% Model SHA-256 50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70
+%% Model SHA-256 72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -248,6 +248,7 @@ flowchart TD
     r8s6 -->|"ORCH-OPERATION/expiry-confirmed"| r8s4
     r8s5 -->|"ORCH-OPERATION/abort-unknown"| r8s7
     r8s6 -->|"ORCH-OPERATION/abort-unknown"| r8s7
+    r8s0 -->|"ORCH-OPERATION/unknown-terminal"| r8s7
     r8s0 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
     r8s5 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
     r8s6 -->|"ORCH-OPERATION/restart-interrupted"| r8s4
@@ -257,7 +258,8 @@ flowchart TD
     r8s0 -->|"ORCH-OPERATION/restart-unknown"| r8s7
     r8s5 -->|"ORCH-OPERATION/restart-unknown"| r8s7
     r8s6 -->|"ORCH-OPERATION/restart-unknown"| r8s7
-    r8s0 -->|"ORCH-OPERATION/restart-effect-unknown"| r8s1
+    r8s1 -->|"ORCH-OPERATION/restart-unknown-kept"| r8s7
+    r8s7 -->|"ORCH-OPERATION/restart-unknown-kept"| r8s7
     r8s0 -->|"ORCH-OPERATION/restart-effect-lost"| r8s4
     r8s5 -->|"ORCH-OPERATION/offer-reserved-cancelling"| r8s3
     r8s6 -->|"ORCH-OPERATION/offer-reserved-expiring"| r8s4

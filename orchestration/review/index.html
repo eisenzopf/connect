@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70</code></p>
-<p>20 regions, 200 input events, 229 transitions and 86 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e</code></p>
+<p>20 regions, 201 input events, 230 transitions and 86 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -1267,6 +1267,15 @@
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>
 </dl></article>
+<article><h3>ORCH-OPERATION/unknown-terminal</h3><dl>
+<dt>Input</dt><dd>effect-completion:unknown-terminal</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = unknown</dd>
+<dt>Effects in declaration order</dt><dd>journal.finishOriginalOperation</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
 <article><h3>ORCH-OPERATION/restart-interrupted</h3><dl>
 <dt>Input</dt><dd>operation.restart:interrupted</dd>
 <dt>Required states</dt><dd>Operation.effect ∈ {pending, cancelling, expiring}</dd>
@@ -1298,7 +1307,7 @@
 <dt>Input</dt><dd>operation.restart:unknown</dd>
 <dt>Required states</dt><dd>Capacity.hold ∈ {absent}; Operation.effect ∈ {uncertain, unknown}</dd>
 <dt>Guards in evaluation order</dt><dd>correlated</dd>
-<dt>Atomic assignments</dt><dd>Capacity.hold = unknown</dd>
+<dt>Atomic assignments</dt><dd>Capacity.hold = unknown; Operation.effect = unknown</dd>
 <dt>Effects in declaration order</dt><dd>None</dd>
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>
@@ -1307,7 +1316,7 @@
 <dt>Input</dt><dd>effect.restart:unknown</dd>
 <dt>Required states</dt><dd>Operation.effect ∈ {pending}</dd>
 <dt>Guards in evaluation order</dt><dd>correlated, possibleSubmission</dd>
-<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
 <dt>Effects in declaration order</dt><dd>journal.closeOriginalAttempt</dd>
 <dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
 <dt>Proof</dt><dd>COS-T06</dd>

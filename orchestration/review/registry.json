@@ -1057,6 +1057,13 @@
       "origin": "normalized-control-input",
       "source": "effect-completion"
     },
+    "effect-completion:unknown-terminal": {
+      "fields": {
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "effect-completion:unknown-terminal"
+    },
     "effect-deadline": {
       "fields": {
         "custody": "token",
@@ -2481,7 +2488,7 @@
       "right": null
     }
   },
-  "model_sha256": "50f27273762fccb3199792be86527253136f00202209f8df916d89e010ae5f70",
+  "model_sha256": "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -6848,6 +6855,30 @@
     },
     {
       "assign": {
+        "Operation.effect": "unknown"
+      },
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "family": "ORCH-OPERATION",
+      "from": {
+        "Operation.effect": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "correlated"
+      ],
+      "id": "ORCH-OPERATION/unknown-terminal",
+      "on": "effect-completion:unknown-terminal",
+      "proof": "COS-T06"
+    },
+    {
+      "assign": {
         "Operation.effect": "failed"
       },
       "contract_paths": [
@@ -6935,7 +6966,8 @@
     },
     {
       "assign": {
-        "Capacity.hold": "unknown"
+        "Capacity.hold": "unknown",
+        "Operation.effect": "unknown"
       },
       "contract_paths": [
         "contracts/connect-operations.md",
@@ -6960,9 +6992,7 @@
       "proof": "COS-T06"
     },
     {
-      "assign": {
-        "Operation.effect": "uncertain"
-      },
+      "assign": {},
       "contract_paths": [
         "contracts/connect-operations.md",
         "contracts/connect-transitions.md"
