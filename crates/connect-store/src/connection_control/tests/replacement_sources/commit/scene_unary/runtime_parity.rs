@@ -25,18 +25,34 @@ fn project(
     let old = m.sources[0].runtime_connection_id().to_owned();
     let candidate = read.media().target().runtime_connection_id.clone();
     let mut members = Vec::new();
+    // Each participant's membership epoch, as the Store authorized it.
+    let mut epochs = BTreeMap::<String, u64>::new();
     for source in &m.sources {
         let runtime = source.runtime_connection_id();
         let view = read.existing(runtime, None).unwrap();
-        members.push((
-            runtime.to_owned(),
-            view.target().session.actor.identity_id.clone(),
-        ));
+        let identity = view.target().session.actor.identity_id.clone();
+        let epoch = epochs.entry(identity.clone()).or_default();
+        *epoch = (*epoch).max(source.membership_epoch());
+        members.push((runtime.to_owned(), identity));
     }
-    members.push((
-        candidate.clone(),
-        read.media().target().session.actor.identity_id.clone(),
-    ));
+    let identity = read.media().target().session.actor.identity_id.clone();
+    let epoch = epochs.entry(identity.clone()).or_default();
+    *epoch = (*epoch).max(read.media().target().connection.membership_epoch);
+    members.push((candidate.clone(), identity));
+    // The owner attaches only permitted participants. Publish each one's
+    // permit the way the service's Store projection does (a full permit at
+    // the Store's membership epoch); per-pair receive permission stays with
+    // the subscriptions below.
+    for (identity, epoch) in &epochs {
+        session.permit_for_test(
+            &rt::ParticipantId::new(identity.as_str()).unwrap(),
+            Some(rt::Permit {
+                epoch: *epoch,
+                may_send: true,
+                may_receive: true,
+            }),
+        );
+    }
     for (runtime, identity) in &members {
         session
             .attach(

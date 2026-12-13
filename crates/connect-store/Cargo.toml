@@ -44,7 +44,7 @@ connect-durable = { path = "../connect-durable" }
 # Actual Core PCM conformance only; no shipping dependency or public fixture API.
 async-trait.workspace = true
 # RT-6 parity: the Session owner plans against real Store scene fixtures.
-connect-session-runtime = { path = "../connect-session-runtime" }
+connect-session-runtime = { path = "../connect-session-runtime", features = ["test-support"] }
 rvoip-core = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
 tokio-util.workspace = true
