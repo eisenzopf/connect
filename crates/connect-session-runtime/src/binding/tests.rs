@@ -856,6 +856,7 @@ fn a_stale_deadline_never_cuts_a_live_lease() {
     let (fences, _) = ix.expire(500);
     assert_eq!(fenced(&fences), vec![conn("s", "a")]);
     assert_eq!(fences[0].cause, FenceCause::Expired { at: 500 });
+}
 
 #[test]
 fn the_binding_carries_the_provisioned_durable_keys_across_a_refresh() {
