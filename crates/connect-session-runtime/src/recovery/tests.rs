@@ -11,7 +11,16 @@ fn op(record: &str, phase: OperationPhase) -> OperationRecord {
         phase,
         epoch: DEAD.into(),
         expires_at: None,
+        reservation: None,
+        cancel_requested: false,
     }
+}
+
+fn reserve(tenant: &str, reserve: u16) -> Option<Reservation> {
+    Some(Reservation {
+        tenant: TenantId::new(tenant).unwrap(),
+        reserve,
+    })
 }
 
 fn fx(effect: &str, record: &str, reach: Reach, phase: EffectPhase) -> EffectRecord {
@@ -352,6 +361,93 @@ fn duplicates_are_refused() {
     assert_eq!(err, RecoveryError::DuplicateEffect("e".into()));
 }
 
+#[test]
+fn unknown_operations_rehold_their_reservations() {
+    let mut a = op("a", OperationPhase::Committing); // closes Unknown now
+    a.reservation = reserve("t1", 2);
+    let mut b = op("b", OperationPhase::Unknown); // already Unknown
+    b.reservation = reserve("t1", 1);
+    let mut c = op("c", OperationPhase::Accepted); // closes Interrupted
+    c.reservation = reserve("t1", 1);
+    let mut d = op("d", OperationPhase::Accepted); // closes Expired
+    d.reservation = reserve("t1", 1);
+    d.expires_at = Some(1);
+    let mut e = op("e", OperationPhase::Committing); // live: already held
+    e.reservation = reserve("t1", 1);
+    e.epoch = LIVE.into();
+    b.cancel_requested = true;
+    let g = op("g", OperationPhase::Committing); // never reserved
+    let plan = run(&[a, b, c, d, e, g], &[]);
+    assert_eq!(
+        plan.rehold,
+        vec![
+            Rehold {
+                record: "a".into(),
+                original: OriginalId::new("orig-a").unwrap(),
+                reservation: reserve("t1", 2).unwrap(),
+                cancel_requested: false,
+            },
+            Rehold {
+                record: "b".into(),
+                original: OriginalId::new("orig-b").unwrap(),
+                reservation: reserve("t1", 1).unwrap(),
+                cancel_requested: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_external_effect_makes_its_reservation_rehold() {
+    let mut a = op("a", OperationPhase::Accepted);
+    a.reservation = reserve("t9", 3);
+    let plan = run(
+        &[a],
+        &[fx("e1", "a", Reach::External, EffectPhase::Submitting)],
+    );
+    assert_eq!(plan.rehold.len(), 1);
+    assert_eq!(plan.rehold[0].reservation, reserve("t9", 3).unwrap());
+}
+
+#[test]
+fn rehold_entries_drive_the_capacity_ledger_into_the_unknown_form() {
+    use crate::capacity::{units, Budget, CapacityLedger, Phase, Scope};
+    let mut a = op("a", OperationPhase::Committing);
+    a.reservation = reserve("t1", 3);
+    a.cancel_requested = true;
+    let plan = run(&[a], &[]);
+    let ample = Budget {
+        limit: u64::MAX,
+        consumed: 0,
+        other: 0,
+    };
+    let mut ledger = CapacityLedger::new();
+    for h in &plan.rehold {
+        ledger
+            .admit(
+                h.record.clone(),
+                h.reservation.tenant.clone(),
+                h.reservation.reserve,
+                Default::default(),
+                Scope::All,
+                ample,
+                ample,
+            )
+            .unwrap();
+        ledger.uncertain(&h.record).unwrap();
+        if h.cancel_requested {
+            ledger.cancel_requested(&h.record).unwrap();
+        }
+    }
+    let expected = Phase::InFlight {
+        unknown: true,
+        cancel_requested: true,
+    };
+    let held: Box<str> = "a".into();
+    assert_eq!(ledger.phase(&held), Some(expected));
+    assert_eq!(ledger.held(Scope::All), units(3, expected));
+}
+
 // ---- property tests over generated inputs ----
 //
 // A small deterministic generator (splitmix64) keeps the crate free of extra
@@ -403,6 +499,11 @@ fn generate(rng: &mut Rng) -> (Vec<OperationRecord>, Vec<EffectRecord>) {
             phase: rng.pick(&OP_PHASES),
             epoch: if rng.below(8) == 0 { LIVE } else { DEAD }.into(),
             expires_at: (rng.below(2) == 0).then(|| rng.below(200)),
+            reservation: match rng.below(3) {
+                0 => None,
+                n => reserve(if n == 1 { "t1" } else { "t2" }, 1 + rng.below(4) as u16),
+            },
+            cancel_requested: rng.below(3) == 0,
         })
         .collect();
     let n_fx = rng.below(16) as usize;
@@ -662,10 +763,55 @@ fn property_recovery_reaches_a_fixed_point_in_one_pass() {
 }
 
 #[test]
+fn property_rehold_is_exactly_the_unknown_reservations() {
+    for seed in 0..CASES {
+        let mut rng = Rng(seed);
+        let (ops, effects) = generate(&mut rng);
+        let plan = run_at(&ops, &effects, 100);
+        let (after, after_fx) = apply(&ops, &effects, &plan);
+        // Oracle from the applied state, not from the code's branch: a dead
+        // operation that is Unknown after the pass, with units to hold.
+        let mut expected: Vec<_> = after
+            .iter()
+            .filter(|o| &*o.epoch == DEAD && o.phase == OperationPhase::Unknown)
+            .filter_map(|o| {
+                let r = o.reservation.clone()?;
+                Some((o.record.clone(), r.tenant, r.reserve, o.cancel_requested))
+            })
+            .collect();
+        let mut got: Vec<_> = plan
+            .rehold
+            .iter()
+            .map(|h| {
+                (
+                    h.record.clone(),
+                    h.reservation.tenant.clone(),
+                    h.reservation.reserve,
+                    h.cancel_requested,
+                )
+            })
+            .collect();
+        expected.sort();
+        got.sort();
+        assert_eq!(got, expected, "seed {seed}");
+        for h in &plan.rehold {
+            let o = ops.iter().find(|o| o.record == h.record).unwrap();
+            assert_eq!(h.original, o.original, "seed {seed}");
+        }
+        // A restart after this pass re-holds the same reservations again,
+        // and nothing else: the list depends on durable state, not on which
+        // pass closed the operation.
+        let again = run_at(&after, &after_fx, 100);
+        assert_eq!(again.rehold, plan.rehold, "seed {seed}");
+    }
+}
+
+#[test]
 fn property_decisions_do_not_depend_on_input_order() {
     fn sorted(plan: &RecoveryPlan) -> (Vec<String>, Vec<String>) {
         let mut o: Vec<_> = plan.operations.iter().map(|d| format!("{d:?}")).collect();
         let mut e: Vec<_> = plan.effects.iter().map(|d| format!("{d:?}")).collect();
+        e.extend(plan.rehold.iter().map(|h| format!("{h:?}")));
         o.sort();
         e.sort();
         (o, e)

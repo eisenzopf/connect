@@ -52,7 +52,7 @@
 //! There is no new durable state. [`OperationClose::Expired`] is recorded as
 //! `failed` with error code `expired`, as existing deadline handling does.
 
-use crate::ids::OriginalId;
+use crate::ids::{OriginalId, TenantId};
 use std::collections::{HashMap, HashSet};
 
 /// Where an effect's physical consequence lives.
@@ -116,6 +116,22 @@ pub struct OperationRecord {
     pub epoch: Box<str>,
     /// Wall-clock deadline in the caller's units, if any.
     pub expires_at: Option<u64>,
+    /// The capacity reservation this operation took when it was accepted, if
+    /// any.
+    pub reservation: Option<Reservation>,
+    /// A cancel was accepted for this operation (durable; its first cancel
+    /// decision is already written, so capacity holds less for it).
+    pub cancel_requested: bool,
+}
+
+/// What [`crate::capacity::CapacityLedger::admit`] took for an operation,
+/// recorded with the accepted operation so a restart can hold it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    pub tenant: TenantId,
+    /// The terminal reserve (resources plus one, 1..=257). Passed through
+    /// unchanged; the capacity ledger validates it.
+    pub reserve: u16,
 }
 
 /// One effect attempt, as the durable store holds it.
@@ -221,15 +237,38 @@ pub enum Left {
     },
 }
 
+/// A reservation the service must hold again before admitting new work, in
+/// the capacity ledger's in-flight, outcome-unknown form: admit `reserve` for
+/// `tenant`, then mark it [`crate::capacity::CapacityLedger::uncertain`], and
+/// [`crate::capacity::CapacityLedger::cancel_requested`] when
+/// `cancel_requested` is set. Release it when reconciliation finishes the
+/// operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rehold {
+    pub record: Box<str>,
+    pub original: OriginalId,
+    pub reservation: Reservation,
+    pub cancel_requested: bool,
+}
+
 /// The close-out decisions, in input order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryPlan {
     pub operations: Vec<OperationDecision>,
     pub effects: Vec<EffectDecision>,
     pub left: Vec<Left>,
+    /// Reservations of dead-epoch operations that end this pass `Unknown`
+    /// (closed now or already Unknown). What they reserved may still be in use
+    /// outside the process, so capacity holds it until reconciliation finishes
+    /// the operation. An operation that closes `Interrupted` or `Expired`
+    /// holds nothing: its retry reserves again. A live-epoch operation's
+    /// reservation is already held by this process. This is a read-only list
+    /// for the in-memory capacity owner; it writes nothing durable.
+    pub rehold: Vec<Rehold>,
 }
 
 impl RecoveryPlan {
+    /// True when the plan asks for no durable write. `rehold` is not a write.
     pub fn is_empty(&self) -> bool {
         self.operations.is_empty() && self.effects.is_empty()
     }
@@ -334,7 +373,22 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             });
             continue;
         }
-        let Some((to, reason)) = close_operation(op, outside.get(&*op.record), input.now) else {
+        let decision = close_operation(op, outside.get(&*op.record), input.now);
+        let ends_unknown = match decision {
+            Some((to, _)) => to == OperationClose::Unknown,
+            None => op.phase == OperationPhase::Unknown,
+        };
+        if ends_unknown {
+            if let Some(reservation) = &op.reservation {
+                plan.rehold.push(Rehold {
+                    record: op.record.clone(),
+                    original: op.original.clone(),
+                    reservation: reservation.clone(),
+                    cancel_requested: op.cancel_requested,
+                });
+            }
+        }
+        let Some((to, reason)) = decision else {
             continue;
         };
         plan.operations.push(OperationDecision {
