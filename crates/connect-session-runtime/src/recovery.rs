@@ -20,8 +20,7 @@
 //!   `Unknown`, and so does its operation. Reconciliation happens later under
 //!   the same attempt ID.
 //! * Nothing is ever dispatched or resubmitted. The decision types have no
-//!   variant that sends anything; an undispatched effect is only ever closed as
-//!   not dispatched.
+//!   variant that sends anything.
 //!
 //! The in-process/external distinction is the effect's [`Reach`]. Any effect
 //! that sends a message or packet off the host, or asks another process to
@@ -32,9 +31,12 @@
 //! Under the results-only rule, transient state never reaches disk. So the
 //! durable store is expected to pass only:
 //!
-//! * operations in `Accepted` or `Committing` (and `Interrupted` or `Unknown`
-//!   left by an earlier pass);
-//! * `External` effect attempts, reserved durably just before they are sent.
+//! * operations in `Accepted` or `Committing` (and `Unknown` left by an
+//!   earlier pass). An `Interrupted` close-out is a finished failure, so it is
+//!   never passed in again;
+//! * `External` effect attempts, written directly as `Submitting` when they
+//!   are sent. No attempt is recorded before that, so there is no prepared
+//!   phase.
 //!
 //! `Committing` is written only just before an external attempt is sent. An
 //! in-memory commit (for example a local route cut) is never recorded, so a
@@ -49,8 +51,11 @@
 //!
 //! # Durable states
 //!
-//! There is no new durable state. [`OperationClose::Expired`] is recorded as
-//! `failed` with error code `expired`, as existing deadline handling does.
+//! There is no new durable state. [`OperationClose::Interrupted`] is recorded
+//! as `failed` with code `interrupted` (a finished failure the client may
+//! retry under the same original, as a new attempt), and
+//! [`OperationClose::Expired`] as `failed` with code `expired`, as existing
+//! deadline handling does. Neither holds capacity after the restart.
 
 use crate::capacity::{Kind, Phase, StreamStage, Units};
 use crate::ids::{OriginalId, TenantId};
@@ -79,18 +84,18 @@ pub enum OperationPhase {
     /// The commit decision (for example a guarded route publication) was in
     /// flight: it may or may not have taken effect.
     Committing,
-    /// Closed by an earlier recovery or cancellation; the original may still
-    /// be retried by its client.
-    Interrupted,
     /// Awaiting reconciliation.
     Unknown,
 }
 
-/// Durable phase of an effect attempt.
+/// Durable phase of an effect attempt. An attempt is first written when it is
+/// handed to its executor, so there is no prepared phase:
+///
+/// ```compile_fail
+/// let _ = connect_session_runtime::recovery::EffectPhase::Prepared;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EffectPhase {
-    /// Reserved, never handed to its executor.
-    Prepared,
     /// Handed to its executor; no outcome recorded.
     Submitting,
     /// The effect happened. `undone` is true once a confirmed compensating
@@ -181,7 +186,9 @@ pub struct RecoveryInput<'a> {
 /// The phase an operation closes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OperationClose {
-    /// Nothing outside the process changed; the client may retry.
+    /// Nothing outside the process changed. Durable state: `failed` with code
+    /// `interrupted`, finished; the client may retry the same original, which
+    /// is a new admission.
     Interrupted,
     /// Something may have changed outside the process; reconcile.
     Unknown,
@@ -221,8 +228,6 @@ pub struct OperationDecision {
 /// The phase an effect attempt closes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EffectClose {
-    /// Prepared and never dispatched. Durable state: cancelled.
-    NotDispatched,
     /// An in-process effect whose physical state ended with the process.
     /// Durable state: failed, code `runtime-interrupted`.
     LostWithProcess,
@@ -256,12 +261,15 @@ pub enum Left {
 
 /// A reservation the service must hold again before admitting new work: pass
 /// it to [`crate::capacity::CapacityLedger::rehold`], which never refuses for
-/// budget. Release it when the operation finishes (reconciliation, retry or
-/// expiry).
+/// budget. Release it when reconciliation finishes the operation.
 ///
-/// `kind` is the operation's entry in its restart state, which is the same
-/// whether the operation ends `Unknown` or `Interrupted`, because either way
-/// its finish is still owed and goes through the budget like any other write:
+/// Only an operation that ends `Unknown` is re-held: its finish is still owed
+/// and goes through the budget like any other write. An `Interrupted`
+/// operation is a finished failure (stored `failed`, code `interrupted`); a
+/// retry of the same original is a new admission that reserves for itself, so
+/// holding anything for it would leak quota and count a retry twice.
+///
+/// `kind` is the operation's entry in its restart state:
 ///
 /// * `Native`: in flight with outcome unknown, `r` journal units (one row
 ///   per recipient plus the operation fact, what any finish other than
@@ -279,8 +287,7 @@ pub enum Left {
 /// until it finishes.
 ///
 /// Without that room, a full quota could refuse an Unknown operation's
-/// reconciled finish, or an un-retried Interrupted original's finish as
-/// failed `expired`, and leave it open for ever.
+/// reconciled finish and leave it open for ever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rehold {
     pub record: Box<str>,
@@ -325,10 +332,10 @@ pub struct RecoveryPlan {
     pub operations: Vec<OperationDecision>,
     pub effects: Vec<EffectDecision>,
     pub left: Vec<Left>,
-    /// Reservations of dead-epoch operations that end this pass `Unknown` or
-    /// `Interrupted` (closed now, or already in that phase); see [`Rehold`].
-    /// `Expired` holds nothing: this plan writes its finish at start-up,
-    /// before new work is admitted. A live-epoch operation's reservation is
+    /// Reservations of dead-epoch operations that end this pass `Unknown`
+    /// (closed now, or already Unknown); see [`Rehold`]. `Interrupted` and
+    /// `Expired` hold nothing: both are finished failures this plan writes at
+    /// start-up, before new work is admitted. A live-epoch operation's reservation is
     /// already held by this process. This is a read-only list for the in-memory capacity
     /// owner; it writes nothing durable.
     pub rehold: Vec<Rehold>,
@@ -441,19 +448,11 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             continue;
         }
         let decision = close_operation(op, outside.get(&*op.record), input.now);
-        let ends = match decision {
-            Some((to, _)) => Some(to),
-            None => match op.phase {
-                OperationPhase::Unknown => Some(OperationClose::Unknown),
-                OperationPhase::Interrupted => Some(OperationClose::Interrupted),
-                _ => None,
-            },
+        let ends_unknown = match decision {
+            Some((to, _)) => to == OperationClose::Unknown,
+            None => op.phase == OperationPhase::Unknown,
         };
-        let holds = matches!(
-            ends,
-            Some(OperationClose::Unknown | OperationClose::Interrupted)
-        );
-        if let (true, Some(reservation)) = (holds, &op.reservation) {
+        if let (true, Some(reservation)) = (ends_unknown, &op.reservation) {
             plan.rehold.push(Rehold {
                 record: op.record.clone(),
                 original: op.original.clone(),
@@ -484,17 +483,6 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
         let to = match (e.phase, e.reach) {
             (EffectPhase::Submitting, Reach::External) => EffectClose::Unknown,
             (EffectPhase::Submitting, Reach::InProcess) => EffectClose::LostWithProcess,
-            // An attempt that was never sent has nothing to reconcile, whatever
-            // its operation closes into: reconciliation asks about attempts
-            // that were sent, and recovery never sends. So cancel it whenever
-            // a dead epoch owned its operation. An effect of an operation that
-            // is finished (not passed in) may be a pending compensation that
-            // its own path still owns, and one of a live operation is that
-            // operation's, so both are left.
-            (EffectPhase::Prepared, _) => match dead_ops.get(&*e.record) {
-                Some(true) => EffectClose::NotDispatched,
-                Some(false) | None => continue,
-            },
             _ => continue,
         };
         plan.effects.push(EffectDecision {
@@ -525,9 +513,6 @@ fn close_operation(
     }
     if op.expires_at.is_some_and(|at| at <= now) {
         return Some((OperationClose::Expired, CloseReason::DeadlinePassed));
-    }
-    if op.phase == OperationPhase::Interrupted {
-        return None;
     }
     Some((OperationClose::Interrupted, CloseReason::InProcessWorkLost))
 }
