@@ -43,6 +43,10 @@ EXTRA_METHODS = [
     # No clocks: callers pass monotonic ticks in.
     ("std::time::Instant::now", "clock reads (callers pass ticks)"),
     ("std::time::SystemTime::now", "clock reads (callers pass ticks)"),
+    ("std::time::SystemTime::elapsed", "clock reads (callers pass ticks)"),
+    ("std::time::SystemTime::duration_since", "clock reads (callers pass ticks)"),
+    ("std::time::Instant::elapsed", "clock reads (callers pass ticks)"),
+    ("std::time::Instant::duration_since", "clock reads (callers pass ticks)"),
     # No threads, sleeping or polling: one bounded turn at a time.
     ("std::thread::spawn", "thread spawning"),
     ("std::thread::Builder::spawn", "thread spawning"),
@@ -52,6 +56,14 @@ EXTRA_METHODS = [
     ("std::thread::sleep_ms", "sleeping or polling"),
     ("std::thread::park_timeout", "sleeping or polling"),
     ("std::thread::park_timeout_ms", "sleeping or polling"),
+    ("std::sync::Condvar::wait_timeout", "timed waits"),
+    ("std::sync::Condvar::wait_timeout_while", "timed waits"),
+    ("std::sync::Condvar::wait_timeout_ms", "timed waits"),
+    ("std::sync::mpsc::Receiver::recv_timeout", "timed waits"),
+    ("std::sync::mpsc::Receiver::recv_deadline", "timed waits"),
+    # Symbolizing a backtrace reads the executable from disk.
+    ("std::backtrace::Backtrace::capture", "file reads (backtrace symbolization)"),
+    ("std::backtrace::Backtrace::force_capture", "file reads (backtrace symbolization)"),
     # No environment: configuration comes from the caller.
     ("std::env::var", "environment reads"),
     ("std::env::var_os", "environment reads"),
@@ -61,6 +73,7 @@ EXTRA_METHODS = [
     ("std::env::args_os", "environment reads"),
     ("std::env::set_var", "environment writes"),
     ("std::env::remove_var", "environment writes"),
+    ("std::env::home_dir", "environment reads"),
 ]
 # Output to the process's streams.
 MACROS = ["std::println", "std::print", "std::eprintln", "std::eprint", "std::dbg"]
