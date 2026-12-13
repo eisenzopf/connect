@@ -374,6 +374,13 @@ impl RunningCanonicalServer {
                         crate::installation::InstallationLock::acquire_ephemeral(&database)?;
                     let store =
                         Store::initialize_ephemeral(&database, limits, installation.proof())?;
+                    connect_service::provision_id_secret(
+                        database
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or(std::path::Path::new(".")),
+                    )
+                    .map_err(|_| anyhow::anyhow!("Durable ID secret provisioning failed"))?;
                     let bootstrap = crate::cli::canonical_init::prepare_ephemeral_operator(
                         &store,
                         &config,

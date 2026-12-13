@@ -119,6 +119,8 @@ fn populate(
     algorithm: SigningAlgorithm,
 ) -> Result<()> {
     let store = Store::initialize(&directory.join("state.sqlite3"), Limits::default())?;
+    connect_service::provision_id_secret(directory)
+        .map_err(|_| anyhow::anyhow!("Durable ID secret provisioning failed"))?;
     let tls = crate::tls::generate_local_certificate()?;
     private_write(&directory.join("certificate.der"), tls.cert.der().as_ref())?;
     private_write(

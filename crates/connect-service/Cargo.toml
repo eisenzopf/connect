@@ -41,6 +41,7 @@ tracing.workspace = true
 sha2.workspace = true
 hex.workspace = true
 uuid.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 # Tests publish membership permits (revocations) with permit_for_test.

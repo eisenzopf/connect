@@ -8,7 +8,7 @@ fn open() -> (tempfile::TempDir, Arc<DurableTelephone>, Arc<Durable>) {
     let dir = tempfile::tempdir().unwrap();
     let config = Config {
         meter: true,
-        ..crate::durable_open::config("ins_test")
+        ..crate::durable_open::config("ins_test", [7; 32])
     };
     let durable = Arc::new(Durable::open(&dir.path().join("d.sqlite"), config).unwrap());
     (dir, DurableTelephone::new(durable.clone()), durable)

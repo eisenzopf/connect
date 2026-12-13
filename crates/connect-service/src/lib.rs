@@ -79,6 +79,7 @@ mod session_runtime;
 #[allow(dead_code)]
 mod sip_legs;
 mod durable_open;
+pub use durable_open::{provision_id_secret, ID_SECRET_FILE};
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
