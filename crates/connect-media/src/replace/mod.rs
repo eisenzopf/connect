@@ -12,8 +12,10 @@
 //!   ([`LiveRefusal::Missing`]); there is no fallback read.
 //! - **Outputs.** What the media files write to the Store today they return
 //!   as [`MediaEffect`] values or report later through [`MediaReports`]
-//!   ([`effect`]). The owner applies them and hands durable results to the
-//!   durable writer. Media files never build operation records.
+//!   ([`effect`]). The owner applies them; only the durable variants
+//!   ([`MediaEffect::is_durable`]: dial begin, cut begin, finish) go to the
+//!   durable writer, beside the owner's accept. Media files never build
+//!   operation records.
 //! - **Leases.** The Store lease objects re-checked with `.current()` become
 //!   owner-held generations ([`Lease`], [`LiveGenerations`]), checked
 //!   against live state with [`ReplaceLive::current`].
@@ -67,7 +69,7 @@ pub use control::{
     Confirmation, ControlCall, ControlError, FakeParticipantControl, ParticipantControl, Plan,
     Revisions,
 };
-pub use effect::{MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
+pub use effect::{FinishOutcome, MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{LiveRefusal, ReplaceLive};
 pub use media::ReplaceMedia;

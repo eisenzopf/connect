@@ -171,6 +171,57 @@ pub enum MediaEffect {
         original: String,
         stage: String,
     },
+    // Durable (connect-durable, through the single writer, in order). Only
+    // these three and the owner's accept reach connect-durable; every other
+    // variant is owner memory.
+    /// Durable: `begin_effect` for an outbound dial, recorded with its
+    /// Call-ID before the INVITE goes out. A restart that finds it without a
+    /// finish closes the replace Unknown and tears the call down by this
+    /// Call-ID; it never redials.
+    DialBegun {
+        original: String,
+        revision: u64,
+        call_id: String,
+    },
+    /// Durable: `begin_effect` for the physical cut, at this owner revision.
+    CutBegun {
+        original: String,
+        revision: u64,
+    },
+    /// Durable: the replace's one finish record.
+    Finished {
+        original: String,
+        outcome: FinishOutcome,
+    },
+}
+
+impl MediaEffect {
+    /// Whether the owner hands this effect to connect-durable. Everything
+    /// else is applied to owner memory only.
+    pub fn is_durable(&self) -> bool {
+        matches!(
+            self,
+            MediaEffect::DialBegun { .. }
+                | MediaEffect::CutBegun { .. }
+                | MediaEffect::Finished { .. }
+        )
+    }
+}
+
+/// How a replace finished, as the durable finish records it. Exactly one
+/// per replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinishOutcome {
+    /// The cut published. `result_json` is the operation result the record
+    /// carries (for a telephone replace, its movement and stream revision).
+    Committed { result_json: String },
+    /// The cut never began and this stage's outcome was not proven, so the
+    /// replace did not apply. Any dialed call was torn down first.
+    Failed { stage: String },
+    /// The server restarted before anything was dialed.
+    Interrupted,
+    /// A dial or the cut began and its outcome is unknown.
+    Unknown,
 }
 
 /// Effects that complete after the call returned (a physical result).
@@ -217,4 +268,47 @@ pub enum OwnerEvent {
 /// [`crate::replace::ReplaceMedia::event`] in the replace's turn.
 pub trait OwnerEvents: Send + Sync + 'static {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_dial_begin_cut_begin_and_finish_are_durable() {
+        let o = || "op-1".to_owned();
+        let durable = [
+            MediaEffect::DialBegun {
+                original: o(),
+                revision: 3,
+                call_id: "call-1".into(),
+            },
+            MediaEffect::CutBegun {
+                original: o(),
+                revision: 4,
+            },
+            MediaEffect::Finished {
+                original: o(),
+                outcome: FinishOutcome::Unknown,
+            },
+        ];
+        assert!(durable.iter().all(MediaEffect::is_durable));
+        let owner_only = [
+            MediaEffect::MediaPhaseBegun {
+                original: o(),
+                phase: "attach".into(),
+            },
+            MediaEffect::CandidateActivationBegun { original: o() },
+            MediaEffect::MediaPhaseRecorded {
+                original: o(),
+                phase: "attach".into(),
+                ok: true,
+            },
+            MediaEffect::TelephonePhase {
+                original: o(),
+                phase: "attach".into(),
+            },
+        ];
+        assert!(!owner_only.iter().any(MediaEffect::is_durable));
+    }
 }
