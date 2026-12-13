@@ -43,7 +43,7 @@
 //! path: the route's credential must hold `sip_dial`
 //! ([`LiveRoute::authorizes_transfer`](crate::replace::live::LiveRoute::authorizes_transfer)), and the target's secret reference must
 //! name this route.
-use crate::replace::effect::{FinishOutcome, FinishProblem, MediaEffect, OwnerEvent};
+use crate::replace::effect::{Begun, FinishOutcome, FinishProblem, MediaEffect, OwnerEvent};
 use crate::replace::lease::Lease;
 use crate::replace::live::{LiveRefusal, LiveRoute, Preparation, ReplaceContext, ReplaceLive};
 use connect_protocol::provisioning::EndpointTransport;
@@ -621,6 +621,23 @@ pub struct Leg {
     finished: bool,
     /// How the replace ends once its dialed call is torn down.
     ending: Option<Ending>,
+    /// The DialBegun record's write: `None` while it is being written.
+    /// The INVITE goes out only once it is `Some(true)`.
+    dial_record: Option<bool>,
+    /// The CutBegun record's write; the cut is sent only once `Some(true)`.
+    cut_record: Option<bool>,
+}
+
+/// What the adapter may send after a begin record's write ended
+/// ([`Leg::recorded`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dispatch {
+    /// The DialBegun record committed: send this call's INVITE, once.
+    Invite { call_id: String },
+    /// The CutBegun record committed: stage and commit the cut, once.
+    Cut,
+    /// Nothing may be sent for this record.
+    Nothing,
 }
 
 /// The durable records a restarted server finds for one telephone replace.
@@ -790,9 +807,106 @@ impl Leg {
         Ok(Progress::TelephoneAllocated { call_id })
     }
 
+    /// A begin record's write ended ([`OwnerEvent::BeginRecorded`]). The
+    /// INVITE and the cut are sent only from here, and only when their
+    /// record committed (DialBegun ruling):
+    /// - a recorded dial returns [`Dispatch::Invite`], unless the replace is
+    ///   already ending; then nothing was sent, the call is proven gone and
+    ///   the replace finishes as its ending decided;
+    /// - a dial whose record failed sends nothing and finishes failed at the
+    ///   submission (`uncertain`): nothing went out, so nothing is torn down;
+    /// - a recorded cut returns [`Dispatch::Cut`];
+    /// - a cut whose record failed was never sent, so it did not publish:
+    ///   the dialed call is torn down ([`Progress::TelephoneAbandoned`]) and
+    ///   the replace finishes failed `not_published` at the commit once
+    ///   [`Leg::torn_down`] reports.
+    ///
+    /// A record for a step that is not begun, a second record for the same
+    /// step, or a dial record naming another Call-ID is refused.
+    pub fn recorded(
+        &mut self,
+        begun: &Begun,
+        recorded: bool,
+    ) -> Result<(Dispatch, Option<Progress>), Refusal> {
+        match begun {
+            Begun::Dial { call_id, .. } => {
+                // Begun, or marked uncertain by an ending that waits for
+                // this record.
+                if self.status(Stage::Submission).is_none()
+                    || self.dial_record.is_some()
+                    || self.call_id.as_deref() != Some(call_id.as_str())
+                {
+                    return Err(Refusal::Forbidden);
+                }
+                self.dial_record = Some(recorded);
+                if recorded && self.ending.is_none() && !self.finished {
+                    return Ok((
+                        Dispatch::Invite {
+                            call_id: call_id.clone(),
+                        },
+                        None,
+                    ));
+                }
+                // Nothing was sent: the call never existed.
+                self.dial_record = Some(false);
+                let ending = self.ending.unwrap_or(Ending {
+                    stage: Stage::Submission,
+                    finish: EndAs::Failed(FinishProblem::Uncertain),
+                });
+                if let Some(s @ Status::Begun) = self.steps.get_mut(&Stage::Submission) {
+                    *s = Status::Uncertain;
+                }
+                self.ending = Some(ending);
+                self.abandoned = true;
+                if !self.finished {
+                    self.finish(ending.finish());
+                }
+                Ok((
+                    Dispatch::Nothing,
+                    Some(Progress::TelephoneUncertain {
+                        stage: Stage::Submission,
+                    }),
+                ))
+            }
+            Begun::Cut { .. } => {
+                if self.status(Stage::Commit) != Some(Status::Begun) || self.cut_record.is_some() {
+                    return Err(Refusal::Forbidden);
+                }
+                self.cut_record = Some(recorded);
+                if recorded {
+                    return Ok((Dispatch::Cut, None));
+                }
+                self.settle(Stage::Commit, Status::Uncertain)?;
+                self.ending = Some(Ending {
+                    stage: Stage::Commit,
+                    finish: EndAs::Failed(FinishProblem::NotPublished),
+                });
+                Ok((Dispatch::Nothing, Some(self.abandon()?)))
+            }
+        }
+    }
+
+    /// Whether this leg's INVITE was sent (its DialBegun record committed
+    /// and the replace was not ending). A teardown by Call-ID is needed only
+    /// then.
+    pub fn invite_sent(&self) -> bool {
+        self.dial_record == Some(true)
+    }
+
+    /// Whether the DialBegun record's write has not ended yet: nothing is
+    /// sent until it does.
+    pub fn dial_pending(&self) -> bool {
+        self.status(Stage::Submission).is_some() && self.dial_record.is_none()
+    }
+
     /// Core activated the call. Exactly one reference, the Call-ID recorded
     /// at allocation, proves the INVITE that was submitted is this one.
+    /// Refused unless the DialBegun record committed: no INVITE can have
+    /// been sent before it.
     pub fn submitted(&mut self, references: &[ExternalReference]) -> Result<Progress, Refusal> {
+        if self.dial_record != Some(true) {
+            return Err(Refusal::Forbidden);
+        }
         let proven = matches!(
             (references, self.call_id.as_deref()),
             ([r], Some(id)) if r.kind == "sip.call-id" && r.value == id
@@ -946,7 +1060,10 @@ impl Leg {
     /// The final programme is staged while the commit has begun and has
     /// not settled.
     pub fn programme_staged(&mut self) -> Result<Progress, Refusal> {
-        if self.status(Stage::Commit) != Some(Status::Begun) || self.cut.staged {
+        if self.status(Stage::Commit) != Some(Status::Begun)
+            || self.cut.staged
+            || self.cut_record != Some(true)
+        {
             return Err(Refusal::Forbidden);
         }
         self.cut.staged = true;
@@ -957,7 +1074,8 @@ impl Leg {
     /// finishes committed (with its programme) and publication may follow.
     /// A cut whose outcome is unknown finishes unknown.
     pub fn cut(&mut self, observed: CutObservation) -> Result<Progress, Refusal> {
-        if self.status(Stage::Commit) != Some(Status::Begun) {
+        // No cut is applied, or judged, before its CutBegun committed.
+        if self.status(Stage::Commit) != Some(Status::Begun) || self.cut_record != Some(true) {
             return Err(Refusal::Forbidden);
         }
         let known = match observed {

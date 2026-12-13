@@ -28,14 +28,14 @@ use super::replace_recovery::Teardown;
 use connect_media::replace::effect::Begun;
 use connect_media::replace::live::LiveRoute;
 use connect_media::replace::telephone::{
-    self as c4, Acceptance, CutObservation, Durable, ExternalReference, Gate, Leg, Member,
-    Progress, Refusal, ResourcesObservation, Stage, Step,
+    self as c4, Acceptance, CutObservation, Dispatch, Durable, ExternalReference, Gate, Leg,
+    Member, Progress, Refusal, ResourcesObservation, Stage, Step,
 };
 use connect_media::replace::{
     FinishOutcome, FinishProblem, Lease, LeaseKind, MediaEffect, OwnerEvent, ReplaceLive,
 };
 use connect_protocol::provisioning::EndpointTransport;
-use connect_session_runtime::{CutOutcome, ReceiptState, SlotRef};
+use connect_session_runtime::{ReceiptState, SlotRef};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -100,25 +100,12 @@ pub(crate) fn live_route(
     }
 }
 
-/// Where the dial's INVITE stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Dial {
-    /// The DialBegun record is being written; nothing is sent.
-    Recording,
-    /// The record committed and the INVITE was handed to the stack.
-    Sent,
-    /// Nothing was or will be sent (the record failed, or the replace ended
-    /// before it committed).
-    Unsent,
-}
-
 struct Entry {
     leg: Leg,
     /// The lease every step runs under; the owner revokes it.
     lease: Lease,
     route_ref: String,
     route_credential: String,
-    dial: Option<Dial>,
 }
 
 /// SIP work decided under the lock and done after it is released, so a
@@ -280,7 +267,6 @@ impl<P: SipLegs> TelephoneLegs<P> {
             lease: scene,
             route_ref: route.route_ref.clone(),
             route_credential: route.credential_id.clone(),
-            dial: None,
         };
         let begun = match entry
             .leg
@@ -300,10 +286,7 @@ impl<P: SipLegs> TelephoneLegs<P> {
                     .leg
                     .begin(live, &gate(&entry, live), Stage::Submission)
                 {
-                    Ok(dial) => {
-                        progress.push(dial);
-                        entry.dial = Some(Dial::Recording);
-                    }
+                    Ok(dial) => progress.push(dial),
                     Err(_) => acts.push(Act::Release),
                 }
             }
@@ -323,14 +306,15 @@ impl<P: SipLegs> TelephoneLegs<P> {
         let Progress::TelephoneAbandoned { call_id } = progress else {
             return Vec::new();
         };
-        match entry.dial {
-            Some(Dial::Sent) => acts.push(Act::Teardown(call_id.clone())),
-            Some(Dial::Recording) => {}
-            Some(Dial::Unsent) | None => {
-                acts.push(Act::Release);
-                let _ = entry.leg.torn_down(true);
-            }
+        if entry.leg.invite_sent() {
+            acts.push(Act::Teardown(call_id.clone()));
+        } else if !entry.leg.dial_pending() {
+            // Never sent: the call never existed.
+            acts.push(Act::Release);
+            let _ = entry.leg.torn_down(true);
         }
+        // A dial whose record is still being written ends in
+        // `Leg::recorded`, which sends nothing.
         Vec::new()
     }
 
@@ -346,55 +330,24 @@ impl<P: SipLegs> TelephoneLegs<P> {
             };
             let mut progress = Vec::new();
             match event {
+                // C4 decides what a begin record allows: the INVITE and the
+                // cut are sent only when it committed.
                 OwnerEvent::BeginRecorded {
-                    begun: Begun::Dial { call_id, .. },
-                    recorded,
-                    ..
-                } if entry.dial == Some(Dial::Recording) => {
-                    if *recorded && !entry.leg.abandoned() && !entry.leg.finished() {
-                        entry.dial = Some(Dial::Sent);
-                        acts.push(Act::Invite(call_id.clone()));
-                    } else {
-                        // No record, no INVITE. Nothing was sent, so the
-                        // call is proven gone.
-                        entry.dial = Some(Dial::Unsent);
-                        acts.push(Act::Release);
-                        if !entry.leg.abandoned() {
-                            if let Ok(p) = entry.leg.uncertain(Stage::Submission) {
-                                progress.push(p);
-                            }
-                            if let Ok(p) = entry.leg.abandon() {
-                                progress.push(p);
-                            }
+                    begun, recorded, ..
+                } => match entry.leg.recorded(begun, *recorded) {
+                    Ok((Dispatch::Invite { call_id }, _)) => acts.push(Act::Invite(call_id)),
+                    Ok((Dispatch::Cut, _)) => acts.push(Act::Cut),
+                    Ok((Dispatch::Nothing, p)) => {
+                        if matches!(begun, Begun::Dial { .. }) {
+                            acts.push(Act::Release);
                         }
-                        let _ = entry.leg.torn_down(true);
-                    }
-                }
-                OwnerEvent::BeginRecorded {
-                    begun: Begun::Cut { .. },
-                    recorded,
-                    ..
-                } => {
-                    if *recorded {
-                        acts.push(Act::Cut);
-                    } else {
-                        // The cut was never sent: it did not publish, and the
-                        // dialed call is torn down before the failed finish.
-                        let unpublished = OwnerEvent::CutResult {
-                            original: original.clone(),
-                            route_generation: 0,
-                            outcome: CutOutcome::Unpublished,
-                        };
-                        if let Ok(Some(p)) = entry.leg.event(live, &unpublished) {
-                            progress.push(p);
-                        }
-                        if let Ok(p) = entry.leg.abandon() {
+                        if let Some(p) = p {
                             Self::ending(entry, &p, &mut acts);
                             progress.push(p);
                         }
                     }
-                }
-                OwnerEvent::BeginRecorded { .. } => {}
+                    Err(_) => {}
+                },
                 other => {
                     if let Ok(Some(p)) = entry.leg.event(live, other) {
                         if matches!(p, Progress::CutUnpublished) {

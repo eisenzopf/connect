@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::replace::effect::Begun;
 use crate::replace::lease::LeaseKind;
 use crate::replace::live::{
     ConnectionProjection, NativeMedia, RouteActor, SessionProjection, SourceMedia,
@@ -582,13 +583,43 @@ fn leg_until(upto: Stage) -> Leg {
         leg.begin(&live(), &gate(), stage).unwrap();
         match stage {
             Stage::Allocation => drop(leg.allocated(true, Some(&call("c1"))).unwrap()),
-            Stage::Submission => drop(leg.submitted(&[call("c1")]).unwrap()),
+            Stage::Submission => {
+                dial_recorded(&mut leg);
+                drop(leg.submitted(&[call("c1")]).unwrap())
+            }
             Stage::Resources => drop(leg.resources(&acceptance(), &resources_ok()).unwrap()),
             Stage::Phase(step) => drop(leg.phase(step, true).unwrap()),
             Stage::Commit => unreachable!(),
         }
     }
     leg
+}
+
+/// The DialBegun record of call `c1` committed: the INVITE may go out.
+fn dial_recorded(leg: &mut Leg) {
+    assert_eq!(
+        leg.recorded(
+            &Begun::Dial {
+                revision: 4,
+                call_id: "c1".into()
+            },
+            true
+        ),
+        Ok((
+            Dispatch::Invite {
+                call_id: "c1".into()
+            },
+            None
+        ))
+    );
+}
+
+/// The CutBegun record committed: the cut may be sent.
+fn cut_recorded(leg: &mut Leg) {
+    assert_eq!(
+        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        Ok((Dispatch::Cut, None))
+    );
 }
 
 #[test]
@@ -608,6 +639,7 @@ fn the_steps_run_in_order_and_record_each_result() {
         })
     );
     leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    dial_recorded(&mut leg);
     assert_eq!(
         leg.submitted(&[call("c1")]),
         Ok(Progress::TelephoneSubmitted {
@@ -764,6 +796,7 @@ fn a_submission_proves_itself_with_the_recorded_call_id_only() {
     ] {
         let mut leg = leg_until(Stage::Submission);
         leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+        dial_recorded(&mut leg);
         assert_eq!(
             leg.submitted(&refs),
             Err(Refusal::ReconciliationRequired),
@@ -898,6 +931,7 @@ fn published(role: CutRole) -> CutObservation {
 fn committing() -> Leg {
     let mut leg = leg_until(Stage::Commit);
     leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    cut_recorded(&mut leg);
     leg
 }
 
@@ -1101,7 +1135,10 @@ impl FakeDurable {
 fn apply(leg: &mut Leg, stage: Stage) {
     match stage {
         Stage::Allocation => drop(leg.allocated(true, Some(&call("c1"))).unwrap()),
-        Stage::Submission => drop(leg.submitted(&[call("c1")]).unwrap()),
+        Stage::Submission => {
+            dial_recorded(leg);
+            drop(leg.submitted(&[call("c1")]).unwrap())
+        }
         Stage::Resources => drop(leg.resources(&acceptance(), &resources_ok()).unwrap()),
         Stage::Phase(step) => drop(leg.phase(step, true).unwrap()),
         Stage::Commit => unreachable!(),
@@ -1144,6 +1181,7 @@ fn a_committed_replace_writes_only_the_dial_begin_the_cut_begin_and_the_finish()
     durable.drain(&mut leg);
     assert!(durable.cut_begun && durable.finish.is_none());
     assert!(!leg.finished());
+    cut_recorded(&mut leg);
     leg.programme_staged().unwrap();
     durable.drain(&mut leg);
     leg.cut(published(CutRole::Observer)).unwrap();
@@ -1201,6 +1239,9 @@ fn a_failure_after_the_dial_tears_the_call_down_before_it_finishes() {
             let mut leg = leg_until(*stage);
             durable.drain(&mut leg);
             leg.begin(&live(), &gate(), *stage).unwrap();
+            if *stage == Stage::Submission {
+                dial_recorded(&mut leg);
+            }
             assert_eq!(fail(&mut leg), Err(Refusal::ReconciliationRequired));
             durable.drain(&mut leg);
             assert_eq!(durable.dial.as_deref(), Some("c1"), "{stage:?}");
@@ -2060,5 +2101,142 @@ fn a_live_deadline_refusal_stays_expired() {
     assert_eq!(
         Refusal::from(crate::replace::live::LiveRefusal::Stale),
         Refusal::Stale
+    );
+}
+
+// ---- begin records gate the INVITE and the cut (validator finding) ------
+
+fn dial(call_id: &str) -> Begun {
+    Begun::Dial {
+        revision: 4,
+        call_id: call_id.into(),
+    }
+}
+
+/// Counter: while the DialBegun record is unconfirmed no INVITE may go out:
+/// the submission's report is refused, and only a committed record returns
+/// [`Dispatch::Invite`], once.
+#[test]
+fn no_invite_before_the_dial_record_is_confirmed() {
+    let mut leg = leg_until(Stage::Submission);
+    leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    assert!(leg.dial_pending() && !leg.invite_sent());
+    assert_eq!(leg.submitted(&[call("c1")]), Err(Refusal::Forbidden));
+    // A record for another call is not this dial's.
+    assert_eq!(leg.recorded(&dial("c2"), true), Err(Refusal::Forbidden));
+    assert_eq!(
+        leg.recorded(&dial("c1"), true),
+        Ok((
+            Dispatch::Invite {
+                call_id: "c1".into()
+            },
+            None
+        ))
+    );
+    assert!(leg.invite_sent());
+    assert_eq!(
+        leg.recorded(&dial("c1"), true),
+        Err(Refusal::Forbidden),
+        "once"
+    );
+    assert!(leg.submitted(&[call("c1")]).is_ok());
+}
+
+/// Counter: a DialBegun record that failed sends nothing; the replace
+/// finishes failed at the submission with nothing to tear down, and no
+/// later report can make the INVITE count.
+#[test]
+fn a_failed_dial_record_sends_no_invite_and_finishes_failed() {
+    let mut leg = leg_until(Stage::Submission);
+    leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    let _ = leg.take_durable();
+    assert_eq!(
+        leg.recorded(&dial("c1"), false),
+        Ok((
+            Dispatch::Nothing,
+            Some(Progress::TelephoneUncertain {
+                stage: Stage::Submission
+            })
+        ))
+    );
+    assert!(!leg.invite_sent());
+    assert_eq!(
+        leg.take_durable(),
+        vec![Durable::Finish(Finish::Failed {
+            stage: Stage::Submission,
+            problem: FinishProblem::Uncertain
+        })]
+    );
+    assert_eq!(leg.submitted(&[call("c1")]), Err(Refusal::Forbidden));
+    assert_eq!(
+        leg.abandon(),
+        Err(Refusal::Forbidden),
+        "nothing to tear down"
+    );
+}
+
+/// A replace cancelled while its dial record is being written sends no
+/// INVITE when the record commits; the call never existed, so it finishes
+/// cancelled without a teardown.
+#[test]
+fn a_dial_recorded_after_a_cancel_sends_nothing() {
+    let mut leg = leg_until(Stage::Submission);
+    leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    let _ = leg.take_durable();
+    assert!(matches!(
+        leg.cancel(),
+        Ok(Progress::TelephoneAbandoned { .. })
+    ));
+    let (dispatch, _) = leg.recorded(&dial("c1"), true).unwrap();
+    assert_eq!(dispatch, Dispatch::Nothing);
+    assert!(!leg.invite_sent());
+    assert_eq!(leg.take_durable(), vec![Durable::Finish(Finish::Cancelled)]);
+}
+
+/// Counter: while the CutBegun record is unconfirmed no cut happens: the
+/// programme and the cut are refused. A failed record sends no cut, tears
+/// the dialed call down and finishes failed `not_published` at the commit.
+#[test]
+fn no_cut_before_its_record_is_confirmed_and_none_after_it_failed() {
+    let mut leg = leg_until(Stage::Commit);
+    leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    let _ = leg.take_durable();
+    assert_eq!(leg.programme_staged(), Err(Refusal::Forbidden));
+    assert_eq!(
+        leg.cut(published(CutRole::Observer)),
+        Err(Refusal::Forbidden)
+    );
+    let (dispatch, progress) = leg.recorded(&Begun::Cut { revision: 4 }, false).unwrap();
+    assert_eq!(dispatch, Dispatch::Nothing);
+    assert_eq!(
+        progress,
+        Some(Progress::TelephoneAbandoned {
+            call_id: "c1".into()
+        })
+    );
+    assert_eq!(leg.programme_staged(), Err(Refusal::Forbidden));
+    assert_eq!(
+        leg.cut(published(CutRole::Observer)),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(leg.take_durable(), vec![], "waits for the teardown");
+    leg.torn_down(true).unwrap();
+    assert_eq!(
+        leg.take_durable(),
+        vec![Durable::Finish(Finish::Failed {
+            stage: Stage::Commit,
+            problem: FinishProblem::NotPublished
+        })]
+    );
+    // The confirmed path: the record returns the cut once.
+    let mut leg = leg_until(Stage::Commit);
+    leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    assert_eq!(
+        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        Ok((Dispatch::Cut, None))
+    );
+    assert_eq!(
+        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        Err(Refusal::Forbidden)
     );
 }
