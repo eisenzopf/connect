@@ -27,9 +27,19 @@
 //! answer, retiring and stale or duplicate reports write nothing.
 //!
 //! Media never waits for storage: readiness takes effect in the turn that
-//! learns it and the `Finished` record follows on the store lane. Only the
-//! durable profile's negotiation waits for its `Accepted` reservation, which
-//! happens before any media exists.
+//! learns it and the `Finished` record follows on the store lane. The one
+//! wait on storage comes before any media exists: negotiation starts only
+//! after the store commits `Accepted` ([`ConnectionBook::reserved`]). So no
+//! `Finished` is ever emitted for an original whose acceptance was refused:
+//! a cancel, deadline or retire that arrives while the acceptance is pending
+//! is held until the store answers, then either finishes the original
+//! (committed) or leaves no record at all (refused).
+//!
+//! Duplicate protection: an original's status is answered from memory only
+//! while its entry is retained (see [`ConnectionBook::new`]). After a retired
+//! entry is evicted, a retry of the same original is protected only by the
+//! durable store, which must keep `Accepted` keyed by original and refuse a
+//! second acceptance of it.
 mod types;
 
 #[cfg(test)]
@@ -56,8 +66,14 @@ struct OfferOp {
     phase: OfferPhase,
 }
 
-struct Entry {
+struct Entry<B> {
     spec: PrepareSpec,
+    /// The binding seam: identity, tenant, credential, key, device, source
+    /// lease expiry, resources and preparation record belong to the shared
+    /// `binding` module (and quota to `capacity`), not to this one. The book
+    /// stores whatever that module hands in at prepare, keeps it with the
+    /// entry until eviction, and never reads it.
+    binding: B,
     generation: u64,
     revision: u64,
     state: ConnectionState,
@@ -74,7 +90,7 @@ struct Entry {
     releasing: bool,
 }
 
-impl Entry {
+impl<B> Entry<B> {
     fn fact(&self) -> ConnectionFact {
         ConnectionFact {
             connection: self.spec.connection.clone(),
@@ -131,8 +147,15 @@ pub struct BookStats {
 }
 
 /// One Session's Connections.
-pub struct ConnectionBook {
-    entries: HashMap<ConnectionId, Entry>,
+///
+/// `B` is the per-Connection binding the shared `binding` module defines;
+/// the book only carries it (see [`ConnectionBook::prepare_bound`] and
+/// [`ConnectionBook::binding`]). Revocation found through that module's own
+/// credential/key/device index ends a Connection by calling
+/// [`ConnectionBook::retire`] with [`RetireCause::Revoked`]. `()` until that
+/// module lands.
+pub struct ConnectionBook<B = ()> {
+    entries: HashMap<ConnectionId, Entry<B>>,
     by_runtime: HashMap<RuntimeConnectionId, ConnectionId>,
     by_original: HashMap<OriginalId, ConnectionId>,
     next_attempt: u64,
@@ -143,10 +166,23 @@ pub struct ConnectionBook {
     bound: usize,
 }
 
-impl ConnectionBook {
-    /// `retain` bounds how many retired Connections stay readable in memory.
-    /// Duplicate protection beyond that is the durable ledger's.
+impl ConnectionBook<()> {
+    /// A book without bindings. See [`ConnectionBook::with_bindings`].
     pub fn new(retain: usize) -> Self {
+        Self::with_bindings(retain)
+    }
+
+    /// `connection.prepare` for a book without bindings.
+    pub fn prepare(&mut self, spec: PrepareSpec) -> Result<Effects, ConnectionError> {
+        self.prepare_bound(spec, ())
+    }
+}
+
+impl<B> ConnectionBook<B> {
+    /// `retain` bounds how many retired Connections stay readable in memory.
+    /// Once an entry is evicted, duplicate protection for its original rests
+    /// on the durable store keeping `Accepted` keyed by original.
+    pub fn with_bindings(retain: usize) -> Self {
         Self {
             entries: HashMap::new(),
             by_runtime: HashMap::new(),
@@ -166,6 +202,13 @@ impl ConnectionBook {
             bound_attempts: self.bound,
             retained_terminal: self.terminal.len(),
         }
+    }
+
+    /// The binding handed in at prepare. Present while the entry is held,
+    /// retired entries included, so the binding module can drop its index
+    /// entries when it sees the `Retired` fact.
+    pub fn binding(&self, connection: &ConnectionId) -> Option<&B> {
+        self.entries.get(connection).map(|e| &e.binding)
     }
 
     pub fn get(&self, connection: &ConnectionId) -> Option<ConnectionView> {
@@ -202,7 +245,14 @@ impl ConnectionBook {
     /// `connection.prepare`: hold a new Connection in `preparing` with its
     /// immutable offer. Nothing durable: a crash before the offer finishes
     /// loses it and the client prepares again.
-    pub fn prepare(&mut self, spec: PrepareSpec) -> Result<Effects, ConnectionError> {
+    ///
+    /// `binding` is the shared binding module's value for this Connection;
+    /// the book keeps it until the entry is evicted and never interprets it.
+    pub fn prepare_bound(
+        &mut self,
+        spec: PrepareSpec,
+        binding: B,
+    ) -> Result<Effects, ConnectionError> {
         if spec.generation == 0
             || spec.membership_epoch == 0
             || !spec.offer.valid()
@@ -245,6 +295,7 @@ impl ConnectionBook {
             retire: None,
             releasing: false,
             spec,
+            binding,
         };
         let fact = entry.publish(ConnectionState::Preparing);
         let recipients = entry.spec.recipients.clone();
@@ -253,8 +304,8 @@ impl ConnectionBook {
         Ok(vec![ConnectionEffect::Hint { fact, recipients }])
     }
 
-    /// `connection.offer`: accept the original bound at prepare. The durable
-    /// profile negotiates after [`Self::reserved`]; otherwise in this turn.
+    /// `connection.offer`: accept the original bound at prepare. Negotiation
+    /// starts only once the store commits `Accepted` ([`Self::reserved`]).
     pub fn offer(
         &mut self,
         request: OfferRequest,
@@ -282,7 +333,7 @@ impl ConnectionBook {
         if request.deadline <= now {
             return Err(ConnectionError::Expired);
         }
-        let mut effects = Vec::with_capacity(3);
+        let mut effects = Vec::with_capacity(2);
         let e = self.entries.get_mut(&request.connection).expect("checked");
         e.offer = Some(OfferOp {
             original: request.original.clone(),
@@ -303,25 +354,35 @@ impl ConnectionBook {
             connection: request.connection.clone(),
             at: request.deadline,
         });
-        if !request.durable {
-            effects.push(self.negotiate(&request.connection));
-        }
         Ok(OfferAdmit::Accepted(effects))
     }
 
-    /// The store committed `Accepted` for a durable-profile original.
+    /// The store committed `Accepted`. Start negotiating, or, if the
+    /// original was stopped while the acceptance was pending, finish it now
+    /// that there is an acceptance to finish.
     pub fn reserved(&mut self, original: &OriginalId) -> Result<Effects, ConnectionError> {
         let id = self.connection_of(original)?;
-        match self.entries[&id].offer.as_ref().map(|o| o.phase) {
+        let e = &self.entries[&id];
+        match e.offer.as_ref().map(|o| o.phase) {
             Some(OfferPhase::Reserving) => Ok(vec![self.negotiate(&id)]),
+            Some(OfferPhase::Aborting(why)) if e.attempt.is_none() => {
+                Ok(self.unestablished(&id, why))
+            }
+            // Already confirmed: a duplicate answer from the store.
             Some(_) => Ok(Vec::new()),
             None => Err(ConnectionError::UnknownOriginal),
         }
     }
 
-    /// The store refused `Accepted`. The original was never accepted, so
-    /// nothing is recorded: the Connection returns to `preparing` without an
-    /// offer and the client may offer again.
+    /// The store refused `Accepted` (duplicate original, quota). The original
+    /// was never accepted, so nothing is recorded for it, now or later. The
+    /// Connection returns to `preparing` without an offer and the client may
+    /// offer again, unless it was retired while waiting: then it retires now
+    /// with a hint, as a Connection that was never offered does.
+    ///
+    /// Only an original still waiting for its acceptance can be refused. A
+    /// refusal after [`Self::reserved`] contradicts the store's own answer and
+    /// is rejected with `WrongState` without changing anything.
     pub fn reservation_failed(
         &mut self,
         original: &OriginalId,
@@ -333,7 +394,17 @@ impl ConnectionBook {
                 e.offer = None;
                 Ok(Vec::new())
             }
-            Some(OfferPhase::Finished(_)) => Ok(Vec::new()),
+            Some(OfferPhase::Aborting(why)) if e.attempt.is_none() => {
+                e.offer = None;
+                if why != OfferOutcome::Ended && e.retire.is_none() {
+                    return Ok(Vec::new());
+                }
+                let cause = e.retire.take().unwrap_or(RetireCause::Ended);
+                let (fact, was_bound) = e.retire_now(cause);
+                let recipients = e.spec.recipients.clone();
+                self.end_lifetime(&id, was_bound);
+                Ok(vec![ConnectionEffect::Hint { fact, recipients }])
+            }
             Some(_) => Err(ConnectionError::WrongState),
             None => Err(ConnectionError::UnknownOriginal),
         }
@@ -393,8 +464,15 @@ impl ConnectionBook {
                 self.end_lifetime(connection, was_bound);
                 Ok(vec![ConnectionEffect::Hint { fact, recipients }])
             }
-            (ConnectionState::Preparing, Some(OfferPhase::Aborting(_))) => Ok(Vec::new()),
+            (ConnectionState::Preparing, Some(OfferPhase::Aborting(_))) => {
+                // Already stopping. Remember the retire, so a refused
+                // acceptance still ends the Connection rather than
+                // returning it to `preparing`.
+                e.retire.get_or_insert(cause);
+                Ok(Vec::new())
+            }
             (ConnectionState::Preparing, Some(_)) => {
+                e.retire = Some(cause);
                 Ok(self.abandon(connection, OfferOutcome::Ended))
             }
             (ConnectionState::Unknown, _) if e.releasing => Ok(Vec::new()),
@@ -595,13 +673,19 @@ impl ConnectionBook {
         }
     }
 
-    /// Stop an unfinished original. Without a bound attempt it ends now;
-    /// with one, the adapter is asked to abort and the original ends when it
-    /// reports the attempt refused or released.
+    /// Stop an unfinished original. While its acceptance is pending it waits
+    /// for the store's answer (no record may name an unaccepted original);
+    /// with an attempt bound, the adapter is asked to abort and the original
+    /// ends when it reports the attempt refused or released.
     fn abandon(&mut self, id: &ConnectionId, outcome: OfferOutcome) -> Effects {
         let e = self.entries.get_mut(id).expect("indexed");
         match e.attempt {
-            None => self.unestablished(id, outcome),
+            None => {
+                let op = e.offer.as_mut().expect("offer present");
+                debug_assert_eq!(op.phase, OfferPhase::Reserving);
+                op.phase = OfferPhase::Aborting(outcome);
+                Vec::new()
+            }
             Some(attempt) => {
                 e.offer.as_mut().expect("offer present").phase = OfferPhase::Aborting(outcome);
                 vec![ConnectionEffect::Abort {

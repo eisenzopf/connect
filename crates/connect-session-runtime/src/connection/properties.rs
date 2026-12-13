@@ -27,6 +27,9 @@ const CONNECTIONS: usize = 4;
 
 #[derive(Default)]
 struct Ledger {
+    /// `Accepted` emitted and not yet answered by the modelled store.
+    pending: BTreeMap<OriginalId, ConnectionId>,
+    /// `Accepted` the modelled store committed (the only durable ones).
     accepted: BTreeMap<OriginalId, usize>,
     finished: BTreeMap<OriginalId, Vec<OfferOutcome>>,
     retired: BTreeMap<ConnectionId, usize>,
@@ -67,6 +70,15 @@ impl Ledger {
         );
     }
 
+    /// The modelled store answers a pending `Accepted`.
+    fn store_answer(&mut self, original: &OriginalId, commit: bool) {
+        let connection = self.pending.remove(original).expect("pending");
+        if commit {
+            *self.accepted.entry(original.clone()).or_default() += 1;
+            *self.durables.entry(connection).or_default() += 1;
+        }
+    }
+
     fn durable(&mut self, ctx: &str, d: &Durable) {
         match d {
             Durable::Accepted {
@@ -74,8 +86,11 @@ impl Ledger {
                 connection,
                 ..
             } => {
-                *self.accepted.entry(original.clone()).or_default() += 1;
-                *self.durables.entry(connection.clone()).or_default() += 1;
+                let earlier = self.pending.insert(original.clone(), connection.clone());
+                assert!(
+                    earlier.is_none(),
+                    "{ctx}: Accepted emitted twice while pending"
+                );
             }
             Durable::Finished {
                 original,
@@ -87,7 +102,7 @@ impl Ledger {
                 assert!(
                     self.accepted.get(original).copied().unwrap_or(0)
                         > self.finished.get(original).map_or(0, Vec::len),
-                    "{ctx}: Finished without a matching Accepted"
+                    "{ctx}: Finished without a committed Accepted"
                 );
                 assert_eq!(readiness.is_some(), *outcome == OfferOutcome::Completed);
                 let expect = match outcome {
@@ -154,11 +169,24 @@ fn check_book(ctx: &str, book: &ConnectionBook, ids: &[ConnectionId], ledger: &L
                 assert!(v.retired.is_some());
             }
             ConnectionState::Preparing => {
+                // An attempt is bound exactly when the store has committed
+                // the acceptance and the original has not finished.
+                let waiting = v
+                    .offer
+                    .as_ref()
+                    .is_some_and(|o| ledger.pending.contains_key(&o.original));
+                let phase = v.offer.as_ref().map(|o| o.phase);
                 let negotiating = matches!(
-                    v.offer.as_ref().map(|o| o.phase),
+                    phase,
                     Some(OfferPhase::Negotiating | OfferPhase::Answered | OfferPhase::Aborting(_))
-                );
+                ) && !waiting;
                 assert_eq!(v.attempt.is_some(), negotiating, "{ctx}: binding vs phase");
+                if waiting {
+                    assert!(
+                        matches!(phase, Some(OfferPhase::Reserving | OfferPhase::Aborting(_))),
+                        "{ctx}: work started before the acceptance committed: {phase:?}"
+                    );
+                }
             }
             ConnectionState::Unknown => assert!(v.attempt.is_some()),
         }
@@ -230,7 +258,7 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
                 Err(_) => ("prepare-refused", Vec::new(), true),
             },
             1 | 2 => {
-                let mut r = request(n, rng.below(2) == 0);
+                let mut r = request(n);
                 r.deadline = now + 1 + rng.below(20);
                 if rng.below(8) == 0 {
                     r.digest = "other".into();
@@ -241,10 +269,37 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
                     Err(_) => ("offer-refused", Vec::new(), true),
                 }
             }
-            3 => match book.reserved(&oid(&format!("op-{n}"))) {
-                Ok(e) => ("reserved", e, false),
-                Err(_) => ("reserved-refused", Vec::new(), true),
-            },
+            3 => {
+                // The store answers this original's Accepted: commit or
+                // refuse (duplicate original, quota) if one is pending;
+                // otherwise deliver a stray answer, which must change nothing.
+                let original = oid(&format!("op-{n}"));
+                let commit = rng.below(3) != 0;
+                if ledger.pending.contains_key(&original) {
+                    ledger.store_answer(&original, commit);
+                    let r = if commit {
+                        book.reserved(&original)
+                    } else {
+                        book.reservation_failed(&original)
+                    };
+                    let e = r.unwrap_or_else(|err| panic!("{ctx}: store answer refused: {err}"));
+                    (if commit { "committed" } else { "store-refused" }, e, false)
+                } else if commit {
+                    match book.reserved(&original) {
+                        Ok(e) => {
+                            assert!(e.is_empty(), "{ctx}: stray commit did work");
+                            ("stray-commit", e, true)
+                        }
+                        Err(_) => ("stray-commit", Vec::new(), true),
+                    }
+                } else {
+                    assert!(
+                        book.reservation_failed(&original).is_err(),
+                        "{ctx}: refusal accepted without a pending Accepted"
+                    );
+                    ("stray-refusal", Vec::new(), true)
+                }
+            }
             4 => match book.cancel(&oid(&format!("op-{n}"))) {
                 Ok(e) => ("cancel", e, false),
                 Err(_) => ("cancel-refused", Vec::new(), true),
@@ -317,7 +372,22 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
         log.push(format!("{label} {n} {effects:?}"));
     }
 
-    // Drain: retire everything and let the adapter release every binding.
+    // Drain: the store answers every pending acceptance, then retire
+    // everything and let the adapter release every binding.
+    let pending: Vec<_> = ledger.pending.keys().cloned().collect();
+    for original in pending {
+        let ctx = format!("seed {seed} drain store {original}");
+        let commit = rng.below(2) == 0;
+        ledger.store_answer(&original, commit);
+        let e = if commit {
+            book.reserved(&original)
+        } else {
+            book.reservation_failed(&original)
+        }
+        .unwrap();
+        ledger.record(&ctx, &e);
+        check_book(&ctx, &book, &ids, &ledger);
+    }
     for id in ids.clone() {
         let n = id.as_str().trim_start_matches("c-").to_string();
         let ctx = format!("seed {seed} drain {n}");
@@ -338,6 +408,7 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
         "seed {seed}: attempts left bound"
     );
     assert_eq!(book.stats().live, 0, "seed {seed}: live after drain");
+    assert!(ledger.pending.is_empty());
     for (original, count) in &ledger.accepted {
         let finished = ledger.finished.get(original).map_or(0, Vec::len);
         assert_eq!(

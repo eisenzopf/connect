@@ -202,7 +202,9 @@ pub enum OfferPhase {
     Negotiating,
     /// The adapter answered; media is not admitted yet.
     Answered,
-    /// The attempt is being released after a cancel, deadline or end.
+    /// Stopping after a cancel, deadline or end. With an attempt bound, the
+    /// adapter is releasing it; with none, the original is waiting for the
+    /// store's answer on `Accepted` before anything may be recorded.
     Aborting(OfferOutcome),
     Finished(OfferOutcome),
 }
@@ -353,9 +355,6 @@ pub struct OfferRequest {
     pub digest: String,
     /// Deadline in caller ticks.
     pub deadline: u64,
-    /// The profile promises a durable reservation: negotiation starts only
-    /// after the store confirms `Accepted` ([`super::ConnectionBook::reserved`]).
-    pub durable: bool,
 }
 
 /// The current answer for an original, read without storage.
