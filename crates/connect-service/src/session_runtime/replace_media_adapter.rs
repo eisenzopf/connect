@@ -19,7 +19,9 @@ use connect_media::replace::live::{
     ReplaceContext, ReplaceOrigin, RouteActor, Scene, SessionProjection, SourceMedia, TargetMedia,
     TelephoneAudio, TelephoneConnection, TelephoneMedia, TelephoneReplacement, TelephoneScene,
 };
-use connect_media::replace::{LiveRefusal, ParticipantControl};
+use connect_media::replace::{
+    Confirmation, ControlError, LiveRefusal, ParticipantControl, Plan, Revisions,
+};
 use connect_session_runtime::CutPlan;
 use connect_store as store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -348,5 +350,20 @@ impl ParticipantControl for RvoipParticipantControl {
     }
     fn fence(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
         Err(LiveRefusal::Missing("rvoip participant control"))
+    }
+    fn attach(&self, _: &str, _: &str) -> Result<(), ControlError> {
+        Err(ControlError::Refused("rvoip participant control"))
+    }
+    fn plan(&self, _: &str, _: &str) -> Result<Plan, LiveRefusal> {
+        Err(LiveRefusal::Missing("rvoip participant control"))
+    }
+    fn activate(&self, _: &str, _: &str, _: Plan) -> Result<Revisions, ControlError> {
+        Err(ControlError::Refused("rvoip participant control"))
+    }
+    fn preroll(&self, _: &str, _: &str) -> Result<(), LiveRefusal> {
+        Err(LiveRefusal::Missing("rvoip participant control"))
+    }
+    fn observe(&self, _: &str, _: &str) -> Result<Confirmation, ControlError> {
+        Err(ControlError::Refused("rvoip participant control"))
     }
 }

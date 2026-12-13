@@ -1,4 +1,6 @@
 //! The media path as the owner's carriers call it.
+#[cfg(doc)]
+use crate::replace::effect::MediaReports;
 use crate::replace::effect::{MediaEffect, OwnerEvent};
 use crate::replace::live::ReplaceLive;
 use connect_session_runtime::{CutPlan, Effect, SlotRef};

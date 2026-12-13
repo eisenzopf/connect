@@ -63,7 +63,10 @@ pub mod telephone;
 
 pub use self::continuation::{continuation, Continuation, Custody};
 pub use connect_session_runtime::SlotRef;
-pub use control::{ControlCall, FakeParticipantControl, ParticipantControl};
+pub use control::{
+    Confirmation, ControlCall, ControlError, FakeParticipantControl, ParticipantControl, Plan,
+    Revisions,
+};
 pub use effect::{MediaEffect, MediaReports, OwnerEvent, OwnerEvents};
 pub use lease::{Lease, LeaseKind, LiveGenerations};
 pub use live::{LiveRefusal, ReplaceLive};

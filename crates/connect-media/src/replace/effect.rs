@@ -41,19 +41,31 @@ pub enum MediaEffect {
         original: String,
     },
     /// Was `try_prepare_replacement_preparation` (register + prepare).
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     PreparationSnapshotRegistered {
         lease: Lease,
     },
     /// Was `begin_native_replacement_candidate_activation`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     CandidateActivationBegun {
         original: String,
     },
     /// Was `begin_native_replacement_scene_media_phase`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     MediaPhaseBegun {
         original: String,
         phase: String,
     },
     /// Was `record_native_replacement_media_phase`.
+    ///
+    /// Owner-only: applied to the owner's live state and never durable, per
+    /// the D6 ruling.
     MediaPhaseRecorded {
         original: String,
         phase: String,
