@@ -4,8 +4,11 @@
 //! caller's next step (`replace_recovery::recover_unfinished`), before any
 //! admission.
 //!
-//! FOR INTEGRATION: the assistant (`durable_open.rs` in the C1 copy) and SIP
-//! (`Service::durable` in the SIP copy) open paths merge into this function.
+//! The installation file (installation ID and ID secret) has exactly one
+//! implementation, private to this module and reached only through [`open`]
+//! (integrator ruling 3). FOR INTEGRATION: the assistant (`durable_open.rs`
+//! in the C1 copy) and SIP (`provision_id_secret` in the p3 copy) open paths
+//! merge into this function; their secret files go.
 use connect_durable as durable;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +30,15 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
     let mut bytes = Vec::with_capacity(INSTALLATION_BYTES);
     match std::fs::File::open(&path) {
         Ok(mut file) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if file.metadata()?.permissions().mode() & 0o077 != 0 {
+                    return Err(std::io::Error::other(
+                        "durable installation file is readable by others",
+                    ));
+                }
+            }
             file.read_to_end(&mut bytes)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -50,6 +62,9 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
     let mut secret = [0u8; 32];
     id.copy_from_slice(&bytes[..16]);
     secret.copy_from_slice(&bytes[16..]);
+    if secret == [0; 32] {
+        return Err(std::io::Error::other("durable ID secret is all zero"));
+    }
     Ok((id, secret))
 }
 
@@ -142,7 +157,22 @@ mod tests {
         assert_eq!(super::installation(&state).unwrap(), first);
         assert_ne!(first.0, [0; 16]);
         // Counter: a truncated file is refused, never padded.
-        std::fs::write(super::installation_file(&state), [1u8; 10]).unwrap();
+        let file = super::installation_file(&state);
+        std::fs::write(&file, [1u8; 10]).unwrap();
         assert!(super::installation(&state).is_err());
+        // Counter: an all-zero secret is refused.
+        let mut zero = vec![1u8; 16];
+        zero.extend_from_slice(&[0u8; 32]);
+        std::fs::write(&file, &zero).unwrap();
+        assert!(super::installation(&state).is_err());
+        // Counter: a file others can read is refused.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&file, [1u8; 48]).unwrap();
+            assert!(super::installation(&state).is_ok());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(super::installation(&state).is_err());
+        }
     }
 }
