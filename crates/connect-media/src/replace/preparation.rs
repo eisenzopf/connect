@@ -42,7 +42,9 @@
 //!   once. If it lands while a Core call is outstanding, that result is
 //!   still taken and recorded, and then nothing new starts: no Core call,
 //!   read, begin or Proceed (D2: a deadline before the cut fails
-//!   [`LiveRefusal::Expired`]).
+//!   [`LiveRefusal::Expired`]). [`OwnerEvent::TargetLost`] stops the
+//!   preparation the same way, failing [`LiveRefusal::Forbidden`]: the
+//!   candidate connection is gone. The first stop decides the refusal.
 //! - **Probe.** While the endpoint has not shown duplex media and no real
 //!   remote audio arrives, the adapter keeps neutral preparation audio
 //!   flowing ([`Action::Probe`](crate::replace::preparation::Action::Probe)
@@ -290,7 +292,8 @@ enum Input {
     Report(Report),
     CoreFree,
     Endpoint(EndpointSignal, bool),
-    Deadline,
+    /// The deadline passed or the target was lost.
+    Stop(LiveRefusal),
 }
 
 /// What the endpoint has shown so far (events, kept so none is lost).
@@ -324,7 +327,9 @@ pub struct Preparation {
     activation: Option<Capture>,
     signals: Signals,
     probing: bool,
-    deadline_passed: bool,
+    /// Set by the first stop (the deadline, the target lost): from then on
+    /// nothing new starts, and the preparation fails with this refusal.
+    stopped: Option<LiveRefusal>,
 }
 
 impl Preparation {
@@ -337,7 +342,7 @@ impl Preparation {
             activation: None,
             signals: Signals::default(),
             probing: false,
-            deadline_passed: false,
+            stopped: None,
         }
     }
 
@@ -394,7 +399,10 @@ impl Preparation {
             OwnerEvent::EndpointMedia { signal, on, .. } => {
                 self.step(Input::Endpoint(*signal, *on))
             }
-            OwnerEvent::Deadline { .. } => self.step(Input::Deadline),
+            OwnerEvent::Deadline { .. } => self.step(Input::Stop(LiveRefusal::Expired)),
+            // The candidate connection is gone: nothing can be prepared on
+            // it any more.
+            OwnerEvent::TargetLost { .. } => self.step(Input::Stop(LiveRefusal::Forbidden)),
             _ => Vec::new(),
         }
     }
@@ -417,22 +425,23 @@ impl Preparation {
             Input::Read(..) | Input::Report(_) => self.result(stage, input),
             Input::CoreFree => self.core_free(stage),
             Input::Endpoint(signal, on) => self.endpoint(stage, signal, on),
-            Input::Deadline => self.deadline(stage),
+            Input::Stop(refusal) => self.stop(stage, refusal),
         };
-        // Once the deadline has passed, nothing new starts: no Core call, no
-        // read, no begin, no wait and no Proceed (D2: a deadline before the
-        // cut fails `expired`). The result that was outstanding is still
-        // taken, so what Core applied is recorded before the failure.
-        let next = if self.deadline_passed
-            && !matches!(next, Stage::Failed(_))
-            && (next.waits() || !actions.is_empty())
-        {
-            actions.retain(Action::settles);
-            let (stage, owed) = self.expire(next);
-            actions.extend(owed);
-            stage
-        } else {
-            next
+        // Once stopped (the deadline passed, the target was lost), nothing
+        // new starts: no Core call, no read, no begin, no wait and no Proceed
+        // (D2: a deadline before the cut fails `expired`). The result that
+        // was outstanding is still taken, so what Core applied is recorded
+        // before the failure.
+        let next = match self.stopped.clone() {
+            Some(refusal)
+                if !matches!(next, Stage::Failed(_)) && (next.waits() || !actions.is_empty()) =>
+            {
+                actions.retain(Action::settles);
+                let (stage, owed) = self.halt(next, refusal);
+                actions.extend(owed);
+                stage
+            }
+            _ => next,
         };
         self.stage = next;
         self.probe(actions)
@@ -488,31 +497,32 @@ impl Preparation {
         }
     }
 
-    fn deadline(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
-        self.deadline_passed = true;
+    /// The deadline passed ([`LiveRefusal::Expired`]) or the target was lost
+    /// ([`LiveRefusal::Forbidden`]). The first stop decides the refusal.
+    fn stop(&mut self, stage: Stage, refusal: LiveRefusal) -> (Stage, Vec<Action>) {
+        let refusal = self.stopped.get_or_insert(refusal).clone();
         match stage {
             // Re-planning or re-reading with no Core call outstanding: stop
             // now. (A waiting stage is stopped by the rule in `step`.)
-            s @ (Stage::RetryPlan { .. } | Stage::RetryRead { .. }) => self.expire(s),
+            s @ (Stage::RetryPlan { .. } | Stage::RetryRead { .. }) => self.halt(s, refusal),
             // A result is outstanding: it is taken first (see `step`).
             other => (other, vec![]),
         }
     }
 
-    /// Fails a preparation whose deadline passed in `stage` with
-    /// [`LiveRefusal::Expired`] (D2 `expired`), with the capture it still owes: a phase
-    /// that was begun and not recorded is recorded uncertain.
-    fn expire(&mut self, stage: Stage) -> (Stage, Vec<Action>) {
+    /// Fails a stopped preparation in `stage` with `refusal`, with the
+    /// capture it still owes: a phase that was begun and not recorded is
+    /// recorded uncertain.
+    fn halt(&mut self, stage: Stage, refusal: LiveRefusal) -> (Stage, Vec<Action>) {
         match stage {
             Stage::ActivateCore { .. }
             | Stage::ActivateBusy { .. }
             | Stage::RetryPlan { .. }
-            | Stage::RetryRead { .. } => self.activation_uncertain(LiveRefusal::Expired),
-            Stage::AttachAdmit { .. } | Stage::AttachCore { .. } => fail(
-                LiveRefusal::Expired,
-                vec![record(&self.original, Phase::Attach, false)],
-            ),
-            _ => fail(LiveRefusal::Expired, vec![]),
+            | Stage::RetryRead { .. } => self.activation_uncertain(refusal),
+            Stage::AttachAdmit { .. } | Stage::AttachCore { .. } => {
+                fail(refusal, vec![record(&self.original, Phase::Attach, false)])
+            }
+            _ => fail(refusal, vec![]),
         }
     }
 

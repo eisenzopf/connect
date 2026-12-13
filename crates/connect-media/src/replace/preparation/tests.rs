@@ -838,8 +838,13 @@ fn events_for_another_replace_or_after_the_end_change_nothing() {
             on: true,
         },
         OwnerEvent::TargetLost {
-            original: OP.into(),
+            original: "op-2".into(),
             connection: "phone".into(),
+        },
+        OwnerEvent::RoleChanged {
+            original: OP.into(),
+            participant: "p1".into(),
+            role: "agent".into(),
         },
     ] {
         assert_eq!(p.event(&event), vec![]);
@@ -850,6 +855,135 @@ fn events_for_another_replace_or_after_the_end_change_nothing() {
     assert_eq!(core_free(&mut p), vec![]);
     assert_eq!(signal(&mut p, EndpointSignal::DuplexIo), vec![]);
     assert_eq!(deadline(&mut p), vec![]);
+}
+
+fn target_lost(p: &mut Preparation) -> Vec<Action> {
+    ev(
+        p,
+        OwnerEvent::TargetLost {
+            original: OP.into(),
+            connection: "phone".into(),
+        },
+    )
+}
+
+#[test]
+fn a_lost_target_ends_every_wait_forbidden() {
+    // The duplex wait: the probe stops before the failure.
+    let mut p = prepared();
+    assert_eq!(
+        target_lost(&mut p),
+        vec![
+            Action::Probe { on: false },
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+    // The muted activation waiting for Core: recorded uncertain.
+    let mut p = muted_core();
+    p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
+    assert_eq!(
+        target_lost(&mut p),
+        vec![
+            record(OP, Phase::Activate, false),
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+    // The confirmation wait.
+    let mut p = ready();
+    rd(&mut p, ReadFor::Signal, Ok(()));
+    p.on(Report::Observed(Ok(Confirmation::Pending)));
+    assert_eq!(
+        target_lost(&mut p),
+        vec![Action::Fail(LiveRefusal::Forbidden)]
+    );
+}
+
+#[test]
+fn a_target_lost_during_a_core_call_records_the_result_then_stops() {
+    let mut p = muted_core();
+    assert_eq!(target_lost(&mut p), vec![], "the activation is outstanding");
+    assert_eq!(
+        p.on(Report::CoreActivated(Ok(revisions(&[("c1", 1, 2)])))),
+        vec![
+            record(OP, Phase::Activate, true),
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+    // An attach that Core applied after the loss: recorded, no plan.
+    let mut p = Preparation::new(OP);
+    rd(&mut p, ReadFor::Attach, Ok(()));
+    p.on(Report::Begun {
+        phase: Phase::Attach,
+        expected: 1,
+    });
+    rd(&mut p, ReadFor::Attach, Ok(()));
+    target_lost(&mut p);
+    assert_eq!(
+        p.on(Report::CoreAttached(Ok(()))),
+        vec![
+            record(OP, Phase::Attach, true),
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+}
+
+#[test]
+fn the_first_stop_decides_the_refusal() {
+    // Target lost, then the deadline: still Forbidden.
+    let mut p = muted_core();
+    target_lost(&mut p);
+    deadline(&mut p);
+    assert_eq!(
+        p.on(Report::CoreActivated(Ok(Revisions::default()))),
+        vec![
+            record(OP, Phase::Activate, true),
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+    // The deadline, then the target lost: still Expired.
+    let mut p = muted_core();
+    deadline(&mut p);
+    target_lost(&mut p);
+    assert_eq!(
+        p.on(Report::CoreActivated(Ok(Revisions::default()))),
+        vec![
+            record(OP, Phase::Activate, true),
+            Action::Fail(LiveRefusal::Expired)
+        ]
+    );
+    // While re-planning, a lost target stops at once.
+    let mut p = muted_core();
+    p.on(Report::CoreActivated(Err(ControlError::MetadataBusy)));
+    core_free(&mut p);
+    assert_eq!(
+        target_lost(&mut p),
+        vec![
+            record(OP, Phase::Activate, false),
+            Action::Fail(LiveRefusal::Forbidden)
+        ]
+    );
+}
+
+#[test]
+fn a_target_lost_for_another_replace_changes_nothing() {
+    let mut p = prepared();
+    assert_eq!(
+        p.event(&OwnerEvent::TargetLost {
+            original: "op-2".into(),
+            connection: "phone".into(),
+        }),
+        vec![]
+    );
+    assert!(!p.finished());
+    assert_eq!(
+        signal(&mut p, EndpointSignal::DuplexIo),
+        vec![],
+        "still waiting, not stopped"
+    );
+    assert_eq!(
+        signal(&mut p, EndpointSignal::DecoderObserved),
+        vec![Action::Probe { on: false }, readers(ReadFor::Signal)]
+    );
 }
 
 #[test]
@@ -1057,7 +1191,11 @@ fn every_input() -> Vec<Input> {
         ]
         .map(Input::Report),
     );
-    inputs.extend([Input::CoreFree, Input::Deadline]);
+    inputs.extend([
+        Input::CoreFree,
+        Input::Stop(LiveRefusal::Expired),
+        Input::Stop(LiveRefusal::Forbidden),
+    ]);
     for signal in [
         EndpointSignal::DuplexIo,
         EndpointSignal::DecoderObserved,
@@ -1086,11 +1224,12 @@ fn no_preparation_step_reaches_the_durable_sink() {
         for state in &frontier {
             for input in &inputs {
                 let mut p = state.clone();
-                let expired = p.deadline_passed;
+                let stopped = p.stopped.is_some();
                 let actions = p.step(input.clone());
                 steps += 1;
-                // D2: once the deadline passed, nothing new starts.
-                if expired || p.deadline_passed {
+                // D2: once stopped (deadline, target lost), nothing new
+                // starts.
+                if stopped || p.stopped.is_some() {
                     assert!(
                         actions.iter().all(|a| a.settles()
                             || matches!(a, Action::Fail(_) | Action::Probe { on: false })),
