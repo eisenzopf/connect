@@ -52,7 +52,7 @@
 //! There is no new durable state. [`OperationClose::Expired`] is recorded as
 //! `failed` with error code `expired`, as existing deadline handling does.
 
-use crate::capacity::{units, Phase, Units};
+use crate::capacity::{Kind, Phase, StreamStage, Units};
 use crate::ids::{OriginalId, TenantId};
 use std::collections::{HashMap, HashSet};
 
@@ -129,15 +129,33 @@ pub struct OperationRecord {
     pub cancel_requested: bool,
 }
 
-/// What [`crate::capacity::CapacityLedger::admit`] took for an operation.
-/// Tenant and terminal reserve are written with the accepted operation, in
-/// the same insert, so a restart can hold it again.
+/// The capacity entry an operation took when it was accepted. Tenant and kind
+/// (with a native operation's terminal reserve) are written with the accepted
+/// operation, in the same insert, so a restart can hold it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reservation {
     pub tenant: TenantId,
-    /// The terminal reserve (resources plus one, 1..=257). Passed through
-    /// unchanged; the capacity ledger validates it.
-    pub reserve: u16,
+    pub kind: Reserved,
+}
+
+/// Which [`Kind`] of capacity entry an operation holds, with only the facts
+/// fixed at acceptance. Its state at restart comes from the operation's phase.
+///
+/// Tasks are not operations and do not come through recovery; the service
+/// re-adds them from their own records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reserved {
+    /// A native offer or replacement source, with its terminal reserve
+    /// (resources plus one, 1..=257; passed through, the ledger validates).
+    Native { reserve: u16 },
+    /// A native stream operation.
+    Stream,
+    /// A ledger-version-1 operation.
+    Operation,
+    /// A native data write.
+    DataWrite,
+    /// A native DTMF delivery.
+    DtmfDelivery,
 }
 
 /// One effect attempt, as the durable store holds it.
@@ -243,47 +261,60 @@ pub enum Left {
     },
 }
 
-/// A reservation the service must hold again before admitting new work.
+/// A reservation the service must hold again before admitting new work: pass
+/// it to [`crate::capacity::CapacityLedger::rehold`], which never refuses for
+/// budget. Release it when the operation finishes (reconciliation, retry or
+/// expiry).
 ///
-/// Every entry holds the capacity ledger's in-flight, outcome-unknown form
-/// ([`Phase::InFlight`] with `unknown: true`): `r` journal units (one row per
-/// recipient plus the operation fact, which is what any finish other than
-/// Completed writes) plus the decision slot, and one receipt, the last two
-/// unless a cancel was requested. That is the right size for both cases:
+/// `kind` is the operation's entry in its restart state, which is the same
+/// whether the operation ends `Unknown` or `Interrupted`, because either way
+/// its finish is still owed and goes through the budget like any other write:
 ///
-/// * an `Unknown` operation may still be using what it reserved outside the
-///   process, and its reconciled finish writes that same audience fan-out;
-/// * an `Interrupted` original that is never retried is later finished as
-///   failed `expired`, which writes the same fan-out. Terminal writes go
-///   through the budget like any other, so without this room a full quota
-///   could leave it Interrupted for ever.
+/// * `Native`: in flight with outcome unknown, `r` journal units (one row
+///   per recipient plus the operation fact, what any finish other than
+///   Completed writes), plus the decision slot and one receipt unless a
+///   cancel was requested.
+/// * `Stream`: stage `Later` (the store counts an unknown or interrupted
+///   stream as neither accepted nor preparing), 1 journal unit plus 2 and
+///   one receipt unless a cancel was requested.
+/// * `Operation`, `DataWrite`, `DtmfDelivery`: their units do not depend on
+///   state.
 ///
-/// Release it when the operation finishes (reconciliation, retry or expiry).
+/// Without that room, a full quota could refuse an Unknown operation's
+/// reconciled finish, or an un-retried Interrupted original's finish as
+/// failed `expired`, and leave it open for ever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rehold {
     pub record: Box<str>,
     pub original: OriginalId,
-    pub reservation: Reservation,
-    pub cancel_requested: bool,
+    pub tenant: TenantId,
+    pub kind: Kind,
 }
 
 impl Rehold {
-    /// The phase to hold the entry in: admit `reserve` for `tenant`, then
-    /// [`crate::capacity::CapacityLedger::uncertain`] (and
-    /// [`crate::capacity::CapacityLedger::cancel_requested`] if set). Until
-    /// capacity can insert directly in this phase without the admission
-    /// check, a caller may instead add [`Rehold::units`] to
-    /// [`crate::capacity::Budget::other`].
-    pub fn phase(&self) -> Phase {
-        Phase::InFlight {
-            unknown: true,
-            cancel_requested: self.cancel_requested,
-        }
-    }
-
-    /// Units held in [`Rehold::phase`].
+    /// Units held for this entry.
     pub fn units(&self) -> Units {
-        units(self.reservation.reserve, self.phase())
+        self.kind.units()
+    }
+}
+
+/// The capacity entry of an unfinished operation after a restart.
+fn restart_kind(kind: Reserved, cancel_requested: bool) -> Kind {
+    match kind {
+        Reserved::Native { reserve } => Kind::Native {
+            reserve,
+            phase: Phase::InFlight {
+                unknown: true,
+                cancel_requested,
+            },
+        },
+        Reserved::Stream => Kind::Stream {
+            stage: StreamStage::Later,
+            cancel_requested,
+        },
+        Reserved::Operation => Kind::Operation,
+        Reserved::DataWrite => Kind::DataWrite,
+        Reserved::DtmfDelivery => Kind::DtmfDelivery,
     }
 }
 
@@ -425,8 +456,8 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             plan.rehold.push(Rehold {
                 record: op.record.clone(),
                 original: op.original.clone(),
-                reservation: reservation.clone(),
-                cancel_requested: op.cancel_requested,
+                tenant: reservation.tenant.clone(),
+                kind: restart_kind(reservation.kind, op.cancel_requested),
             });
         }
         let Some((to, reason)) = decision else {
