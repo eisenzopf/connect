@@ -147,6 +147,22 @@ async fn canonical_http_transition_commands_share_native_admission_and_current_o
     }
 }
 impl Fixture {
+    /// The runtime replace `id` as connect-durable and the owner hold it
+    /// (replace step E-e).
+    async fn replace_view(&self, id: &str) -> connect_service::ReplaceInspection {
+        let credential = self
+            .server
+            .store
+            .authenticate(&self.credential)
+            .unwrap()
+            .credential_id;
+        self.server
+            .service
+            .replace_inspection_for_test(&credential, id)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{id} is not a runtime replace"))
+    }
     // These adapter rows have no target policy reference or physical native
     // readiness. Handoff and replacement refuse these unowned fixture routes.
     // Wait for the owned definitive refusal instead of racing its
@@ -181,8 +197,21 @@ impl Fixture {
         assert_eq!(value["revision"], 1);
         assert!(value.get("result").is_none());
         let c = Connection::open(self.server.store.path()).unwrap();
-        let effects: u64 = c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1", [id], |r| r.get(0)).unwrap();
-        assert_eq!(effects, 0);
+        if kind == 1 {
+            let effects: u64 = c.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id=?1", [id], |r| r.get(0)).unwrap();
+            assert_eq!(effects, 0);
+        } else {
+            // E-e: a refused runtime replace began no attempt
+            // (connect-durable) and its owner took no step past preflight.
+            let view = self.replace_view(id).await;
+            assert!(view.durable_effects.is_empty(), "{view:?}");
+            assert!(
+                view.owner
+                    .as_ref()
+                    .is_none_or(|o| o.phases.iter().all(|p| p.starts_with("PreflightFailed"))),
+                "{view:?}"
+            );
+        }
         let revision: u64 = c
             .query_row(
                 "SELECT topology_revision FROM sessions WHERE id=?1",
@@ -696,6 +725,13 @@ async fn signed_and_http_transition_extensions_share_exact_original_intent_and_r
         let c = Connection::open(f.server.store.path()).unwrap();
         let before:(u64,u64,u64)=c.query_row("SELECT (SELECT COUNT(*) FROM operations),(SELECT COUNT(*) FROM operation_effects),(SELECT COUNT(*) FROM journal)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         drop(c);
+        // E-e: a runtime replace's attempts and owner steps are not in the
+        // Store counts above; the conflicting submits must not add any.
+        let replace_before = if kind >= 2 {
+            Some(f.replace_view("transition-extensions").await)
+        } else {
+            None
+        };
         let mut changed = command.clone();
         changed.payload_extensions.get_mut("future").unwrap()["ordered"] = json!([1, 2]);
         assert!(native.transition(changed.clone()).await.is_err());
@@ -714,6 +750,17 @@ async fn signed_and_http_transition_extensions_share_exact_original_intent_and_r
         let after:(u64,u64,u64)=c.query_row("SELECT (SELECT COUNT(*) FROM operations),(SELECT COUNT(*) FROM operation_effects),(SELECT COUNT(*) FROM journal)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(after, before);
         drop(c);
+        if let Some(replace_before) = replace_before {
+            let replace_after = f.replace_view("transition-extensions").await;
+            assert_eq!(
+                replace_after.durable_effects,
+                replace_before.durable_effects
+            );
+            assert_eq!(
+                replace_after.owner.map(|o| o.phases),
+                replace_before.owner.map(|o| o.phases)
+            );
+        }
         native.close();
         f.server.shutdown().await.unwrap();
     }
