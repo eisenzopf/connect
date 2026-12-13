@@ -81,3 +81,27 @@ fn environment() {
     std::env::args(); // BYPASS
     std::env::vars(); // BYPASS
 }
+
+fn clock_reads_without_now(t: std::time::SystemTime, i: std::time::Instant) {
+    std::time::SystemTime::UNIX_EPOCH.elapsed(); // BYPASS
+    t.elapsed(); // BYPASS
+    t.duration_since(std::time::SystemTime::UNIX_EPOCH); // BYPASS
+    i.elapsed(); // BYPASS
+}
+
+fn timed_waits(
+    c: &std::sync::Condvar,
+    g: std::sync::MutexGuard<'_, ()>,
+    r: &std::sync::mpsc::Receiver<()>,
+) {
+    let d = std::time::Duration::from_millis(1);
+    c.wait_timeout(g, d); // BYPASS
+    r.recv_timeout(d); // BYPASS
+}
+
+#[allow(deprecated)]
+fn home_and_backtrace() {
+    std::env::home_dir(); // BYPASS
+    std::backtrace::Backtrace::force_capture().to_string(); // BYPASS
+    std::backtrace::Backtrace::capture(); // BYPASS
+}
