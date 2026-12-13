@@ -40,19 +40,6 @@ use connect_store::RuntimeJournalEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Coarse code stored beside the client code (which rides in the payload).
-fn failure_code(code: &str) -> durable::FailureCode {
-    use durable::FailureCode as F;
-    match code {
-        "forbidden" | "revoked" | "unauthorized" => F::Forbidden,
-        "conflict" | "already_exists" => F::Conflict,
-        "invalid_request" | "invalid" => F::Invalid,
-        "timeout" | "deadline_exceeded" => F::Timeout,
-        "unavailable" | "target_lost" | "capacity" => F::Unavailable,
-        _ => F::Refused,
-    }
-}
-
 /// connect-store's single journal writer, as the binding uses it.
 pub(crate) trait JournalWriter: Send + Sync + 'static {
     fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError>;
@@ -234,32 +221,6 @@ fn error(error: durable::Error) -> DurableError {
     }
 }
 
-/// The client code of a failed record: the payload's `code`, else the stored
-/// coarse code's name.
-fn client_code(record: &durable::OperationRecord) -> String {
-    use durable::FailureCode as F;
-    if let Some(code) = record
-        .outcome
-        .as_deref()
-        .and_then(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
-        .and_then(|v| v["code"].as_str().map(str::to_owned))
-    {
-        return code;
-    }
-    match record.code {
-        Some(F::Interrupted) => "interrupted",
-        Some(F::Expired) => "expired",
-        Some(F::Forbidden) => "forbidden",
-        Some(F::Conflict) => "conflict",
-        Some(F::Invalid) => "invalid_request",
-        Some(F::Unavailable) => "unavailable",
-        Some(F::ProviderFailed) => "provider_failed",
-        Some(F::Timeout) => "timeout",
-        Some(F::Refused) | None => "refused",
-    }
-    .to_owned()
-}
-
 fn record_of(
     record: &durable::OperationRecord,
     key: &OperationKey,
@@ -281,12 +242,23 @@ fn record_of(
             }),
         ),
         S::Cancelled => (DurableState::Cancelled, Some(Finish::Cancelled)),
-        S::Failed => (
-            DurableState::Failed,
-            Some(Finish::Failed {
-                code: client_code(record),
-            }),
-        ),
+        S::Failed => match super::replace_finish::problem(record) {
+            Some(problem) => (DurableState::Failed, Some(Finish::Failed { problem })),
+            // Interrupted: restart close-out, never a live finish. A
+            // payload that disagrees with its stored code reads as refused.
+            None if record.code == Some(durable::FailureCode::Interrupted) => (
+                DurableState::Failed,
+                Some(Finish::Failed {
+                    problem: connect_media::replace::FinishProblem::Unavailable,
+                }),
+            ),
+            None => (
+                DurableState::Failed,
+                Some(Finish::Failed {
+                    problem: connect_media::replace::FinishProblem::Refused,
+                }),
+            ),
+        },
         S::Unknown => (DurableState::Unknown, Some(Finish::Unknown)),
     };
     DurableRecord {
@@ -301,49 +273,51 @@ fn record_of(
     }
 }
 
-/// Finish an open attempt with `outcome`, keeping the handle. A deadline and
-/// an unknown result after an attempt are close-outs, applied conditionally
-/// on the handle's revision in the same transaction.
+/// Finish an open attempt with `outcome`, keeping the handle, through
+/// G5b's one mapping ([`super::replace_finish::StoredFinish`]). A live
+/// deadline is a finish with durable `Expired`, from Accepted or
+/// Committing. An unknown result after an attempt is the close-out
+/// `Unknown`, conditional on the handle's revision (no read first).
 fn finish_in(
     tx: &mut durable::Tx<'_>,
     handle: &durable::Accepted,
+    begun: bool,
     outcome: &Finish,
 ) -> durable::Result<durable::OperationRecord> {
-    use durable::{Close, OperationState as S, Outcome};
-    let close = |tx: &mut durable::Tx<'_>, close: Close| {
-        let current = tx
-            .reads()
-            .operation_by_key(handle.op())?
-            .ok_or(durable::Error::NotFound)?;
-        if current.revision != handle.revision() {
-            return Err(durable::Error::Conflict(
-                "operation attempt is no longer open",
-            ));
-        }
-        let close = match (current.state, close) {
-            // An expired command that already sent an attempt is unknown.
-            (S::Committing, Close::Expired) => Close::Unknown,
-            (_, close) => close,
-        };
-        tx.close_operation(current.op, current.state, current.revision, close)
+    use connect_media::replace::FinishOutcome;
+    use durable::{Close, OperationState as S};
+    let media = match outcome {
+        Finish::Completed { result_json } => FinishOutcome::Committed {
+            result_json: result_json.clone(),
+        },
+        Finish::Failed { problem } => FinishOutcome::Failed {
+            stage: String::new(),
+            problem: *problem,
+        },
+        Finish::Cancelled => FinishOutcome::Cancelled,
+        Finish::Unknown => FinishOutcome::Unknown,
     };
-    match outcome {
-        Finish::Completed { result_json } => {
-            tx.finish_kept(handle, Outcome::Succeeded(Some(result_json.as_bytes())))
+    match super::replace_finish::StoredFinish::of(&media) {
+        Ok(stored) => tx.finish_kept(handle, stored.outcome()),
+        Err(super::replace_finish::CloseOut::Unknown) if begun => tx.close_operation(
+            handle.op(),
+            S::Committing,
+            handle.revision(),
+            Close::Unknown,
+        ),
+        // Nothing was sent, so nothing can have applied: a definite failure
+        // whose cause is uncertain.
+        Err(super::replace_finish::CloseOut::Unknown) => {
+            let failed = super::replace_finish::StoredFinish::of(&FinishOutcome::Failed {
+                stage: String::new(),
+                problem: connect_media::replace::FinishProblem::Uncertain,
+            })
+            .map_err(|_| durable::Error::Invalid("uncertain finish"))?;
+            tx.finish_kept(handle, failed.outcome())
         }
-        Finish::Failed { code } if code == "expired" => close(tx, Close::Expired),
-        Finish::Failed { code } => {
-            let payload = serde_json::json!({ "code": code }).to_string();
-            tx.finish_kept(
-                handle,
-                Outcome::Failed {
-                    code: failure_code(code),
-                    payload: Some(payload.as_bytes()),
-                },
-            )
-        }
-        Finish::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None)),
-        Finish::Unknown => close(tx, Close::Unknown),
+        Err(super::replace_finish::CloseOut::Interrupted) => Err(durable::Error::Invalid(
+            "interrupted is written only by close-out",
+        )),
     }
 }
 
@@ -366,10 +340,7 @@ fn entries_of(
     conversation: &str,
     journal: &[JournalNote],
 ) -> Vec<RuntimeJournalEntry> {
-    let code = match &view.outcome {
-        Some(Finish::Failed { code }) => Some(code.clone()),
-        _ => None,
-    };
+    let code = view.outcome.as_ref().and_then(Finish::code);
     journal
         .iter()
         .enumerate()
@@ -500,11 +471,15 @@ impl DurableSink for DurableBinding {
             }
             return self.pay(&accepted.key);
         }
-        let open = self
-            .lock()
-            .get(&accepted.key)
-            .map(|o| (o.handle.clone(), o.op, o.conversation.clone()));
-        let Some((handle, op, conversation)) = open else {
+        let open = self.lock().get(&accepted.key).map(|o| {
+            (
+                o.handle.clone(),
+                o.op,
+                o.conversation.clone(),
+                o.begun.is_some(),
+            )
+        });
+        let Some((handle, op, conversation, begun)) = open else {
             // Already finished by this process: idempotent for the same
             // outcome, refused otherwise.
             let stored = self
@@ -521,7 +496,7 @@ impl DurableSink for DurableBinding {
         let written = outcome.clone();
         let finished = match self.write(move |tx| {
             let handle = handle.lock().unwrap_or_else(|p| p.into_inner());
-            finish_in(tx, &handle, &written)
+            finish_in(tx, &handle, begun, &written)
         }) {
             Ok(finished) => finished,
             // The handle stays open: the caller retries this finish.

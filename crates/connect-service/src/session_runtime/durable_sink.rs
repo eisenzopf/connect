@@ -83,8 +83,10 @@ pub(crate) enum Finish {
     Completed {
         result_json: String,
     },
+    /// One typed problem (G5b): the record stores its durable code and,
+    /// when that code does not name it, `{"problem": ..}` in the payload.
     Failed {
-        code: String,
+        problem: connect_media::replace::FinishProblem,
     },
     Cancelled,
     /// An external attempt's outcome could not be established.
@@ -94,7 +96,15 @@ pub(crate) enum Finish {
 impl Finish {
     pub(crate) fn expired() -> Self {
         Self::Failed {
-            code: "expired".into(),
+            problem: connect_media::replace::FinishProblem::Expired,
+        }
+    }
+
+    /// The client code the operation record reports for a failed finish.
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Failed { problem } => Some(problem.code()),
+            _ => None,
         }
     }
 

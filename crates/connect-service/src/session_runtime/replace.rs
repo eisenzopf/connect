@@ -409,13 +409,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     },
                     // The problem code is what the record carries; the
                     // stage is diagnostic.
-                    FinishOutcome::Failed { problem, .. } => Finish::Failed {
-                        code: problem.code().into(),
-                    },
+                    FinishOutcome::Failed { problem, .. } => Finish::Failed { problem: *problem },
                     FinishOutcome::Cancelled => Finish::Cancelled,
-                    FinishOutcome::Interrupted => Finish::Failed {
-                        code: "interrupted".into(),
-                    },
+                    // Interrupted is only ever written by restart close-out.
+                    FinishOutcome::Interrupted => return Err(DurableError::Refused),
                     FinishOutcome::Unknown => Finish::Unknown,
                 };
                 return match self.finish(&original, finish) {
@@ -501,7 +498,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         };
         let body = match &outcome {
             Finish::Completed { result_json } => result_json.clone(),
-            Finish::Failed { code } => serde_json::json!({ "code": code }).to_string(),
+            Finish::Failed { problem } => serde_json::json!({ "code": problem.code() }).to_string(),
             Finish::Cancelled | Finish::Unknown => "{}".into(),
         };
         let journal: Vec<JournalNote> = recipients
@@ -589,6 +586,19 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 }
 
+/// The problem of an owner refusal code. A code with no problem of its own
+/// is a plain refusal.
+fn refused_problem(code: &str) -> connect_media::replace::FinishProblem {
+    use connect_media::replace::FinishProblem as P;
+    P::from_code(code).unwrap_or_else(|| match code {
+        "forbidden" | "not_permitted" => P::Forbidden,
+        "conflict" => P::Conflict,
+        "invalid" | "invalid_request" => P::Invalid,
+        "target_lost" | "detached" => P::TargetLost,
+        _ => P::Refused,
+    })
+}
+
 fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
     match state {
         ReceiptState::Published { .. } => Finish::Completed {
@@ -597,10 +607,10 @@ fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
         ReceiptState::Cancelled => Finish::Cancelled,
         ReceiptState::Expired => Finish::expired(),
         ReceiptState::Revoked => Finish::Failed {
-            code: "revoked".into(),
+            problem: connect_media::replace::FinishProblem::CredentialRevoked,
         },
         ReceiptState::Refused(code) => Finish::Failed {
-            code: (*code).into(),
+            problem: refused_problem(code),
         },
         ReceiptState::Uncertain => Finish::Unknown,
         ReceiptState::Accepted | ReceiptState::Preparing | ReceiptState::Publishing => {

@@ -162,7 +162,7 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
             digest: "d".into(),
             state: DurableState::Failed,
             outcome: Some(Finish::Failed {
-                code: "expired".into(),
+                problem: connect_media::replace::FinishProblem::Expired,
             }),
             attempts: Vec::new(),
         },

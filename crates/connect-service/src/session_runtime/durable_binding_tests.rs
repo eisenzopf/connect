@@ -349,3 +349,45 @@ fn a_failed_journal_append_is_owed_and_appended_once_on_retry() {
         .unwrap();
     assert_eq!(f.journal.entries().len(), 1);
 }
+
+/// G5b, one mapping: a live deadline after an attempt is Failed/expired
+/// (not Unknown), a revoked credential reads back as credential-revoked,
+/// and a live finish never writes Interrupted.
+#[test]
+fn finishes_use_the_one_typed_mapping() {
+    use connect_media::replace::FinishProblem;
+    let f = fixture();
+    let late = accept(&f.sink, "op-g1");
+    f.sink.begin_external(&late, &takeover("op-g1")).unwrap();
+    let record = f.sink.finish(&late, &Finish::expired(), &[]).unwrap();
+    assert_eq!(record.state, DurableState::Failed);
+    assert_eq!(
+        stored(&f, "op-g1").code,
+        Some(durable::FailureCode::Expired)
+    );
+
+    let revoked = accept(&f.sink, "op-g2");
+    let finish = Finish::Failed {
+        problem: FinishProblem::CredentialRevoked,
+    };
+    f.sink.finish(&revoked, &finish, &[]).unwrap();
+    assert_eq!(
+        stored(&f, "op-g2").code,
+        Some(durable::FailureCode::Forbidden)
+    );
+    let reread = f.sink.stored(&revoked.key).unwrap().unwrap();
+    assert_eq!(
+        reread.outcome,
+        Some(finish),
+        "the problem survives a re-read"
+    );
+
+    // Unknown with nothing sent is a definite failure, never Interrupted.
+    let unsent = accept(&f.sink, "op-g3");
+    let record = f.sink.finish(&unsent, &Finish::Unknown, &[]).unwrap();
+    assert_eq!(record.state, DurableState::Failed);
+    assert_ne!(
+        stored(&f, "op-g3").code,
+        Some(durable::FailureCode::Interrupted)
+    );
+}

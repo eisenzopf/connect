@@ -498,7 +498,7 @@ async fn a_deadline_finishes_failed_expired() {
     assert_eq!(
         done.outcome,
         Some(Finish::Failed {
-            code: "expired".into()
+            problem: connect_media::replace::FinishProblem::Expired
         })
     );
     r.stop.cancel();

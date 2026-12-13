@@ -214,7 +214,9 @@ fn finish_fields(
 ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
     match outcome {
         Some(Finish::Completed { result_json }) => (serde_json::from_str(result_json).ok(), None),
-        Some(Finish::Failed { code }) => (None, Some(serde_json::json!({ "code": code }))),
+        Some(Finish::Failed { problem }) => {
+            (None, Some(serde_json::json!({ "code": problem.code() })))
+        }
         _ => (None, None),
     }
 }
