@@ -31,30 +31,45 @@ mod canonical_listener_fixture;
 use canonical_listener_fixture::Fixture;
 
 const PHONE: &str = "+14155550123";
-const INVITE: &str = "behaviour-phone-invite";
+pub(crate) const INVITE: &str = "behaviour-phone-invite";
+pub(crate) const SESSION: &str = "behaviour-phone-session";
+pub(crate) const NATIVE: &str = "behaviour-native";
 
-/// A real SIP phone that answers every call and counts what it was offered.
-struct Phone {
+/// A real SIP phone that answers every call, counts what it was offered and
+/// reports the DTMF digits it hears. One event stream serves all of it, so no
+/// event is dropped while another is awaited.
+pub(crate) struct Phone {
     address: std::net::SocketAddr,
     offered: Arc<AtomicUsize>,
     answered: tokio::sync::mpsc::UnboundedReceiver<rvoip_sip::SessionHandle>,
+    digits: tokio::sync::mpsc::UnboundedReceiver<char>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Phone {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let address = free_udp_address();
-        let mut peer = StreamPeer::with_config(SipConfig::local(PHONE, address.port()))
+        let peer = StreamPeer::with_config(SipConfig::local(PHONE, address.port()))
             .await
             .unwrap();
         let offered = Arc::new(AtomicUsize::new(0));
         let counted = offered.clone();
         let (sender, answered) = tokio::sync::mpsc::unbounded_channel();
+        let (heard, digits) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            while let Ok(incoming) = peer.wait_for_incoming().await {
-                counted.fetch_add(1, Ordering::SeqCst);
-                if let Ok(call) = incoming.accept().await {
-                    let _ = sender.send(call);
+            let (control, mut events) = peer.split();
+            while let Some(event) = events.next().await {
+                match event {
+                    rvoip_sip::Event::IncomingCall { call_id, .. } => {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        if let Ok(call) = control.accept(&call_id).await {
+                            let _ = sender.send(call);
+                        }
+                    }
+                    rvoip_sip::Event::DtmfReceived { digit, .. } => {
+                        let _ = heard.send(digit);
+                    }
+                    _ => {}
                 }
             }
         });
@@ -62,18 +77,23 @@ impl Phone {
             address,
             offered,
             answered,
+            digits,
             task,
         }
     }
 
-    async fn next_answered(&mut self) -> rvoip_sip::SessionHandle {
+    pub(crate) async fn next_answered(&mut self) -> rvoip_sip::SessionHandle {
         tokio::time::timeout(Duration::from_secs(15), self.answered.recv())
             .await
             .expect("the phone is called and answers")
             .unwrap()
     }
 
-    fn offered(&self) -> usize {
+    pub(crate) async fn next_digit(&mut self) -> Option<char> {
+        self.digits.recv().await
+    }
+
+    pub(crate) fn offered(&self) -> usize {
         self.offered.load(Ordering::SeqCst)
     }
 }
@@ -86,18 +106,25 @@ impl Drop for Phone {
 
 /// One canonical installation with a provisioned, verified phone endpoint
 /// and an initial telephone route to the SIP phone's authority.
-struct Line {
+pub(crate) struct Line {
     f: Fixture,
-    client: CanonicalClient,
-    conversation_id: String,
+    pub(crate) client: CanonicalClient,
+    pub(crate) conversation_id: String,
     caller: String,
     callee: String,
     route_credential: String,
 }
 
 impl Line {
-    async fn start(phone: &Phone) -> Self {
-        let f = Fixture::with_native_end_scope("EdDSA", 12).await;
+    pub(crate) async fn start(phone: &Phone) -> Self {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "warn".into()),
+            )
+            .with_test_writer()
+            .try_init();
+        let f = Fixture::with_native_dtmf_scope("EdDSA", 12).await;
         let store = &f.server.store;
         let admin = store.authenticate(&f.admin).unwrap();
         let expiry = chrono::Utc::now().timestamp() + 600;
@@ -231,11 +258,11 @@ impl Line {
         }
     }
 
-    fn invite(&self, operation_id: &str) -> Request {
+    pub(crate) fn invite(&self, operation_id: &str) -> Request {
         Request {
             operation_id: operation_id.into(),
             conversation_id: self.conversation_id.clone(),
-            session_id: "behaviour-phone-session".into(),
+            session_id: SESSION.into(),
             by_participant: Some(self.caller.clone()),
             expected_revision: None,
             action: Action::Invite {
@@ -262,7 +289,7 @@ impl Line {
     }
 
     /// Wait until the operation settles; `Completed` means the phone answered.
-    async fn settled(&mut self, operation_id: &str) -> OperationState {
+    pub(crate) async fn settled(&mut self, operation_id: &str) -> OperationState {
         let mut pause = Duration::from_millis(10);
         let end = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
@@ -285,13 +312,135 @@ impl Line {
         }
     }
 
-    fn revoke_route(&self) {
+    pub(crate) fn scope(&self, connection: Option<&str>, operation: &str) -> CommandScope {
+        CommandScope {
+            conversation_id: Some(self.conversation_id.clone()),
+            session_id: Some(SESSION.into()),
+            connection_id: connection.map(Into::into),
+            operation_id: Some(operation.into()),
+            expected_revision: None,
+        }
+    }
+
+    /// Next control frame, skipping lifecycle hints.
+    async fn control_frame(&mut self) -> rvoip_uctp::v2::Envelope {
+        let end = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let frame = tokio::time::timeout_at(end, self.client.receive())
+                .await
+                .expect("a control frame")
+                .unwrap();
+            let hint = frame.kind() == "operation.updated"
+                && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none();
+            if !hint
+                && !matches!(
+                    frame.kind(),
+                    "session.started"
+                        | "session.ended"
+                        | "session.participant.joined"
+                        | "session.participant.left"
+                        | "connection.ready"
+                        | "stream.opened"
+                        | "stream.closed"
+                        | "connection.quality"
+                        | "recording.vcon-ready"
+                )
+            {
+                return frame;
+            }
+        }
+    }
+
+    /// Bring the caller's own signed native audio Connection up beside the
+    /// phone leg: provision its device endpoint, offer, answer the callback.
+    pub(crate) async fn native_audio(&mut self) {
+        let store = &self.f.server.store;
+        let admin = store.authenticate(&self.f.admin).unwrap().credential_id;
+        let ProvisioningOutcome::Endpoint { endpoint_id, .. } = store
+            .execute_provisioning(
+                &admin,
+                ProvisioningCommand::Endpoint {
+                    operation_id: "behaviour-native-endpoint".into(),
+                    identity_id: self.f.client.identity_id.clone(),
+                    device: DeviceSpec {
+                        id: self.f.client.device_id.clone(),
+                        kind: self.f.client.device_kind.clone(),
+                        platform: self.f.client.device_platform.clone(),
+                    },
+                    transport: EndpointTransport::Quic,
+                    address: format!(
+                        "quic://localhost:{}/native-audio",
+                        self.f.server.address.port()
+                    ),
+                    capabilities: vec!["audio".into()],
+                    secret_ref: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("native endpoint")
+        };
+        store
+            .execute_provisioning(
+                &admin,
+                ProvisioningCommand::VerifyEndpoint {
+                    operation_id: "behaviour-native-verified".into(),
+                    endpoint_id,
+                    expected_revision: 0,
+                    evidence_ref: "behaviour-native".into(),
+                },
+            )
+            .unwrap();
+        let codecs = json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"});
+        let mut scope = self.scope(Some(NATIVE), "behaviour-native-offer");
+        scope.expected_revision = Some(0);
+        let offer: rvoip_uctp::v2::payloads::Payload = serde_json::from_value(json!({
+            "type": "connection.offer",
+            "payload": {"substrate":"quic","capabilities":codecs,"streams_offered":[{"id":"behaviour-native-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]}
+        }))
+        .unwrap();
+        self.client.send(offer, scope.clone()).await.unwrap();
+        let answer = self.control_frame().await;
+        assert_eq!(
+            answer.kind(),
+            "connection.answer",
+            "{:?}",
+            answer.original()
+        );
+        let callback = self.control_frame().await;
+        assert_eq!(
+            callback.kind(),
+            "connection.offer",
+            "{:?}",
+            callback.original()
+        );
+        let p = &callback.original()["payload"];
+        let streams = p["substrate_setup"]["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})
+            })
+            .collect::<Vec<_>>();
+        let response = serde_json::from_value(json!({"by_participant":p["by_participant"],"substrate":p["substrate"],"capabilities":codecs,"streams_answered":streams,"substrate_setup":p["substrate_setup"]})).unwrap();
+        self.client
+            .answer_connection_offer(&callback, response, &scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            self.settled("behaviour-native-offer").await,
+            OperationState::Completed
+        );
+    }
+
+    pub(crate) fn revoke_route(&self) {
         let store = &self.f.server.store;
         let admin = store.authenticate(&self.f.admin).unwrap();
         store.revoke(&admin, &self.route_credential).unwrap();
     }
 
-    async fn shutdown(self) {
+    pub(crate) async fn shutdown(self) {
         self.client.close();
         self.f.server.shutdown().await.unwrap();
     }
