@@ -105,7 +105,9 @@ def check(root):
     upstream = root / ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/payloads.rs"
     require(upstream.is_file(), "prepare the pinned rvoip dependency before checking the UCTP registry")
     names = discover_envelopes(upstream.read_text())
-    check_envelopes(names, bindings, audit, model)
+    installed = load(root / "docs/developer/orchestration-readiness/installed-successor-envelopes.json")["envelopes"]
+    check_installation(installed, load(root / "dependencies/source-lock.json"), lambda path: (root / path).read_text())
+    check_envelopes(names, bindings, audit, model, installed)
     helper = runpy.run_path(str(root / "scripts/check-gate6-http-inventory.py"))
     inventory = helper["render"]()
     mounts, operations = discover_methods(root, inventory, helper["route_calls"])
@@ -151,7 +153,8 @@ def check(root):
             "application classifier changed; recheck the native codec before relying on the reviewed assignments")
     return dict(uctp_envelopes=len(names), mounts=len(mounts), openapi_declarations=len(operations),
                 named_operations=len(operation_names), task_actions=len(task_names),
-                classified_samples=len(samples), negotiated_successors_pending_installation=len(bindings["negotiated_successor_envelopes"]))
+                classified_samples=len(samples), installed_successors=len(installed),
+                negotiated_successors_pending_installation=len(bindings["negotiated_successor_envelopes"]) - len(installed))
 
 
 def validate_rules(rules, catalog):
@@ -159,14 +162,34 @@ def validate_rules(rules, catalog):
             f"missing, unknown or repeated rule classification: {rules}")
 
 
-def check_envelopes(names, bindings, audit, model):
+def check_installation(installed, lock, read):
+    """Each installed successor names a locked patch that registers exactly its wire name."""
+    locked = {row["path"] for row in lock["patches"]}
+    for name, entry in installed.items():
+        patch = entry["installed_by"]
+        require(patch in locked, f"{name} names a patch outside the source lock: {patch}")
+        added = re.findall(r'^\+\s*#\[serde\(rename = "([\w.-]+)"\)\]', read(patch), re.M)
+        require(name in added, f"{patch} does not register {name}")
+
+
+def check_envelopes(names, bindings, audit, model, installed=None):
+    installed = installed or {}
     chart_rules = {row["family"] for row in model["transitions"]}
     boundaries = {row["id"] for row in audit["boundary_rules"]}
     rules = set(bindings["rule_bindings"])
     same(chart_rules | boundaries, rules, "semantic and boundary catalogs")
-    reviewed = bindings["envelopes"]
+    successors = bindings["negotiated_successor_envelopes"]
+    for name, entry in installed.items():
+        # Only a planned successor can be installed, and its classification
+        # keeps the rule the successor was planned under.
+        require(name in successors, f"installed envelope {name} is not a negotiated successor")
+        require(successors[name]["rule"] in entry["rules"],
+                f"installed successor {name} dropped its planned rule {successors[name]['rule']}")
+    require(not (set(installed) & set(bindings["envelopes"])), "installed successor already in the CR-01 inventory")
+    reviewed = {**bindings["envelopes"], **installed}
     same(names, reviewed, "UCTP registrations")
     audit_roles = {r["type"]: r["entry_role"] for r in audit["envelopes"]}
+    audit_roles.update((name, entry["entry_role"]) for name, entry in installed.items())
     same(names, audit_roles, "audited wire roles")
     routed = {}
     for row in model["transitions"]:
@@ -178,7 +201,9 @@ def check_envelopes(names, bindings, audit, model):
         require(role == audit_roles[name], f"misclassified wire role for {name}: {role}")
         semantic = set(entry["rules"]) & chart_rules
         if role == "typed-command-or-native-readiness":
-            owners = routed.get(name, set())
+            # An installed successor names the normalized event its wire
+            # kind becomes; every other entry is routed under its own name.
+            owners = routed.get(entry.get("normalized_event_source", name), set())
             if name == "connection.ready":
                 # Baseline readiness normalizes at the adapter. The five
                 # separately negotiated successor kinds carry takeover proofs.
@@ -187,8 +212,8 @@ def check_envelopes(names, bindings, audit, model):
         else:
             require(set(entry["rules"]) & boundaries and name not in routed,
                     f"query, projection or auth envelope routed as a command: {name}")
-    successors = bindings["negotiated_successor_envelopes"]
-    require(not (set(successors) & names), "negotiated successor installed; review and move it into the production inventory")
+    require(not ((set(successors) - set(installed)) & names),
+            "negotiated successor installed; classify it in installed-successor-envelopes.json")
     for entry in successors.values():
         require(entry["rule"] in chart_rules, f"unmapped negotiated successor {entry['rule']}")
 
