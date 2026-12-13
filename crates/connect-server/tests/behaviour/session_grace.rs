@@ -98,6 +98,19 @@ async fn rejoining_within_the_grace_window_keeps_the_same_session() {
     assert_eq!(after.id, before.id);
     assert_eq!(after.created_at, before.created_at);
     assert_eq!(after.ended_reason, None);
+    // The rejoin must have cleared the first loss completely. Past the original
+    // deadline, everyone leaves again and a device comes straight back: it must
+    // be admitted under a fresh window, not refused or ended by the stale one.
+    disconnect_device(&f, &mut source, &f.client.credential, &call.cid, "source-2").await;
+    everyone_away(&f, &call).await;
+    connect_device(&mut peer, &call.cid, "peer-2").await;
+    assert!(connections(&f, &call.cid)
+        .await
+        .iter()
+        .any(|(id, state)| id == "peer-2" && state != "retired"));
+    let again = session_view(&f, &call.cid).await.unwrap();
+    assert_eq!(again.state, "active");
+    assert_eq!(again.created_at, before.created_at);
     source.close();
     peer.close();
     f.server.shutdown().await.unwrap();
