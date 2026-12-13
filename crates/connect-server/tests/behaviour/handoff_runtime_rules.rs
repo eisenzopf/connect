@@ -307,21 +307,43 @@ async fn d6_pending_consultation_fails_interrupted_after_restart_and_may_be_retr
     eprintln!("D6 after restart: {after:?}");
     assert_eq!(after.state, OperationState::Failed, "{after:?}");
     assert!(problem_text(&after).contains("interrupted"), "{after:?}");
+    // A changed input under the same operation ID is a different request.
+    let mut changed = scene.consult_input(revision, OWNER_CONNECTION, REMOTE_CONNECTION);
+    changed.hold = sdk::Hold::ConfiguredMedia;
+    let conflict = scene
+        .session(&fresh)
+        .consult(changed, mutation("d6-consult"))
+        .await;
+    match &conflict {
+        Err(e) => assert_eq!(
+            e.kind,
+            sdk::ErrorKind::Conflict,
+            "a same-ID retry with a changed input must be a conflict: {e:?}"
+        ),
+        Ok(_) => panic!("a same-ID retry with a changed input was accepted"),
+    }
+    // The same input under the same operation ID is accepted as a new attempt.
     let retry = scene
         .session(&fresh)
         .consult(
             scene.consult_input(revision, OWNER_CONNECTION, REMOTE_CONNECTION),
             mutation("d6-consult"),
         )
-        .await;
-    match &retry {
-        Err(e) => assert_eq!(
-            e.kind,
-            sdk::ErrorKind::Conflict,
-            "a same-ID retry of an interrupted original must be refused as a conflict: {e:?}"
-        ),
-        Ok(_) => panic!("a same-ID retry of an interrupted original was accepted"),
-    }
+        .await
+        .unwrap_or_else(|e| {
+            panic!("a same-ID, same-input retry of an interrupted original was refused: {e:?}")
+        });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let attempt = retry.status(options()).await.unwrap();
+    eprintln!("D6 retry attempt: {attempt:?}");
+    assert!(
+        !terminal(attempt.state),
+        "the retry must run as a new attempt, not replay the interrupted record: {attempt:?}"
+    );
+    assert!(
+        !problem_text(&attempt).contains("interrupted"),
+        "the retry still carries the interrupted outcome: {attempt:?}"
+    );
     let _ = fresh.close(options()).await;
     scene.shutdown().await;
 }
