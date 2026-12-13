@@ -2,7 +2,7 @@
 mod managed_final;
 use crate::{
     authentication::canonical_principal,
-    canonical_consultation::{descriptor, retry_metadata, store_call},
+    canonical_consultation::{retry_metadata, store_call},
     canonical_media::handoff::HandoffInvocation,
     canonical_runtime::Runtime,
 };
@@ -660,7 +660,7 @@ impl Runtime {
         .await?;
         // Store validates the captured selection again under its own authority.
         // The native commit reacquires the Session scope and checks the Core revision.
-        let mut intent = descriptor(plan.media().audience())?;
+        let mut intent = crate::canonical_consultation::store_descriptor(&self.media, plan.media().audience())?;
         let members = plan
             .media()
             .audience()

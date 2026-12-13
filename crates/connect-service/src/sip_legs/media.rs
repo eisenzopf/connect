@@ -129,6 +129,12 @@ impl RuntimeLegPolicy {
             .flatten()
     }
 
+    /// The leg is live and its attachment is a current (not retired) member
+    /// of the Session owner's published snapshot.
+    pub(crate) fn in_owner_snapshot(&self) -> bool {
+        self.live.is_live() && self.view.current().receives(self.facts.attachment.as_str())
+    }
+
     /// The Session lets the phone receive now (DTMF toward the phone).
     pub(crate) fn may_receive(&self) -> bool {
         self.gate().downlink

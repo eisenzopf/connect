@@ -1,6 +1,6 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
-    canonical_consultation::{descriptor, retry_metadata, store_call},
+    canonical_consultation::{retry_metadata, store_call},
     canonical_media::consultation::{AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
@@ -288,7 +288,7 @@ impl Runtime {
                 return_planning_pause(&self.stop, planning_deadline, &planning_until).await?;
                 continue;
             }
-            let mut intent = descriptor(&plan)?;
+            let mut intent = crate::canonical_consultation::store_descriptor(&self.media, &plan)?;
             intent["consultation_record_id"] = serde_json::json!(origin.consultation_record_id());
             intent["restore"] = serde_json::json!(true);
             intent["known_departed_connections"] = serde_json::json!(original_receivers

@@ -796,7 +796,7 @@ impl Policy {
             legs.remove(id);
         }
     }
-    pub(super) fn runtime_leg(&self, id: &ConnectionId) -> Option<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
+    pub(crate) fn runtime_leg(&self, id: &ConnectionId) -> Option<Arc<crate::sip_legs::media::RuntimeLegPolicy>> {
         self.runtime_legs.snapshot().ok()?.get(id).and_then(Weak::upgrade)
     }
     /// Live runtime legs in one Session.

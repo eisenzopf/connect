@@ -260,7 +260,9 @@ impl Runtime {
             expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
             primary: rvoip_core::ids::ConnectionId::from_string(primary.runtime_connection_id()),
             remote: rvoip_core::ids::ConnectionId::from_string(remote.runtime_connection_id()),
-            consultant: rvoip_core::ids::ConnectionId::from_string(candidate.runtime_connection_id()),
+            consultant: rvoip_core::ids::ConnectionId::from_string(
+                candidate.runtime_connection_id(),
+            ),
             hold_source: None,
         };
         let plan = if let Some(previous) = read.predecessor_handoff_record() {
@@ -367,7 +369,7 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_consultation",
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
-        let descriptor = descriptor(plan.audience())?;
+        let descriptor = store_descriptor(&self.media, plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
         let store = self.media.store.clone();
@@ -426,9 +428,17 @@ impl Runtime {
         };
         let private_seal = if read.private_selection_is_native() {
             let seal = loop {
-                match self.media.store.seal_native_private_consultation(&attempt, &read) {
+                match self
+                    .media
+                    .store
+                    .seal_native_private_consultation(&attempt, &read)
+                {
                     Ok(seal) => break Ok(seal),
-                    Err(error) if error.code == "authority-busy" && read.current() && !self.stop.is_cancelled() => {
+                    Err(error)
+                        if error.code == "authority-busy"
+                            && read.current()
+                            && !self.stop.is_cancelled() =>
+                    {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     Err(error) => break Err(error),
@@ -647,6 +657,65 @@ impl Runtime {
         Ok(())
     }
 }
+/// The plan descriptor connect-store validates, split by who owns each leg.
+/// A runtime SIP leg is checked here against the runtime's leg state (live
+/// and a current member of the Session owner's snapshot) and left out of
+/// what the Store sees; Store legs stay for the Store's own checks.
+pub(super) fn store_descriptor(
+    media: &crate::canonical_media::Policy,
+    plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+) -> Result<serde_json::Value> {
+    let mut descriptor = descriptor(plan)?;
+    split_runtime_legs(&mut descriptor, |id| {
+        media
+            .runtime_leg(&rvoip_core::ids::ConnectionId::from_string(id.to_owned()))
+            .map(|leg| leg.in_owner_snapshot())
+    })?;
+    Ok(descriptor)
+}
+
+/// `runtime(id)`: None for a leg the runtime does not own, else whether it
+/// is in the owner snapshot. A runtime leg may only be an outside receiver
+/// (named by `expected_receiver_revisions` alone); one that is not in the
+/// owner snapshot, or that is named as a private connection, a receiver or
+/// a source, refuses the plan.
+pub(super) fn split_runtime_legs(
+    descriptor: &mut serde_json::Value,
+    runtime: impl Fn(&str) -> Option<bool>,
+) -> Result<()> {
+    let named = |value: &serde_json::Value| value.as_str().is_some_and(|id| runtime(id).is_some());
+    if descriptor["private_connections"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(named))
+        || descriptor["activate_muted"]
+            .as_str()
+            .is_some_and(|id| runtime(id).is_some())
+        || descriptor["receivers"]
+            .as_object()
+            .is_some_and(|receivers| {
+                receivers.iter().any(|(id, sources)| {
+                    runtime(id).is_some() || sources.as_array().is_some_and(|s| s.iter().any(named))
+                })
+            })
+    {
+        return Err(Error::forbidden());
+    }
+    if let Some(revisions) = descriptor["expected_receiver_revisions"].as_object_mut() {
+        let mut refused = false;
+        revisions.retain(|id, _| match runtime(id) {
+            None => true,
+            Some(current) => {
+                refused |= !current;
+                false
+            }
+        });
+        if refused {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn descriptor(
     plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
 ) -> Result<serde_json::Value> {
@@ -756,5 +825,52 @@ impl crate::Service {
             .native_consultation_origin(credential, command.clone())?;
         runtime.queue_consultation(credential.into(), command, origin.record_id().into());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod runtime_leg_plan_tests {
+    use super::split_runtime_legs;
+    use serde_json::json;
+
+    fn plan() -> serde_json::Value {
+        json!({"operation_id":"op","audience_revision":0,
+            "private_connections":["caller","consult"],
+            "receivers":{"caller":["consult"],"consult":["caller"],"held":[]},
+            "activate_muted":"consult",
+            "expected_receiver_revisions":{"caller":1,"consult":1,"held":1,"phone-runtime":4}})
+    }
+
+    #[test]
+    fn a_runtime_leg_in_the_owner_snapshot_is_left_out_of_the_store_plan() {
+        let mut plan = plan();
+        split_runtime_legs(&mut plan, |id| (id == "phone-runtime").then_some(true)).unwrap();
+        assert_eq!(
+            plan["expected_receiver_revisions"],
+            json!({"caller":1,"consult":1,"held":1})
+        );
+    }
+
+    #[test]
+    fn a_consult_plan_naming_a_runtime_leg_not_in_the_owner_snapshot_is_refused() {
+        let mut plan = plan();
+        let error = split_runtime_legs(&mut plan, |id| (id == "phone-runtime").then_some(false))
+            .unwrap_err();
+        assert_eq!(error.code, "forbidden");
+    }
+
+    #[test]
+    fn a_runtime_leg_named_as_a_private_connection_or_source_is_refused() {
+        for runtime in ["consult", "caller"] {
+            let mut plan = plan();
+            assert!(split_runtime_legs(&mut plan, |id| (id == runtime).then_some(true)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_plan_without_runtime_legs_is_unchanged() {
+        let mut plan = plan();
+        split_runtime_legs(&mut plan, |_| None).unwrap();
+        assert_eq!(plan, self::plan());
     }
 }
