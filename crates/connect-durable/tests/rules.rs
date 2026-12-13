@@ -2317,3 +2317,42 @@ async fn m9_the_load_bounds_are_exact() {
     let c = bounded_conversation(&durable, fx, &pool, 1, 0, 257).await;
     assert_eq!(load(c).await, refused, "257 pending invitations");
 }
+
+/// G5 condition: the owner-epoch check is inside `finish_kept`, and
+/// `finish` goes through it. A handle kept from an earlier process (older
+/// epoch) cannot finish after a reopen; the row stays for close-out.
+#[tokio::test]
+async fn o8_an_old_epoch_kept_handle_cannot_finish() {
+    let path = db("o8e");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let old = std::sync::Arc::new(accept(&durable, fx, "op-1").await);
+    let owned = accept(&durable, fx, "op-2").await;
+    let op = old.op();
+    drop(durable);
+    let reopened = open(&path);
+    let kept = old.clone();
+    let error = reopened
+        .write(move |tx| tx.finish_kept(&kept, Outcome::Cancelled(None)))
+        .await
+        .expect_err("older epoch");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let error = reopened
+        .write(move |tx| tx.finish(owned, Outcome::Succeeded(None)))
+        .await
+        .expect_err("finish goes through finish_kept");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let row = reopened
+        .read(move |r| r.operation_by_key(op))
+        .await
+        .expect("read")
+        .value
+        .expect("row");
+    assert_eq!(row.state, OperationState::Accepted, "left for close-out");
+}
