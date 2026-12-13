@@ -260,6 +260,15 @@ impl<H: Holder> BindingIndex<H> {
             // disagree.
             self.deadlines.pop_first();
             self.work.holders_visited += 1;
+            // Only the binding's current lease may fence it: a stale deadline
+            // (one a refresh replaced) must never cut a live call.
+            let current = self
+                .entries
+                .get(&holder)
+                .map(|b| b.binding.source_expires_at);
+            if current != Some(at) {
+                continue;
+            }
             if let Some(binding) = self.remove(&holder) {
                 fences.push(Fence {
                     holder,
