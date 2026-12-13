@@ -140,6 +140,9 @@ pub(crate) struct SessionRuntime {
     /// RT-6 step 4a: owner versus Store decisions on followed replacements.
     pub(crate) agreement: shadow_replace::Agreement,
     pub(crate) status: shadow_status::StatusShadow,
+    /// The authenticated identity behind each attached connection, projected
+    /// with the attachment so a switched command authorizes from memory.
+    owners: std::sync::Mutex<std::collections::HashMap<ConnectionId, Arc<str>>>,
 }
 
 impl SessionRuntime {
@@ -169,6 +172,7 @@ impl SessionRuntime {
             stop: stop.clone(),
             agreement: Default::default(),
             status: Default::default(),
+            owners: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(5);
@@ -294,12 +298,33 @@ impl SessionRuntime {
         })
     }
 
+    /// Projection: the identity that authenticated `connection`.
+    pub(crate) fn project_owner(&self, connection: ConnectionId, identity: &str) {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(connection, identity.into());
+    }
+
+    /// The identity behind an attached connection, from memory.
+    pub(crate) fn owner_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(connection)
+            .cloned()
+    }
+
     /// Projection: the attachment's connection ended.
     pub(crate) fn project_detach(
         &self,
         slot: SlotRef,
         connection: &ConnectionId,
     ) -> Result<(), RuntimeError> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection);
         self.turn(slot, |s| ((), s.detach(connection)))
     }
 
@@ -601,13 +626,13 @@ pub(crate) fn session_key(tenant: Option<&str>, session: &str) -> Option<Session
     })
 }
 
-pub(crate) mod replace_finish;
-pub(crate) mod replace_media_adapter;
 pub(crate) mod durable_binding;
 pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
 pub(crate) mod replace;
+pub(crate) mod replace_finish;
+pub(crate) mod replace_media_adapter;
 pub(crate) mod replace_recovery;
 pub(crate) mod replace_wiring;
 pub(crate) mod routed_carriers;

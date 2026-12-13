@@ -1036,8 +1036,9 @@ impl Policy {
         ) else {
             return;
         };
-        match owner.project_attach(key, id, participant, origin.membership_epoch()) {
+        match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
             Ok(slot) => {
+                owner.project_owner(id, &connection.principal.subject);
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
