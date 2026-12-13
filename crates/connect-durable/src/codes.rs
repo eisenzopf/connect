@@ -207,8 +207,8 @@ codes! {
         /// An external attempt is about to be, or was, sent.
         Committing = 2,
         Succeeded = 3,
-        /// With a [`FailureCode`]; `Interrupted` and `Expired` are written
-        /// only by close-out.
+        /// With a [`FailureCode`]; `Interrupted` is written only by
+        /// close-out, `Expired` by close-out or the owning process's finish.
         Failed = 4,
         Cancelled = 5,
         /// A restart found it Committing; awaiting reconciliation.
@@ -227,7 +227,8 @@ codes! {
     FailureCode {
         /// Close-out of an Accepted row of a dead process; retryable.
         Interrupted = 1,
-        /// Close-out of an Accepted row past its deadline.
+        /// Past its deadline: close-out of an Accepted row, or the owning
+        /// process's own finish (from Accepted or Committing).
         Expired = 2,
         Refused = 3,
         Forbidden = 4,

@@ -156,7 +156,10 @@ The service reads `unfinished_operations()` and `unfinished_effects()`
 `tx.close_operation(.., Close::Interrupted | Expired | Unknown)` and
 `tx.close_effect_unknown(..)`. Interrupted is written as Failed with code
 `interrupted`, Expired as Failed with code `expired`; `record.status()` maps
-them back and refuses a dropped or misplaced code. There is a Cancelled
+them back and refuses a dropped or misplaced code. The owning process
+(current owner epoch, holding the handle) may also `finish` with `Expired`
+when its own deadline fires, from Accepted or Committing; `finish` refuses
+`Interrupted` and any handle of another epoch. There is a Cancelled
 state and no cancel-requested column.
 
 ## Budgets and measurements

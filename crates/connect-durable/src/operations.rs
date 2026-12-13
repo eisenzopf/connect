@@ -78,11 +78,14 @@ pub struct AcceptIntent<'a> {
 }
 
 /// Proof that this process accepted an operation and has not finished it.
-/// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it.
+/// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it. It carries
+/// the owner epoch that made it: a handle from another process (an earlier
+/// epoch, or another writer) is refused before any statement.
 #[derive(Debug)]
 pub struct Accepted {
     pub(crate) op: i64,
     pub(crate) revision: u64,
+    pub(crate) epoch: i64,
     pub(crate) operation_id: Vec<u8>,
 }
 
@@ -155,7 +158,9 @@ impl<'a> Outcome<'a> {
 pub enum Close {
     /// Accepted, nothing sent: Failed with code `Interrupted`; retryable.
     Interrupted,
-    /// Accepted and past its deadline: Failed with code `Expired`.
+    /// Accepted and past its deadline: Failed with code `Expired`. (A live
+    /// owner whose deadline fires finishes with `Expired` itself, also from
+    /// Committing.)
     Expired,
     /// Committing: an external attempt may have taken effect.
     Unknown,
@@ -173,7 +178,8 @@ pub enum Status {
     /// Written as Failed with code `interrupted`: accepted, nothing sent,
     /// its process died. Retryable.
     Interrupted,
-    /// Written as Failed with code `expired`.
+    /// Written as Failed with code `expired`: by close-out of an Accepted
+    /// row past its deadline, or by the owning process's own finish.
     Expired,
     Cancelled,
     Unknown,
@@ -417,6 +423,7 @@ impl Tx<'_> {
             return Ok(Accept::New(Accepted {
                 op,
                 revision: 1,
+                epoch: self.epoch,
                 operation_id: intent.operation_id.to_vec(),
             }));
         }
@@ -444,6 +451,7 @@ impl Tx<'_> {
         Ok(Accept::New(Accepted {
             op: existing.op.0,
             revision,
+            epoch: self.epoch,
             operation_id: existing.operation_id,
         }))
     }
@@ -451,10 +459,18 @@ impl Tx<'_> {
     /// Rules O8 and O9: one UPDATE to the final outcome, only at the
     /// revision the handle names, plus one INSERT when there is a payload.
     /// Waiters wake after the commit.
+    ///
+    /// The owning process (the current owner epoch, holding the handle) may
+    /// finish with `Expired` when its own deadline fires, from Accepted or
+    /// Committing; a handle of another epoch is refused before any
+    /// statement. `Interrupted` stays reserved for restart close-out.
     pub fn finish(&mut self, accepted: Accepted, outcome: Outcome<'_>) -> Result<OperationRecord> {
         let (state, code, payload) = outcome.parts();
-        if matches!(code, Some(FailureCode::Interrupted | FailureCode::Expired)) {
+        if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));
+        }
+        if accepted.epoch != self.epoch {
+            return Err(Error::Conflict("operation attempt is no longer open"));
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let mut finished = self
@@ -543,6 +559,9 @@ impl Tx<'_> {
 /// attempt. Keeps this table's SQL in this module. The handle follows the
 /// revision it wrote.
 pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Result<()> {
+    if accepted.epoch != tx.epoch {
+        return Err(Error::Conflict("operation attempt is no longer open"));
+    }
     let changed = tx
         .sql
         .prepare_cached("UPDATE durable_operations SET state=2,revision=revision+1,owner_epoch=?3 WHERE op_k=?1 AND revision=?2")

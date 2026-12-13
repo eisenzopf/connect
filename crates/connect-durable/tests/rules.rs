@@ -353,29 +353,142 @@ async fn o8_a_retry_after_interruption_refuses_the_older_handle() {
         .expect("current attempt finishes");
 }
 
+/// The owning process's deadline is a legal live write: `finish` with
+/// `Expired` stores Failed/expired. Only `Interrupted` stays reserved for
+/// restart close-out.
 #[tokio::test]
-async fn o9_close_out_codes_are_reserved() {
+async fn o9_a_live_owner_finishes_expired_and_interrupted_stays_reserved() {
     let durable = open(&db("o9"));
     let fx = fixture(&durable).await;
-    for (n, code) in [FailureCode::Interrupted, FailureCode::Expired]
-        .into_iter()
-        .enumerate()
-    {
-        let handle = accept(&durable, fx, &format!("op-{n}")).await;
-        let error = durable
-            .write(move |tx| {
-                tx.finish(
-                    handle,
-                    Outcome::Failed {
-                        code,
-                        payload: None,
-                    },
-                )
-            })
-            .await
-            .expect_err("reserved");
-        assert!(matches!(error, Error::Invalid(_)), "{code:?}: {error:?}");
-    }
+    let handle = accept(&durable, fx, "op-expired").await;
+    let record = durable
+        .write(move |tx| {
+            tx.finish(
+                handle,
+                Outcome::Failed {
+                    code: FailureCode::Expired,
+                    payload: None,
+                },
+            )
+        })
+        .await
+        .expect("live expired finish")
+        .value;
+    assert_eq!(
+        (record.state, record.code),
+        (OperationState::Failed, Some(FailureCode::Expired))
+    );
+    assert_eq!(record.status(), Ok(Status::Expired));
+    let back = stored(&durable, fx, b"op-expired").await.expect("row");
+    assert_eq!(back.status(), Ok(Status::Expired));
+
+    let handle = accept(&durable, fx, "op-interrupted").await;
+    let error = durable
+        .write(move |tx| {
+            tx.finish(
+                handle,
+                Outcome::Failed {
+                    code: FailureCode::Interrupted,
+                    payload: None,
+                },
+            )
+        })
+        .await
+        .expect_err("reserved");
+    assert_eq!(
+        error,
+        Error::Invalid("failure code is reserved for close-out")
+    );
+    let back = stored(&durable, fx, b"op-interrupted").await.expect("row");
+    assert_eq!(back.state, OperationState::Accepted, "stays open");
+}
+
+/// Counter-test: an `Expired` finish from a handle of another owner epoch
+/// (the process before a restart, or another writer) is refused, and the
+/// row keeps what the current owner wrote.
+#[tokio::test]
+async fn o9_an_expired_finish_from_a_stale_epoch_or_another_owner_is_refused() {
+    let path = db("o9s");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let stale = accept(&durable, fx, "op-1").await;
+    let expired = || Outcome::Failed {
+        code: FailureCode::Expired,
+        payload: None,
+    };
+    durable.close();
+    // A new epoch, before close-out ran: the revision still matches.
+    let durable = open(&path);
+    let error = durable
+        .write(move |tx| tx.finish(stale, expired()))
+        .await
+        .expect_err("stale epoch");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let row = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!((row.state, row.revision), (OperationState::Accepted, 1));
+
+    // Another writer's handle (its own file, same key and revision).
+    let other = open(&db("o9s-other"));
+    let ofx = fixture(&other).await;
+    let foreign = accept(&other, ofx, "op-1").await;
+    assert_eq!((foreign.op(), foreign.revision()), (row.op, row.revision));
+    let error = durable
+        .write(move |tx| tx.finish(foreign, expired()))
+        .await
+        .expect_err("non-owner");
+    assert_eq!(
+        error,
+        Error::Conflict("operation attempt is no longer open")
+    );
+    let row = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!((row.state, row.revision), (OperationState::Accepted, 1));
+}
+
+/// A deadline after the dial began: the row is Committing, the owner
+/// finishes with `Expired`, and a restart leaves it Failed/expired, not
+/// Unknown.
+#[tokio::test]
+async fn o9_a_deadline_after_the_dial_stays_expired_across_restart() {
+    let path = db("o9d");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut handle = accept(&durable, fx, "op-1").await;
+    let (effect, handle) = durable
+        .write(move |tx| {
+            let effect = tx.begin_effect(&mut handle, effect())?;
+            Ok((effect, handle))
+        })
+        .await
+        .expect("dial begins")
+        .value;
+    let row = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!(row.state, OperationState::Committing);
+    durable
+        .write(move |tx| {
+            tx.finish(
+                handle,
+                Outcome::Failed {
+                    code: FailureCode::Expired,
+                    payload: None,
+                },
+            )
+        })
+        .await
+        .expect("deadline finish while committing");
+    durable.close();
+    let durable = open(&path);
+    let (closed, _) = recover(&durable).await;
+    assert!(closed.is_empty(), "nothing to close: {closed:?}");
+    let row = stored(&durable, fx, b"op-1").await.expect("row");
+    assert_eq!(
+        (row.state, row.code),
+        (OperationState::Failed, Some(FailureCode::Expired))
+    );
+    assert_eq!(row.status(), Ok(Status::Expired));
+    let _ = effect;
 }
 
 #[tokio::test]

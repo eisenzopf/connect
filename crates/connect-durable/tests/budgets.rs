@@ -432,3 +432,53 @@ async fn the_meter_counts_sqlite_work_not_calls() {
         .cost;
     assert_eq!(off, Cost::default());
 }
+
+/// A failed finish: one UPDATE, plus the one outcome INSERT only when a
+/// payload carries a problem code the stored code cannot name. A live
+/// `Expired` finish costs the same as any other failed finish.
+#[tokio::test]
+async fn a_failed_finish_is_one_statement_and_a_problem_payload_two() {
+    let durable = open(&db("budget-failed-finish"));
+    let fx = fixture(&durable).await;
+    /// (name, code, payload, data statements, VM-step ceiling)
+    type Case = (&'static str, FailureCode, Option<&'static [u8]>, u64, u64);
+    let cases: [Case; 3] = [
+        ("refused", FailureCode::Refused, None, 1, steps::FINISH),
+        (
+            "expired (live owner)",
+            FailureCode::Expired,
+            None,
+            1,
+            steps::FINISH,
+        ),
+        (
+            "forbidden with problem credential-revoked",
+            FailureCode::Forbidden,
+            Some(br#"{"problem":"credential-revoked"}"#),
+            2,
+            steps::FINISH_PAYLOAD,
+        ),
+    ];
+    for (name, code, payload, data, ceiling) in cases {
+        let mut measured = Cost::default();
+        for round in 0..3 {
+            let id = format!("{name}-{round}").into_bytes();
+            let handle = durable
+                .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
+                .await
+                .expect("accept")
+                .value;
+            let (_, c) = cost(&durable, move |tx| {
+                tx.finish(handle, Outcome::Failed { code, payload })
+            })
+            .await;
+            measured = c;
+        }
+        exact(
+            &format!("operation.finish_failed ({name})"),
+            measured,
+            data,
+            ceiling,
+        );
+    }
+}
