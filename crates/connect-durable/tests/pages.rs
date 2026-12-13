@@ -81,6 +81,10 @@ enum Layout {
     /// v3: deliveries PRIMARY KEY (seq, recipient_k); events by seq plus an
     /// index (conversation_k, seq).
     SeqClustered,
+    /// Candidate small-fanout fast path on v3: up to two recipients are
+    /// stored inline on the event row (`r1,e1,r2,e2`) and get no delivery
+    /// rows; larger fanouts use the v3 deliveries table.
+    SeqInline,
 }
 
 const EVENTS: &str = "CREATE TABLE events (
@@ -92,13 +96,20 @@ const EVENTS: &str = "CREATE TABLE events (
 
 fn create(c: &Connection, layout: Layout) {
     c.execute_batch(EVENTS).expect("events");
+    if layout == Layout::SeqInline {
+        c.execute_batch(
+            "ALTER TABLE events ADD COLUMN r1 INTEGER; ALTER TABLE events ADD COLUMN e1 INTEGER;
+             ALTER TABLE events ADD COLUMN r2 INTEGER; ALTER TABLE events ADD COLUMN e2 INTEGER;",
+        )
+        .expect("inline columns");
+    }
     match layout {
         Layout::RecipientClustered => c
             .execute_batch(
                 "CREATE TABLE deliveries (recipient_k INTEGER NOT NULL, seq INTEGER NOT NULL, recipient_epoch INTEGER NOT NULL, PRIMARY KEY(recipient_k,seq)) WITHOUT ROWID;",
             )
             .expect("deliveries"),
-        Layout::SeqClustered => c
+        Layout::SeqClustered | Layout::SeqInline => c
             .execute_batch(
                 "CREATE INDEX events_conversation ON events(conversation_k,seq);
                  CREATE TABLE deliveries (seq INTEGER NOT NULL, recipient_k INTEGER NOT NULL, recipient_epoch INTEGER NOT NULL, PRIMARY KEY(seq,recipient_k)) WITHOUT ROWID;",
@@ -138,24 +149,55 @@ impl Writer<'_> {
         self.total += members.len() as i64;
         let seq = self.seq;
         self.c.execute_batch("BEGIN IMMEDIATE").expect("begin");
-        self.c
-            .prepare_cached("INSERT INTO events(seq,tenant_k,conversation_k,kind,op_k,resource_kind,resource_k,resource_revision,source_kind,correlation,body,observed_at,delivery_total) VALUES(?1,1,?2,6,NULL,2,?3,7,1,?4,?5,?6,?7)")
-            .expect("prepare")
-            .execute(params![
-                seq,
-                conversation as i64 + 1,
-                conversation as i64 + 1,
-                &seq.to_be_bytes()[..],
-                &b"\x01\x02connection c-1"[..],
-                1_765_000_000_000i64 + seq,
-                self.total
-            ])
-            .expect("event");
+        let inline = self.layout == Layout::SeqInline && members.len() <= 2;
+        let (r1, r2) = if inline {
+            (members.first().copied(), members.get(1).copied())
+        } else {
+            (None, None)
+        };
+        let epoch = |r: Option<i64>| r.map(|_| 1i64);
+        if self.layout == Layout::SeqInline {
+            self.c
+                .prepare_cached("INSERT INTO events(seq,tenant_k,conversation_k,kind,op_k,resource_kind,resource_k,resource_revision,source_kind,correlation,body,observed_at,delivery_total,r1,e1,r2,e2) VALUES(?1,1,?2,6,NULL,2,?3,7,1,?4,?5,?6,?7,?8,?9,?10,?11)")
+                .expect("prepare")
+                .execute(params![
+                    seq,
+                    conversation as i64 + 1,
+                    conversation as i64 + 1,
+                    &seq.to_be_bytes()[..],
+                    &b"\x01\x02connection c-1"[..],
+                    1_765_000_000_000i64 + seq,
+                    self.total,
+                    r1,
+                    epoch(r1),
+                    r2,
+                    epoch(r2)
+                ])
+                .expect("event");
+        } else {
+            self.c
+                .prepare_cached("INSERT INTO events(seq,tenant_k,conversation_k,kind,op_k,resource_kind,resource_k,resource_revision,source_kind,correlation,body,observed_at,delivery_total) VALUES(?1,1,?2,6,NULL,2,?3,7,1,?4,?5,?6,?7)")
+                .expect("prepare")
+                .execute(params![
+                    seq,
+                    conversation as i64 + 1,
+                    conversation as i64 + 1,
+                    &seq.to_be_bytes()[..],
+                    &b"\x01\x02connection c-1"[..],
+                    1_765_000_000_000i64 + seq,
+                    self.total
+                ])
+                .expect("event");
+        }
+        if inline {
+            self.c.execute_batch("COMMIT").expect("commit");
+            return;
+        }
         for chunk in members.chunks(256) {
             let mut sql = String::from("INSERT INTO deliveries(");
             sql.push_str(match self.layout {
                 Layout::RecipientClustered => "recipient_k,seq",
-                Layout::SeqClustered => "seq,recipient_k",
+                Layout::SeqClustered | Layout::SeqInline => "seq,recipient_k",
             });
             sql.push_str(",recipient_epoch) VALUES ");
             let mut values = Vec::with_capacity(chunk.len() * 3);
@@ -169,7 +211,7 @@ impl Writer<'_> {
                         values.push(Value::Integer(*member));
                         values.push(Value::Integer(seq));
                     }
-                    Layout::SeqClustered => {
+                    Layout::SeqClustered | Layout::SeqInline => {
                         values.push(Value::Integer(seq));
                         values.push(Value::Integer(*member));
                     }
@@ -220,7 +262,7 @@ struct Measured {
 
 fn run(layout: Layout, n: usize) -> Measured {
     let (warm, measured) = match n {
-        1 => (20_000, 5_000),
+        1 | 2 => (20_000, 5_000),
         16 => (20_000, 5_000),
         _ => (3_000, 500),
     };
@@ -319,6 +361,17 @@ fn run(layout: Layout, n: usize) -> Measured {
                         .count() as u64;
                 }
             }
+            Layout::SeqInline => {
+                let mut q = c
+                    .prepare_cached("SELECT e.seq,coalesce(d.recipient_epoch,CASE WHEN e.r1=?1 THEN e.e1 ELSE e.e2 END),e.conversation_k,e.kind,e.body FROM events e LEFT JOIN deliveries d ON d.seq=e.seq AND d.recipient_k=?1 WHERE e.conversation_k=?2 AND e.seq>?3 AND (e.r1=?1 OR e.r2=?1 OR d.recipient_k IS NOT NULL) ORDER BY e.seq LIMIT 1000")
+                    .expect("prepare");
+                for conversation in conversations {
+                    rows += q
+                        .query_map(params![who, conversation, cursor], |r| r.get::<_, i64>(0))
+                        .expect("query")
+                        .count() as u64;
+                }
+            }
         }
     }
     let elapsed = started.elapsed();
@@ -340,10 +393,17 @@ fn run(layout: Layout, n: usize) -> Measured {
 #[cfg_attr(debug_assertions, ignore = "release-only page measurement")]
 #[test]
 fn pages_per_fact_v2_recipient_clustered_against_v3_seq_clustered() {
-    for n in [1usize, 16, 256] {
+    for n in [1usize, 2, 16, 256] {
         let v2 = run(Layout::RecipientClustered, n);
         let v3 = run(Layout::SeqClustered, n);
-        for (name, r) in [("v2_recipient_clustered", &v2), ("v3_seq_clustered", &v3)] {
+        let inline = run(Layout::SeqInline, n);
+        assert_eq!(inline.read_rows, v3.read_rows, "same entries at {n}");
+        assert_eq!(v2.read_rows, v3.read_rows, "same entries at {n}");
+        for (name, r) in [
+            ("v2_recipient_clustered", &v2),
+            ("v3_seq_clustered", &v3),
+            ("v3_inline_small_fanout", &inline),
+        ] {
             println!(
                 "layout recipients={n} {name} statements/fact={:.2} vm_steps/fact={:.1} pages_written/fact={:.3} stored_pages/fact={:.3} catchup_statements/recipient={:.2} catchup_vm_steps/recipient={:.1} catchup_rows/recipient={:.1} catchup_us/recipient={:.1}",
                 r.statements, r.vm_steps, r.pages_written, r.stored_pages_per_fact,
@@ -367,7 +427,7 @@ fn pages_per_fact_v2_recipient_clustered_against_v3_seq_clustered() {
 #[cfg_attr(debug_assertions, ignore = "release-only page measurement")]
 #[tokio::test]
 async fn pages_per_fact_through_the_v3_writer() {
-    for n in [1usize, 16, 256] {
+    for n in [1usize, 2, 16, 256] {
         let path = db(&format!("pages-writer-{n}"));
         let durable = Durable::open(
             &path,

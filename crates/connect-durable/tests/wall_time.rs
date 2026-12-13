@@ -25,8 +25,17 @@ fn config() -> Config {
     }
 }
 
-/// One pair; returns the widest group and both acknowledgement latencies.
-async fn pair(durable: &Durable, fx: Fixture, i: usize) -> (usize, [Duration; 2]) {
+/// One acknowledged job: when it was queued (since the run started), how
+/// long until its reply, and the size of the group it committed in.
+#[derive(Clone, Copy)]
+struct Ack {
+    queued: Duration,
+    latency: Duration,
+    group: usize,
+}
+
+/// One pair; returns the widest group and both acknowledgements.
+async fn pair(durable: &Durable, fx: Fixture, i: usize, origin: Instant) -> (usize, [Ack; 2]) {
     // Time-ordered IDs, as our SDKs generate (UUIDv7 layout).
     let id = format!("{:016x}{i:016x}", 0x0193_0000_0000_7000u64).into_bytes();
     let queued = Instant::now();
@@ -34,17 +43,23 @@ async fn pair(durable: &Durable, fx: Fixture, i: usize) -> (usize, [Duration; 2]
         .write(move |tx| tx.accept(intent(fx, &id)).map(accepted))
         .await
         .expect("accept");
-    let accepted_after = queued.elapsed();
+    let first = Ack {
+        queued: queued - origin,
+        latency: queued.elapsed(),
+        group: accept.group,
+    };
     let handle = accept.value;
     let queued = Instant::now();
     let finish = durable
         .write(move |tx| tx.finish(handle, Outcome::Succeeded(None)))
         .await
         .expect("finish");
-    (
-        accept.group.max(finish.group),
-        [accepted_after, queued.elapsed()],
-    )
+    let second = Ack {
+        queued: queued - origin,
+        latency: queued.elapsed(),
+        group: finish.group,
+    };
+    (accept.group.max(finish.group), [first, second])
 }
 
 fn percentile(sorted: &[Duration], p: f64) -> Duration {
@@ -52,13 +67,13 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
     sorted[at]
 }
 
-async fn sequential() -> (Duration, Vec<Duration>) {
+async fn sequential() -> (Duration, Vec<Ack>) {
     let durable = Durable::open(&db("wall-seq"), config()).expect("open");
     let fx = fixture(&durable).await;
     let mut latencies = Vec::with_capacity(PAIRS * 2);
     let started = Instant::now();
     for i in 0..PAIRS {
-        let (widest, l) = pair(&durable, fx, i).await;
+        let (widest, l) = pair(&durable, fx, i, started).await;
         assert_eq!(widest, 1, "sequential jobs commit alone");
         latencies.extend(l);
     }
@@ -68,7 +83,7 @@ async fn sequential() -> (Duration, Vec<Duration>) {
     (elapsed, latencies)
 }
 
-async fn grouped() -> (Duration, usize, Vec<Duration>) {
+async fn grouped() -> (Duration, usize, Vec<Ack>) {
     let durable = Arc::new(Durable::open(&db("wall-group"), config()).expect("open"));
     let fx = fixture(&durable).await;
     let started = Instant::now();
@@ -79,7 +94,7 @@ async fn grouped() -> (Duration, usize, Vec<Duration>) {
             let mut widest = 0;
             let mut latencies = Vec::new();
             for i in (caller..PAIRS).step_by(CALLERS) {
-                let (w, l) = pair(&durable, fx, i).await;
+                let (w, l) = pair(&durable, fx, i, started).await;
                 widest = widest.max(w);
                 latencies.extend(l);
             }
@@ -101,10 +116,51 @@ async fn grouped() -> (Duration, usize, Vec<Duration>) {
 #[cfg_attr(debug_assertions, ignore = "release-only wall-time measurement")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ten_thousand_accept_finish_pairs() {
-    let (seq_elapsed, mut seq_lat) = sequential().await;
-    let (group_elapsed, widest, mut group_lat) = grouped().await;
-    seq_lat.sort_unstable();
-    group_lat.sort_unstable();
+    let (seq_elapsed, seq_acks) = sequential().await;
+    let (group_elapsed, widest, group_acks) = grouped().await;
+    let sorted = |acks: &[Ack]| {
+        let mut l: Vec<Duration> = acks.iter().map(|a| a.latency).collect();
+        l.sort_unstable();
+        l
+    };
+    let seq_lat = sorted(&seq_acks);
+    let group_lat = sorted(&group_acks);
+    // Where the slow acknowledgements come from: when they were queued and
+    // what group they committed in.
+    let mut slow: Vec<Ack> = group_acks.clone();
+    slow.sort_unstable_by_key(|a| std::cmp::Reverse(a.latency));
+    for a in slow.iter().take(12) {
+        println!(
+            "slow_ack queued_at_ms={:.1} latency_ms={:.1} group={}",
+            a.queued.as_secs_f64() * 1e3,
+            a.latency.as_secs_f64() * 1e3,
+            a.group
+        );
+    }
+    let over = |ms: u64| {
+        group_acks
+            .iter()
+            .filter(|a| a.latency > Duration::from_millis(ms))
+            .count()
+    };
+    let steady: Vec<Ack> = group_acks
+        .iter()
+        .copied()
+        .filter(|a| a.queued > Duration::from_millis(50))
+        .collect();
+    let steady_lat = sorted(&steady);
+    let groups: Vec<usize> = group_acks.iter().map(|a| a.group).collect();
+    let mean_group = groups.iter().sum::<usize>() as f64 / groups.len() as f64;
+    println!(
+        "group_detail acks={} over_20ms={} over_50ms={} over_100ms={} steady_after_50ms_acks={} steady_p50_us={} steady_p99_us={} mean_group_seen_by_job={mean_group:.1}",
+        group_acks.len(),
+        over(20),
+        over(50),
+        over(100),
+        steady.len(),
+        percentile(&steady_lat, 0.50).as_micros(),
+        percentile(&steady_lat, 0.99).as_micros(),
+    );
     println!(
         "wall_time pairs={PAIRS} sequential_ms={} sequential_ack_p50_us={} sequential_ack_p99_us={} group{CALLERS}_ms={} widest_group={widest} group_ack_p50_us={} group_ack_p99_us={}",
         seq_elapsed.as_millis(),

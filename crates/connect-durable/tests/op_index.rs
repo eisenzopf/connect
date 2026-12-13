@@ -8,7 +8,11 @@
 //!
 //! Cold cache: the file is closed after the bulk load and reopened, so
 //! SQLite's page cache is empty. The OS cache is dropped with `purge` when
-//! the process may (it needs root on macOS); the result says which.
+//! the process may (it needs root on macOS). Without root, set
+//! `OP_INDEX_EVICT_DIR` to a directory of other files: before each run the
+//! test reads 1.25 x `hw.memsize` bytes of them, which evicts the database
+//! from the unified buffer cache. A probe of 200 random 4 KiB reads of the
+//! database file, timed before the accepts, shows whether it is cold.
 mod common;
 use common::*;
 use connect_durable::*;
@@ -100,6 +104,87 @@ fn bulk_load(path: &Path, ids: Ids, owners: &[PrincipalKey]) -> Duration {
     started.elapsed()
 }
 
+/// Physical memory, from `sysctl -n hw.memsize`.
+fn memsize() -> u64 {
+    std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Read `budget` bytes of the regular files under `dir` (never `skip`).
+fn read_other_files(dir: &Path, skip: &Path, budget: u64) -> (u64, u64, Duration) {
+    use std::io::Read;
+    let started = Instant::now();
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack = vec![dir.to_path_buf()];
+    let mut buffer = vec![0u8; 8 << 20];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if bytes >= budget {
+                return (bytes, files, started.elapsed());
+            }
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() && !path.starts_with(skip) {
+                if let Ok(mut file) = std::fs::File::open(&path) {
+                    files += 1;
+                    while let Ok(n) = file.read(&mut buffer) {
+                        if n == 0 {
+                            break;
+                        }
+                        bytes += n as u64;
+                    }
+                }
+            }
+        }
+    }
+    (bytes, files, started.elapsed())
+}
+
+/// Evict the database from the OS cache by reading other files.
+fn evict(path: &Path) -> String {
+    let Some(dir) = std::env::var_os("OP_INDEX_EVICT_DIR") else {
+        return "evict: OP_INDEX_EVICT_DIR unset".into();
+    };
+    let budget = memsize() * 5 / 4;
+    let skip = path.parent().unwrap_or(path);
+    let (bytes, files, took) = read_other_files(Path::new(&dir), skip, budget);
+    format!(
+        "evict: read {:.1} GB of {files} other files in {:.0} s (hw.memsize {:.1} GB)",
+        bytes as f64 / 1e9,
+        took.as_secs_f64(),
+        memsize() as f64 / 1e9
+    )
+}
+
+/// Mean time of 200 random 4 KiB reads of the database file: microseconds
+/// from cache, much more from the device.
+fn probe(path: &Path, seed: u64) -> Duration {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).expect("probe open");
+    let pages = file.metadata().expect("meta").len() / 4096;
+    let mut rng = Lcg(seed);
+    let mut page = [0u8; 4096];
+    let started = Instant::now();
+    for _ in 0..200 {
+        let at = (rng.next() >> 11) % pages;
+        file.seek(SeekFrom::Start(at * 4096)).expect("seek");
+        file.read_exact(&mut page).expect("read");
+    }
+    started.elapsed() / 200
+}
+
 /// Try to drop the OS file cache. Returns what happened.
 fn drop_os_cache() -> String {
     match std::process::Command::new("purge").output() {
@@ -117,6 +202,7 @@ struct Run {
     p99: Duration,
     max: Duration,
     first_100_mean: Duration,
+    first_10: Vec<u128>,
     vm_steps: f64,
     pages_written: f64,
 }
@@ -170,6 +256,7 @@ async fn accepts(path: &Path, ids: Ids, owners: &[PrincipalKey], meter: bool, fr
         p99: sorted[ACCEPTS * 99 / 100],
         max: sorted[ACCEPTS - 1],
         first_100_mean,
+        first_10: latencies[..10].iter().map(|d| d.as_micros()).collect(),
         vm_steps: steps as f64 / ACCEPTS as f64,
         pages_written: frames as f64 / ACCEPTS as f64,
     }
@@ -186,9 +273,11 @@ async fn operation_id_index_at_ten_million_rows_cold() {
         durable.close();
         let load = bulk_load(&path, ids, &owners);
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let cache = drop_os_cache();
+        let warm_probe = probe(&path, 1);
+        let cache = format!("{}; {}", drop_os_cache(), evict(&path));
+        let cold_probe = probe(&path, 2);
         let cold = accepts(&path, ids, &owners, false, EXISTING as u64 + 1).await;
-        let cache_metered = drop_os_cache();
+        let cache_metered = format!("{}; {}", drop_os_cache(), evict(&path));
         let metered_run = accepts(
             &path,
             ids,
@@ -197,6 +286,12 @@ async fn operation_id_index_at_ten_million_rows_cold() {
             EXISTING as u64 + 1 + ACCEPTS as u64,
         )
         .await;
+        println!(
+            "op_index_probe ids={ids:?} warm_4k_read_us={} cold_4k_read_us={} cold_first10_accept_us={:?}",
+            warm_probe.as_micros(),
+            cold_probe.as_micros(),
+            cold.first_10
+        );
         println!(
             "op_index ids={ids:?} existing={EXISTING} file_mb={} load_s={:.1} {cache} cold_accept_p50_us={} p99_us={} max_us={} first100_mean_us={} pages_written/accept={:.2} | metered reopen ({cache_metered}): vm_steps/accept={:.1} pages_written/accept={:.2}",
             bytes / 1_000_000,
