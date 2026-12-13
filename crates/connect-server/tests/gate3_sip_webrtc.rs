@@ -6,215 +6,24 @@ use connect_client::{ClientConfig, ConnectClient};
 use connect_protocol::{Operation, Outcome};
 use connect_server::{
     cli::init,
-    config::{InboundMediaRoute, ServerConfig, SipMediaConfig, WebRtcMediaConfig},
+    config::{InboundMediaRoute, ServerConfig, WebRtcMediaConfig},
     runtime::RunningServer,
 };
 use connect_store::{Scope, Store};
 use gate3_support::webrtc::AuthenticatedSignaler;
-use rvoip_sip::{AudioFrame, Config as SipConfig, StreamPeer};
 use rvoip_webrtc::{
     media::send_fixture_media_burst, CallTarget, SessionMedium, WebRtcClient, WebRtcConfig,
 };
 use std::time::Duration;
 
-fn free_udp_address() -> std::net::SocketAddr {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.local_addr().unwrap()
-}
-
-#[tokio::test]
-async fn browser_and_sip_share_one_durable_session_and_duplex_media_bridge() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let temporary = tempfile::tempdir().unwrap();
-    let directory = temporary.path().join("state");
-    init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
-    let mut config = ServerConfig::load(&directory.join("server.toml")).unwrap();
-    let mut app = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
-    let agent = ClientConfig::load(&directory.join("agent.toml")).unwrap();
-    let store = Store::open(&config.database, config.limits.clone()).unwrap();
-    let expiry = chrono::Utc::now().timestamp() + 3_600;
-    let app_key = store
-        .issue(
-            &app.identity_id,
-            Scope::communications(vec![agent.identity_id.clone()]),
-            expiry,
-        )
-        .unwrap();
-    let agent_key = store
-        .issue(
-            &agent.identity_id,
-            Scope::communications(vec![app.identity_id.clone()]),
-            expiry,
-        )
-        .unwrap();
-    let conversation = match store
-        .execute(
-            &app_key.id,
-            &Operation::Create {
-                request_id: "interop-create".into(),
-                request: connect_protocol::conversations::CreateRequest::persistent(vec![agent
-                    .identity_id
-                    .clone()]),
-            },
-        )
-        .unwrap()
-    {
-        Outcome::Conversation(value) => value,
-        other => panic!("expected conversation, got {other:?}"),
-    };
-    let session = match store
-        .execute(
-            &app_key.id,
-            &Operation::SessionInvite {
-                request_id: "interop-invite".into(),
-                conversation_id: conversation.id.clone(),
-                participant_id: agent.identity_id.clone(),
-                media: vec!["audio".into()],
-            },
-        )
-        .unwrap()
-    {
-        Outcome::Session(value) => value,
-        other => panic!("expected session, got {other:?}"),
-    };
-    store
-        .execute(
-            &agent_key.id,
-            &Operation::SessionAccept {
-                request_id: "interop-accept".into(),
-                conversation_id: conversation.id.clone(),
-                session_id: session.id.clone(),
-            },
-        )
-        .unwrap();
-    let route = InboundMediaRoute {
-        credential_id: app_key.id.clone(),
-        conversation_id: conversation.id.clone(),
-        assistant_identity_id: agent.identity_id,
-        session_id: Some(session.id.clone()),
-    };
-    config.sip = Some(SipMediaConfig {
-        bind: free_udp_address(),
-        media_bind_ip: None,
-        advertised: None,
-        media_public: None,
-        outbound: None,
-        route: route.clone(),
-    });
-    config.webrtc = Some(WebRtcMediaConfig {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        route,
-    });
-    drop(store);
-
-    let sip_peer_address = free_udp_address();
-    let mut sip_peer =
-        StreamPeer::with_config(SipConfig::local("interop-peer", sip_peer_address.port()))
-            .await
-            .unwrap();
-    let server = RunningServer::start_local(config, None, false)
-        .await
-        .unwrap();
-    app.endpoint = server.address;
-    app.credential_id = app_key.id.clone();
-    app.credential = app_key.token.clone();
-    let mut client = ConnectClient::open(app).await.unwrap();
-
-    let signaling_url = format!("ws://{}", server.webrtc_address.unwrap());
-    let browser = WebRtcClient::connect(WebRtcConfig::loopback(), &signaling_url)
-        .await
-        .unwrap();
-    let signaler = AuthenticatedSignaler::new(signaling_url.clone(), app_key.token.clone());
-    let browser_call = browser
-        .call(
-            &signaler,
-            CallTarget::Uri("connect".into()),
-            SessionMedium::Audio,
-        )
-        .await
-        .unwrap();
-    browser_call
-        .wait_connected(Duration::from_secs(10))
-        .await
-        .unwrap();
-    signaler.wait_ready().await;
-
-    let sip_leg = client
-        .sip_dial(
-            "interop-sip-dial",
-            &conversation.id,
-            &session.id,
-            &format!("sip:peer@{sip_peer_address}"),
-        )
-        .await
-        .unwrap();
-    let incoming = tokio::time::timeout(Duration::from_secs(10), sip_peer.wait_for_incoming())
-        .await
-        .unwrap()
-        .unwrap();
-    let sip_call = incoming.accept().await.unwrap();
-    let (sip_sender, mut sip_receiver) = sip_call.audio().await.unwrap().split();
-
-    send_fixture_media_burst(browser_call.peer(), false).await;
-    let browser_to_sip = tokio::time::timeout(Duration::from_secs(5), sip_receiver.recv())
-        .await
-        .unwrap()
-        .expect("browser media should reach SIP");
-    assert_eq!(browser_to_sip.sample_rate, 8_000);
-    assert!(!browser_to_sip.samples.is_empty());
-
-    for sequence in 0..8 {
-        sip_sender
-            .send(AudioFrame::new(vec![900; 160], 8_000, 1, sequence * 160))
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let remote_track = browser_call
-        .peer()
-        .wait_remote_track(Duration::from_secs(5))
-        .await
-        .expect("SIP media should create a browser audio track");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if remote_track
-                .poll()
-                .await
-                .is_some_and(|event| format!("{event:?}").starts_with("OnRtpPacket"))
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("SIP RTP should reach the browser track");
-
-    sip_call.hangup().await.unwrap();
-    signaler.wait_remote_end().await;
-    let terminal = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let leg = client
-                .sip_status(&conversation.id, &sip_leg.id)
-                .await
-                .unwrap();
-            if matches!(
-                leg.state.as_str(),
-                "ended" | "failed" | "cancelled" | "uncertain"
-            ) {
-                break leg;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(terminal.state, "ended", "remote BYE is a normal SIP ending");
-
-    browser_call.close().await.unwrap();
-    client.close().await;
-    sip_peer.shutdown().await.unwrap();
-    server.shutdown().await.unwrap();
-}
+// `browser_and_sip_share_one_durable_session_and_duplex_media_bridge` used the
+// legacy `sip.dial` application command, which is refused with
+// unsupported-command. It is ported onto the canonical path, where the phone
+// is reached by the public `session.invite` through the initial telephone
+// route and the browser joins over signed WSS WebRTC:
+// gate6_canonical_webtransport
+// `browser_and_phone_share_one_session_and_bridge_audio_both_ways`
+// (tests/support/canonical_websocket_control/webrtc/telephone.rs).
 
 #[tokio::test]
 async fn browser_and_native_quic_share_one_durable_session_and_duplex_media_bridge() {
