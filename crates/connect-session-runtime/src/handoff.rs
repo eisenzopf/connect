@@ -57,7 +57,7 @@ use crate::moves::{
     CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness, ReadyOutcome,
     RoleScope, TimerKind,
 };
-use crate::receipts::{Receipt, ReceiptIndex, ReceiptState};
+use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use crate::session::{
     AdmitOutcome, AttachmentState, Edge, Effect, MoveError, Session, TrackKey, Withdrawal,
 };
@@ -640,9 +640,14 @@ impl Handoffs {
             at: request.deadline,
             timer: TimerKind::Preparation,
         });
-        self.receipts.accept(&original, &request.digest);
+        let admitted = self.receipts.accept(&original, &request.digest);
+        debug_assert!(
+            matches!(admitted, Admission::New),
+            "a held original reached accept"
+        );
         if phase == ConsultPhase::Preparing {
-            self.receipts.set(&original, ReceiptState::Preparing);
+            let changed = self.receipts.set(&original, ReceiptState::Preparing);
+            debug_assert!(changed, "a new receipt moves on");
         }
         for c in named {
             self.by_connection.insert(c.clone(), original.clone());
@@ -1047,8 +1052,13 @@ impl Handoffs {
                     !matches!(e, HandoffEffect::Session(Effect::Settle { original: o, .. }) if o == original)
                 });
                 let outcome = Outcome::RevokedAtCut { route_generation };
-                self.receipts.accept(original, &digest);
-                self.receipts.set(original, outcome.receipt());
+                let admitted = self.receipts.accept(original, &digest);
+                debug_assert!(
+                    matches!(admitted, Admission::New),
+                    "a held original reached accept"
+                );
+                let changed = self.receipts.set(original, outcome.receipt());
+                debug_assert!(changed, "a new receipt moves on");
                 effects.push(HandoffEffect::Settle {
                     original: original.clone(),
                     outcome,
@@ -1218,8 +1228,13 @@ impl Handoffs {
         k.phase = ConsultPhase::Returning {
             ret: original.clone(),
         };
-        self.receipts.accept(&original, &request.digest);
-        self.receipts.set(&original, ReceiptState::Publishing);
+        let admitted = self.receipts.accept(&original, &request.digest);
+        debug_assert!(
+            matches!(admitted, Admission::New),
+            "a held original reached accept"
+        );
+        let changed = self.receipts.set(&original, ReceiptState::Publishing);
+        debug_assert!(changed, "a new receipt moves on");
         let mut effects = vec![HandoffEffect::RecordIntent {
             original: original.clone(),
             digest: request.digest.clone(),
