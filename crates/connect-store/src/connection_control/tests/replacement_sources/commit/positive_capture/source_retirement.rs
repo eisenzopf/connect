@@ -273,3 +273,91 @@ fn known_commit_after_real_replacement_origin_retirement_preserves_new_healthy_e
     record_same_capture(&store, &captured, || true).unwrap();
     assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
 }
+
+/// Ported from the removed
+/// `retired_original_capture_requires_current_original_authority_and_exact_retirement_tuple`:
+/// a capture whose original was retired exactly derives its authority through
+/// the retired-original path only while the original's authority is current
+/// and its retirement tuple is exact. A revoked operator, source credential or
+/// old device, or a moved generation, leaves that path, writes nothing and
+/// does not revive the old IO.
+#[test]
+fn retired_original_authority_requires_current_original_and_exact_retirement_tuple() {
+    for change in [
+        "operator-revoked",
+        "source-revoked",
+        "old-device-revoked",
+        "old-generation",
+    ] {
+        let (m, lease, _) = movement();
+        let captured = capture(&m);
+        retire_original(&m, &lease);
+        {
+            let c = m.f.store.connection().unwrap();
+            let (_, _, reason) = captured
+                .commit_ledger_authority_decision(&m.f.store, &c, None)
+                .unwrap();
+            assert_eq!(reason, "exact-retired-original");
+        }
+        let writer = m.f.controlled_conversation_writer(0);
+        {
+            let c = m.f.store.connection_with_authority(&writer).unwrap();
+            match change {
+                "operator-revoked" => {
+                    c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&m.key])
+                        .unwrap();
+                }
+                "source-revoked" => {
+                    c.execute(
+                        "UPDATE credentials SET revoked=1 WHERE id=?1",
+                        [&m.f.keys[0]],
+                    )
+                    .unwrap();
+                }
+                "old-device-revoked" => {
+                    c.execute("UPDATE devices SET revoked=1 WHERE id=(SELECT device_id FROM endpoints WHERE id=(SELECT endpoint_id FROM connections WHERE id=?1))",[lease.connection_id()]).unwrap();
+                }
+                "old-generation" => {
+                    c.execute(
+                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
+                        [lease.connection_id()],
+                    )
+                    .unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        drop(writer);
+        {
+            let c = m.f.store.connection().unwrap();
+            assert!(
+                captured
+                    .commit_ledger_authority_decision(&m.f.store, &c, None)
+                    .is_err(),
+                "{change} entered the retired-original path"
+            );
+        }
+        // Capture is held in memory until the switch-over, so recording it
+        // writes nothing, here with a reader holding the conversation.
+        let held = m
+            .f
+            .store
+            .try_acquire_authority(&[crate::AuthorityScope::conversation(
+                &m.f.cid,
+                crate::AuthorityMode::Read,
+            )
+            .unwrap()])
+            .unwrap();
+        let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+        let _ = m.f.store.record_native_replacement_committed(&captured);
+        let unchanged = Store::inspect_snapshot(m.f.store.path()).unwrap() == before;
+        drop(held);
+        assert!(unchanged, "{change} changed metadata without the Writer");
+        assert!(
+            m.f.store
+                .try_native_media_read(&m.sources[0], None)
+                .is_err(),
+            "{change} revived old IO"
+        );
+    }
+}
