@@ -747,3 +747,22 @@ fn expire_always_ends_even_when_a_deadline_has_no_entry() {
     assert_eq!(next, None);
     assert_eq!((len, deadlines), (0, 0), "the stale deadline is dropped");
 }
+
+#[test]
+fn a_stale_deadline_never_cuts_a_live_lease() {
+    // A deadline left over at the old lease (as a refresh could leave one if
+    // the index ever disagreed) must not fence the binding's newer lease.
+    let mut ix: BindingIndex<Entry> = BindingIndex::new();
+    ix.bind(conn("s", "a"), binding("a", "c1", "k1", "d1", 500), 0)
+        .unwrap();
+    ix.deadlines.insert((10, conn("s", "a")));
+    let (fences, next) = ix.expire(20);
+    assert!(fences.is_empty(), "the live lease runs to 500");
+    assert_eq!(next, Some(500));
+    assert!(ix.grant(&conn("s", "a"), 20).is_ok());
+    assert_eq!(ix.deadlines.len(), 1, "the stale deadline is dropped");
+    // The real deadline still fences.
+    let (fences, _) = ix.expire(500);
+    assert_eq!(fenced(&fences), vec![conn("s", "a")]);
+    assert_eq!(fences[0].cause, FenceCause::Expired { at: 500 });
+}
