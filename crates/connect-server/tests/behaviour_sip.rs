@@ -4,5 +4,7 @@
 mod gate3_support;
 #[path = "behaviour/sip_inbound.rs"]
 mod sip_inbound;
+#[path = "behaviour/sip_phone.rs"]
+mod sip_phone;
 #[path = "behaviour/sip_support.rs"]
 mod sip_support;

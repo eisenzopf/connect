@@ -12,7 +12,7 @@ use connect_server::{
     runtime::RunningServer,
 };
 use connect_store::{Scope, Store, VoiceRoute};
-use rvoip_sip::{AudioFrame, Config as SipConfig, StreamPeer};
+use rvoip_sip::AudioFrame;
 use std::time::Duration;
 
 /// One installation with a Vapi-bridged SIP route, restartable on its state.
