@@ -1443,6 +1443,7 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
         credential_expires_at: None,
         scope: ReplaceScope::default(),
         target: None,
+        route: None,
     };
     let live = assemble(&original, &held, Default::default(), None, None);
     assert_eq!((live.original.as_str(), live.revision), ("op-assemble", 3));
@@ -1488,5 +1489,56 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
     r.replacer.role_changed(&c("stranger"), "speaker");
     assert_eq!(r.media.roles.lock().unwrap().len(), 1);
     assert_eq!(owner.role_of(&c("stranger")), None);
+    r.stop.cancel();
+}
+
+/// For E-d (C4): a telephone replace's snapshot carries the telephone
+/// context (bound telephone endpoint), the owner-filled route and the
+/// owner's lease generations; an unknown replace takes no route.
+#[tokio::test]
+async fn the_snapshot_carries_the_telephone_context_route_and_leases() {
+    use connect_media::replace::live::LiveRoute;
+    use connect_media::replace::LeaseKind;
+    let r = rig();
+    let owner = r.replacer.owner().clone();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    r.replacer
+        .submit(r.slot, &grant(), scoped("op-phone"))
+        .unwrap();
+    let original = o("op-phone");
+    assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
+    let route = LiveRoute {
+        route_ref: "route-1".into(),
+        credential_scopes: vec!["sip_dial".into()],
+        target_secret_ref: Some("route-1".into()),
+        credential_id: "route-cred".into(),
+        identity_id: "idn-alice".into(),
+        recipients: ["idn-alice".to_owned()].into(),
+        expires_at: i64::MAX,
+        sip_authority: "pbx.example".into(),
+    };
+    assert!(r.carriers.set_route(&original, route.clone()));
+    assert!(!r.carriers.set_route(&o("op-unknown"), route.clone()));
+    let lease = r
+        .carriers
+        .leases
+        .lock()
+        .unwrap()
+        .issue(LeaseKind::Target, original.as_str());
+    let live = r.carriers.snapshot(Some(&original));
+    let context = live.context.clone().unwrap();
+    assert_eq!(
+        context.target_transport,
+        connect_protocol::provisioning::EndpointTransport::Telephone
+    );
+    assert_eq!(context.target_secret_ref.as_deref(), Some("route-1"));
+    assert_eq!(live.route, Some(route));
+    assert!(live.current(&lease), "the owner's lease generation");
+    assert!(connect_media::replace::telephone::authorizes(
+        live.route.as_ref().unwrap(),
+        &context,
+        0
+    ));
     r.stop.cancel();
 }

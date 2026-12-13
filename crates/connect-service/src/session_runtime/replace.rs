@@ -199,6 +199,9 @@ struct Live {
     credential_expires_at: Option<i64>,
     /// The endpoint the signed target bound at allocation; first bind wins.
     target: Option<TargetEndpoint>,
+    /// The telephone route the transfer may use, as its owner filled it
+    /// (C4's `LiveRoute`: a connect-media value, never a Store row).
+    route: Option<connect_media::replace::live::LiveRoute>,
     /// Unix seconds at admission.
     created_at: i64,
     /// The accepted record's write ended (committed, replayed or refused).
@@ -235,6 +238,7 @@ struct Held {
     credential_expires_at: Option<i64>,
     scope: ReplaceScope,
     target: Option<TargetEndpoint>,
+    route: Option<connect_media::replace::live::LiveRoute>,
 }
 
 impl Held {
@@ -254,6 +258,7 @@ impl Held {
             credential_expires_at: l.credential_expires_at,
             scope: l.scope.clone(),
             target: l.target.clone(),
+            route: l.route.clone(),
         }
     }
 }
@@ -410,6 +415,24 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 entry.target = Some(target);
                 true
             }
+        }
+    }
+
+    /// Fill the telephone route of a live replace (D2). The caller converts
+    /// the configured route and its credential into connect-media's
+    /// `LiveRoute` at its own boundary (E-d's `live_route`); the snapshot
+    /// holds only that value. The route of an unknown replace is refused.
+    pub(crate) fn set_route(
+        &self,
+        original: &OriginalId,
+        route: connect_media::replace::live::LiveRoute,
+    ) -> bool {
+        match self.lock().get_mut(original) {
+            Some(entry) => {
+                entry.route = Some(route);
+                true
+            }
+            None => false,
         }
     }
 
@@ -815,6 +838,7 @@ fn assemble(
             .zip(held.target.as_ref())
             .map(|(scope, target)| ReplaceContext::of(&scope, target)),
         membership,
+        route: held.route.clone(),
         ..ReplaceLive::default()
     }
 }
@@ -1174,6 +1198,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         may_replace: grant.may_replace,
                         credential_expires_at: grant.credential_expires_at,
                         target: None,
+                        route: None,
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
                         accept_refused: None,
@@ -1521,9 +1546,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
 #[path = "replace_target.rs"]
 mod target;
-pub(crate) use target::{
-    GatePlan, ReadyArrival, ReadyReply, TargetArrival, TargetReply, TargetView, READY_PROFILE,
-};
 
 #[cfg(test)]
 #[path = "replace_tests.rs"]
