@@ -85,11 +85,6 @@ pub(crate) struct DurableBinding {
     /// Interned journal conversations, by tenant key and conversation ID.
     journals: Mutex<HashMap<(i64, String), durable::JournalKey>>,
     spent: Mutex<durable::Cost>,
-    /// Operations whose owed journal rows were appended to the journal but
-    /// not yet cleared: the next write clears them in its own job (one
-    /// DELETE for the batch, no transaction of its own). Rows left at a
-    /// stop are replayed idempotently at start-up and cleared there.
-    paid: Mutex<Vec<durable::OpKey>>,
 }
 
 impl DurableBinding {
@@ -106,7 +101,6 @@ impl DurableBinding {
             owed: Mutex::new(HashMap::new()),
             journals: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
-            paid: Mutex::new(Vec::new()),
         }
     }
 
@@ -140,23 +134,9 @@ impl DurableBinding {
         F: for<'t, 'c> FnOnce(&'t mut durable::Tx<'c>) -> durable::Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let paid = std::mem::take(&mut *self.paid.lock().unwrap_or_else(|p| p.into_inner()));
-        let carried = paid.clone();
-        let written = self
-            .runtime
-            .block_on(self.durable.write(move |tx| {
-                tx.journal_paid_all(&carried)?;
-                body(tx)
-            }))
-            .map(|done| self.charge(done));
-        if written.is_err() && !paid.is_empty() {
-            // Rolled back with the job: clear them with a later write.
-            self.paid
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .extend(paid);
-        }
-        written
+        self.runtime
+            .block_on(self.durable.write(body))
+            .map(|done| self.charge(done))
     }
 
     fn record_id(&self, op: durable::OpKey) -> String {
@@ -189,12 +169,12 @@ impl DurableBinding {
         };
         match self.journal.append(&owed.entries) {
             Ok(()) => {
-                // The durable copy is cleared by the next write; until then
-                // a restart replays it and the append skips present IDs.
-                self.paid
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(owed.op);
+                // Clear the durable copy. If this write fails the row stays
+                // and start-up replays it; the append skips present IDs.
+                let op = owed.op;
+                if let Err(error) = self.write(move |tx| tx.journal_paid(op)) {
+                    tracing::warn!(target: "connect_service::replace", ?error, "Owed journal row left for start-up replay");
+                }
                 Ok(owed.record)
             }
             Err(error) => {

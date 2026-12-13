@@ -615,24 +615,6 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Owed entries of these operations were appended: one DELETE for the
-    /// batch, carried by a later write instead of a transaction of its own.
-    pub fn journal_paid_all(&mut self, ops: &[OpKey]) -> Result<()> {
-        if ops.is_empty() {
-            return Ok(());
-        }
-        let keys = serde_json::to_string(&ops.iter().map(|o| o.0).collect::<Vec<_>>())
-            .map_err(|_| Error::Invalid("owed keys"))?;
-        self.sql
-            .prepare_cached(
-                "DELETE FROM durable_owed_journal WHERE op_k IN (SELECT value FROM json_each(?1))",
-            )
-            .map_err(storage)?
-            .execute(params![keys])
-            .map_err(storage)?;
-        Ok(())
-    }
-
     /// Rule O11: settle an Unknown operation once reconciliation knows the
     /// outcome, conditional on the revision read.
     pub fn reconcile_operation(
