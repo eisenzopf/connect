@@ -68,7 +68,7 @@ pub use transitions::{
     NativeConsultationReturnApplied, NativeConsultationReturnAttempt,
     NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation, NativeConsultationTarget,
-    NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
+    NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch, NativeRuntimeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
     NativeDtmfRecipient, NativeDtmfTarget, NativeHandoffAdmission, NativeHandoffApplied,
     NativeHandoffAttempt, NativeHandoffContext, NativeHandoffLease, NativeHandoffOrigin,

@@ -35,6 +35,25 @@ pub struct NativeDtmfBatch {
     targets: Vec<NativeDtmfTarget>,
     gateways: Vec<NativeDtmfGatewayTarget>,
 }
+/// A native DTMF whose recipients are all runtime SIP legs. connect-store
+/// keeps only the native source's own operation: it never sees the legs,
+/// writes no source or delivery row, and settles from the runtime's
+/// delivery results.
+pub struct NativeRuntimeDtmfBatch {
+    source: Arc<Source>,
+    recipients: u64,
+}
+impl NativeRuntimeDtmfBatch {
+    pub fn intent(&self) -> &Intent {
+        &self.source.wire
+    }
+    pub fn observation(&self) -> &SourceObservation {
+        &self.source.observation
+    }
+    pub fn recipients(&self) -> u64 {
+        self.recipients
+    }
+}
 impl NativeDtmfBatch {
     pub fn targets(&self) -> &[NativeDtmfTarget] {
         &self.targets
@@ -130,6 +149,16 @@ pub(super) fn recipient_scopes(
 }
 
 fn historical(c: &Connection, store: &Store, source: &Source) -> Result<rows::Saved> {
+    historical_with(c, store, source, true)
+}
+/// `captured`: the source row was sealed (Store recipients). A batch whose
+/// recipients are all runtime legs has no source row and never gets one.
+fn historical_with(
+    c: &Connection,
+    store: &Store,
+    source: &Source,
+    captured: bool,
+) -> Result<rows::Saved> {
     let owner = store.require_runtime_owner()?;
     if source.runtime != store.runtime_epoch()
         || !owner.current()
@@ -141,7 +170,11 @@ fn historical(c: &Connection, store: &Store, source: &Source) -> Result<rows::Sa
         return Err(Error::forbidden());
     }
     let row = rows::by_record(c, &source.record)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN native_dtmf_sources d ON d.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND n.generation=?5 AND d.runtime_epoch=n.attempt_runtime AND d.sealed=1 AND d.observation_json=?6 AND e.provider='native-stream')",params![source.record,source.origin.offer_record_id(),source.effect,source.runtime,source.origin.generation(),serde_json::to_string(&source.observation).map_err(|_|Error::storage())?],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact: bool = if captured {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN native_dtmf_sources d ON d.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND n.generation=?5 AND d.runtime_epoch=n.attempt_runtime AND d.sealed=1 AND d.observation_json=?6 AND e.provider='native-stream')",params![source.record,source.origin.offer_record_id(),source.effect,source.runtime,source.origin.generation(),serde_json::to_string(&source.observation).map_err(|_|Error::storage())?],|r|r.get(0)).map_err(|_|Error::storage())?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND n.generation=?5 AND e.provider='native-stream' AND NOT EXISTS(SELECT 1 FROM native_dtmf_sources d WHERE d.operation_record_id=n.operation_record_id))",params![source.record,source.origin.offer_record_id(),source.effect,source.runtime,source.origin.generation()],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     let (digest, _) =
         super::digest(&serde_json::to_value(&source.wire).map_err(|_| Error::storage())?)?;
     if !exact
@@ -278,6 +311,17 @@ fn finish(c: &Connection, store: &Store, record: &str) -> Result<OperationRecord
         return Err(conflict());
     }
     let result = aggregate(c, record, true)?;
+    settle(c, store, record, row, (unknown, submitted, total), result)
+}
+/// The operation's state from its recipients' dispositions.
+fn settle(
+    c: &Connection,
+    store: &Store,
+    record: &str,
+    row: rows::Saved,
+    (unknown, submitted, total): (u64, u64, u64),
+    result: serde_json::Value,
+) -> Result<OperationRecord> {
     let desired = if unknown > 0 {
         OperationState::Unknown
     } else if submitted == total {
@@ -588,6 +632,112 @@ impl Store {
             targets,
             gateways,
         })
+    }
+    /// Capture a native DTMF whose recipients are all runtime SIP legs
+    /// (`recipients` of them, counted by the runtime). The same source and
+    /// observation checks as a Store capture; nothing is written.
+    pub fn prepare_native_runtime_dtmf_with_peer(
+        &self,
+        lease: &NativeStreamLease,
+        source: Arc<NativeMediaOrigin>,
+        proof: &PeerAuthorityGuard,
+        observation: SourceObservation,
+        recipients: usize,
+    ) -> Result<NativeRuntimeDtmfBatch> {
+        observation.validate()?;
+        let credential = proof
+            .request
+            .credentials
+            .last()
+            .ok_or_else(Error::forbidden)?;
+        let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
+        let wire = intent(proof)?.clone();
+        if wire.command != Command::Dtmf
+            || projected.parent_record_id != source.offer_record_id()
+            || observation.stream_revision != lease.expected_revision
+            || observation.credential_revision != source.credential_epoch() + 1
+            || observation.signing_key_id != proof.request.key_id
+            || observation.signing_algorithm != proof.request.algorithm
+            || recipients == 0
+            || recipients > self.limits().connections.min(512)
+        {
+            return Err(Error::forbidden());
+        }
+        self.validate_native_dtmf_source_with_peer(&source, proof, lease)?;
+        let c = self.try_connection()?;
+        self.require_peer_source(&c, proof, credential)?;
+        let row = outcomes::exact(&c, self, lease)?;
+        let captured: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_dtmf_sources WHERE operation_record_id=?1)",
+                [lease.record_id()],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        if captured
+            || row.record.state != OperationState::Preparing
+            || row.record.cancel_requested
+            || observation.received_at.timestamp() < row.record.created_at
+            || observation.received_at.timestamp() > crate::now()
+            || observation.received_at.timestamp() >= lease.expires_at()
+        {
+            return Err(Error::forbidden());
+        }
+        drop(c);
+        Ok(NativeRuntimeDtmfBatch {
+            source: Arc::new(Source {
+                record: lease.record.clone(),
+                effect: lease.effect.clone(),
+                runtime: lease.runtime.clone(),
+                origin: source,
+                wire,
+                observation,
+                owner: Arc::downgrade(&self.require_runtime_owner()?),
+                expires: lease.expires_at(),
+            }),
+            recipients: recipients as u64,
+        })
+    }
+    /// Settle a runtime-only native DTMF from the runtime's delivery
+    /// results: every recipient submitted completes it, any uncertain one
+    /// leaves it unknown, otherwise it failed.
+    pub fn finish_native_runtime_dtmf(
+        &self,
+        batch: &NativeRuntimeDtmfBatch,
+        submitted: u64,
+        unknown: u64,
+    ) -> Result<OperationRecord> {
+        if submitted.saturating_add(unknown) > batch.recipients {
+            return Err(invalid());
+        }
+        let source = &batch.source;
+        let scopes = {
+            let c = self.try_connection()?;
+            admission::mutation_row_scopes(&historical_with(&c, self, source, false)?)?
+        };
+        let held = self.try_acquire_authority(&scopes)?;
+        let mut c = self.try_connection()?;
+        c.bind_available_mutation_authority(self, &held)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let row = historical_with(&tx, self, source, false)?;
+        if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
+            return Err(Error::forbidden());
+        }
+        let observation = &source.observation;
+        let result = serde_json::json!({"connection_id":row.record.connection_id,"stream_revision":observation.stream_revision,"resources_changed":false,"signal_source":"uctp-native","source_observation_id":observation.envelope_id,"received_at":observation.received_at,"local_submission_only":true,"local_work_complete":true,"recipients":[],"runtime_recipients":batch.recipients});
+        let record = source.record.clone();
+        let result = settle(
+            &tx,
+            self,
+            &record,
+            row,
+            (unknown, submitted, batch.recipients),
+            result,
+        )?;
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(result)
     }
     /// Fresh independent named signal admission. No initial invocation is held.
     pub fn try_native_dtmf_read(&self, target: &NativeDtmfTarget) -> Result<NativeDtmfRead> {

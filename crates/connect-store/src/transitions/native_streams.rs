@@ -2,7 +2,7 @@
 //! here; an engine attempt is marked uncertain before the runtime may touch it.
 mod data;
 pub(crate) mod dtmf;
-pub use dtmf::{NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeDtmfTarget};
+pub use dtmf::{NativeDtmfBatch, NativeDtmfRead, NativeDtmfRecipient, NativeDtmfTarget, NativeRuntimeDtmfBatch};
 pub use dtmf::{NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget};
 mod ice;
 mod outcomes;

@@ -91,7 +91,7 @@ pub use native_offers::{
 };
 pub(crate) use native_streams::retained_scopes as retained_native_stream_scopes;
 pub use native_streams::{
-    NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch,
+    NativeDataSubscriptionObservation, NativeDataSubscriptionScope, NativeDtmfBatch, NativeRuntimeDtmfBatch,
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
     NativeDtmfRecipient, NativeDtmfTarget, NativeIceRestart, NativeStreamCommitted,
     NativeStreamLease, NativeStreamNoEffect,
