@@ -1,0 +1,728 @@
+//! Public-interface helpers for the `connection.offer` behaviour tests.
+//!
+//! Everything here goes through the signed canonical client, the canonical
+//! HTTP client or the HTTP administration client. Nothing reads or names a
+//! database table, and nothing installs a fault hook. Server setup reuses the
+//! shared isolated listener fixture, which provisions identities, endpoints
+//! and signing keys before the first command is sent.
+use super::*;
+
+pub(super) const SESSION: &str = "native-session";
+
+/// The one codec programme these tests offer: PCMU, 8 kHz mono.
+pub(super) fn capabilities() -> Value {
+    json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
+}
+
+pub(super) fn offer_payload(stream: &str) -> Value {
+    json!({"substrate":"quic","capabilities":capabilities(),"streams_offered":[{"id":stream,"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})
+}
+
+pub(super) fn offer_scope(cid: &str, connection: &str, operation: &str) -> CommandScope {
+    CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: Some(0),
+    }
+}
+
+/// Read the next control frame, skipping the asynchronous hints the server
+/// may interleave on the reliable stream at any time (lifecycle notices and
+/// journal reconciliation hints). Bounded by an absolute deadline.
+pub(super) async fn next_control(client: &mut CanonicalClient) -> Envelope {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(until, client.receive())
+            .await
+            .expect("control reply deadline")
+            .expect("control stream");
+        let hint = matches!(
+            frame.kind(),
+            "session.started"
+                | "recording.vcon-ready"
+                | "session.ended"
+                | "session.participant.joined"
+                | "session.participant.left"
+                | "connection.ready"
+                | "stream.opened"
+                | "stream.closed"
+                | "connection.quality"
+                | "conversation.event"
+        ) || (frame.kind() == "operation.updated"
+            && frame.scope(rvoip_uctp::v2::Scope::Reply).is_none());
+        if !hint {
+            return frame;
+        }
+    }
+}
+
+/// The server's half of a native offer: its signed `connection.answer` and
+/// the callback `connection.offer` carrying the allocated substrate setup.
+pub(super) struct Pending {
+    pub(super) request_id: String,
+    pub(super) answer: Envelope,
+    pub(super) callback: Envelope,
+    pub(super) scope: CommandScope,
+}
+
+impl Pending {
+    pub(super) fn handle(&self) -> u16 {
+        u16::try_from(
+            self.answer.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]
+                .as_u64()
+                .expect("allocated stream handle"),
+        )
+        .unwrap()
+    }
+}
+
+pub(super) async fn send_offer(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    stream: &str,
+) -> String {
+    client
+        .send_value(
+            "connection.offer",
+            offer_payload(stream),
+            offer_scope(cid, connection, operation),
+        )
+        .await
+        .unwrap()
+}
+
+pub(super) async fn begin_offer(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    stream: &str,
+) -> Pending {
+    let request_id = send_offer(client, cid, connection, operation, stream).await;
+    let answer = next_control(client).await;
+    assert_eq!(
+        answer.kind(),
+        "connection.answer",
+        "{:?}",
+        answer.original()
+    );
+    assert_eq!(answer.original()["in_reply_to"], request_id);
+    let callback = next_control(client).await;
+    assert_eq!(
+        callback.kind(),
+        "connection.offer",
+        "{:?}",
+        callback.original()
+    );
+    Pending {
+        request_id,
+        answer,
+        callback,
+        scope: offer_scope(cid, connection, operation),
+    }
+}
+
+pub(super) fn callback_answer(callback: &Envelope) -> rvoip_uctp::v2::payloads::ConnectionAnswer {
+    let p = &callback.original()["payload"];
+    let streams = p["substrate_setup"]["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            json!({"id":s["strm_id"],"kind":s["kind"],"direction":match s["direction"].as_str().unwrap(){"sendonly"=>"recvonly","recvonly"=>"sendonly",_=>"sendrecv"},"codec":s["codec"]})
+        })
+        .collect::<Vec<_>>();
+    serde_json::from_value(json!({"by_participant":p["by_participant"],"substrate":"quic","capabilities":capabilities(),"streams_answered":streams,"substrate_setup":p["substrate_setup"]})).unwrap()
+}
+
+pub(super) async fn confirm(client: &mut CanonicalClient, pending: &Pending) {
+    client
+        .answer_connection_offer(
+            &pending.callback,
+            callback_answer(&pending.callback),
+            &pending.scope,
+        )
+        .await
+        .unwrap();
+}
+
+/// Offer, answer and confirm one native audio connection.
+pub(super) async fn offer_connection(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    stream: &str,
+) -> Pending {
+    let pending = begin_offer(client, cid, connection, operation, stream).await;
+    confirm(client, &pending).await;
+    pending
+}
+
+pub(super) fn http_config(f: &Fixture, credential: &str) -> ApplicationClientConfig {
+    let mut config = canonical_http_config(f);
+    config.credential = credential.into();
+    config
+}
+
+pub(super) async fn http(f: &Fixture, credential: &str) -> CanonicalHttpClient {
+    CanonicalHttpClient::open(http_config(f, credential))
+        .await
+        .unwrap()
+}
+
+/// The operation's state as its submitter reads it over HTTP, or `None` when
+/// the server will not show it to that caller.
+pub(super) async fn operation_state(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+) -> Option<OperationState> {
+    let mut client = http(f, credential).await;
+    client
+        .operation_get(
+            operation,
+            CommandScope {
+                conversation_id: Some(cid.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()
+        .map(|record| record.state)
+}
+
+pub(super) async fn wait_operation(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    operation: &str,
+    expected: OperationState,
+) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let state = operation_state(f, credential, cid, operation).await;
+        if state == Some(expected) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < end,
+            "{operation}: expected {expected:?}, last {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Connection ID to lifecycle state, from the public Conversation snapshot.
+pub(super) async fn connections(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+) -> BTreeMap<String, String> {
+    let mut client = http(f, credential).await;
+    let page = serde_json::to_value(
+        client
+            .conversation_snapshot(cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "connection")
+        .map(|item| {
+            (
+                item["data"]["connection_id"].as_str().unwrap().to_owned(),
+                item["data"]["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+pub(super) async fn wait_connection(
+    f: &Fixture,
+    credential: &str,
+    cid: &str,
+    connection: &str,
+    state: &str,
+) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let all = connections(f, credential, cid).await;
+        if all.get(connection).map(String::as_str) == Some(state) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < end,
+            "{connection}: expected {state}, snapshot {all:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Run a connection-scoped command to its terminal receipt, answering any
+/// re-offer the server asks for on the same original operation.
+pub(super) async fn run_control(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    revision: Option<u64>,
+    kind: &str,
+    input: Value,
+) -> Value {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let scope = CommandScope {
+        conversation_id: Some(cid.into()),
+        session_id: Some(SESSION.into()),
+        connection_id: Some(connection.into()),
+        operation_id: Some(operation.into()),
+        expected_revision: revision,
+    };
+    let mut reply_to = client.send_value(kind, input, scope.clone()).await.unwrap();
+    let mut last = None::<Value>;
+    loop {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "{kind} {operation} deadline"
+        );
+        let frame = tokio::time::timeout_at(until, next_control(client))
+            .await
+            .expect("control deadline");
+        match frame.kind() {
+            "connection.offer" => {
+                client
+                    .answer_connection_offer(&frame, callback_answer(&frame), &scope)
+                    .await
+                    .unwrap();
+            }
+            "operation.updated" => {
+                let payload = frame.original()["payload"].clone();
+                assert_eq!(payload["operation_id"], operation);
+                let state = payload["state"].as_str().unwrap().to_owned();
+                assert!(
+                    !matches!(state.as_str(), "failed" | "cancelled" | "interrupted"),
+                    "{kind} {operation} ended {state}: {payload}"
+                );
+                last = Some(payload);
+            }
+            "ack" => {
+                let done = last
+                    .as_ref()
+                    .is_some_and(|payload| payload["state"] == "completed");
+                if done {
+                    return last.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                reply_to = client
+                    .send_value(
+                        "operation.get",
+                        json!({"operation_id":operation}),
+                        CommandScope {
+                            operation_id: None,
+                            expected_revision: None,
+                            ..scope.clone()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => panic!(
+                "unexpected reply to {kind} {operation} (awaiting {reply_to}): {:?}",
+                frame.original()
+            ),
+        }
+    }
+}
+
+pub(super) async fn subscribe(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    to_stream: &str,
+) {
+    run_control(
+        client,
+        cid,
+        connection,
+        operation,
+        Some(1),
+        "stream.subscribe",
+        json!({"subscriptions":[{"strm_id":to_stream}]}),
+    )
+    .await;
+}
+
+pub(super) async fn end_connection(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+) -> Value {
+    run_control(
+        client,
+        cid,
+        connection,
+        operation,
+        None,
+        "connection.end",
+        json!({"reason_code":1000,"reason":"finished"}),
+    )
+    .await
+}
+
+/// Two members of one voice Session: the host (`f.client`) and a guest
+/// (the fixture's peer identity), plus optional extra members.
+pub(super) struct Room {
+    pub(super) f: Fixture,
+    pub(super) cid: String,
+    pub(super) host: CanonicalClient,
+    pub(super) guest: CanonicalClient,
+    pub(super) guest_config: CanonicalClientConfig,
+    pub(super) extras: Vec<(CanonicalClient, CanonicalClientConfig, String)>,
+    pub(super) participants: BTreeMap<String, String>,
+}
+
+pub(super) fn guest_scope() -> Scope {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.extend([
+        "stream.subscribe".into(),
+        "stream.unsubscribe".into(),
+        "connection.end".into(),
+        "operation.cancel".into(),
+    ]);
+    scope
+}
+
+pub(super) async fn create_identity(f: &Fixture, alias: &str) -> String {
+    let mut admin = ApplicationClient::open(http_config(f, &f.admin))
+        .await
+        .unwrap();
+    let ProvisioningOutcome::Identity { identity_id, .. } = admin
+        .provision(ProvisioningCommand::Identity {
+            operation_id: format!("offer-identity-{alias}"),
+            alias: alias.into(),
+            kind: IdentityKind::External,
+            display_name: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("identity outcome")
+    };
+    identity_id
+}
+
+/// Build the room. `guest` and every extra get the given scopes; the host
+/// keeps the fixture's full native scope.
+pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
+    let guest_config =
+        identities::party_with_scope(&f, &f.peer.identity_id, 91, vec!["audio".into()], guest);
+    let mut extra_configs = Vec::new();
+    for (index, scope) in extras.into_iter().enumerate() {
+        let identity = create_identity(&f, &format!("offer-extra-{index}")).await;
+        let config =
+            identities::party_with_scope(&f, &identity, 92 + index, vec!["audio".into()], scope);
+        extra_configs.push((config, identity));
+    }
+    let mut host = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let mut guest = CanonicalClient::open(guest_config.clone()).await.unwrap();
+    let mut members = vec![f.peer.identity_id.clone()];
+    members.extend(extra_configs.iter().map(|(_, identity)| identity.clone()));
+    let mut input = connect_client::conversations::CreateRequest::persistent(members.clone());
+    input.tenant_id = Some("tnt_default".into());
+    let created = host.create_conversation("offer-room", input).await.unwrap();
+    let mut participants = BTreeMap::new();
+    for p in &created.participants {
+        participants.insert(p.identity_id.clone(), p.participant_id.clone());
+    }
+    let invited = members
+        .iter()
+        .map(|identity| participants[identity].clone())
+        .collect::<Vec<_>>();
+    host.session_command(Request {
+        operation_id: "offer-invite".into(),
+        conversation_id: created.id.clone(),
+        session_id: SESSION.into(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: invited,
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    })
+    .await
+    .unwrap();
+    guest
+        .session_command(Request {
+            operation_id: "offer-accept-guest".into(),
+            conversation_id: created.id.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept {
+                capabilities: json!({"audio":["g.711-mu"]}),
+            },
+        })
+        .await
+        .unwrap();
+    let mut extras = Vec::new();
+    for (index, (config, identity)) in extra_configs.into_iter().enumerate() {
+        let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+        client
+            .session_command(Request {
+                operation_id: format!("offer-accept-extra-{index}"),
+                conversation_id: created.id.clone(),
+                session_id: SESSION.into(),
+                by_participant: None,
+                expected_revision: Some(index as u64 + 1),
+                action: Action::Accept {
+                    capabilities: json!({"audio":["g.711-mu"]}),
+                },
+            })
+            .await
+            .unwrap();
+        extras.push((client, config, identity));
+    }
+    Room {
+        f,
+        cid: created.id,
+        host,
+        guest,
+        guest_config,
+        extras,
+        participants,
+    }
+}
+
+/// Host and guest each hold one ready audio connection and each subscribes
+/// to the other's stream, so audio flows both ways through the mixer.
+pub(super) struct Call {
+    pub(super) host_handle: u16,
+    pub(super) guest_handle: u16,
+}
+
+pub(super) async fn establish_call(r: &mut Room) -> Call {
+    let host = offer_connection(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    let guest = offer_connection(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-offer",
+        "guest-voice",
+    )
+    .await;
+    wait_operation(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "host-offer",
+        OperationState::Completed,
+    )
+    .await;
+    wait_operation(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-offer",
+        OperationState::Completed,
+    )
+    .await;
+    subscribe(
+        &mut r.host,
+        &r.cid,
+        "host-conn",
+        "host-hears-guest",
+        "guest-voice",
+    )
+    .await;
+    subscribe(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-hears-host",
+        "host-voice",
+    )
+    .await;
+    Call {
+        host_handle: host.handle(),
+        guest_handle: guest.handle(),
+    }
+}
+
+fn rtp(handle: u16, sequence: u32) -> Vec<u8> {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    pack_rtp_datagram(&RtpDatagram {
+        flags: 0,
+        stream_local_id: handle,
+        seq: sequence,
+        rtp: RtpMediaPayload {
+            payload: (0..160)
+                .map(|n| if n % 16 < 8 { 0x80 } else { 0x00 })
+                .collect::<Vec<u8>>()
+                .into(),
+            payload_type: 0,
+            sequence_number: sequence as u16,
+            timestamp: sequence.wrapping_mul(160),
+            ssrc: 0x4736_0b02,
+        },
+    })
+    .unwrap()
+    .to_vec()
+}
+
+/// What the receiver heard while `during` ran.
+#[derive(Debug)]
+pub(super) struct Heard {
+    /// Non-silent PCMU packets received.
+    pub(super) packets: usize,
+    /// Longest interval without a non-silent packet, from the first one heard
+    /// until the end of the window (so a stop at the end counts as a gap).
+    pub(super) max_gap: Duration,
+    /// Non-silent packets heard after `during` finished.
+    pub(super) after: usize,
+}
+
+/// Send 20 ms PCMU frames from `sender` while `during` runs, plus a settle
+/// period after it, and measure what `receiver` hears. Neither media client
+/// sends or reads control while this runs; `during` uses other clients.
+pub(super) async fn with_audio<T>(
+    sender: &CanonicalClient,
+    sender_handle: u16,
+    receiver: &mut CanonicalClient,
+    sequence: u32,
+    during: impl std::future::Future<Output = T>,
+) -> (T, Heard) {
+    use rvoip_uctp::substrate::unpack_rtp_datagram;
+    let finished = std::cell::Cell::new(None::<tokio::time::Instant>);
+    let settle = Duration::from_millis(1500);
+    let warmup = Duration::from_millis(600);
+    let start = tokio::time::Instant::now();
+    let send = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        let mut seq = sequence;
+        loop {
+            tick.tick().await;
+            if finished
+                .get()
+                .is_some_and(|at| tokio::time::Instant::now() >= at + settle)
+            {
+                break;
+            }
+            sender
+                .send_native_media_datagram(&rtp(sender_handle, seq))
+                .unwrap();
+            seq = seq.wrapping_add(1);
+        }
+    };
+    let receive = async {
+        let mut heard = Heard {
+            packets: 0,
+            max_gap: Duration::ZERO,
+            after: 0,
+        };
+        let mut last = None::<tokio::time::Instant>;
+        loop {
+            let now = tokio::time::Instant::now();
+            if finished.get().is_some_and(|at| now >= at + settle) {
+                if let Some(last) = last {
+                    heard.max_gap = heard.max_gap.max(now - last);
+                }
+                return heard;
+            }
+            let Ok(bytes) = tokio::time::timeout(
+                Duration::from_millis(40),
+                receiver.receive_native_media_datagram(),
+            )
+            .await
+            else {
+                continue;
+            };
+            let bytes = bytes.unwrap();
+            let Ok(packet) = unpack_rtp_datagram(&bytes) else {
+                continue;
+            };
+            if packet.rtp.payload_type != 0
+                || packet.rtp.payload.iter().all(|v| *v == 0xff || *v == 0x7f)
+            {
+                continue;
+            }
+            let now = tokio::time::Instant::now();
+            // Ignore the mixer's start-up before the first measured frame.
+            if now < start + warmup && last.is_none() {
+                last = Some(now);
+                heard.packets += 1;
+                continue;
+            }
+            if let Some(last) = last {
+                heard.max_gap = heard.max_gap.max(now - last);
+            }
+            last = Some(now);
+            heard.packets += 1;
+            if finished.get().is_some() {
+                heard.after += 1;
+            }
+        }
+    };
+    let work = async {
+        // Let audio flow before the signaling under test starts.
+        tokio::time::sleep(warmup).await;
+        let value = during.await;
+        finished.set(Some(tokio::time::Instant::now()));
+        value
+    };
+    let ((), heard, value) = tokio::join!(send, receive, work);
+    (value, heard)
+}
+
+/// Audio heard on an otherwise idle call: the reference for continuity.
+pub(super) async fn baseline(
+    sender: &CanonicalClient,
+    sender_handle: u16,
+    receiver: &mut CanonicalClient,
+    sequence: u32,
+) -> Heard {
+    with_audio(sender, sender_handle, receiver, sequence, async {
+        tokio::time::sleep(Duration::from_millis(1000)).await
+    })
+    .await
+    .1
+}
+
+/// Signaling must never block or disturb established media. The gap allowed
+/// is a fixed bound on top of the idle call's own worst gap on this machine.
+pub(super) fn assert_continuous(what: &str, idle: &Heard, during: &Heard) {
+    eprintln!("{what}: idle {idle:?}, during {during:?}");
+    assert!(
+        idle.packets > 20,
+        "{what}: idle call carried no audio: {idle:?}"
+    );
+    assert!(
+        during.packets > 20,
+        "{what}: no audio during signaling: {during:?}"
+    );
+    assert!(
+        during.after > 10,
+        "{what}: audio stopped after signaling: {during:?}"
+    );
+    let allowed = idle.max_gap + Duration::from_millis(120);
+    assert!(
+        during.max_gap <= allowed,
+        "{what}: established audio gap {:?} exceeds idle {:?} + 120 ms",
+        during.max_gap,
+        idle.max_gap
+    );
+}

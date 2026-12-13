@@ -1,0 +1,740 @@
+//! Behaviour of `connection.offer`: offer, answer, ready and retire.
+//!
+//! These tests are the safety net for moving native connection offers onto
+//! the in-memory Session runtime. They use only the public signed client, the
+//! public HTTP clients and the running server; they never read SQL, name a
+//! table or install a fault trigger, so they must keep passing unchanged when
+//! the storage underneath is replaced.
+//!
+//! Covered per the migration plan: success; permission refusal; revocation in
+//! the middle of the offer; a lost result retried with the same operation ID;
+//! server restart (live state ends, clients rejoin); and continuity of
+//! established audio while another connection is offered, made ready and
+//! retired.
+#![allow(dead_code)]
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use connect_client::{
+    application::{ApplicationClient, ApplicationClientConfig},
+    canonical::{CanonicalClient, CanonicalClientConfig, CanonicalHttpClient, CommandScope},
+    session_control::{Action, Request},
+    ClientConfig,
+};
+use connect_protocol::provisioning::*;
+use connect_server::{
+    canonical::{CanonicalServerConfig, RunningCanonicalServer},
+    cli::init,
+    config::ServerConfig,
+};
+use connect_store::Scope;
+use rvoip_uctp::v2::{payloads::OperationState, Envelope};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path, time::Duration};
+
+#[path = "../support/canonical_listener_fixture.rs"]
+mod canonical_listener_fixture;
+use canonical_listener_fixture::*;
+
+#[path = "../support/canonical_native_connections/identities.rs"]
+mod identities;
+
+#[path = "connection_offer_support.rs"]
+mod connection_offer_support;
+use connection_offer_support::*;
+
+fn payload(kind: &str, value: Value) -> rvoip_uctp::v2::payloads::Payload {
+    serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()
+}
+
+/// Offer, answer, ready and two kinds of retirement (explicit end and EOF).
+#[tokio::test]
+async fn offer_answer_ready_and_retire() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let host = offer_connection(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    assert!(host.handle() > 0, "the answer allocates a native stream");
+    assert_eq!(
+        host.answer.original()["payload"]["substrate_setup"]["streams"][0]["codec"]["name"],
+        "pcmu"
+    );
+    wait_operation(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "host-offer",
+        OperationState::Completed,
+    )
+    .await;
+    wait_connection(&r.f, &r.f.client.credential, &r.cid, "host-conn", "ready").await;
+
+    let guest = offer_connection(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-offer",
+        "guest-voice",
+    )
+    .await;
+    assert_ne!(guest.handle(), 0);
+    wait_operation(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-offer",
+        OperationState::Completed,
+    )
+    .await;
+    wait_connection(&r.f, &r.f.client.credential, &r.cid, "guest-conn", "ready").await;
+
+    // Ready means media flows both ways once each side subscribes.
+    subscribe(
+        &mut r.host,
+        &r.cid,
+        "host-conn",
+        "host-hears-guest",
+        "guest-voice",
+    )
+    .await;
+    subscribe(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-hears-host",
+        "host-voice",
+    )
+    .await;
+    let heard = baseline(&r.host, host.handle(), &mut r.guest, 1_000).await;
+    assert!(heard.packets > 20, "host audio reaches guest: {heard:?}");
+    let heard = baseline(&r.guest, guest.handle(), &mut r.host, 2_000).await;
+    assert!(heard.packets > 20, "guest audio reaches host: {heard:?}");
+
+    // Explicit retirement ends only that connection.
+    let ended = end_connection(&mut r.guest, &r.cid, "guest-conn", "guest-end").await;
+    assert_eq!(ended["state"], "completed");
+    wait_connection(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "guest-conn",
+        "retired",
+    )
+    .await;
+    assert_eq!(
+        connections(&r.f, &r.f.client.credential, &r.cid).await["host-conn"],
+        "ready"
+    );
+    // The offer's own receipt is unchanged by the later retirement.
+    assert_eq!(
+        operation_state(&r.f, &r.guest_config.credential, &r.cid, "guest-offer").await,
+        Some(OperationState::Completed)
+    );
+
+    // Losing the transport retires the connection it carried.
+    r.host.close();
+    wait_connection(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "host-conn",
+        "retired",
+    )
+    .await;
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// A member without `connection.offer` cannot open a connection, and the
+/// refusal leaves nothing allocated and the established call untouched.
+#[tokio::test]
+async fn offer_without_permission_is_refused() {
+    let mut refused = guest_scope();
+    refused.operations.retain(|op| op != "connection.offer");
+    let mut r = room(guest_scope(), vec![refused]).await;
+    let call = establish_call(&mut r).await;
+    let (mut denied, denied_config, _) = r.extras.pop().unwrap();
+
+    let idle = baseline(&r.host, call.host_handle, &mut r.guest, 10_000).await;
+    let cid = r.cid.clone();
+    let (reply, during) = with_audio(&r.host, call.host_handle, &mut r.guest, 20_000, async {
+        let request = send_offer(
+            &mut denied,
+            &cid,
+            "denied-conn",
+            "denied-offer",
+            "denied-voice",
+        )
+        .await;
+        let reply = next_control(&mut denied).await;
+        (request, reply)
+    })
+    .await;
+    let (request, reply) = reply;
+    assert_eq!(
+        reply.kind(),
+        "error",
+        "refusal, not an answer: {:?}",
+        reply.original()
+    );
+    assert_eq!(reply.original()["in_reply_to"], request);
+    let code = reply.original()["payload"]["code"].as_u64().unwrap();
+    assert!(matches!(code, 401 | 403), "permission refusal code {code}");
+    assert_continuous("refused offer", &idle, &during);
+
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert!(
+        !all.contains_key("denied-conn"),
+        "nothing allocated: {all:?}"
+    );
+    assert_eq!(all["host-conn"], "ready");
+    assert_eq!(all["guest-conn"], "ready");
+    assert_ne!(
+        operation_state(&r.f, &denied_config.credential, &r.cid, "denied-offer").await,
+        Some(OperationState::Completed)
+    );
+    denied.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// Membership removed after the server answered but before the member
+/// confirmed: the connection must never become ready, the offer must not
+/// complete, and the established call keeps its audio throughout.
+#[tokio::test]
+async fn membership_revoked_between_answer_and_confirmation() {
+    let mut r = room(guest_scope(), vec![guest_scope()]).await;
+    let call = establish_call(&mut r).await;
+    let (mut late, late_config, late_identity) = r.extras.pop().unwrap();
+    let late_participant = r.participants[&late_identity].clone();
+
+    let idle = baseline(&r.host, call.host_handle, &mut r.guest, 10_000).await;
+    let f = &r.f;
+    let cid = r.cid.clone();
+    let (confirmed, during) = with_audio(&r.host, call.host_handle, &mut r.guest, 20_000, async {
+        let pending = begin_offer(&mut late, &cid, "late-conn", "late-offer", "late-voice").await;
+        let mut admin = http(f, &f.client.credential).await;
+        let revision = admin
+            .conversation_snapshot(&cid, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap()
+            .revision;
+        let removed = admin
+            .participant_change(
+                &cid,
+                "late-remove",
+                Some(revision),
+                payload(
+                    "conversation.participant.remove",
+                    json!({"participant_id":late_participant,"reason":"revoked mid-offer"}),
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            removed,
+            connect_client::membership::MembershipOutcome::Participant { participant, .. } if !participant.active
+        ));
+        late.answer_connection_offer(&pending.callback, callback_answer(&pending.callback), &pending.scope)
+            .await
+    })
+    .await;
+    eprintln!("confirmation after revocation: {confirmed:?}");
+    assert_continuous("revocation mid-offer", &idle, &during);
+
+    // Give a wrongly admitted connection time to show up before checking.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert_ne!(
+        all.get("late-conn").map(String::as_str),
+        Some("ready"),
+        "a revoked member's connection became ready: {all:?}"
+    );
+    assert_eq!(all["host-conn"], "ready");
+    assert_eq!(all["guest-conn"], "ready");
+    let state = operation_state(&r.f, &late_config.credential, &r.cid, "late-offer").await;
+    assert_ne!(
+        state,
+        Some(OperationState::Completed),
+        "revoked offer completed"
+    );
+    late.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// The result of a completed offer is lost; the client retries the same
+/// logical operation with a fresh signature. The retry reports the original
+/// outcome and neither allocates nor disturbs anything.
+#[tokio::test]
+async fn completed_offer_retried_with_same_operation_id() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let call = establish_call(&mut r).await;
+    let before = connections(&r.f, &r.f.client.credential, &r.cid).await;
+
+    let cid = r.cid.clone();
+    let request = send_offer(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        "guest-offer",
+        "guest-voice",
+    )
+    .await;
+    let reply = next_control(&mut r.guest).await;
+    assert_eq!(
+        reply.kind(),
+        "operation.updated",
+        "a retry returns the original status, not a new answer: {:?}",
+        reply.original()
+    );
+    assert_eq!(reply.original()["in_reply_to"], request);
+    assert_eq!(reply.original()["payload"]["operation_id"], "guest-offer");
+    assert_eq!(reply.original()["payload"]["state"], "completed");
+    assert_eq!(next_control(&mut r.guest).await.kind(), "ack");
+    assert_eq!(
+        connections(&r.f, &r.f.client.credential, &cid).await,
+        before
+    );
+
+    // Media on the original connection still flows after the retry.
+    let heard = baseline(&r.guest, call.guest_handle, &mut r.host, 30_000).await;
+    assert!(heard.packets > 20, "guest audio after retry: {heard:?}");
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// The server's answer is lost before the client confirmed. Retrying the same
+/// operation must not allocate a second set of resources and must not destroy
+/// the first; confirming the one allocation completes the offer exactly once.
+///
+/// FINDING B2-F1 (f3caf222): the retry gets no reply at all; within seconds
+/// the original offer is Failed, its connection retired and the client's
+/// transport closed, so confirming the first answer fails with `Transport`.
+/// Ignored so the suite stays green on the current code; run it with
+/// `--ignored` to see the failure. It should pass once the runtime owns offers.
+#[tokio::test]
+#[ignore = "finding B2-F1: retrying an unanswered offer kills the original on f3caf222"]
+async fn unanswered_offer_retried_with_same_operation_id() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let first = begin_offer(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    // Retry the same logical command; the first answer is treated as lost.
+    let request = send_offer(&mut r.host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    let mut replies = Vec::new();
+    loop {
+        let frame = next_control(&mut r.host).await;
+        let kind = frame.kind().to_owned();
+        replies.push(frame);
+        if kind == "ack" || kind == "error" || replies.len() >= 3 {
+            break;
+        }
+    }
+    eprintln!(
+        "retry replies: {:?}",
+        replies
+            .iter()
+            .map(|f| f.original().clone())
+            .collect::<Vec<_>>()
+    );
+    for frame in &replies {
+        assert_eq!(frame.original()["in_reply_to"], request);
+        match frame.kind() {
+            "operation.updated" => {
+                assert_eq!(frame.original()["payload"]["operation_id"], "host-offer");
+                assert!(matches!(
+                    frame.original()["payload"]["state"].as_str(),
+                    Some("accepted" | "preparing" | "ready")
+                ));
+            }
+            // Re-sending the original answer is also acceptable, as long as it
+            // names the same allocation.
+            "connection.answer" => assert_eq!(
+                frame.original()["payload"]["substrate_setup"],
+                first.answer.original()["payload"]["substrate_setup"]
+            ),
+            "connection.offer" => assert_eq!(
+                frame.original()["payload"]["substrate_setup"],
+                first.callback.original()["payload"]["substrate_setup"]
+            ),
+            "ack" => {}
+            _ => panic!("unexpected retry reply: {:?}", frame.original()),
+        }
+    }
+    confirm(&mut r.host, &first).await;
+    wait_operation(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "host-offer",
+        OperationState::Completed,
+    )
+    .await;
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert_eq!(all.len(), 1, "one connection for one operation: {all:?}");
+    assert_eq!(all["host-conn"], "ready");
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// A restart ends every live connection. Receipts survive; retrying an old
+/// operation returns its outcome without a new exchange; clients rejoin with
+/// new connections and audio flows again.
+#[tokio::test]
+async fn server_restart_ends_live_connections_and_clients_rejoin() {
+    let mut r = room(guest_scope(), vec![]).await;
+    establish_call(&mut r).await;
+    // A second offer from the guest is left unconfirmed across the restart.
+    begin_offer(
+        &mut r.guest,
+        &r.cid,
+        "guest-pending",
+        "guest-pending-offer",
+        "guest-extra",
+    )
+    .await;
+
+    // Abrupt stop: no graceful drain stands in for restart recovery.
+    drop(r.f.server);
+    r.host.close();
+    r.guest.close();
+    let end = tokio::time::Instant::now() + Duration::from_secs(8);
+    r.f.server = loop {
+        match RunningCanonicalServer::start(r.f.config.clone()).await {
+            Ok(server) => break server,
+            Err(error)
+                if error
+                    .downcast_ref::<connect_protocol::Error>()
+                    .is_some_and(|e| e.code == "installation-busy")
+                    && tokio::time::Instant::now() < end =>
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await
+            }
+            Err(error) => panic!("successor server could not start: {error}"),
+        }
+    };
+    r.f.client.endpoint = r.f.server.address;
+    r.guest_config.endpoint = r.f.server.address;
+
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert!(
+        all.values().all(|state| state == "retired"),
+        "live connections end at restart: {all:?}"
+    );
+    assert_eq!(
+        operation_state(&r.f, &r.f.client.credential, &r.cid, "host-offer").await,
+        Some(OperationState::Completed)
+    );
+    // Today an unconfirmed offer is Failed after a restart. Under the runtime
+    // contract it becomes Interrupted (work still in the process) or Unknown
+    // (work that left it). All three are terminal and never Completed.
+    let pending = operation_state(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-pending-offer",
+    )
+    .await;
+    eprintln!("unconfirmed offer after restart: {pending:?}");
+    assert!(
+        matches!(
+            pending,
+            Some(OperationState::Failed | OperationState::Interrupted | OperationState::Unknown)
+        ),
+        "an unconfirmed offer cannot survive its server: {pending:?}"
+    );
+
+    let mut host = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    let mut guest = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
+    // Retrying the old operation reports its outcome; no new exchange.
+    let request = send_offer(&mut host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    let reply = next_control(&mut host).await;
+    assert_eq!(reply.kind(), "operation.updated", "{:?}", reply.original());
+    assert_eq!(reply.original()["in_reply_to"], request);
+    assert_eq!(reply.original()["payload"]["state"], "completed");
+    assert_eq!(next_control(&mut host).await.kind(), "ack");
+
+    // Rejoin with new connections.
+    let h = offer_connection(
+        &mut host,
+        &r.cid,
+        "host-conn-2",
+        "host-offer-2",
+        "host-voice-2",
+    )
+    .await;
+    let g = offer_connection(
+        &mut guest,
+        &r.cid,
+        "guest-conn-2",
+        "guest-offer-2",
+        "guest-voice-2",
+    )
+    .await;
+    wait_operation(
+        &r.f,
+        &r.f.client.credential,
+        &r.cid,
+        "host-offer-2",
+        OperationState::Completed,
+    )
+    .await;
+    wait_operation(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-offer-2",
+        OperationState::Completed,
+    )
+    .await;
+    subscribe(
+        &mut host,
+        &r.cid,
+        "host-conn-2",
+        "host-hears-guest-2",
+        "guest-voice-2",
+    )
+    .await;
+    subscribe(
+        &mut guest,
+        &r.cid,
+        "guest-conn-2",
+        "guest-hears-host-2",
+        "host-voice-2",
+    )
+    .await;
+    let heard = baseline(&host, h.handle(), &mut guest, 40_000).await;
+    assert!(heard.packets > 20, "audio after rejoin: {heard:?}");
+    let heard = baseline(&guest, g.handle(), &mut host, 50_000).await;
+    assert!(heard.packets > 20, "audio after rejoin: {heard:?}");
+    host.close();
+    guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// A third member's connection is offered, answered, made ready and retired
+/// while host and guest talk. None of that signaling may block or disturb the
+/// established audio.
+#[tokio::test]
+async fn another_connection_lifecycle_keeps_established_audio() {
+    let mut r = room(guest_scope(), vec![guest_scope()]).await;
+    let call = establish_call(&mut r).await;
+    let (mut third, third_config, _) = r.extras.pop().unwrap();
+
+    let idle = baseline(&r.host, call.host_handle, &mut r.guest, 10_000).await;
+    let f = &r.f;
+    let cid = r.cid.clone();
+    let ((), during) = with_audio(&r.host, call.host_handle, &mut r.guest, 20_000, async {
+        offer_connection(&mut third, &cid, "third-conn", "third-offer", "third-voice").await;
+        wait_operation(
+            f,
+            &third_config.credential,
+            &cid,
+            "third-offer",
+            OperationState::Completed,
+        )
+        .await;
+        wait_connection(f, &third_config.credential, &cid, "third-conn", "ready").await;
+        subscribe(
+            &mut third,
+            &cid,
+            "third-conn",
+            "third-hears-host",
+            "host-voice",
+        )
+        .await;
+        end_connection(&mut third, &cid, "third-conn", "third-end").await;
+        wait_connection(f, &third_config.credential, &cid, "third-conn", "retired").await;
+    })
+    .await;
+    assert_continuous("third connection lifecycle", &idle, &during);
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert_eq!(all["host-conn"], "ready");
+    assert_eq!(all["guest-conn"], "ready");
+    third.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// A member cancels its own offer after the server answered and before it
+/// confirmed. The cancel request is only a request: the outcome comes from the
+/// offer's finish record. A cancelled offer never becomes ready, even if the
+/// stale answer is confirmed afterwards, and the call keeps its audio.
+#[tokio::test]
+async fn offer_cancelled_before_confirmation() {
+    let mut r = room(guest_scope(), vec![guest_scope()]).await;
+    let call = establish_call(&mut r).await;
+    let (mut third, third_config, _) = r.extras.pop().unwrap();
+
+    let idle = baseline(&r.host, call.host_handle, &mut r.guest, 10_000).await;
+    let f = &r.f;
+    let cid = r.cid.clone();
+    let (cancel_reply, during) =
+        with_audio(&r.host, call.host_handle, &mut r.guest, 20_000, async {
+            let pending =
+                begin_offer(&mut third, &cid, "third-conn", "third-offer", "third-voice").await;
+            let mut canceller = http(f, &third_config.credential).await;
+            let batch = canceller
+                .request(
+                    payload(
+                        "operation.cancel",
+                        json!({"operation_id":"third-offer","reason":"changed my mind"}),
+                    ),
+                    CommandScope {
+                        conversation_id: Some(cid.clone()),
+                        session_id: Some(SESSION.into()),
+                        connection_id: Some("third-conn".into()),
+                        operation_id: Some("third-offer-cancel".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let frames = batch
+                .frames
+                .iter()
+                .map(|frame| frame.original().clone())
+                .collect::<Vec<_>>();
+            batch.ack().unwrap();
+            // The outcome comes from the original's finish record.
+            let end = tokio::time::Instant::now() + Duration::from_secs(8);
+            let outcome = loop {
+                let state = operation_state(f, &third_config.credential, &cid, "third-offer").await;
+                if matches!(
+                    state,
+                    Some(
+                        OperationState::Cancelled
+                            | OperationState::Failed
+                            | OperationState::Completed
+                            | OperationState::Interrupted
+                            | OperationState::Unknown
+                    )
+                ) {
+                    break state;
+                }
+                assert!(
+                    tokio::time::Instant::now() < end,
+                    "cancel never finished: {state:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            // Confirming the stale answer after the cancel must not revive it.
+            let late = third
+                .answer_connection_offer(
+                    &pending.callback,
+                    callback_answer(&pending.callback),
+                    &pending.scope,
+                )
+                .await;
+            (frames, outcome, late.is_ok())
+        })
+        .await;
+    let (frames, outcome, late_sent) = cancel_reply;
+    eprintln!("cancel reply frames: {frames:?}");
+    eprintln!("offer outcome after cancel: {outcome:?}; late confirmation sent: {late_sent}");
+    // The cancel reply is a request receipt; it never claims the offer itself
+    // is already cancelled. The outcome comes only from the offer's record.
+    for frame in &frames {
+        let p = &frame["payload"];
+        let about_target = p["operation_id"] == "third-offer";
+        assert!(
+            !(about_target && p["state"] == "cancelled"),
+            "cancel reply claimed the outcome: {frame}"
+        );
+        assert_ne!(p["result"]["state_at_decision"], "cancelled", "{frame}");
+    }
+    // FINDING B2-F2 (f3caf222): right after the cancel the offer reads
+    // Unknown (the cancel's result is reconciliation_required) and stays so
+    // until the member's late confirmation arrives, which turns it Cancelled.
+    // A member that never confirms is left with Unknown. Unknown is accepted
+    // here only as an interim reading; Completed never is.
+    assert!(
+        matches!(
+            outcome,
+            Some(OperationState::Cancelled | OperationState::Unknown)
+        ),
+        "cancel outcome: {outcome:?}"
+    );
+    assert_continuous("cancelled offer", &idle, &during);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert_ne!(
+        all.get("third-conn").map(String::as_str),
+        Some("ready"),
+        "a cancelled offer became ready: {all:?}"
+    );
+    // The finish record settles on Cancelled, and a late confirmation never
+    // turns a cancelled offer into a completed one.
+    wait_operation(
+        &r.f,
+        &third_config.credential,
+        &r.cid,
+        "third-offer",
+        OperationState::Cancelled,
+    )
+    .await;
+    assert_eq!(all["host-conn"], "ready");
+    assert_eq!(all["guest-conn"], "ready");
+    third.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+/// A refused offer writes nothing. Once the member holds the permission, a
+/// retry with the same operation ID is evaluated from scratch and succeeds.
+#[tokio::test]
+async fn refused_offer_retried_after_permission_is_granted() {
+    let mut refused = guest_scope();
+    refused.operations.retain(|op| op != "connection.offer");
+    let mut r = room(guest_scope(), vec![refused]).await;
+    let (mut denied, _, identity) = r.extras.pop().unwrap();
+    let request = send_offer(&mut denied, &r.cid, "late-conn", "late-offer", "late-voice").await;
+    let reply = next_control(&mut denied).await;
+    assert_eq!(reply.kind(), "error", "{:?}", reply.original());
+    assert_eq!(reply.original()["in_reply_to"], request);
+    denied.close();
+
+    // Same identity, now with the permission (a new credential and device).
+    let granted =
+        identities::party_with_scope(&r.f, &identity, 97, vec!["audio".into()], guest_scope());
+    let mut client = CanonicalClient::open(granted.clone()).await.unwrap();
+    let request = send_offer(&mut client, &r.cid, "late-conn", "late-offer", "late-voice").await;
+    let reply = next_control(&mut client).await;
+    assert_eq!(
+        reply.kind(),
+        "connection.answer",
+        "the retry is evaluated from scratch, not replayed as the refusal: {:?}",
+        reply.original()
+    );
+    assert_eq!(reply.original()["in_reply_to"], request);
+    let callback = next_control(&mut client).await;
+    assert_eq!(
+        callback.kind(),
+        "connection.offer",
+        "{:?}",
+        callback.original()
+    );
+    client
+        .answer_connection_offer(
+            &callback,
+            callback_answer(&callback),
+            &offer_scope(&r.cid, "late-conn", "late-offer"),
+        )
+        .await
+        .unwrap();
+    wait_operation(
+        &r.f,
+        &granted.credential,
+        &r.cid,
+        "late-offer",
+        OperationState::Completed,
+    )
+    .await;
+    wait_connection(&r.f, &granted.credential, &r.cid, "late-conn", "ready").await;
+    client.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
