@@ -306,10 +306,18 @@ fn project(
         match &row.operation {
             // A runtime-owned command's entry (boundary entry 6) names its
             // connect-durable record in its data; only the runtime journal
-            // writer sets the marker, and the recipient filter already limits
-            // it to the identity the finish was written for.
+            // writer sets the marker. Authorization equivalent to the
+            // operation read (owner and tenant, current authority): the
+            // audience is fixed at append time to the operation's owner
+            // (`recipient`, which the page query requires to be the reader,
+            // whose credential and identity authentication has just checked),
+            // with the owner's membership epoch of that time; a reader whose
+            // membership changed since (removed, re-added) does not see it.
             None => {
                 if data[crate::runtime_journal::MARKER] != serde_json::Value::Bool(true) {
+                    return Ok(None);
+                }
+                if row.epoch != epoch {
                     return Ok(None);
                 }
                 let text = |key: &str| data[key].as_str().map(str::to_owned);

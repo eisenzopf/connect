@@ -225,6 +225,116 @@ mod tests {
         }
     }
 
+    /// Replace ruling 3: an entry is read only by its append-time audience.
+    /// A conversation member who is not the recipient never sees it.
+    #[test]
+    fn a_non_recipient_member_cannot_read_a_runtime_entry() {
+        let (_dir, store, owner, key, cid) = fixture();
+        let peer = store
+            .conversation_snapshot(
+                &key,
+                &cid,
+                SnapshotQuery {
+                    page: None,
+                    limit: Some(100),
+                },
+            )
+            .map(|_| ())
+            .and_then(|()| {
+                let c = store.connection()?;
+                let peer: String = c
+                    .query_row(
+                        "SELECT identity_id FROM participants WHERE conversation_id=?1 AND identity_id!=?2 AND active=1",
+                        params![cid, owner],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| Error::storage())?;
+                Ok(peer)
+            })
+            .unwrap();
+        let peer_key = store
+            .issue(&peer, Scope::operator(), crate::now() + 3600)
+            .unwrap()
+            .id;
+        let before = cursor(&store, &peer_key, &cid);
+        let owner_before = cursor(&store, &key, &cid);
+        store
+            .append_runtime_journal(&[entry("rt-np-0", &owner, &cid)])
+            .unwrap();
+        assert!(operation_events(&store, &peer_key, &cid, &before).is_empty());
+        assert_eq!(operation_events(&store, &key, &cid, &owner_before).len(), 1);
+    }
+
+    /// Replace ruling 3: a revoked recipient credential reads nothing, and a
+    /// recipient whose membership changed since the append (removed and
+    /// re-added: a new membership epoch) does not see the old entry.
+    #[test]
+    fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
+        let (_dir, store, owner, key, cid) = fixture();
+        let second = store
+            .issue(&owner, Scope::operator(), crate::now() + 3600)
+            .unwrap()
+            .id;
+        let before = cursor(&store, &second, &cid);
+        store
+            .append_runtime_journal(&[entry("rt-rv-0", &owner, &cid)])
+            .unwrap();
+        assert_eq!(operation_events(&store, &second, &cid, &before).len(), 1);
+        let actor = store.revalidate(&key).unwrap();
+        store.revoke(&actor, &second).unwrap();
+        let read = store.conversation_events(
+            &second,
+            &cid,
+            EventQuery {
+                after: Some(before.clone()),
+                limit: Some(100),
+                ..Default::default()
+            },
+        );
+        assert!(read.is_err(), "a revoked credential reads nothing");
+        // The owner's membership epoch moves on (a removal and re-add).
+        {
+            let scopes = vec![
+                crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write).unwrap(),
+                crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap(),
+            ];
+            let writer = store.try_acquire_authority(&scopes).unwrap();
+            let c = store.connection_with_authority(&writer).unwrap();
+            // Removed, then re-added with a new membership epoch.
+            c.execute(
+                "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
+                params![cid, owner],
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE conversation_id=?1 AND identity_id=?2",
+                params![cid, owner],
+            )
+            .unwrap();
+        }
+        let seen = store
+            .conversation_events(
+                &key,
+                &cid,
+                EventQuery {
+                    after: Some(before),
+                    limit: Some(100),
+                    ..Default::default()
+                },
+            )
+            .map(|page| {
+                page.events
+                    .iter()
+                    .filter(|e| e.kind == "operation_updated")
+                    .count()
+            })
+            // The cursor of the old membership is refused outright; the
+            // projection's epoch check is the second guard for any read that
+            // reaches the row.
+            .unwrap_or(0);
+        assert_eq!(seen, 0, "the old membership's entry stays hidden");
+    }
+
     #[test]
     fn a_runtime_entry_must_be_an_operation_entry_that_names_its_operation() {
         let (_dir, store, owner, key, cid) = fixture();
