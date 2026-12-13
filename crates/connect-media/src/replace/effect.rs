@@ -262,6 +262,31 @@ pub enum OwnerEvent {
         original: String,
         connection: String,
     },
+    /// The replace's deadline passed in the owner (was the path checking
+    /// `expires_at` itself). A telephone leg cancels its dial or tears it
+    /// down; nothing is retried.
+    Deadline { original: String },
+    /// The route credential was revoked (was the path's
+    /// `Store::revalidate(&route.credential_id)`). A telephone leg stops
+    /// before its next step.
+    RouteRevoked {
+        original: String,
+        credential: String,
+    },
+}
+
+impl OwnerEvent {
+    /// The replace this event is for.
+    pub fn original(&self) -> &str {
+        match self {
+            OwnerEvent::ReadinessChanged { original, .. }
+            | OwnerEvent::RoleChanged { original, .. }
+            | OwnerEvent::CutResult { original, .. }
+            | OwnerEvent::TargetLost { original, .. }
+            | OwnerEvent::Deadline { original }
+            | OwnerEvent::RouteRevoked { original, .. } => original,
+        }
+    }
 }
 
 /// Where the adapter delivers owner events; the owner forwards each to
@@ -310,5 +335,22 @@ mod tests {
             },
         ];
         assert!(!owner_only.iter().any(MediaEffect::is_durable));
+    }
+
+    #[test]
+    fn deadline_and_route_revocation_are_events_for_their_replace() {
+        let deadline = OwnerEvent::Deadline {
+            original: "op-1".into(),
+        };
+        let revoked = OwnerEvent::RouteRevoked {
+            original: "op-2".into(),
+            credential: "route-credential".into(),
+        };
+        assert_eq!(deadline.original(), "op-1");
+        assert_eq!(revoked.original(), "op-2");
+        assert!(matches!(
+            revoked,
+            OwnerEvent::RouteRevoked { ref credential, .. } if credential == "route-credential"
+        ));
     }
 }
