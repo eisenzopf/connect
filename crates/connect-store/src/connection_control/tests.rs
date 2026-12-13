@@ -896,3 +896,4 @@ mod native_wire;
 
 mod native_rejection;
 mod native_stream_authority;
+mod current_rows;
