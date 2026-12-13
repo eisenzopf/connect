@@ -468,6 +468,8 @@ pub enum LiveRefusal {
     Busy,
     /// Authorization does not hold.
     Forbidden,
+    /// The replace's deadline has passed; the failure is reported as `expired`.
+    Expired,
 }
 
 #[cfg(test)]

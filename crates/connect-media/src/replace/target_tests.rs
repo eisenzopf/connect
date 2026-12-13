@@ -1317,3 +1317,14 @@ fn the_durable_fake_panics_on_any_other_write() {
         original: "op-1".into(),
     });
 }
+
+#[test]
+fn a_deadline_refusal_is_reported_as_expired_not_forbidden() {
+    let refusal = Refusal::from(crate::replace::live::LiveRefusal::Expired);
+    assert_eq!(refusal.code, "expired");
+    assert_eq!(refusal_code(refusal.code), "expired");
+    assert_eq!(
+        Refusal::from(crate::replace::live::LiveRefusal::Stale).code,
+        "forbidden"
+    );
+}

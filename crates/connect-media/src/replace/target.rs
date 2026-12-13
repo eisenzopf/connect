@@ -53,6 +53,7 @@ impl From<LiveRefusal> for Refusal {
             LiveRefusal::Stale => Self::forbidden(),
             LiveRefusal::Busy => Self::new("authority-busy", "Replacement target is busy"),
             LiveRefusal::Forbidden => Self::forbidden(),
+            LiveRefusal::Expired => Self::new("expired", "The replacement deadline has passed"),
         }
     }
 }
@@ -68,6 +69,7 @@ pub fn refusal_code(code: &str) -> &'static str {
         "not-ready" => "not-ready",
         "forbidden" => "forbidden",
         "conflict" => "conflict",
+        "expired" => "expired",
         "capacity-exceeded" => "capacity-exceeded",
         "reconciliation-required" => "reconciliation-required",
         _ => "other",
