@@ -611,3 +611,113 @@ fn the_connection_book_carries_this_binding_type() {
         crate::connection::ConnectionBook::with_bindings(4);
     assert!(book.binding(&c("none")).is_none());
 }
+
+// ---- mutation-sweep gaps (adversarial validator, 628faae9) -------------
+
+#[test]
+fn an_expiry_fence_really_unbinds_the_holder_and_fires_once() {
+    let mut ix = BindingIndex::new();
+    ix.bind(conn("s", "a"), binding("alice", "c1", "k1", "d1", 50), 0)
+        .unwrap();
+    ix.bind(conn("s", "b"), binding("bob", "c2", "k2", "d2", 80), 0)
+        .unwrap();
+    let (fences, next) = ix.expire(50);
+    assert_eq!(fenced(&fences), vec![conn("s", "a")]);
+    assert_eq!(fences[0].cause, FenceCause::Expired { at: 50 });
+    assert_eq!(fences[0].binding.credential.as_str(), "c1");
+    assert_eq!(next, Some(80));
+    // Gone from every index, not just reported.
+    assert_eq!(ix.get(&conn("s", "a")), None);
+    assert_eq!(ix.len(), 1);
+    assert_eq!(ix.holders(&credential("c1")).count(), 0);
+    assert_eq!(ix.holders(&identity("alice")).count(), 0);
+    assert!(ix.revoke(credential("c1"), 100, 51).fences.is_empty());
+    // A repeated expiry fences nothing more; the holder can bind afresh.
+    assert!(ix.expire(60).0.is_empty());
+    ix.bind(conn("s", "a"), binding("alice", "c3", "k3", "d3", 500), 60)
+        .unwrap();
+    let (fences, next) = ix.expire(80);
+    assert_eq!(fenced(&fences), vec![conn("s", "b")]);
+    assert_eq!(next, Some(500));
+    let (fences, next) = ix.expire(1_000);
+    assert_eq!(fenced(&fences), vec![conn("s", "a")]);
+    assert_eq!(next, None);
+    assert!(ix.is_empty());
+}
+
+#[test]
+fn the_refusal_window_ends_exactly_at_refuse_until() {
+    let mut ix = BindingIndex::new();
+    // A window that ends now remembers nothing.
+    ix.revoke(credential("c1"), 10, 10);
+    assert_eq!(ix.remembered_revocations(), 0);
+    assert!(!ix.is_revoked(&credential("c1")));
+    // A window one tick longer refuses up to, not including, its end.
+    ix.revoke(credential("c2"), 11, 10);
+    assert!(ix.is_revoked(&credential("c2")));
+    assert!(!ix.is_revoked(&credential("c1")));
+    assert_eq!(
+        ix.bind(conn("s", "a"), binding("a", "c2", "k", "d", 100), 10),
+        Err(BindError::Revoked(credential("c2")))
+    );
+    assert!(ix
+        .bind(conn("s", "a"), binding("a", "c2", "k", "d", 100), 11)
+        .is_ok());
+    assert!(!ix.is_revoked(&credential("c2")), "pruned at its end");
+}
+
+#[test]
+fn emptiness_is_reported_both_ways() {
+    let mut ix = BindingIndex::new();
+    assert!(ix.is_empty());
+    ix.bind(conn("s", "a"), binding("a", "c", "k", "d", 10), 0)
+        .unwrap();
+    assert!(!ix.is_empty());
+    ix.release(&conn("s", "a"));
+    assert!(ix.is_empty());
+    assert!(Resources::default().is_empty());
+    assert!(!Resources::new([ResourceId::new("x").unwrap()])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn the_work_meters_count_exactly_the_visits_and_index_updates() {
+    let mut ix = BindingIndex::new();
+    assert_eq!(ix.work(), IndexWork::default());
+    ix.bind(conn("s", "a"), binding("a", "c1", "k1", "d1", 10), 0)
+        .unwrap();
+    assert_eq!(ix.work().index_updates, 4, "one per subject");
+    ix.bind(conn("s", "b"), binding("b", "c2", "k2", "d2", 20), 0)
+        .unwrap();
+    assert_eq!(ix.work().index_updates, 8);
+    assert_eq!(ix.work().holders_visited, 0);
+    let (fences, _) = ix.expire(10);
+    assert_eq!(fences.len(), 1);
+    assert_eq!(
+        ix.work(),
+        IndexWork {
+            holders_visited: 1,
+            index_updates: 12,
+        }
+    );
+    ix.revoke(credential("c2"), 30, 11);
+    assert_eq!(
+        ix.work(),
+        IndexWork {
+            holders_visited: 2,
+            index_updates: 16,
+        }
+    );
+    // Releasing touches the index but visits nobody.
+    ix.bind(conn("s", "c"), binding("c", "c3", "k3", "d3", 99), 12)
+        .unwrap();
+    ix.release(&conn("s", "c"));
+    assert_eq!(
+        ix.work(),
+        IndexWork {
+            holders_visited: 2,
+            index_updates: 24,
+        }
+    );
+}
