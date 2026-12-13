@@ -39,8 +39,8 @@ use tokio::time::Instant;
 
 #[path = "../support/canonical_listener_fixture.rs"]
 mod listener;
-use listener::Fixture;
 use listener::signing;
+use listener::Fixture;
 
 pub(crate) const TENANT: &str = "tnt_default";
 pub(crate) const SESSION: &str = "handoff-session";
@@ -790,7 +790,12 @@ impl Scene {
         options
     }
 
-    pub(crate) fn consult_input(&self, revision: u64, via: &str, retain: &str) -> sdk::ConsultInput {
+    pub(crate) fn consult_input(
+        &self,
+        revision: u64,
+        via: &str,
+        retain: &str,
+    ) -> sdk::ConsultInput {
         sdk::ConsultInput {
             via: via.parse().unwrap(),
             retain: retain.parse().unwrap(),
@@ -909,4 +914,3 @@ fn topology(outcome: &connect_protocol::Outcome) -> u64 {
         other => panic!("unexpected session outcome: {other:?}"),
     }
 }
-

@@ -49,7 +49,13 @@ async fn assert_committed_audio(legs: &mut [Leg], outgoing: Outgoing, label: &st
         Outgoing::Observe => {
             probe(&mut r, REMOTE, &[OWNER, TARGET], &format!("{label}-remote")).await;
             probe(&mut r, TARGET, &[REMOTE, OWNER], &format!("{label}-target")).await;
-            probe(&mut r, OWNER, &[], &format!("{label}-observer-cannot-publish")).await;
+            probe(
+                &mut r,
+                OWNER,
+                &[],
+                &format!("{label}-observer-cannot-publish"),
+            )
+            .await;
         }
         Outgoing::Leave => {
             probe(&mut r, REMOTE, &[TARGET], &format!("{label}-remote")).await;
@@ -71,7 +77,12 @@ async fn commit_case(outgoing: Outgoing) {
     let (scene, mut legs, policy) = prepared_scene().await;
     let controller = scene.client(&scene.controller).await;
     let input = scene
-        .handoff_input(outgoing, Some(CANDIDATE_CONNECTION), OWNER_CONNECTION, REMOTE_CONNECTION)
+        .handoff_input(
+            outgoing,
+            Some(CANDIDATE_CONNECTION),
+            OWNER_CONNECTION,
+            REMOTE_CONNECTION,
+        )
         .await;
     let before = input.expected_topology_revision.get();
     let session = scene.session(&controller);
@@ -161,7 +172,10 @@ async fn commit_without_handoff_permission_is_refused_and_changes_nothing() {
         async {
             match scene
                 .session(&client)
-                .handoff(input, Scene::commit_options("handoff-unauthorized", &policy))
+                .handoff(
+                    input,
+                    Scene::commit_options("handoff-unauthorized", &policy),
+                )
                 .await
             {
                 Err(e) => assert!(
@@ -179,7 +193,10 @@ async fn commit_without_handoff_permission_is_refused_and_changes_nothing() {
         },
     )
     .await;
-    assert!(delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS), "{delivery:?}");
+    assert!(
+        delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS),
+        "{delivery:?}"
+    );
     assert_eq!(scene.topology().await, before);
     assert_original_audio(&mut legs, "commit-refused").await;
     let _ = client.close(options()).await;
@@ -234,12 +251,11 @@ async fn commit_revoked_mid_operation_settles_consistently_and_refuses_replay() 
                     snapshot.state,
                     OperationState::Completed | OperationState::Failed | OperationState::Cancelled
                 ) {
-                    return snapshot.state;
+                    return Ok(snapshot.state);
                 }
-                assert!(
-                    tokio::time::Instant::now() < until,
-                    "revoked handoff never settled: {snapshot:?}"
-                );
+                if tokio::time::Instant::now() >= until {
+                    return Err(snapshot);
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         },
@@ -250,6 +266,9 @@ async fn commit_revoked_mid_operation_settles_consistently_and_refuses_replay() 
         delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS),
         "revocation disturbed established audio: {delivery:?}"
     );
+    let outcome = outcome.unwrap_or_else(|snapshot| {
+        panic!("revoked handoff never reached a terminal state in 30 s: {snapshot:?}")
+    });
     if outcome == OperationState::Completed {
         assert!(scene.topology().await > before);
         assert_committed_audio(&mut legs, Outgoing::Observe, "commit-revoked-completed").await;
@@ -293,7 +312,10 @@ async fn commit_lost_result_retry_with_same_operation_id_applies_once() {
     let first = scene.client(&scene.controller).await;
     let lost = scene
         .session(&first)
-        .handoff(input.clone(), Scene::commit_options("handoff-lost", &policy))
+        .handoff(
+            input.clone(),
+            Scene::commit_options("handoff-lost", &policy),
+        )
         .await
         .unwrap();
     let saved = lost.reference_json();
@@ -310,7 +332,10 @@ async fn commit_lost_result_retry_with_same_operation_id_applies_once() {
         async {
             scene
                 .session(&second)
-                .handoff(input.clone(), Scene::commit_options("handoff-lost", &policy))
+                .handoff(
+                    input.clone(),
+                    Scene::commit_options("handoff-lost", &policy),
+                )
                 .await
                 .expect("the same operation ID and input is a replay, not a conflict")
                 .wait(options())
@@ -319,7 +344,10 @@ async fn commit_lost_result_retry_with_same_operation_id_applies_once() {
         },
     )
     .await;
-    assert!(delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS), "{delivery:?}");
+    assert!(
+        delivery.max_gap_ms.is_some_and(|gap| gap <= MAX_GAP_MS),
+        "{delivery:?}"
+    );
     assert_role_change(&retried.value, &scene, Outgoing::Observe);
     let after = scene.topology().await;
     assert_eq!(after, retried.value.topology.topology_revision.get());
@@ -338,7 +366,10 @@ async fn commit_lost_result_retry_with_same_operation_id_applies_once() {
     // A further replay changes nothing.
     let again = scene
         .session(&second)
-        .handoff(input.clone(), Scene::commit_options("handoff-lost", &policy))
+        .handoff(
+            input.clone(),
+            Scene::commit_options("handoff-lost", &policy),
+        )
         .await
         .unwrap()
         .wait(options())
@@ -378,7 +409,10 @@ async fn commit_survives_restart_as_durable_result_and_clients_rejoin() {
         .await;
     let operation = scene
         .session(&controller)
-        .handoff(input.clone(), Scene::commit_options("handoff-restart", &policy))
+        .handoff(
+            input.clone(),
+            Scene::commit_options("handoff-restart", &policy),
+        )
         .await
         .unwrap();
     let saved = operation.reference_json();
@@ -421,7 +455,11 @@ async fn commit_survives_restart_as_durable_result_and_clients_rejoin() {
         .await
         .unwrap();
     assert_eq!(replay.snapshot.record_id, committed.snapshot.record_id);
-    assert_eq!(scene.topology().await, after, "replay re-applied the handoff");
+    assert_eq!(
+        scene.topology().await,
+        after,
+        "replay re-applied the handoff"
+    );
     let _ = fresh.close(options()).await;
 
     // Rejoin: remote and the new role holder offer fresh connections.
