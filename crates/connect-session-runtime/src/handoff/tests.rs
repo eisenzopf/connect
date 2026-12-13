@@ -1009,6 +1009,32 @@ fn a_successor_revoked_during_a_leave_cut_settles_revoked_not_success() {
     assert_eq!(h.live_records(), 0);
 }
 
+#[test]
+fn revoking_the_submitter_does_not_stop_the_operation() {
+    // The submitting credential is not a media party. Its revocation after
+    // acceptance (fenced by the binding module or refused at ingress for a
+    // replay) leaves the admitted operation to finish: here the consultation
+    // applies and a return settles, so nothing stays Accepted.
+    let mut s = fixture();
+    s.attach(c("ctl"), p("controller")).unwrap();
+    let mut h = Handoffs::new(16);
+    accepted(h.consult(&s, consult_request("k1", false)));
+    assert!(h.binding_lost(&mut s, &o("k1"), &c("ctl")).is_empty());
+    s.detach(&c("ctl"));
+    assert!(h.connection_ended(&c("ctl")).is_empty());
+    h.observe_ready(&o("k1"), &tx(), candidate_generation(&s));
+    h.apply(&mut s, &o("k1"), 1).expect("applies");
+    accepted(h.return_to_retained(&mut s, return_request("ret1")));
+    assert!(matches!(
+        h.candidate_retired(&o("ret1"))[..],
+        [HandoffEffect::Settle {
+            outcome: Outcome::Returned { .. },
+            ..
+        }]
+    ));
+    assert!(h.receipt(&o("ret1")).unwrap().state.is_terminal());
+}
+
 // ---- return -------------------------------------------------------------
 
 #[test]
