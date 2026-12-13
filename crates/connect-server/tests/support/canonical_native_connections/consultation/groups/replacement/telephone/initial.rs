@@ -1046,6 +1046,14 @@ enum UnansweredEnd {
 async fn production_initial_telephone_busy_ends_failed_in_public_status() {
     unanswered_public_status_case(UnansweredEnd::Busy).await;
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_telephone_no_answer_ends_failed_in_public_status() {
+    unanswered_public_status_case(UnansweredEnd::NoAnswer).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_telephone_cancel_while_ringing_ends_cancelled_in_public_status() {
+    unanswered_public_status_case(UnansweredEnd::CancelWhileRinging).await;
+}
 async fn unanswered_public_status_case(mode: UnansweredEnd) {
     let ConfiguredInitial { f, peer, .. } =
         configured_initial(None, if mode == UnansweredEnd::NoAnswer { 3 } else { 30 }).await;
