@@ -748,23 +748,265 @@ fn revocation_while_a_return_waits_drops_the_restored_route() {
 }
 
 #[test]
-fn a_lost_binding_revokes_only_an_unapplied_consultation() {
-    let s = fixture();
+fn a_lost_binding_before_apply_revokes_the_consultation() {
+    let mut s = fixture();
     let mut h = Handoffs::new(16);
     accepted(h.consult(&s, consult_request("k1", false)));
-    let fx = h.binding_lost(&o("k1"));
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("b"));
     assert!(fx.contains(&HandoffEffect::Settle {
         original: o("k1"),
         outcome: Outcome::Revoked
     }));
+    assert_eq!(h.live_records(), 0);
+    // A connection that is not a party changes nothing.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
-    assert!(h.binding_lost(&o("k1")).is_empty());
+    assert!(h.binding_lost(&mut s, &o("k1"), &c("x")).is_empty());
+}
+
+fn ended(fx: &[HandoffEffect], revoked: &str) -> bool {
+    fx.contains(&HandoffEffect::ContextEnded {
+        consultation: o("k1"),
+        revoked: c(revoked),
+    })
+}
+
+#[test]
+fn revoking_the_agent_during_an_applied_consultation_fences_and_ends_it() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("a"));
+    // The agent's routes and sending stop in this turn.
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("a") || x.receiver == c("a")));
+    assert_eq!(
+        s.attachment(&c("a")).unwrap().state,
+        AttachmentState::Retired
+    );
+    // The consultant, private for life, is closed with the context.
+    assert_eq!(
+        s.attachment(&c("b")).unwrap().state,
+        AttachmentState::Retired
+    );
+    assert!(fx.contains(&HandoffEffect::CloseCandidate {
+        original: o("k1"),
+        candidate: c("b")
+    }));
+    assert!(fx.contains(&HandoffEffect::StopHold {
+        original: o("k1"),
+        remote: c("r")
+    }));
+    assert!(ended(&fx, "a"));
+    // The customer is left with nobody: the application gets a notice.
+    assert!(fx.contains(&HandoffEffect::RemoteAlone {
+        original: o("k1"),
+        remote: c("r")
+    }));
+    assert_eq!(h.phase(&o("k1")), None);
+    assert_eq!(h.consultation_of(&c("r")), None);
+    // The routes outside the private set are untouched; nothing from the
+    // old grant comes back.
+    assert_eq!(
+        edges(&s),
+        [("r".to_string(), "x".to_string())].into_iter().collect()
+    );
+    assert_eq!(
+        h.return_to_retained(&mut s, return_request("ret1")),
+        Err(HandoffError::UnknownOriginal)
+    );
+}
+
+#[test]
+fn revoking_the_consultant_during_an_applied_consultation_returns_the_agent() {
+    // The validator's case: the agent is still fully authorized, so the end
+    // works like an automatic return instead of leaving only r->x.
+    let mut s = fixture();
+    let before = edges(&s);
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("b"));
+    assert_eq!(
+        s.attachment(&c("b")).unwrap().state,
+        AttachmentState::Retired
+    );
+    assert!(ended(&fx, "b"));
+    assert!(!fx
+        .iter()
+        .any(|x| matches!(x, HandoffEffect::RemoteAlone { .. })));
+    assert_eq!(edges(&s), before, "agent and customer reconnected");
+    assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn the_automatic_return_rechecks_each_route_by_direction() {
+    // During the consultation the supervisor lost receive permission and the
+    // customer was muted: a->x and r->a stay withdrawn, a->r comes back.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    for (who, what) in [
+        ("supervisor", Withdrawal::Receive),
+        ("customer", Withdrawal::Send),
+    ] {
+        let epoch = s.epoch(&p(who)) + 1;
+        s.withdraw(&p(who), what, epoch);
+        h.withdrawn(&s, &p(who), what);
+    }
+    h.binding_lost(&mut s, &o("k1"), &c("b"));
+    assert!(
+        has(&s, "a", "r"),
+        "the muted customer still hears the agent"
+    );
+    assert!(!has(&s, "r", "a"));
+    assert!(!has(&s, "a", "x"));
+}
+
+#[test]
+fn an_automatic_return_blocked_by_a_cut_waits_for_that_cut() {
+    let mut s = fixture();
+    s.attach(c("x2"), p("supervisor")).unwrap();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    s.admit(MoveRequest {
+        original: o("m1"),
+        digest: "d-m1".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("supervisor"),
+            old: c("x"),
+            new: c("x2"),
+        },
+        required: vec![tx()],
+        deadline: 100,
+        drain: None,
+        durable: false,
+        successor_may_receive: set(&["r"]),
+    })
+    .unwrap();
+    let g = s.attachment(&c("x2")).unwrap().generation;
+    s.observe_ready(&o("m1"), &tx(), g);
+    s.begin_cut(&o("m1"), 2).unwrap();
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("b"));
+    assert!(!ended(&fx, "b"));
+    assert_eq!(
+        h.phase(&o("k1")),
+        Some(&ConsultPhase::Ending { revoked: c("b") })
+    );
+    assert_eq!(violation(&s, &h), None);
+    let fx = h
+        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+        .unwrap();
+    assert!(ended(&fx, "b"));
+    assert!(has(&s, "a", "r") && has(&s, "r", "a") && has(&s, "a", "x"));
+}
+
+#[test]
+fn revoking_the_remote_fences_it_and_keeps_the_private_floor() {
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("r"));
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("r") || x.receiver == c("r")));
+    assert!(!fx
+        .iter()
+        .any(|x| matches!(x, HandoffEffect::ContextEnded { .. })));
     assert!(matches!(
         h.phase(&o("k1")),
         Some(ConsultPhase::Active { .. })
     ));
+    assert!(has(&s, "a", "b") && has(&s, "b", "a"));
+    assert_eq!(violation(&s, &h), None);
+}
+
+#[test]
+fn revoking_a_private_party_while_a_handoff_waits_ends_the_context() {
+    // Before the cut: the handoff is revoked with the context.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    applied(&mut s, &mut h);
+    accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("b"));
+    assert!(ended(&fx, "b"));
+    assert!(s.phase(&o("h1")).unwrap().is_terminal());
+    assert_eq!(h.live_records(), 0);
+
+    // During the cut, and it does not publish: the context ends with the
+    // outcome instead of going back to Active.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let fx = h.binding_lost(&mut s, &o("k1"), &c("a"));
+    assert!(!ended(&fx, "a"));
+    assert!(!s.attachment(&c("a")).unwrap().sends);
+    let fx = h
+        .cut_completed(&mut s, &o("h1"), CutOutcome::Unpublished, 3)
+        .unwrap();
+    assert!(ended(&fx, "a"), "{fx:?}");
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("a") || x.receiver == c("a")));
+    assert_eq!(h.live_records(), 0);
+
+    // During the cut, and it publishes with the consultant revoked: the
+    // consultation is handed off but nothing is mapped onto the fenced
+    // successor.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    h.binding_lost(&mut s, &o("k1"), &c("b"));
+    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("b") || x.receiver == c("b")));
+    assert_eq!(h.live_records(), 0);
+}
+
+#[test]
+fn a_successor_revoked_during_a_leave_cut_settles_revoked_not_success() {
+    // The validator's case: the consultant is revoked while a Leave handoff
+    // cut is in flight, and the cut publishes.
+    let mut s = fixture();
+    let mut h = Handoffs::new(16);
+    cut_in_flight(&mut s, &mut h, Disposition::Leave);
+    h.binding_lost(&mut s, &o("k1"), &c("b"));
+    let fx = h
+        .cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .unwrap();
+    let rg = match s.phase(&o("h1")) {
+        Some(MovePhase::Alone {
+            route_generation, ..
+        }) => *route_generation,
+        other => panic!("{other:?}"),
+    };
+    assert!(fx.contains(&HandoffEffect::Settle {
+        original: o("h1"),
+        outcome: Outcome::RevokedAtCut {
+            route_generation: rg
+        }
+    }));
+    // One finish record for the admission: the executor's success is gone.
+    assert!(!fx.iter().any(|x| matches!(
+        x,
+        HandoffEffect::Session(Effect::Settle { original, .. }) if original == &o("h1")
+    )));
+    assert_eq!(h.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
+    assert!(fx.contains(&HandoffEffect::RemoteAlone {
+        original: o("h1"),
+        remote: c("r")
+    }));
+    // The cut stands; no route was installed for the revoked party.
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("b") || x.receiver == c("b")));
+    assert!(!s
+        .edges()
+        .any(|x| x.source == c("a") || x.receiver == c("a")));
+    assert_eq!(h.live_records(), 0);
 }
 
 // ---- return -------------------------------------------------------------
@@ -983,6 +1225,7 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                 77..=84 => 10,
                 85..=86 => 11,
                 87..=88 => 12,
+                89..=90 => 14,
                 _ => 13,
             };
             log.push(format!("t={now} op={op}"));
@@ -1076,6 +1319,10 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                     s.withdraw(&who, what, epoch);
                     h.withdrawn(&s, &who, what);
                     h.observe_move(&mut s, &o("h1"));
+                }
+                14 => {
+                    let victim = c(rng.pick(&["r", "a", "b"]));
+                    h.binding_lost(&mut s, &o("k1"), &victim);
                 }
                 _ => {
                     // Another path subscribes, asking the guard first; or

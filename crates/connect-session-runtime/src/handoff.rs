@@ -40,7 +40,9 @@
 //! waits for the ordered writer's own report on its `RecordIntent`.
 //!
 //! Seams. Credential binding and the source lease come from the shared
-//! `binding` module ([`Handoffs::binding_lost`]). The private floor is
+//! `binding` module: its fences arrive at [`Handoffs::binding_lost`], which
+//! fences the connection at once and ends an applied context when the agent
+//! or the consultant lost its credential. The private floor is
 //! enforced by [`Handoffs::admits`] until the Session's permitted-set gate
 //! carries it.
 //!
@@ -52,8 +54,8 @@
 //! [`Handoffs::cut_completed`], the event that unblocks it.
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::{
-    CutOutcome, Disposition, MoveRequest, MoveVariant, Readiness, ReadyOutcome, RoleScope,
-    TimerKind,
+    CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness, ReadyOutcome,
+    RoleScope, TimerKind,
 };
 use crate::receipts::{Receipt, ReceiptIndex, ReceiptState};
 use crate::session::{
@@ -150,6 +152,9 @@ pub enum ConsultPhase {
     Restoring { handoff: OriginalId },
     /// A return is restoring the held programme.
     Returning { ret: OriginalId },
+    /// A private party's credential was revoked and the context is ending;
+    /// the agent's held routes wait for a cut in flight on a receiver.
+    Ending { revoked: ConnectionId },
 }
 
 impl ConsultPhase {
@@ -197,6 +202,12 @@ pub enum Outcome {
     Cancelled,
     Expired,
     Revoked,
+    /// A linked handoff's cut published, but its successor's credential was
+    /// revoked while the cut was in flight. The cut cannot be undone; no
+    /// route was installed for the successor.
+    RevokedAtCut {
+        route_generation: u64,
+    },
     Refused(&'static str),
 }
 
@@ -211,7 +222,7 @@ impl Outcome {
             },
             Self::Cancelled => ReceiptState::Cancelled,
             Self::Expired => ReceiptState::Expired,
-            Self::Revoked => ReceiptState::Revoked,
+            Self::Revoked | Self::RevokedAtCut { .. } => ReceiptState::Revoked,
             Self::Refused(why) => ReceiptState::Refused(why),
         }
     }
@@ -271,6 +282,24 @@ pub enum HandoffEffect {
         original: OriginalId,
         candidate: ConnectionId,
     },
+    /// Durable, journal only: an applied consultation's private context
+    /// ended because a private party's credential was revoked. One journal
+    /// append for the parties and no write to the operation row. It exists
+    /// because such an end has no admission of its own: a second `Settle` on
+    /// the consultation's original would give one admission two finish
+    /// records. The consultation's receipt keeps its `Applied` outcome.
+    ContextEnded {
+        consultation: OriginalId,
+        revoked: ConnectionId,
+    },
+    /// Notice to the application, not durable: the retained remote has no
+    /// party left to talk to (the agent was revoked, or a handoff's
+    /// successor was revoked at the cut). What to do (for example requeue
+    /// the caller) is the application's decision.
+    RemoteAlone {
+        original: OriginalId,
+        remote: ConnectionId,
+    },
     /// Durable: record the outcome. Scheduled outside the media turn.
     Settle {
         original: OriginalId,
@@ -329,6 +358,14 @@ struct Consultation {
     /// primary when the audience applied.
     held: Vec<Edge>,
     applied_generation: u64,
+    /// A private party's credential was revoked while a linked handoff cut
+    /// was in flight: if the cut does not publish, the context ends instead
+    /// of going back to `Active`.
+    ending: Option<ConnectionId>,
+    /// Permissions of the held routes as they stood at apply, minus the
+    /// withdrawals reported since: an end after a revocation puts back only
+    /// what still passes.
+    grants: Grants,
 }
 
 /// What a consultation-linked handoff needs after it publishes.
@@ -622,6 +659,8 @@ impl Handoffs {
                 epochs,
                 held: Vec::new(),
                 applied_generation: 0,
+                ending: None,
+                grants: Grants::default(),
             },
         );
         Ok(Admitted::Accepted(effects))
@@ -756,6 +795,7 @@ impl Handoffs {
         self.pending.remove(original);
         let route_generation = s.route_generation();
         let k = self.consultations.get_mut(original).expect("checked above");
+        k.grants = Grants::resolve(s, held.iter().flat_map(|e| [&e.source, &e.receiver]));
         k.held = held;
         k.applied_generation = route_generation;
         k.phase = ConsultPhase::Active { route_generation };
@@ -980,6 +1020,48 @@ impl Handoffs {
     ) -> Result<Vec<HandoffEffect>, MoveError> {
         let mut effects: Vec<HandoffEffect> =
             session(s.complete_cut(original, outcome, now)?).collect();
+        // A linked handoff whose successor was revoked while its cut was in
+        // flight settles as revoked, not as a success, with the generation
+        // the cut published.
+        let revoked_successor = self.links.get(original).is_some_and(|l| {
+            self.consultations
+                .get(&l.consultation)
+                .is_some_and(|k| k.ending.as_ref() == Some(&k.request.candidate))
+        });
+        if revoked_successor {
+            let published = s.phase(original).and_then(|p| match p {
+                MovePhase::Draining {
+                    route_generation, ..
+                }
+                | MovePhase::Alone {
+                    route_generation, ..
+                } => Some(*route_generation),
+                _ => None,
+            });
+            if let Some(route_generation) = published {
+                let digest = s
+                    .receipt(original)
+                    .map(|r| r.digest.clone())
+                    .unwrap_or_default();
+                effects.retain(|e| {
+                    !matches!(e, HandoffEffect::Session(Effect::Settle { original: o, .. }) if o == original)
+                });
+                let outcome = Outcome::RevokedAtCut { route_generation };
+                self.receipts.accept(original, &digest);
+                self.receipts.set(original, outcome.receipt());
+                effects.push(HandoffEffect::Settle {
+                    original: original.clone(),
+                    outcome,
+                });
+                let k = &self.consultations[&self.links[original].consultation];
+                if live(s, &k.request.remote) {
+                    effects.push(HandoffEffect::RemoteAlone {
+                        original: original.clone(),
+                        remote: k.request.remote.clone(),
+                    });
+                }
+            }
+        }
         effects.extend(self.observe_move(s, original));
         effects.extend(self.retry_pending(s, now));
         Ok(effects)
@@ -1011,11 +1093,15 @@ impl Handoffs {
             }
             Some(p) if p.is_terminal() => {
                 self.links.remove(original);
-                if let Some(k) = self.consultations.get_mut(&cid) {
-                    k.phase = ConsultPhase::Active {
-                        route_generation: k.applied_generation,
-                    };
+                let Some(k) = self.consultations.get_mut(&cid) else {
+                    return Vec::new();
+                };
+                if let Some(revoked) = k.ending.clone() {
+                    return self.end_context(s, &cid, revoked);
                 }
+                k.phase = ConsultPhase::Active {
+                    route_generation: k.applied_generation,
+                };
                 Vec::new()
             }
             _ => Vec::new(),
@@ -1270,6 +1356,10 @@ impl Handoffs {
                 ConsultPhase::Restoring { .. } => {
                     effects.extend(self.restore_after_handoff(s, &original))
                 }
+                ConsultPhase::Ending { ref revoked } => {
+                    let revoked = revoked.clone();
+                    effects.extend(self.end_context(s, &original, revoked))
+                }
                 ConsultPhase::Preparing => {
                     // Busy re-queues itself; any other refusal waits for its
                     // deadline, cancellation or revocation.
@@ -1296,17 +1386,140 @@ impl Handoffs {
         self.abandon(&cid, Outcome::Revoked)
     }
 
-    /// Seam for the shared `binding` module (credential binding and source
-    /// lease). When it reports that a consultation's credential was revoked
-    /// or its source lease ran out, call this. Before the audience applies
-    /// the consultation is revoked; after, the private floor stays until an
-    /// authorized return or handoff ends it, as for a departure. This module
-    /// does not model the binding itself.
-    pub fn binding_lost(&mut self, consultation: &OriginalId) -> Vec<HandoffEffect> {
-        match self.consultations.get(consultation) {
-            Some(k) if !k.phase.private_floor() => self.abandon(consultation, Outcome::Revoked),
-            _ => Vec::new(),
+    /// Seam for the shared `binding` module: a `Fence` whose holder is a
+    /// consultation party's entry (credential revoked or source lease ended)
+    /// lands here with the fenced connection.
+    ///
+    /// - Before the audience applies, the consultation is revoked.
+    /// - After it applied, the connection's routes and sending are fenced in
+    ///   this turn ([`Session::detach`]). If it was the agent (primary) or the
+    ///   consultant (candidate), the private context ends: at once when it is
+    ///   `Active`; after the outcome of a linked handoff cut in flight; and a
+    ///   handoff that has not cut is revoked with it. A handoff or return
+    ///   already restoring finishes without the fenced connection. If it was
+    ///   the remote, the floor stays, as for a departure.
+    ///
+    /// Ending the context closes the candidate (private for life) and stops
+    /// the hold. If the consultant was revoked it works like an automatic
+    /// return: the agent's held routes come back where they still pass the
+    /// current direction-aware checks. If the agent was revoked the remote
+    /// is left alone and [`HandoffEffect::RemoteAlone`] tells the
+    /// application. A linked handoff whose successor was revoked while its
+    /// cut was in flight settles as [`Outcome::RevokedAtCut`] when the cut
+    /// publishes; read its status from [`Handoffs::receipt`], which then
+    /// holds the revoked answer while the executor's receipt still says
+    /// published.
+    pub fn binding_lost(
+        &mut self,
+        s: &mut Session,
+        consultation: &OriginalId,
+        connection: &ConnectionId,
+    ) -> Vec<HandoffEffect> {
+        let Some(k) = self.consultations.get_mut(consultation) else {
+            return Vec::new();
+        };
+        let private = connection == &k.request.primary || connection == &k.request.candidate;
+        if !private && connection != &k.request.remote {
+            return Vec::new();
         }
+        if !k.phase.private_floor() {
+            return self.abandon(consultation, Outcome::Revoked);
+        }
+        let phase = k.phase.clone();
+        if private {
+            k.ending = Some(connection.clone());
+        }
+        let mut effects: Vec<HandoffEffect> = session(s.detach(connection)).collect();
+        if !private {
+            return effects;
+        }
+        match phase {
+            ConsultPhase::Active { .. } => {
+                effects.extend(self.end_context(s, consultation, connection.clone()))
+            }
+            // The detach revoked a move that had not cut; one in flight ends
+            // the context when its outcome is known.
+            ConsultPhase::Committing { handoff } => effects.extend(self.observe_move(s, &handoff)),
+            // Restoration skips connections that are no longer live and ends
+            // the context when it completes.
+            _ => {}
+        }
+        effects
+    }
+
+    /// End an applied context after a private party's credential was revoked.
+    fn end_context(
+        &mut self,
+        s: &mut Session,
+        cid: &OriginalId,
+        revoked: ConnectionId,
+    ) -> Vec<HandoffEffect> {
+        let Some(k) = self.consultations.get(cid) else {
+            return Vec::new();
+        };
+        let (primary, candidate, remote) = (
+            k.request.primary.clone(),
+            k.request.candidate.clone(),
+            k.request.remote.clone(),
+        );
+        let agent_revoked = revoked == primary;
+        // The consultant was revoked: end like an automatic return. The
+        // agent's held routes come back where they still pass the current
+        // direction-aware checks; none is restored on the old grant alone.
+        let mut restored = Vec::new();
+        if !agent_revoked && live(s, &primary) {
+            let mut changes: BTreeMap<ConnectionId, Programme> = BTreeMap::new();
+            let mut own = programme(s, &primary);
+            own.retain(|(source, _)| source != &candidate);
+            changes.insert(primary.clone(), own);
+            for edge in &k.held {
+                if k.grants.route(s, &edge.source, &edge.receiver) {
+                    changes
+                        .entry(edge.receiver.clone())
+                        .or_insert_with(|| programme(s, &edge.receiver))
+                        .insert((edge.source.clone(), edge.track.clone()));
+                }
+            }
+            match set_programmes(s, changes) {
+                Ok(effects) => restored = effects,
+                Err(MoveError::Busy) => {
+                    if let Some(k) = self.consultations.get_mut(cid) {
+                        k.phase = ConsultPhase::Ending { revoked };
+                    }
+                    self.pending.insert(cid.clone());
+                    return Vec::new();
+                }
+                Err(other) => debug_assert!(false, "end restoration refused: {other:?}"),
+            }
+        }
+        self.forget(cid);
+        let candidate_live = live(s, &candidate);
+        let mut effects: Vec<HandoffEffect> = session(restored)
+            .chain(session(s.detach(&candidate)))
+            .collect();
+        if candidate_live {
+            effects.push(HandoffEffect::CloseCandidate {
+                original: cid.clone(),
+                candidate,
+            });
+        }
+        if live(s, &remote) {
+            effects.push(HandoffEffect::StopHold {
+                original: cid.clone(),
+                remote: remote.clone(),
+            });
+            if agent_revoked {
+                effects.push(HandoffEffect::RemoteAlone {
+                    original: cid.clone(),
+                    remote,
+                });
+            }
+        }
+        effects.push(HandoffEffect::ContextEnded {
+            consultation: cid.clone(),
+            revoked,
+        });
+        effects
     }
 
     /// A policy owner published a new epoch for `participant` (call after
@@ -1327,6 +1540,9 @@ impl Handoffs {
         }
         for r in self.returns.values_mut() {
             r.grants.record(participant, withdrawal, epoch);
+        }
+        for k in self.consultations.values_mut() {
+            k.grants.record(participant, withdrawal, epoch);
         }
         let revoked: Vec<OriginalId> = self
             .consultations
