@@ -1,6 +1,13 @@
 //! Persist only the exact output of the authorized local adapter setter.
 use super::*;
-use connect_protocol::native_streams::QualityObservation;
+use connect_protocol::{native_gates::GateObservation, native_streams::QualityObservation};
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Observed {
+    Quality(QualityObservation),
+    Gates(GateObservation),
+}
 
 pub(super) fn details(
     bytes: &[u8],
@@ -8,8 +15,20 @@ pub(super) fn details(
     generation: Option<u64>,
     expected_revision: Option<u64>,
 ) -> Result<Value> {
-    let observed: QualityObservation =
-        serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
+    let captured: Observed = serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
+    let observed = match captured {
+        Observed::Gates(gates) => {
+            gates.validate_receipt().map_err(|_| Error::storage())?;
+            if gates.connection_id != connection
+                || generation.is_some_and(|issued| gates.connection_generation != issued)
+                || expected_revision.and_then(|r| r.checked_add(1)) != Some(gates.stream_revision)
+            {
+                return Err(Error::storage());
+            }
+            return serde_json::to_value(gates).map_err(|_| Error::storage());
+        }
+        Observed::Quality(quality) => quality,
+    };
     observed.validate().map_err(|_| Error::storage())?;
     if observed.connection_id != connection
         || generation.is_some_and(|issued| observed.connection_generation != issued)
@@ -21,6 +40,16 @@ pub(super) fn details(
 }
 
 impl Open {
+    pub(crate) fn gates(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        observed: &GateObservation,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        plan.require_gate(observed)?;
+        self.control_result(journal, plan, observed)
+    }
+
     pub(crate) fn quality_conflict(
         &self,
         journal: Arc<dyn JournalWriter>,

@@ -58,11 +58,11 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
         assert!(slot.confirm_quality(&control, 700).is_err());
         let _writer = f.store.connection().unwrap();
         if revision == 2 {
-            assert!(control.quality_read(&f.store, &proof).is_err());
+            assert!(control.local_update_read(&f.store, &proof).is_err());
             assert!(slot.dispatch(&control).is_err());
             continue;
         }
-        let read = control.quality_read(&f.store, &proof).unwrap();
+        let read = control.local_update_read(&f.store, &proof).unwrap();
         assert!(read.current());
         assert_eq!(read.target().connection.connection_id, wire.connection_id);
         slot.dispatch(&control).unwrap();

@@ -128,7 +128,7 @@ pub(super) fn admit(
                 connect_protocol::native_streams::Command::End
                     | connect_protocol::native_streams::Command::Subscribe
                     | connect_protocol::native_streams::Command::Unsubscribe
-            ) || intent.quality_interval_ms().is_some() =>
+            ) || intent.local_update() =>
         {
             let binding = binding()?;
             let caller = Caller::of(binding.credential_id(), &binding);
