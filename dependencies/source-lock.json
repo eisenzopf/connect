@@ -4034,6 +4034,12 @@
       "path": "patches/rvoip/connect-skip-unchanged-reconciliation.patch",
       "sha256": "9586c076f3f2a3a09590a3a1151591861df74ef21dbd19bf8756fe351c326046",
       "source": "Skip Session reconciliation only for an unchanged committed selector with no routing or resource change and no outstanding operation. Preserve exact routing-only commits, held observations, future publishers and the signed offer protocol."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-catalog-busy-probe.patch",
+      "sha256": "089cffa67dd5d41f866afd25b90bc86f33ae937c7075555a6de3973f37cddcc3",
+      "source": "Isolated test-support diagnostic for the PCMA declaration. Tag an actual lock refusal within one signed attempt and optionally hold the real Session metadata at its nonblocking acquisition. No production lock, IO or authority changes."
     }
   ]
 }
