@@ -34,6 +34,19 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         .issue(&actor, scope.clone(), crate::now() + 600)
         .unwrap()
         .id;
+    let mut metadata = scope.clone();
+    metadata.operations = vec!["connection.end".into()];
+    let renewed = f
+        .store
+        .issue(&actor, metadata.clone(), crate::now() + 600)
+        .unwrap()
+        .id;
+    metadata.recipients = vec![actor.clone()];
+    let narrowed = f
+        .store
+        .issue(&actor, metadata, crate::now() + 600)
+        .unwrap()
+        .id;
     let db = open(&f);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     f.store.bind_session_writer(&db).unwrap();
@@ -66,6 +79,12 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         payload: serde_json::json!({"reason_code":1000,"reason":"finished"}),
     };
     signed.command = PeerCommand::NativeStream(wire.clone());
+    let mut alternate = signed.clone();
+    alternate.credentials = vec![renewed];
+    assert!(
+        grant(&f, &alternate, None).is_err(),
+        "metadata permission cannot dispatch physical End"
+    );
     let mut changed = signed.clone();
     changed.command = PeerCommand::NativeStream(Intent {
         by_participant: Some(f.pids[0].clone()),
@@ -245,6 +264,15 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     assert_eq!(replay.offer_record(), Some("end-only"));
     assert!(f.store.prepare_session_control(&replay).is_err());
     drop(replay);
+    let metadata = grant(&f, &alternate, Some(&original)).unwrap().unwrap();
+    assert_eq!(metadata.offer_record(), Some("end-only"));
+    assert!(f.store.prepare_session_control(&metadata).is_err());
+    drop(metadata);
+    alternate.credentials = vec![narrowed];
+    assert!(
+        grant(&f, &alternate, Some(&original)).is_err(),
+        "original recipients are still required"
+    );
     assert!(matches!(grant(&f,&changed,Some(&original)),Err(e) if e.code=="conflict"));
     original.command = RuntimeConnectionCommand::Offer;
     assert!(grant(&f, &signed, Some(&original)).is_err());
