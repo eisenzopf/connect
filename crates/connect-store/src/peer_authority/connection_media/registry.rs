@@ -1,0 +1,153 @@
+//! A weak secondary index into live Session attempts. Never retains a
+//! credential, physical activation, or SQL reader. Publishing the phase and
+//! withdrawing the old roster stamp share one Session-local critical section.
+use super::*;
+use crate::runtime_membership::{Generation, Withdrawals};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    sync::Mutex,
+};
+
+struct Session {
+    conversation: String,
+    members: HashMap<String, Weak<NativeMediaOrigin>>,
+    generation: Generation,
+}
+type Lane = Mutex<HashMap<String, Session>>;
+pub(crate) struct Registry {
+    hash: RandomState,
+    lanes: [Lane; 64],
+}
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            hash: RandomState::new(),
+            lanes: std::array::from_fn(|_| Lane::default()),
+        }
+    }
+}
+impl Registry {
+    fn lane(&self, sid: &str) -> &Lane {
+        &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
+    }
+
+    pub(super) fn publish(
+        &self,
+        origin: &Arc<NativeMediaOrigin>,
+        set: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let id = origin.connection_id();
+        let sid = origin.session_id();
+        let mut old = Withdrawals::default();
+        let mut lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        if let Some(session) = lane.get(sid) {
+            if session.conversation != origin.conversation_id() || session.members.contains_key(id)
+            {
+                return Err(Error::new(
+                    "conflict",
+                    "Session already owns this public connection",
+                ));
+            }
+        }
+        if let Some(current) = lane.get_mut(sid) {
+            old.invalidate(&std::mem::take(&mut current.generation));
+        }
+        set()?;
+        let session = lane.entry(sid.to_owned()).or_insert_with(|| Session {
+            conversation: origin.conversation_id().to_owned(),
+            members: HashMap::new(),
+            generation: Generation::default(),
+        });
+        session
+            .members
+            .insert(id.to_owned(), Arc::downgrade(origin));
+        Ok(())
+    }
+
+    pub(super) fn remove(&self, origin: &Arc<NativeMediaOrigin>, end: impl FnOnce()) {
+        let sid = origin.session_id();
+        let mut old = Withdrawals::default();
+        let mut lane = self.lane(sid).lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = lane.get_mut(sid) else {
+            end();
+            return;
+        };
+        let name = origin.connection_id();
+        if session
+            .members
+            .get(name)
+            .is_some_and(|item| item.ptr_eq(&Arc::downgrade(origin)))
+        {
+            old.invalidate(&std::mem::take(&mut session.generation));
+            session.members.remove(name);
+            if session.members.is_empty() {
+                lane.remove(sid);
+            }
+        }
+        end();
+    }
+
+    fn snapshot(
+        &self,
+        cid: &str,
+        sid: &str,
+    ) -> Result<Option<(Vec<Arc<NativeMediaOrigin>>, Generation)>> {
+        let guard = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        let Some(session) = guard.get(sid) else {
+            return Ok(None);
+        };
+        if session.conversation != cid {
+            return Err(Error::forbidden());
+        }
+        let members = session
+            .members
+            .values()
+            .map(|live| live.upgrade().ok_or_else(Error::forbidden))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some((members, session.generation.clone())))
+    }
+}
+
+impl Store {
+    pub(crate) fn session_roster(
+        &self,
+        cid: &str,
+        sid: &str,
+    ) -> Result<(Vec<Arc<NativeMediaOrigin>>, Generation)> {
+        let owner = self.require_runtime_owner()?;
+        let (origins, stamp) = owner
+            .session_offers
+            .snapshot(cid, sid)?
+            .ok_or_else(Error::forbidden)?;
+        for origin in &origins {
+            check_original_runtime(origin, &owner)?;
+            if origin.session_offer_live() != Some(true) {
+                return Err(Error::forbidden());
+            }
+        }
+        if !stamp.current() {
+            return Err(Error::new("authority-busy", "Session roster changed"));
+        }
+        Ok((origins, stamp))
+    }
+
+    pub(crate) fn session_origins(
+        &self,
+        cid: &str,
+        sid: &str,
+    ) -> Result<Vec<Arc<NativeMediaOrigin>>> {
+        let owner = self.require_runtime_owner()?;
+        let Some((mut origins, stamp)) = owner.session_offers.snapshot(cid, sid)? else {
+            return Ok(Vec::new());
+        };
+        origins.retain(|origin| {
+            origin.session_offer_live() == Some(true)
+                && check_original_runtime(origin, &owner).is_ok()
+        });
+        if !stamp.current() {
+            return Err(Error::new("authority-busy", "Session roster changed"));
+        }
+        Ok(origins)
+    }
+}

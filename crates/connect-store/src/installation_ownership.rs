@@ -87,6 +87,7 @@ pub struct InstallationOwnership {
     facts: crate::authority_facts::Facts,
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
+    pub(crate) session_offers:crate::peer_authority::SessionOffers,
     pub(crate) session_writer:OnceLock<Weak<connect_durable::Durable>>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
@@ -181,6 +182,7 @@ impl InstallationOwnership {
             change_signals: Mutex::new(vec![]),
             facts: Default::default(),
             memberships: Default::default(),
+            session_offers:Default::default(),
             session_writer:Default::default(),
             credential_generations: Default::default(),
             #[cfg(test)]
