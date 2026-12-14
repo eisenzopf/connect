@@ -1531,6 +1531,9 @@ impl MediaPolicy for Policy {
         original: &rvoip_core::staged_streams::old_video_freeze::OldVideoRestoreScope,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
+        if let Some(i)=held.downcast_ref::<owner_video::cleanup::Restore>() {
+            return i.control(self,scope,original);
+        }
         let invocation = held
             .downcast_ref::<crate::canonical_replacement::discard::RestoreInvocation>()
             .ok_or(StreamControlError::Authority)?;

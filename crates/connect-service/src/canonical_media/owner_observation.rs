@@ -160,15 +160,19 @@ fn audience(
         ) => {}
         _ => return Err(Error::forbidden()),
     }
-    let expected_audio: BTreeSet<_> = offer["streams_offered"]
+    let expected: BTreeSet<_> = offer["streams_offered"]
         .as_array()
         .ok_or_else(Error::forbidden)?
         .iter()
-        .filter(|s| s["kind"] == "audio" && s["direction"] != "sendonly")
+        .filter(|s| {
+            matches!(s["kind"].as_str(), Some("audio" | "video"))
+                && matches!(s["direction"].as_str(), Some("recvonly" | "sendrecv"))
+        })
         .map(|s| s["id"].as_str().ok_or_else(Error::forbidden))
         .collect::<Result<_>>()?;
-    if expected_audio.is_empty()
-        || expected_audio != streams.iter().map(|cut| cut.stream_id.as_str()).collect()
+    if expected.is_empty()
+        || expected.len() != streams.len()
+        || expected != streams.iter().map(|cut| cut.stream_id.as_str()).collect()
     {
         return Err(Error::forbidden());
     }
@@ -208,6 +212,29 @@ mod tests {
             assert!(audience(&transport, &offer, &UnsupportedAdapter, vec![]).is_err());
             assert!(audience(&transport, &rtc, &UnsupportedAdapter, vec![]).is_err());
             assert!(audience(target, &offer, &UnsupportedAdapter, vec![]).is_err());
+            let av = json!({"substrate":substrate,"streams_offered":[
+                {"id":"ear","kind":"audio","direction":"sendrecv"},
+                {"id":"eye","kind":"video","direction":"recvonly"},
+                {"id":"camera","kind":"video","direction":"sendonly"}
+            ]});
+            assert!(audience(&transport, &av, &PublicNative, vec![cursor.clone()]).is_err());
+            let mut eye = cursor.clone();
+            eye.stream_id = "eye".into();
+            eye.stream_local_id = 2;
+            assert!(audience(
+                &transport,
+                &av,
+                &PublicNative,
+                vec![cursor.clone(), eye.clone()]
+            )
+            .is_ok());
+            assert!(audience(
+                &transport,
+                &av,
+                &PublicNative,
+                vec![cursor.clone(), eye.clone(), eye]
+            )
+            .is_err());
         }
     }
 }

@@ -89,7 +89,8 @@ async fn a_signed_owner_target_answers_once_and_stays_private_until_decoder_proo
             assert_eq!(view["record_id"], record);
             match view["state"].as_str() {
                 Some("accepted") => tokio::time::sleep(Duration::from_millis(20)).await,
-                Some("preparing") => break view,
+                Some("preparing") if view["native_replacement_prepared"] == true => break view,
+                Some("preparing") => tokio::time::sleep(Duration::from_millis(20)).await,
                 _ => panic!("unexpected replacement state {view}"),
             }
         }
@@ -173,6 +174,13 @@ async fn a_signed_owner_target_answers_once_and_stays_private_until_decoder_proo
     })
     .await
     .expect("only the one reserved RTC route must retire");
+    let cancelled = signed_original_status(&mut target_peer, &cid, operation).await;
+    assert_eq!(cancelled["record_id"], record);
+    assert_eq!(
+        cancelled["native_replacement_prepared"], false,
+        "A retired original must not advertise the previous preparation"
+    );
+    assert!(cancelled.get("webrtc_public_video_phase").is_none());
     next.0.cancel();
     next.1.await.unwrap();
     while a.try_recv().is_ok() {}

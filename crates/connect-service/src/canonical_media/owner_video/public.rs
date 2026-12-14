@@ -106,6 +106,7 @@ impl Video {
             root: root.clone(),
             phase: HeldPhase::FreezeVideo(plan.clone()),
         };
+        self.retain_cleanup(&freeze, &plan)?;
         let withdrawal = if let Some(bridge) = self.bridge.as_ref() {
             Some(Box::pin(bridge.anchor(root, self, &plan, &freeze)).await?)
         } else {

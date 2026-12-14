@@ -108,7 +108,8 @@ async fn a_signed_owner_decodes_private_and_public_video() {
             assert_eq!(view["record_id"], record);
             match view["state"].as_str() {
                 Some("accepted") => tokio::time::sleep(Duration::from_millis(10)).await,
-                Some("preparing") => break view,
+                Some("preparing") if view["native_replacement_prepared"] == true => break view,
+                Some("preparing") => tokio::time::sleep(Duration::from_millis(10)).await,
                 _ => panic!("Unexpected operation {view}"),
             }
         }
@@ -249,6 +250,7 @@ async fn a_signed_owner_decodes_private_and_public_video() {
     })
     .await
     .unwrap();
+    assert_eq!(status["native_replacement_prepared"], false);
     assert_eq!(status["receiver_video_release"], *release);
     assert_eq!(status["result"]["session_revision"], revision + 1);
     timeout(Duration::from_secs(5), async {

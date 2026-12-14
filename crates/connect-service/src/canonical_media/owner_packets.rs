@@ -13,6 +13,7 @@ pub(super) struct PrivateAudio {
     operation: String,
     root: Weak<NativeMove>,
     route: Weak<AudioReplacementPreparation>,
+    video: std::sync::OnceLock<Arc<PrivateVideo>>,
     owner: MediaOwner,
     cancelled: CancellationToken,
     until: chrono::DateTime<chrono::Utc>,
@@ -42,6 +43,7 @@ impl NativeMove {
             operation,
             root: Arc::downgrade(self),
             route: Arc::downgrade(&audio),
+            video: Default::default(),
             owner,
             cancelled: self
                 .prepared
@@ -91,11 +93,14 @@ impl PacketEpoch for PrivateAudio {
     }
 }
 
-struct PrivateVideo(Arc<PrivateAudio>);
+struct PrivateVideo(Weak<PrivateAudio>);
 impl PacketEpoch for PrivateVideo {
     fn current(&self) -> bool {
-        self.0.common_current()
-            && self.0.root.upgrade().is_some_and(|root| {
+        let Some(grant) = self.0.upgrade() else {
+            return false;
+        };
+        grant.common_current()
+            && grant.root.upgrade().is_some_and(|root| {
                 root.edges.video_from_remote()
                     && root
                         .video
@@ -170,7 +175,10 @@ impl Start {
                     {
                         return Err(StreamControlError::Authority);
                     }
-                    epoch = Arc::new(PrivateVideo(grant.clone()));
+                    epoch = grant
+                        .video
+                        .get_or_init(|| Arc::new(PrivateVideo(Arc::downgrade(grant))))
+                        .clone();
                 }
             }
             (None, MediaPurpose::Control) => {}

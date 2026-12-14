@@ -1,11 +1,11 @@
 //! Canonical recovery uses the same durable operation decisions as other facades.
 mod preparation;
+mod replacement;
 use crate::{Service, StoreInvocationAuthority};
 use connect_protocol::{
     transitions::{OperationAction, OperationRecord, ReconcileOutcome},
     Error, Result,
 };
-pub(crate) use preparation::project as project_preparation;
 use rvoip_uctp::v2::{payloads::OperationReconcileOutcome, Envelope, Payload, Scope};
 
 /// The top-level ID identifies a cancel/reconcile decision; the payload ID
@@ -63,11 +63,18 @@ pub(crate) fn action(request: &Envelope) -> Result<Option<OperationAction>> {
 /// field grants media permission or proves a physical phase on its own.
 pub(crate) struct OperationObservation {
     pub record: OperationRecord,
+    session_prepared: Option<bool>,
     intent: Option<connect_protocol::webrtc_video_receive_reservation::Intent>,
     phase: Option<connect_protocol::webrtc_public_video_phase::Phase>,
     bridge: Option<connect_protocol::webrtc_public_video_bridge::Snapshot>,
 }
 impl OperationObservation {
+    pub(crate) fn project_preparation(&self, payload: &mut serde_json::Value) {
+        match self.session_prepared {
+            Some(observed) => payload["native_replacement_prepared"] = serde_json::json!(observed),
+            None => preparation::project(&self.record, payload),
+        }
+    }
     pub(crate) fn project_public_video(&self, payload: &mut serde_json::Value) {
         if let Some(intent) = &self.intent {
             payload["webrtc_video_receive_reservation"] = serde_json::json!(intent);
@@ -147,31 +154,15 @@ impl Service {
                 if !matches!(claim.action, OperationAction::Get { .. }) {
                     self.notify_changed();
                 }
-                let intent = if matches!(claim.action, OperationAction::Get { .. })
-                    && record.state != connect_protocol::transitions::OperationState::Accepted
-                {
-                    observation.video.as_deref().map(crate::canonical_media::owner_video::wire)
-                } else {
-                    None
-                };
-                use connect_protocol::transitions::OperationState;
-                let (phase,bridge)=if intent.is_none() {
-                    (None,None)
-                } else if record.state==OperationState::Completed {
-                    let value=record.result.as_ref().ok_or_else(Error::storage)?;
-                    let phase=value.get("webrtc_public_video_phase")
-                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?;
-                    let bridge=value.get("webrtc_public_video_bridge")
-                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?;
-                    (phase,bridge)
-                } else if matches!(record.state,OperationState::Preparing|OperationState::Ready|OperationState::Committing) {
-                    match self.canonical_runtime.get().and_then(|r|r.replacer.get()).and_then(|r|r.native_plan(id)) {
-                        Some(plan)=>(plan.video_phase()?,plan.bridge_snapshot()),
-                        None=>(None,None),
-                    }
-                } else {(None,None)};
-                if !current(){return Err(Error::forbidden());}
-                return Ok(OperationObservation {record,intent,phase,bridge});
+                let response = self.replacement_observation(
+                    record,
+                    observation,
+                    matches!(claim.action, OperationAction::Get { .. }),
+                )?;
+                if !current() {
+                    return Err(Error::forbidden());
+                }
+                return Ok(response);
             }
         }
         let store = self.store.clone();
@@ -193,6 +184,7 @@ impl Service {
                 return Ok((
                     OperationObservation {
                         record: snapshot.operation,
+                        session_prepared: None,
                         intent: snapshot.intent,
                         phase: snapshot.phase,
                         bridge: snapshot.bridge,
@@ -209,6 +201,7 @@ impl Service {
             Ok((
                 OperationObservation {
                     record,
+                    session_prepared: None,
                     intent: None,
                     phase: None,
                     bridge: None,
