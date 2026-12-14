@@ -176,16 +176,16 @@ impl Custody {
             }
         };
         tokio::pin!(terminal);
-        tokio::select! {biased;
+        let entry = tokio::select! {biased;
             _=&mut terminal=>return None,
-            _=self.source.adopted.cancelled()=>{},
-            _=self.cancel.cancelled()=>return None,
-            _=tokio::time::sleep_until(self.deadline)=>return None,
-        }
-        // The move's deadline and initiating credential cannot expire
-        // an adopted peer. Its own transport and origin now fence it.
+            resolved = super::adoption::resolve(
+                &self.source.installed,
+                &self.source.adopted,
+                &self.cancel,
+                self.deadline,
+            )=>resolved?,
+        };
         let endpoint = self.endpoint.upgrade()?;
-        let entry = self.source.installed.get()?.upgrade()?;
         runtime
             .await_successor_end(&self.source.id, &entry, &endpoint, terminal)
             .await
