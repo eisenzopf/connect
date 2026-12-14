@@ -9,6 +9,8 @@ use crate::runtime_journal::offer::Acceptance;
 pub enum RuntimeConnectionCommand {
     Offer,
     End([u8; 32]),
+    Subscribe([u8; 32]),
+    Unsubscribe([u8; 32]),
 }
 
 impl RuntimeConnectionCommand {
@@ -16,6 +18,8 @@ impl RuntimeConnectionCommand {
         match self {
             Self::Offer => "connection.offer",
             Self::End(_) => "connection.end",
+            Self::Subscribe(_) => "stream.subscribe",
+            Self::Unsubscribe(_) => "stream.unsubscribe",
         }
     }
 }
@@ -158,7 +162,7 @@ impl RuntimeOffer {
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         if let PeerCommand::NativeStream(intent) = &request.command {
             let generation = self.current(store, c, meta)?;
-            self.require_end(intent)?;
+            self.require_control(intent)?;
             let scopes = self.scopes_in(AuthorityMode::Read)?;
             return Ok((scopes, meta.actor.expires_at, generation));
         }

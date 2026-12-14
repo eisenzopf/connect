@@ -1,4 +1,4 @@
-//! A fresh End needs the exact published physical origin. An original
+//! An ordinary Session control needs the exact published physical origin. An original
 //! receipt only authorizes observation under today's caller permissions.
 use super::*;
 use crate::runtime_membership::{ConnectionScope, Generation};
@@ -8,7 +8,10 @@ fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
     let PeerCommand::NativeStream(intent) = &request.command else {
         return Err(Error::forbidden());
     };
-    if intent.command != Command::End {
+    if !matches!(
+        intent.command,
+        Command::End | Command::Subscribe | Command::Unsubscribe
+    ) {
         return Err(Error::forbidden());
     }
     intent.validate()?;
@@ -24,12 +27,14 @@ fn digest(wire: &Intent) -> Result<[u8; 32]> {
 }
 
 impl RuntimeOffer {
-    pub fn require_end(&self, wire: &Intent) -> Result<()> {
-        let RuntimeConnectionCommand::End(original) = self.command else {
-            return Err(Error::forbidden());
+    pub fn require_control(&self, wire: &Intent) -> Result<()> {
+        let original = match (self.command, wire.command) {
+            (RuntimeConnectionCommand::End(hash), Command::End)
+            | (RuntimeConnectionCommand::Subscribe(hash), Command::Subscribe)
+            | (RuntimeConnectionCommand::Unsubscribe(hash), Command::Unsubscribe) => hash,
+            _ => return Err(Error::forbidden()),
         };
-        if wire.command != Command::End
-            || wire.operation_id != self.operation
+        if wire.operation_id != self.operation
             || wire
                 .by_participant
                 .as_ref()
@@ -53,7 +58,7 @@ impl RuntimeOffer {
 }
 
 impl NativeMediaOrigin {
-    fn end_source(
+    fn control_source(
         &self,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
@@ -61,7 +66,7 @@ impl NativeMediaOrigin {
         let wire = intent(request)?;
         let active = self.session_active().ok_or_else(Error::forbidden)?;
         meta.actor.require("connection.offer")?;
-        meta.actor.require("connection.end")?;
+        meta.actor.require(wire.command.required_scope())?;
         if !active.current()
             || active.phase.load(Ordering::Acquire) != READY
             || !matches!(
@@ -89,14 +94,14 @@ impl NativeMediaOrigin {
         Ok(active)
     }
 
-    pub(in crate::peer_authority) fn end_grant(
+    pub(in crate::peer_authority) fn control_grant(
         &self,
         store: &Store,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         let owner = current_owner(store, self)?;
-        let active = self.end_source(meta, request)?;
+        let active = self.control_source(meta, request)?;
         let generation = owner.memberships.connection(
             &meta.actor,
             ConnectionScope {
@@ -121,7 +126,7 @@ impl NativeMediaOrigin {
 impl Store {
     /// Only absence from both the scoped operation owner and the active
     /// registry permits the caller to consider a different connection owner.
-    pub fn admit_session_end_peer(
+    pub fn admit_session_control_peer(
         &self,
         request: &PeerAuthorityRequest,
         wait: &AuthorityWait,
@@ -150,26 +155,33 @@ impl Store {
             request,
             wait,
             mode,
-            Some(runtime_replacement::Subject::End(&origin)),
+            Some(runtime_replacement::Subject::Control(&origin)),
         )
         .map(Some)
     }
 
-    pub fn prepare_session_end(&self, proof: &PeerAuthorityGuard) -> Result<PreparedEnd> {
+    pub fn prepare_session_control(&self, proof: &PeerAuthorityGuard) -> Result<PreparedControl> {
         let wire = intent(&proof.request)?;
         let owner = self.require_runtime_owner()?;
         let origin = owner
             .session_offers
             .lookup(&wire.session_id, &wire.connection_id)?
             .ok_or_else(Error::forbidden)?;
-        let active = origin.end_source(&proof.metadata, &proof.request)?;
-        let end = PreparedEnd {
+        let active = origin.control_source(&proof.metadata, &proof.request)?;
+        let digest = digest(wire)?;
+        let command = match wire.command {
+            Command::End => RuntimeConnectionCommand::End(digest),
+            Command::Subscribe => RuntimeConnectionCommand::Subscribe(digest),
+            Command::Unsubscribe => RuntimeConnectionCommand::Unsubscribe(digest),
+            _ => return Err(Error::forbidden()),
+        };
+        let control = PreparedControl {
             stream_revision: *active.stream_revision.get().ok_or_else(Error::forbidden)?,
             conversation: active.view.session.conversation_k,
             tenant: proof.metadata.tenant_id.clone(),
             owner: active.actor.identity_id.clone(),
             keys: proof.metadata.durable_keys.ok_or_else(Error::forbidden)?,
-            audience: active.audience.end(&wire.operation_id, digest(wire)?),
+            audience: active.audience.control(&wire.operation_id, digest, command),
             wire: wire.clone(),
             until: proof
                 .expires_at()
@@ -177,12 +189,12 @@ impl Store {
                 .min(crate::now() + 30),
             origin,
         };
-        end.check(self, proof)?;
-        Ok(end)
+        control.check(self, proof)?;
+        Ok(control)
     }
 }
 
-pub struct PreparedEnd {
+pub struct PreparedControl {
     origin: Arc<NativeMediaOrigin>,
     audience: Arc<OfferAudience>,
     wire: Intent,
@@ -194,7 +206,7 @@ pub struct PreparedEnd {
     until: i64,
 }
 
-impl PreparedEnd {
+impl PreparedControl {
     pub fn intent(&self) -> &Intent {
         &self.wire
     }
@@ -219,6 +231,9 @@ impl PreparedEnd {
     pub fn expires_at(&self) -> i64 {
         self.until
     }
+    pub fn stream_revision(&self) -> u64 {
+        self.stream_revision
+    }
     pub fn revision_matches(&self) -> bool {
         self.wire
             .expected_revision
@@ -228,7 +243,7 @@ impl PreparedEnd {
     pub fn check(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<()> {
         let origin = &self.origin;
         let owner = current_owner(store, origin)?;
-        let active = origin.end_source(&proof.metadata, &proof.request)?;
+        let active = origin.control_source(&proof.metadata, &proof.request)?;
         if !proof.current()
             || !Arc::ptr_eq(&owner, &proof._owner)
             || proof.membership.is_none()

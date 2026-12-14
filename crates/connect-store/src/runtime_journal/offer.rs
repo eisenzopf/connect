@@ -40,7 +40,10 @@ pub(crate) fn visible(
     epoch: u64,
     data: &Value,
 ) -> Result<bool> {
-    let Some(command @ ("connection.offer" | "connection.end")) = data["command_type"].as_str()
+    let Some(
+        command @ ("connection.offer" | "connection.end" | "stream.subscribe"
+        | "stream.unsubscribe"),
+    ) = data["command_type"].as_str()
     else {
         return Ok(false);
     };
@@ -87,8 +90,10 @@ pub(crate) struct Acceptance<'a> {
 
 impl Acceptance<'_> {
     pub(crate) fn permits(&self, c: &Connection, actor: &crate::Actor) -> Result<bool> {
-        if !matches!(self.command, "connection.offer" | "connection.end")
-            || !actor.permits(self.command)
+        if !matches!(
+            self.command,
+            "connection.offer" | "connection.end" | "stream.subscribe" | "stream.unsubscribe"
+        ) || !actor.permits(self.command)
         {
             return Ok(false);
         }
