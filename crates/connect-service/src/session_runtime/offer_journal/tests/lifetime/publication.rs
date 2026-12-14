@@ -119,6 +119,8 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         else {
             panic!("new control")
         };
+        // Pause the first lookup immediately after its memory miss.
+        assert!(registry.observe(&key).unwrap().is_none());
         let active = registry
             .register(key.clone(), &open, CancellationToken::new())
             .unwrap();
@@ -175,6 +177,30 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             .await
             .unwrap()
             .value;
+        let id = db.ids().encode(open.op());
+        let historical = Observation::stored(&key, id.clone(), row.clone()).unwrap();
+        assert_ne!(
+            historical.respond(&query).unwrap().state,
+            OperationState::Committing
+        );
+        let racing = registry.after_read(&key, id.clone(), row.clone()).unwrap();
+        assert_eq!(
+            racing.respond(&query).unwrap().state,
+            OperationState::Committing
+        );
+        assert!(registry
+            .after_read(&key, "other".into(), row.clone())
+            .is_err());
+        for field in 0..4 {
+            let mut changed = row.clone();
+            match field {
+                0 => changed.digest[0] ^= 1,
+                1 => changed.accepted_revision += 1,
+                2 => changed.owner_epoch += 1,
+                _ => changed.command = durable::Command::ConnectionEnd,
+            }
+            assert!(registry.after_read(&key, id.clone(), changed).is_err());
+        }
         assert_eq!(
             held.respond(&query).unwrap().state,
             OperationState::Committing
@@ -204,6 +230,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             .publish_control(row.clone(), &plan, &mut slot)
             .is_err());
         let seen = held.respond(&query).unwrap();
+        assert_eq!(racing.respond(&query).unwrap().state, seen.state);
         drop(active);
         assert_eq!(held.respond(&query).unwrap().state, seen.state);
         drop(slot);
@@ -233,7 +260,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         drop(proof);
         let replay = admission.reserve(&db, store.clone()).await.unwrap().value;
         assert!(matches!(replay,Reservation::Replay(ref prior) if prior==&row));
-        let cold = Observation::stored(&key, db.ids().encode(open.op()), row).unwrap();
+        let cold = registry.after_read(&key, id, row).unwrap();
         let historical = store
             .admit_session_control_peer(&signed, &wait(), Some(&cold.scope))
             .unwrap()
