@@ -48,6 +48,12 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         .unwrap()
         .value;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, principal, 1).await;
+    let host = db
+        .write(move |tx| tx.provision_principal(principal.tenant(), "host"))
+        .await
+        .unwrap()
+        .value;
+    let (publisher, _) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let wire = Intent {
         command: Command::End,
@@ -122,6 +128,16 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         request.command = PeerCommand::NativeStream(input.clone());
         let proof = grant(&f, &request, None).unwrap().unwrap();
         let control = f.store.prepare_session_control(&proof).unwrap();
+        {
+            let _occupied = f.store.connection().unwrap();
+            let (receiver, sources) = control.selection_reads(&f.store, &proof).unwrap();
+            assert!(receiver.current());
+            assert!(sources
+                .iter()
+                .any(|(s, r)| Arc::ptr_eq(s, publisher.origin()) && r.current()));
+            assert!(control.selection_reads(&f.store, &current).is_err());
+            assert!(prepared.selection_reads(&f.store, &current).is_err());
+        }
         assert_eq!(control.intent(), &input);
         assert!(control.revision_matches());
         assert!(control.check(&f.store, &current).is_err());

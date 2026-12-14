@@ -1,0 +1,60 @@
+//! Resolve the signed receiver and its current Session peers without
+//! consulting connection rows or enumerating other Rooms.
+use super::*;
+use connect_protocol::native_streams::Command;
+
+impl control::PreparedControl {
+    /// A retained receipt never grants a scene. The original subscriber
+    /// must be current at both ends of the read, including after any
+    /// parameter exchange. Only mutual grants can be offered to Core.
+    pub fn selection_reads(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<(
+        NativeMediaRead,
+        Vec<(Arc<NativeMediaOrigin>, NativeMediaRead)>,
+    )> {
+        if !matches!(
+            self.intent().command,
+            Command::Subscribe | Command::Unsubscribe
+        ) || self.intent().expected_revision != Some(self.stream_revision())
+        {
+            return Err(Error::forbidden());
+        }
+        self.check(store, proof)?;
+        let receiver = self.origin();
+        let active = receiver.session_active().ok_or_else(Error::forbidden)?;
+        let (origins, generation) =
+            store.session_roster(receiver.conversation_id(), receiver.session_id())?;
+        if !origins.iter().any(|item| Arc::ptr_eq(item, receiver)) {
+            return Err(Error::forbidden());
+        }
+        let target = store.session_media_read(receiver, None, Some(&proof._scopes))?;
+        if target.target().connection.state != "ready" {
+            return Err(Error::forbidden());
+        }
+        let mut reads = Vec::with_capacity(origins.len());
+        for origin in origins {
+            let peer = origin.session_active().ok_or_else(Error::forbidden)?;
+            if !active.audience.addressed_to(&peer.view.session.actor)
+                || !peer.audience.addressed_to(&active.view.session.actor)
+            {
+                continue;
+            }
+            match store.session_media_read(receiver, Some(&origin), None) {
+                Ok(read) => reads.push((origin, read)),
+                Err(error) if error.code == "forbidden" => (),
+                Err(error) => return Err(error),
+            }
+        }
+        self.check(store, proof)?;
+        if !generation.current() || !target.current() {
+            return Err(Error::new(
+                "authority-busy",
+                "Session selection changed during admission",
+            ));
+        }
+        Ok((target, reads))
+    }
+}

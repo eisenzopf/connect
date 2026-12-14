@@ -35,7 +35,10 @@ async fn activate_request(
     idx: usize,
     request: &crate::PeerAuthorityRequest,
 ) -> crate::SessionOfferLease {
-    let proof = f.admit(request);
+    let proof = f
+        .store
+        .admit_session_offer_peer(request, &crate::AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
     let plan = f.store.plan_session_offer(&f.keys[idx], &proof).unwrap();
     let (handle, key) = issue(writer, principal, &plan, false).await;
     let signal = writer.claim_offer(&handle, key).unwrap();

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 mod wake;
 mod control;
+mod selection;
 pub use control::PreparedControl;
 mod control_slot;
 pub use control_slot::ControlSlot;
