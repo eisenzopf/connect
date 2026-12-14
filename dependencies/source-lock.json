@@ -4052,6 +4052,12 @@
       "path": "patches/rvoip/connect-core-native-preparation-retirement.patch",
       "sha256": "b899766e025fcb654352770ab51d6a7bf8c64a7a9f69be8bef7eb69d2b465211",
       "source": "Retire native and WebRTC preparations from the exact Session bucket and release their registrations on transfer or teardown."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-dtmf-session-retirement.patch",
+      "sha256": "09c5eaca143dd57590b709f15dcf227b55cad2c82c46d0b35c96e7d89ef03619",
+      "source": "Retire only the ending Session\u2019s DTMF bindings and update reverse memberships under the same epoch guard through managed handoffs."
     }
   ]
 }
