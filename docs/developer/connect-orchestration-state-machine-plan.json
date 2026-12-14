@@ -1,8 +1,8 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 80,
+  "revision": 81,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-13",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "e9df4a0446232e15a8cafd4c1d5f477f5c434818207a658dad12fcd17c2425e3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -10752,6 +10752,74 @@
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
+      },
+      "v3_local_integration": {
+        "date": "2026-12-13",
+        "branch": "codex/connect-runtime-v3",
+        "host": "Mac Studio, macOS arm64, local isolated fixtures",
+        "status": "Integration in progress. No production cutover accepted. No G6-058 cell, requirement or blocker disposition changed.",
+        "evidence_location": "Ignored .local/codex-cutover/logs under the original checkout. These component observations are outside the formal qualification count.",
+        "observations": [
+          {
+            "commit": "4eea34a0dc49bf9aa421eb43606ed8feecd1b6d9",
+            "scope": "RT-0, RT-8, connection.replace starting branch",
+            "observed": "The legacy fixture executed 199 top-level statements and 127 trigger statements. Three separate VM counts were 30842, 30840 and 30845. The complete behaviour_connection_replace target including ignored cases passed 8 and failed 2. Preparing preceded allocation readiness. Cancellation returned reconciliation_required.",
+            "local_evidence_sha256": {
+              "root/base-budget.log": "04db402c34557c04a5536f85f3fdb635854f4dd0b06df147c476af5605119a01",
+              "root/base-vm.log": "4a2dbe66bc0dd4bd76d2b3118a6bda840afdb823f66f31838ab6ffc29161a639",
+              "root/base-replace.log": "a502f3d043702c139d16e8ac342f656f8943f507aceab961e6d44f01418b6c1a"
+            }
+          },
+          {
+            "commit": "1a0dee7258633392206191a7eceff4e32ed0b9be",
+            "scope": "RT-0, RT-3, scheduler and legacy SQL guard",
+            "observed": "Five Store budget cases passed, two diagnostics ignored, 2087 other tests filtered. The same 326 statements executed. Independent Session probes detected seven injected timer faults, including retained deadlines on cancellation and close.",
+            "local_evidence_sha256": {
+              "root/fixture-statement-budget.log": "ae4c0c5f25660e6ffd1717e3f77b6d87c8e53b3e5a03ef960b39e49d9e84a1db",
+              "proof/scheduler-causal-1a0dee72.summary": "a6a93367385ba13d986eefe97fbafd5647b76004ce502f7aced6adbfc1c25bc5"
+            }
+          },
+          {
+            "commit": "807acec6cf03ba2b59458b4a7b5fb8fbf2d9ba43",
+            "scope": "RT-8, Store status observation",
+            "observed": "11 handoff status tests passed with 2083 filtered. Plain and repeated terminal reads report no recovery, while crossing expiry needs current writer authority and reports a change once. Service wake behavior still needs joined verification.",
+            "local_evidence_sha256": {
+              "root/quiet-gets.log": "402b7931ceb4f9dbf5f383120ef17b03bc5d46a45bc716c3746de0680f1cd867"
+            }
+          },
+          {
+            "commit": "0d1775cfacce446303555e0b65a85681da252f5e",
+            "scope": "RT-2, RT-3, Rust Session route publication",
+            "observed": "All five new probes failed before repair. An initial broad exclusion failed the supervisor restoration regression. Only overlapping cuts now wait. The runtime suite passed 274 with none ignored. Independent pending-table probes caught faults in generation, end fencing and peer withdrawal, then passed on restoration.",
+            "local_evidence_sha256": {
+              "root/adjacent-before.log": "1031cdea81727718085e0df9a0cd46942f83489d694e690689d8500bd23650e4",
+              "root/adjacent-after.log": "9402fc3b2bf1589c99451a57062033e6777bdace8b443c4e9cfc6880e260e84d",
+              "root/adjacent-narrow.log": "a53c09f52ab6dfed21a415fe6f084c453fcc742f315f0790d5dfe3312255cce1",
+              "proof/pending-0d1775cf.summary": "c073ddbdd4a4a61cee56f8cc57774b8d31950491f058e80edb0f27ceab8c616b"
+            }
+          },
+          {
+            "commit": "df5b89fe7de54f809e7f7ae9ce9382dfe13d4543",
+            "scope": "RT-1, RT-2, RT-3, generated v3, runtime and durable components",
+            "observed": "422 passed, zero failed, four ignored in 29 test invocations. Release-only index, page and elapsed measurements remain open. This run excludes the production adapters.",
+            "local_evidence_sha256": {
+              "root/df5b89fe-runtime.log": "10007f8022da07580cc67fed6409e5b527a59e9ced3e926094b0e7ea064f815d"
+            }
+          },
+          {
+            "commit": "87a418a6e518da364d5c520d9da650e730de4c1e",
+            "scope": "UCTP negotiated profile inventory",
+            "observed": "70 UCTP registrations include three reviewed negotiated messages. Two successors remain unregistered. 13 inventory tests passed. Static entry mapping only.",
+            "local_evidence_sha256": {
+              "root/entries-87a418a6.log": "7ac891ef3189bfd69154870e890a3c2e502529163866874c2ceac71e18a82e03"
+            }
+          }
+        ],
+        "open": [
+          "Rebuild and test on a single revision after integrating the durable source fields and scoped keys. A moving-checkout cargo check mixed crate revisions and failed.",
+          "Bind the signed replacement path, participant control and real media. Preserve original authority and operation identity through cancellation, replay and restart.",
+          "Verify decoded media with blocked dependencies, the public command SQL budget, resident Session scaling and the remaining migrations before deleting old tables."
+        ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
       "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance. CO-R035 now links the Store admission and recovery policy to the two Mac model-direction checks at the recorded-switch boundary. Its other boundaries and profiles retain specified status."
