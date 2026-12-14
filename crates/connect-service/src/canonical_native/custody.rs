@@ -91,7 +91,7 @@ impl Runtime {
             if !Arc::ptr_eq(&entry.physical_retirement, retirement) {
                 return;
             }
-            let lifetime = entry.lifetime_changes();
+            let (offer_expiry, lifetime) = entry.observe_lifetime();
             let session = SessionId::from_string(entry.origin.session_id());
             let selection = self.core.staged_media_selection_clock(&session).ok();
             let mut changed = selection
@@ -118,7 +118,16 @@ impl Runtime {
                 Err(_) => false,
                 Ok(true) => true,
             };
-            let expires = entry.principal.expires_at.map(|t| t.timestamp_millis());
+            let expires = entry
+                .principal
+                .expires_at
+                .map(|t| t.timestamp_millis())
+                .into_iter()
+                .chain(offer_expiry)
+                .min();
+            if expires.is_some_and(|until| until <= chrono::Utc::now().timestamp_millis()) {
+                return;
+            }
             // A sleeping task retains no old credential view or SQL reader.
             drop(entry);
             // A busy Core metadata lock arms its own release epoch during
