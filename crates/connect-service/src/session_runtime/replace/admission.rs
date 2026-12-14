@@ -18,13 +18,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             || grant.identity != grant.target_identity
             || grant.identity != submit.key.owner
             || grant.keys != submit.key.keys
+            || grant.tenant != submit.key.tenant
+            || grant.session.session.as_str() != submit.session
         {
             return Err(ReplaceRefusal::Forbidden);
         }
-        let session =
-            crate::session_runtime::session_key(Some(&submit.key.tenant), &submit.session)
-                .ok_or(ReplaceRefusal::Forbidden)?;
-        if self.owner.resolve(&session).ok() != Some(slot)
+        if self.owner.resolve(&grant.session).ok() != Some(slot)
             || !self
                 .owner
                 .read(slot, |s| {

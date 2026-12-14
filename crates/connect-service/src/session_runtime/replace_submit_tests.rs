@@ -508,6 +508,8 @@ async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
         .is_err());
     let accepted = admission(&owner, &bound, &request).unwrap();
     assert_eq!(Some(accepted.slot), slot);
+    assert_eq!(accepted.grant.session, session);
+    assert_eq!(accepted.grant.tenant, bound.tenant);
     assert_eq!(accepted.submit.key.tenant, binding.tenant_id);
     assert_eq!(Some(accepted.submit.key.keys), binding.durable_keys);
     for invalid in [

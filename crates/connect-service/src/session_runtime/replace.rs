@@ -84,6 +84,10 @@ impl CapacityBudgets for FixedBudgets {
 /// What the service already holds in memory about the submitter.
 #[derive(Clone, Debug)]
 pub(crate) struct ReplaceGrant {
+    /// Core scopes live Sessions by authenticated installation. Durable
+    /// operations remain scoped by the independent business tenant.
+    pub(crate) session: connect_session_runtime::SessionKey,
+    pub(crate) tenant: String,
     pub(crate) credential: String,
     /// The authenticated identity.
     pub(crate) identity: String,

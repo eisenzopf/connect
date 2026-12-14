@@ -253,6 +253,8 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
 
 fn grant() -> ReplaceGrant {
     ReplaceGrant {
+        session: crate::session_runtime::session_key(Some("tnt"), "ses").unwrap(),
+        tenant: "tnt".to_owned(),
         credential: "cred".into(),
         identity: "idn-alice".into(),
         may_replace: true,
@@ -1777,6 +1779,28 @@ async fn a_stale_adapter_callback_cannot_end_a_second_takeover() {
         r.sink.memory.record(&key).unwrap().state,
         DurableState::Completed
     );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn submission_reuses_the_resolved_installation_without_rekeying_the_business_tenant() {
+    let r = rig();
+    let mut request = submit("separate", 60_000);
+    request.key.tenant = "business".into();
+    let mut valid = grant();
+    valid.tenant = request.key.tenant.clone();
+    let mut wrong_installation = valid.clone();
+    wrong_installation.session.tenant = TenantId::new("business").unwrap();
+    assert_eq!(
+        r.replacer.submit(r.slot, &wrong_installation, request.clone()),
+        Err(ReplaceRefusal::Forbidden)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
+    let durable = request.key.clone();
+    r.replacer.submit(r.slot, &valid, request).unwrap();
+    prepared(&r, "separate").await;
+    assert_eq!(r.sink.writes().accepts, 1);
+    assert!(r.sink.memory.record(&durable).is_some());
     r.stop.cancel();
 }
 
