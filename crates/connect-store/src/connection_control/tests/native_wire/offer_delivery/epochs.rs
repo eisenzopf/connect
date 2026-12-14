@@ -53,6 +53,52 @@ fn readmit(f: &Fixture, index: usize) {
 }
 
 #[tokio::test]
+async fn another_participants_role_change_before_activation_fences_the_original_offer() {
+    use connect_protocol::{
+        session_control::{Action, Request},
+        Operation,
+    };
+    let f = Fixture::new();
+    let (_db, _audience, _handle, _effect, lease) = original(&f).await;
+    let candidate = lease.candidate().unwrap();
+    let read = f.store.try_native_media_read(lease.origin(), None).unwrap();
+    let revision = read.target().session.session.topology_revision;
+    assert_eq!(read.target().connection.state, "preparing");
+    assert!(lease.current() && candidate.current());
+    drop(read);
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "other-role".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: f.pids[2].clone(),
+                        role: "observer".into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    assert_ne!(lease.origin().participant_id(), f.pids[2]);
+    assert!(
+        !lease.current(),
+        "pending offer survived a different role grant"
+    );
+    assert!(!candidate.current());
+    assert!(f.store.try_native_media_read(lease.origin(), None).is_err());
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    assert!(f
+        .store
+        .resume_session_offer(&f.keys[1], &lease, &wait)
+        .is_err());
+}
+
+#[tokio::test]
 async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
     let f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
