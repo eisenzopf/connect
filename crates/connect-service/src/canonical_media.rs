@@ -32,6 +32,7 @@ mod owner_start_control;
 mod owner_continuation;
 mod owner_audio;
 mod owner_routes;
+mod owner_packets;
 mod owner_ready;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;

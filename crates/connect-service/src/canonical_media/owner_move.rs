@@ -25,7 +25,7 @@ pub(crate) struct NativeMove {
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
     pub(crate) credential: crate::StoreCredentialBinding,
-    controller: connect_store::RuntimeCredentialWitness,
+    pub(super) controller: connect_store::RuntimeCredentialWitness,
     pub(super) edges: super::owner_routes::Directions,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,

@@ -304,6 +304,12 @@ impl RvoipParticipantControl {
         }
     }
 
+    pub(crate) fn preparation_operation(&self, original: &str) -> Option<String> {
+        let entry = self.entry(original, None)?;
+        let id = lock(&entry.activation).as_ref()?.operation_id().to_owned();
+        Some(id)
+    }
+
     /// The exact live preroll the signed decoder challenge must prove.
     pub(crate) fn audio_preparation(
         &self,

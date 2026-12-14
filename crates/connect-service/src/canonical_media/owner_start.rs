@@ -35,6 +35,7 @@ pub(super) struct Start {
     pub(super) plan: NativeOfferPlan,
     pub(super) profile: Arc<NativeMediaProfile>,
     pub(super) activation: OnceLock<Arc<Activation>>,
+    pub(super) private: OnceLock<Arc<super::owner_packets::PrivateAudio>>,
 }
 
 pub(super) struct Started {
@@ -113,6 +114,7 @@ impl Start {
             plan,
             profile,
             activation: OnceLock::new(),
+            private: OnceLock::new(),
         });
         start.owners().map_err(|_| Error::forbidden())?;
         Ok(start)
@@ -222,7 +224,7 @@ impl Start {
                 &a,
                 ConversationId::from_string(view.conversation_id.clone()),
                 scope,
-                self.policy.clone(),
+                self.clone(),
                 self.profile.clone(),
                 observer.clone().map(|o| o as Arc<dyn NativeDataObserver>),
                 8,

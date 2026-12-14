@@ -164,6 +164,8 @@ impl PreparationOwner for AudioOwner {
         if original != root.original.as_str() {
             return Err(LiveRefusal::Forbidden);
         }
+        root.install_private_audio()
+            .map_err(|_| LiveRefusal::Forbidden)?;
         let mut leases = owner
             .carriers
             .leases
