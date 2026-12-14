@@ -63,6 +63,18 @@ async fn terminal_fences_immediately_but_keeps_only_the_pending_original_until_i
             Err(MoveError::StaleAttempt)
         );
         assert_eq!(owner.runtime.stats().resident, 1);
+        if result == CutOutcome::Published {
+            owner
+                .complete_cut(slot, &plan.attempt, CutOutcome::Uncertain)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                owner.runtime.stats().resident,
+                1,
+                "indeterminate publication still owes reconciliation"
+            );
+            assert!(!audio.current());
+        }
         owner
             .complete_cut(slot, &plan.attempt, result)
             .unwrap()

@@ -47,6 +47,19 @@ impl Drop for Ticket {
 }
 
 impl SessionRuntime {
+    pub(crate) fn recovery_page(
+        &self,
+        cursor: connect_session_runtime::ResidentCursor,
+    ) -> Result<
+        (
+            Vec<SessionKey>,
+            Option<connect_session_runtime::ResidentCursor>,
+        ),
+        RuntimeError,
+    > {
+        self.runtime.recovery_page(cursor)
+    }
+
     pub(super) fn settlement_pending(&self, slot: SlotRef, original: &OriginalId) -> bool {
         self.lanes
             .settlements

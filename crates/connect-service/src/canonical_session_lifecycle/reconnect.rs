@@ -2,6 +2,7 @@
 //! or failed-turn retry. Never sweep active Sessions just because time passed.
 mod agenda;
 mod inputs;
+mod resident;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +42,7 @@ impl Runtime {
             agenda: Agenda::default(),
             claims: HashSet::new(),
             cursor: String::new(),
+            resident: Default::default(),
             recover_again: false,
             #[cfg(test)]
             trace: None,
@@ -66,6 +68,7 @@ struct Worker {
     agenda: Agenda,
     claims: HashSet<String>,
     cursor: String,
+    resident: resident::Sweep,
     recover_again: bool,
     #[cfg(test)]
     trace: Option<tokio::sync::mpsc::UnboundedSender<Job>>,
@@ -79,6 +82,11 @@ impl Worker {
                 return;
             }
             if self.inputs.recover() {
+                // Active-only startup recovery cannot find already-ended
+                // owners whose precise terminal notification was dropped.
+                if self.resident.request() {
+                    self.agenda.arm(Job::ResidentRecovery, now());
+                }
                 if self.cursor.is_empty() {
                     self.agenda.arm(Job::Seed, now());
                 } else {
@@ -106,6 +114,10 @@ impl Worker {
                         ready.insert(id);
                     }
                     Job::Cleanup(id) => self.cleanup(id).await,
+                    Job::ResidentRecovery => {
+                        self.recover_residents(&mut ready).await;
+                        break;
+                    }
                     Job::Seed => {
                         self.seed(&mut ready).await;
                         break;
@@ -166,15 +178,23 @@ impl Worker {
         self.claims.remove(&sid);
         let store = self.store.clone();
         let id = sid.clone();
-        match spawn_blocking(Kind::ReconnectReconcile, move || store.reconnect_turn(&id)).await {
-            Ok(Ok(Reconnect::Idle)) => {}
-            Ok(Ok(Reconnect::At { millis, claim })) => {
+        match spawn_blocking(Kind::ReconnectReconcile, move || {
+            store.reconnect_observation(&id)
+        })
+        .await
+        {
+            Ok(Ok((Reconnect::Idle, closed))) => {
+                if let (Some(conversation), Some(runtime)) = (closed, self.runtime.upgrade()) {
+                    runtime.terminal_session(&conversation, &sid);
+                }
+            }
+            Ok(Ok((Reconnect::At { millis, claim }, _))) => {
                 if claim {
                     self.claims.insert(sid);
                 }
                 self.agenda.arm(job, millis);
             }
-            Ok(Ok(Reconnect::Ended { conversation })) => {
+            Ok(Ok((Reconnect::Ended { conversation }, _))) => {
                 if let Some(runtime) = self.runtime.upgrade() {
                     runtime.terminal_session(&conversation, &sid);
                 }

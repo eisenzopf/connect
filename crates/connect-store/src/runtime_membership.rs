@@ -146,3 +146,23 @@ impl Store {
         tx.rollback().map_err(|_| Error::storage())
     }
 }
+
+impl Store {
+    /// The normal overflow seed already includes active Sessions. Check
+    /// only unindexed or changing owners for a missed terminal fact. Missing
+    /// membership alone is never evidence of a closed Session.
+    pub fn retain_unindexed_sessions(&self, ids: &mut Vec<String>) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let Some(index) = owner.memberships.0.get() else {
+            return Ok(());
+        };
+        let state = index.directory.read().map_err(|_| Error::storage())?;
+        ids.retain(|id| {
+            !state
+                .sessions
+                .get(id.as_str())
+                .is_some_and(|s| s.generation.current())
+        });
+        Ok(())
+    }
+}

@@ -65,6 +65,10 @@ impl<T> Slab<T> {
         Some(value)
     }
 
+    pub(crate) fn extent(&self) -> usize {
+        self.entries.len()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
