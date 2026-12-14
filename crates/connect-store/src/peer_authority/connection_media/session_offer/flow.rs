@@ -4,7 +4,8 @@
 //! one or duplicate the delivery. Only the Session lifecycle events commit
 //! through the existing durable journal before this observation is visible.
 use super::*;
-use crate::session_lifecycle::ReadyConnection;
+use crate::session_lifecycle::{Offered, ReadyConnection};
+mod snapshot;
 use connect_protocol::events::SessionActiveConnection;
 
 impl NativeMediaOrigin {
@@ -32,7 +33,7 @@ impl Store {
         cid: &str,
         sid: &str,
         proposal: Option<(&NativeMediaOrigin, &NativeConnectionFlowFact)>,
-    ) -> Result<Vec<(Arc<NativeMediaOrigin>, ReadyConnection)>> {
+    ) -> Result<Vec<(Offered, ReadyConnection)>> {
         crate::authority_facts::used_process_state();
         let mut ready = Vec::new();
         let mut matched = proposal.is_none();
@@ -55,8 +56,12 @@ impl Store {
             } else {
                 continue;
             };
+            let offer = Offered::observe(&origin, active)?;
+            let Some(capabilities) = offer.capabilities(flow) else {
+                continue;
+            };
             ready.push((
-                origin.clone(),
+                offer,
                 ReadyConnection {
                     connection: SessionActiveConnection {
                         connid: origin.connection_id().into(),
@@ -65,7 +70,7 @@ impl Store {
                     },
                     epoch: origin.membership_epoch(),
                     observed_at_millis: flow.observed_at_millis,
-                    capabilities: flow.negotiated_capabilities.clone(),
+                    capabilities,
                     expires_at: active.credentials.deadline(),
                 },
             ));

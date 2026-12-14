@@ -6,6 +6,9 @@ use connect_protocol::{
     Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+mod offer;
+use offer::confirmed_capabilities;
+pub(crate) use offer::{Capture, Offered};
 mod readiness;
 pub(crate) use readiness::{ReadyConnection, ReadyOrigin};
 
@@ -14,7 +17,7 @@ struct Snapshot {
     ready: Vec<ReadyConnection>,
     /// These appearances commit with their first real Session observation.
     /// The other sources below still use the ledger join on activation.
-    public: Vec<std::sync::Arc<crate::NativeMediaOrigin>>,
+    public: Vec<Offered>,
 }
 
 fn pending_snapshot(
@@ -40,9 +43,8 @@ fn pending_snapshot(
     if already {
         return Ok(None);
     }
-    let (public, mut ready): (Vec<_>, Vec<_>) =
-        store.observed_session_offers(cid, sid, proposal)?.into_iter().unzip();
-    if ready.is_empty() && !readiness::observed_coverage(c, store, sid)? {
+    let offers = store.observed_session_offers(cid, sid, proposal)?;
+    if offers.is_empty() && !readiness::observed_coverage(c, store, sid)? {
         return Ok(None);
     }
     let mut q=c.prepare("SELECT p.identity_id FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 AND sp.state='present' ORDER BY p.participant_id").map_err(|_|Error::storage())?;
@@ -58,6 +60,10 @@ fn pending_snapshot(
     if audience.is_empty() {
         return Ok(None);
     }
+    let (public, mut ready): (Vec<_>, Vec<_>) = offers
+        .into_iter()
+        .filter(|(offer, _)| offer.covers(&audience))
+        .unzip();
     ready.extend(readiness::current(c, store, sid)?);
     if audience.iter().any(|member| {
         !ready.iter().any(|value| {
@@ -169,7 +175,7 @@ fn commit(
             value.observed_at_millis,
         )?;
     }
-    if public.iter().any(|origin| origin.session_offer_live() != Some(true)) {
+    if public.iter().any(|offer| !offer.current()) {
         return Err(Error::new("authority-busy", "The observed Session roster changed"));
     }
     Ok(true)

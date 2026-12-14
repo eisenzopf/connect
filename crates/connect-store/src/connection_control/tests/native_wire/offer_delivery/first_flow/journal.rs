@@ -45,10 +45,15 @@ fn lifecycle(f: &Fixture, after: &str) -> Vec<JournalData> {
         .collect()
 }
 
-#[tokio::test]
-async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearance() {
-    let f = Fixture::new();
-    let db = issuer::writer(&f);
+mod codecs;
+
+async fn roster(
+    f: &Fixture,
+) -> (
+    Arc<d::Durable>,
+    Vec<(d::PrincipalKey, crate::PeerAuthorityRequest)>,
+) {
+    let db = issuer::writer(f);
     let tenant = db
         .write(|tx| tx.provision_tenant("tnt_default"))
         .await
@@ -72,6 +77,13 @@ async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearan
         ));
     }
     f.store.load_runtime_memberships().unwrap();
+    (db, signed)
+}
+
+#[tokio::test]
+async fn all_present_members_must_flow_and_only_the_last_device_ends_an_appearance() {
+    let f = Fixture::new();
+    let (db, mut signed) = roster(&f).await;
     let before = cursor(&f, &f.keys[0]);
     let mut leases = Vec::new();
     for i in [1, 0, 1, 2, 3] {
@@ -240,5 +252,51 @@ async fn restart_reconciles_a_joined_offer_that_lost_the_physical_retirement_cal
             JournalData::SessionParticipantLeft(_)
         ]
     ));
+    Arc::try_unwrap(db).ok().unwrap().close();
+}
+
+#[tokio::test]
+async fn only_an_original_present_roster_can_receive_the_observed_connection() {
+    let f = Fixture::new();
+    let (db, audience, handle, effect, lease) = original(&f).await;
+    collision::confirm(&f, &db, audience, handle, effect, &lease).await;
+    flow(&f, &lease).unwrap();
+    let offers = f
+        .store
+        .observed_session_offers(&f.cid, "session", None)
+        .unwrap();
+    assert_eq!(offers.len(), 1);
+    let offer = &offers[0].0;
+    let roster = || {
+        f.store
+            .membership_snapshot(&f.admin, &f.cid)
+            .unwrap()
+            .participants
+    };
+    let mut recipients = roster();
+    assert_eq!(recipients.len(), 4);
+    assert!(offer.covers(&recipients));
+    assert!(offer.current());
+    recipients.retain(|m| m.participant_id != f.pids[3]);
+    assert!(offer.covers(&recipients));
+    recipients.retain(|m| m.participant_id != f.pids[1]);
+    assert!(
+        !offer.covers(&recipients),
+        "a missing source cannot be announced"
+    );
+    let mut others = roster();
+    let peer = others
+        .iter_mut()
+        .find(|m| m.participant_id == f.pids[2])
+        .unwrap();
+    peer.identity_id = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    assert!(!offer.covers(&others));
+    epochs::readmit(&f, 2);
+    assert!(
+        !offer.covers(&roster()),
+        "a later epoch is outside this offer"
+    );
+    lease.retire();
+    assert!(!offer.current());
     Arc::try_unwrap(db).ok().unwrap().close();
 }
