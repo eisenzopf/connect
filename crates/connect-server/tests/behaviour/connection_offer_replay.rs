@@ -87,11 +87,13 @@ async fn pending_offer_replay_preserves_the_callback_record_scope_and_fifo() {
 #[tokio::test]
 async fn pending_offer_replay_cannot_return_a_preparation_after_cancel() {
     let mut r = room(guest_scope(), vec![]).await;
-    let first = begin_offer(&mut r.host, &r.cid, CONNECTION, OP, STREAM).await;
-    let before = operation_record(&r.f, &r.f.client.credential, &r.cid, OP)
+    // The guest owns this offer and has operation.cancel. The native host
+    // fixture deliberately lacks that permission.
+    let first = begin_offer(&mut r.guest, &r.cid, CONNECTION, OP, STREAM).await;
+    let before = operation_record(&r.f, &r.guest_config.credential, &r.cid, OP)
         .await
         .unwrap();
-    let mut canceller = http(&r.f, &r.f.client.credential).await;
+    let mut canceller = http(&r.f, &r.guest_config.credential).await;
     canceller
         .request(
             payload(
@@ -110,19 +112,26 @@ async fn pending_offer_replay_cannot_return_a_preparation_after_cancel() {
         .unwrap()
         .ack()
         .unwrap();
-    let retry = send_offer(&mut r.host, &r.cid, CONNECTION, OP, STREAM).await;
-    let refused = next_control(&mut r.host).await;
+    let retry = send_offer(&mut r.guest, &r.cid, CONNECTION, OP, STREAM).await;
+    let refused = next_control(&mut r.guest).await;
     assert_eq!(refused.kind(), "error");
     assert_eq!(refused.original()["in_reply_to"], retry);
     assert!(refused.original()["payload"].get("record_id").is_none());
-    confirm(&mut r.host, &first).await;
-    wait_connection(&r.f, &r.f.client.credential, &r.cid, CONNECTION, "retired").await;
-    let decision = operation_record(&r.f, &r.f.client.credential, &r.cid, OP)
+    confirm(&mut r.guest, &first).await;
+    wait_connection(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        CONNECTION,
+        "retired",
+    )
+    .await;
+    let decision = operation_record(&r.f, &r.guest_config.credential, &r.cid, OP)
         .await
         .unwrap();
     assert_eq!(decision["record_id"], before["record_id"]);
     assert_eq!(decision["state"], "cancelled");
-    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    let all = connections(&r.f, &r.guest_config.credential, &r.cid).await;
     assert_eq!(all.len(), 1);
     assert_eq!(all[CONNECTION], "retired");
     r.host.close();
