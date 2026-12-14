@@ -250,7 +250,9 @@ pub struct OperationRecord {
     pub accepted_at: i64,
     pub accepted_revision: u64,
     pub updated_at: i64,
-    pub source: Option<OperationSource>,
+    /// Shared by the committing job and its waiters. Cloning a terminal
+    /// record never duplicates the source IDs or membership footprint.
+    pub source: Option<std::sync::Arc<OperationSource>>,
     pub finished_at: Option<i64>,
     /// The key of the connect-store conversation its journal entries are
     /// addressed to.
@@ -330,7 +332,7 @@ fn record(
         expires_at: r.get(8)?,
         accepted_at,
         journal: r.get(10)?,
-        source: OperationSource::from_row(r, command)?,
+        source: OperationSource::from_row(r, command)?.map(std::sync::Arc::new),
         accepted_revision,
         state,
         code,
@@ -530,7 +532,7 @@ impl Tx<'_> {
             || existing.digest != *intent.digest
             || existing.command != intent.command
             || existing.journal != intent.journal
-            || existing.source.as_ref() != source
+            || existing.source.as_deref() != source
         {
             return Err(Error::Conflict(
                 "operation ID was used for a different command",

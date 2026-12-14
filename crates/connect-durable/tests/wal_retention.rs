@@ -9,14 +9,14 @@ async fn a_large_committed_burst_is_readable_after_the_next_reset_trims_idle_wal
     let path = db("wal-reset");
     let wal_bytes = || {
         std::fs::metadata(format!("{}-wal", path.display()))
-            .unwrap()
+            .expect("read the WAL size")
             .len()
     };
     let config = Config {
         checkpoint_every: 10,
         ..metered()
     };
-    let durable = Durable::open(&path, config).unwrap();
+    let durable = Durable::open(&path, config).expect("open worker");
     let fx = fixture(&durable).await;
     let bytes = 1024 * 1024;
     durable
@@ -28,13 +28,13 @@ async fn a_large_committed_burst_is_readable_after_the_next_reset_trims_idle_wal
             tx.append(&row)
         })
         .await
-        .unwrap();
+        .expect("commit burst");
     let peak = wal_bytes();
     assert!(peak > bytes as u64);
     assert_eq!(durable.checkpoint_requests(), 0);
     // Force a completed passive backfill with no concurrent writes. The
     // next commit can reset the log, independently of thread scheduling.
-    let side = rusqlite::Connection::open(&path).unwrap();
+    let side = rusqlite::Connection::open(&path).expect("open checkpoint observer");
     let frames = || {
         side.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
             Ok((
@@ -43,7 +43,7 @@ async fn a_large_committed_burst_is_readable_after_the_next_reset_trims_idle_wal
                 r.get::<_, i64>(2)?,
             ))
         })
-        .unwrap()
+        .expect("perform idle backfill")
     };
     let before = frames();
     assert_eq!(before.0, 0);
@@ -58,7 +58,7 @@ async fn a_large_committed_burst_is_readable_after_the_next_reset_trims_idle_wal
             ))
         })
         .await
-        .unwrap();
+        .expect("commit small event");
     let after = frames();
     assert_eq!(after.0, 0);
     assert!(
@@ -77,7 +77,7 @@ async fn a_large_committed_burst_is_readable_after_the_next_reset_trims_idle_wal
     let entries = reopened
         .read(move |r| r.journal_after(fx.owner, &[fx.conversation], 0, 2))
         .await
-        .unwrap()
+        .expect("read both durable deliveries")
         .value;
     assert_eq!(entries.len(), 2);
     assert_eq!(
