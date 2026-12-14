@@ -1,7 +1,7 @@
 //! Transient caller correlations. Durable decisions live in Store; a process
 //! restart cannot preserve a physical caller, so replay registers a new one.
 use super::*;
-use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, reachability::RouteHandle, Scope};
+use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, reachability::RouteHandle, Identifier, Scope};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone)]
 pub(crate) struct Caller {
