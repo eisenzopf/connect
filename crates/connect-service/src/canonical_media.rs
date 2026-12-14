@@ -31,6 +31,7 @@ mod owner_allocation;
 mod owner_projection;
 mod owner_start;
 mod owner_webrtc;
+pub(crate) use owner_webrtc::ReadyReceipt;
 pub(crate) mod owner_video;
 mod owner_start_control;
 mod owner_continuation;
@@ -1531,6 +1532,9 @@ impl MediaPolicy for Policy {
         original: &rvoip_core::staged_streams::old_video_freeze::OldVideoRestoreScope,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
+        if let Some(i)=held.downcast_ref::<owner_video::cleanup::Restore>() {
+            return i.control(self,scope,original);
+        }
         let invocation = held
             .downcast_ref::<crate::canonical_replacement::discard::RestoreInvocation>()
             .ok_or(StreamControlError::Authority)?;
@@ -1545,6 +1549,9 @@ impl MediaPolicy for Policy {
         original: &rvoip_core::staged_streams::public_video_reservation::PublicVideoReservationPreparation,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(invocation)=held.downcast_ref::<owner_continuation::Invocation>() {
+            return invocation.reserve_video(self,scope,original);
+        }
         let invocation = held
             .downcast_ref::<crate::canonical_replacement::continuation::Invocation>()
             .ok_or(StreamControlError::Authority)?;
@@ -1559,6 +1566,9 @@ impl MediaPolicy for Policy {
         warm: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged)=self.staged_targets.get(scope.connection)? {
+            return staged.bind_warm(scope,warm,held);
+        }
         if let Some(held) = held {
             let invocation = held
                 .downcast_ref::<crate::canonical_replacement::continuation::Invocation>()
@@ -1580,6 +1590,9 @@ impl MediaPolicy for Policy {
         bridge: &rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged)=self.staged_targets.get(scope.connection)? {
+            return staged.bind_bridge(scope,bridge,held);
+        }
         if let Some(held) = held {
             let invocation = held
                 .downcast_ref::<crate::canonical_replacement::continuation::Invocation>()

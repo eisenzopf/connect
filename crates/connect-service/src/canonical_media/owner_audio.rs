@@ -82,7 +82,7 @@ impl NativeMove {
                 result = &mut worker => Some(result),
             };
             match outcome {
-                Some(Ok(result)) if live.complete(&result) => return,
+                Some(Ok(result)) if live.complete(&result).await => return,
                 None => {
                     input.event(OwnerEvent::Deadline {
                         original: original.as_str().to_owned(),

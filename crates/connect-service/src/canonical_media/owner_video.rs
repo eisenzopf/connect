@@ -1,5 +1,15 @@
 //! Immutable target video mapping. A WebRTC preview A and public B belong
 //! to the original accepted command. An offer can only echo that setup.
+mod bridge;
+pub(super) mod cleanup;
+mod frozen;
+pub(super) use frozen::same_offer;
+mod phase;
+mod preroll;
+mod public;
+mod ready;
+mod release;
+mod warm;
 use super::owner_move::NativeMove;
 use crate::{
     canonical_runtime::Runtime, canonical_webrtc::ReservedReplacementVideo,
@@ -25,6 +35,10 @@ use std::sync::Arc;
 pub(super) struct Video {
     pub(super) mapping: ReplacementVideoRequest,
     reserved: Option<Arc<VideoReservation>>,
+    resources: preroll::Resources,
+    public: public::Public,
+    bridge: Option<Box<bridge::Bridge>>,
+    cleanup: std::sync::OnceLock<Box<cleanup::Snapshot>>,
 }
 
 fn mapping(stream: &ReplacementVideoStream) -> Mapping {
@@ -49,6 +63,10 @@ pub(crate) fn wire(reservation: &VideoReservation) -> Intent {
 }
 
 impl Video {
+    pub(super) fn requires_public(&self) -> bool {
+        self.reserved.is_some()
+    }
+
     pub(super) fn capture(
         runtime: &Runtime,
         submit: &mut ReplaceSubmit,
@@ -121,6 +139,10 @@ impl Video {
                 receivers: video.receivers.iter().map(mapping).collect(),
             },
             reserved,
+            resources: Default::default(),
+            public: Default::default(),
+            bridge: bridge.then(Default::default),
+            cleanup: Default::default(),
         })
     }
 
@@ -141,6 +163,23 @@ impl Video {
 }
 
 impl NativeMove {
+    pub(crate) fn prepared_for(
+        &self,
+        record: &connect_protocol::transitions::OperationRecord,
+    ) -> bool {
+        record.operation_id == self.operation
+            && record.connection_id.as_deref() == Some(self.source.origin.connection_id())
+            && record.conversation_id.as_deref() == Some(self.source.origin.conversation_id())
+            && record.session_id.as_deref() == Some(self.source.origin.session_id())
+            && self.prepared.get().is_some_and(|handle| {
+                handle.intent().operation_id == record.record_id
+                    && handle.intent().replacement == self.candidate
+                    && !handle.cancellation().is_cancelled()
+                    && !handle.is_committed()
+            })
+            && self.current().is_ok()
+    }
+
     pub(crate) fn video_setup(&self, record: &str) -> Result<Option<Intent>> {
         let handle = self.prepared.get().ok_or_else(Error::forbidden)?;
         if handle.intent().operation_id != record
@@ -161,6 +200,10 @@ impl NativeMove {
         record: &str,
         offer: &serde_json::Value,
     ) -> Result<Option<Arc<ReservedReplacementVideo>>> {
+        bridge::require_echo(
+            offer,
+            self.video.as_ref().is_some_and(|v| v.bridge.is_some()),
+        )?;
         if self
             .video
             .as_ref()

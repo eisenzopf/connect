@@ -1,0 +1,235 @@
+use super::*;
+use crate::session_runtime::{
+    durable_open::{self, TestStore, TEST_KEYS},
+    durable_sink::DurableError,
+    replace_recovery::recover_unfinished,
+};
+use connect_protocol::{
+    events::{SnapshotItem, SnapshotQuery},
+    session_control::{Action, Request},
+    Operation,
+};
+
+fn setup(world: &TestStore) -> Admission {
+    let scope = world.replacement_authority("connection-1");
+    let page = world
+        .store
+        .conversation_snapshot(
+            &world.key,
+            &world.conversation,
+            SnapshotQuery {
+                page: None,
+                limit: Some(100),
+            },
+        )
+        .unwrap();
+    let peer = page
+        .items
+        .iter()
+        .find_map(|item| match item {
+            SnapshotItem::Participant(member) if member.identity_id == scope.retained_identity => {
+                Some(member.participant_id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    world
+        .store
+        .execute(
+            &world.key,
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: "invite".into(),
+                    conversation_id: world.conversation.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: None,
+                    action: Action::Invite {
+                        participants: vec![peer],
+                        medium: "voice".into(),
+                        intent: "conference".into(),
+                        capabilities: serde_json::json!({"audio":["opus"]}),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    let mut subjects = vec![world.owner.clone(), scope.retained_identity];
+    subjects.sort();
+    Admission {
+        owner: durable::PrincipalKey::new(
+            durable::TenantKey::new(TEST_KEYS.tenant),
+            TEST_KEYS.principal,
+        ),
+        identity: world.owner.clone(),
+        operation: "offer-1".into(),
+        digest: [1; 32],
+        source: durable::OperationSource {
+            conversation_id: world.conversation.clone(),
+            session_id: "session".into(),
+            connection_id: Some("connection-1".into()),
+            expected_revision: None,
+            authority: Some(durable::OperationAuthority::Offer(
+                durable::OfferAuthority {
+                    actor_participant_id: scope.actor_participant_id,
+                    actor_epoch: scope.actor_epoch,
+                    initiator_identity: world.owner.clone(),
+                },
+            )),
+        },
+        subjects,
+        conversation: world.conversation_k,
+        until: chrono::Utc::now().timestamp_millis() + 60000,
+    }
+}
+
+struct FailAfterInsert(Arc<connect_store::Store>);
+impl JournalWriter for FailAfterInsert {
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entries: &[RuntimeJournalEntry],
+    ) -> durable::Result<()> {
+        self.0.append_in(tx, entries)?;
+        Err(durable::Error::Storage)
+    }
+    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.0.unit(rows)
+    }
+    fn conversation_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        key: i64,
+    ) -> durable::Result<Option<String>> {
+        self.0.conversation_in(tx, key)
+    }
+}
+
+#[test]
+fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let world = TestStore::create(&path);
+    let request = setup(&world);
+    let start = world.cursor();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let db = durable::Durable::open(&path, durable_open::test_config(1)).unwrap();
+    durable_open::test_provision_as(&db, &rt, &world.owner);
+    let refused = Arc::new(FailAfterInsert(world.store.clone()));
+    let write =
+        |journal: Arc<dyn JournalWriter>| rt.block_on(request.clone().reserve(&db, journal));
+    assert!(matches!(
+        write(refused.clone()),
+        Err(durable::Error::Storage)
+    ));
+    assert!(world.operation_events(&start).is_empty());
+    let accepted = write(world.store.clone()).unwrap();
+    let Reservation::New(open) = accepted.value else {
+        panic!("rolled-back accept survived")
+    };
+    assert!(matches!(
+        write(world.store.clone()).unwrap().value,
+        Reservation::Replay(_)
+    ));
+    let finish = |journal: Arc<dyn JournalWriter>| {
+        rt.block_on(open.finish(&db, journal, durable::Outcome::Succeeded(None)))
+    };
+    assert!(matches!(finish(refused), Err(durable::Error::Storage)));
+    let stored = || durable_open::test_stored(&db, &rt, &request.operation);
+    assert_eq!(stored().status().unwrap(), durable::Status::Accepted);
+    assert_eq!(world.operation_events(&start).len(), 1);
+    let done = finish(world.store.clone()).unwrap();
+    assert_eq!(done.value.op, open.op());
+    assert_eq!(stored().status().unwrap(), durable::Status::Succeeded);
+    assert!(matches!(
+        finish(world.store.clone()),
+        Err(durable::Error::Conflict(_))
+    ));
+    let Reservation::Replay(replay) = write(world.store.clone()).unwrap().value else {
+        panic!("duplicate dispatch")
+    };
+    assert_eq!(replay, done.value);
+    let events = world.operation_events(&start);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["kind"], "operation_accepted");
+    assert_eq!(events[1]["data"]["data"]["state"], "completed");
+    eprintln!(
+        "offer journal data statements accept={} finish={}",
+        accepted.cost.data_statements(),
+        done.cost.data_statements()
+    );
+    db.close();
+}
+
+#[test]
+fn restart_closes_once_and_retry_preserves_the_original_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let world = TestStore::create(&path);
+    let request = setup(&world);
+    let start = world.cursor();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let first = durable::Durable::open(&path, durable_open::test_config(1)).unwrap();
+    durable_open::test_provision_as(&first, &rt, &world.owner);
+    let Reservation::New(old) = rt
+        .block_on(request.clone().reserve(&first, world.store.clone()))
+        .unwrap()
+        .value
+    else {
+        panic!()
+    };
+    first.close();
+    let db = durable::Durable::open(&path, durable_open::test_config(2)).unwrap();
+    let recover = || {
+        rt.block_on(recover_unfinished(
+            &db,
+            world.store.clone(),
+            chrono::Utc::now().timestamp_millis() as u64,
+        ))
+        .unwrap()
+    };
+    let result = recover();
+    assert_eq!(result.closed.len(), 1);
+    assert_eq!(
+        result.closed[0].status().unwrap(),
+        durable::Status::Interrupted
+    );
+    assert!(result.rehold.is_empty());
+    assert!(recover().closed.is_empty());
+    let mut changed = request.clone();
+    changed.subjects.retain(|name| name == &world.owner);
+    assert!(matches!(
+        rt.block_on(changed.reserve(&db, world.store.clone())),
+        Err(durable::Error::Conflict(_))
+    ));
+    let Reservation::New(retry) = rt
+        .block_on(request.reserve(&db, world.store.clone()))
+        .unwrap()
+        .value
+    else {
+        panic!()
+    };
+    assert_eq!(old.op(), retry.op());
+    assert!(rt
+        .block_on(old.finish(&db, world.store.clone(), durable::Outcome::Succeeded(None)))
+        .is_err());
+    let done = rt
+        .block_on(retry.finish(&db, world.store.clone(), durable::Outcome::Cancelled(None)))
+        .unwrap();
+    assert_eq!(done.value.accepted_revision, 3);
+    let events = world.operation_events(&start);
+    let states: Vec<_> = events
+        .iter()
+        .map(|e| e["data"]["data"]["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["accepted", "failed", "accepted", "cancelled"]);
+    db.close();
+}

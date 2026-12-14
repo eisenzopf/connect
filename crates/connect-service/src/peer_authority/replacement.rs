@@ -105,7 +105,7 @@ pub(super) fn admit(
             Some(
                 replacer
                     .ok_or_else(Error::forbidden)?
-                    .target_resources(record)?,
+                    .signed_target_resources(record,intent)?,
             )
         }
         _ => None,

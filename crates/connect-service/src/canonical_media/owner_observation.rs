@@ -104,7 +104,7 @@ impl NativeMove {
             "stream_revision": revision,
             "participant_revision": actual.revision,
         });
-        Ok(json!({
+        let mut result = json!({
             "activation_state":"ready",
             "retained_connection_ids":[self.retained.origin.connection_id()],
             "admitted_connection_ids":[connection.connection_id],
@@ -116,8 +116,20 @@ impl NativeMove {
             "membership_epoch":actual.membership_epoch, "endpoint_id":connection.endpoint_id,
             "device_id":start.target.device_id, "readiness":readiness,
             "physical_readiness":readiness, "native_activation":proof,
-        })
-        .to_string())
+        });
+        if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {
+            result["webrtc_public_video_phase"] =
+                serde_json::to_value(video.observation(self, true)?)
+                    .map_err(|_| Error::storage())?;
+            if let Some(bridge) = self.bridge_snapshot() {
+                if bridge.feeding.is_none() || bridge.decoded_ready.is_none() {
+                    return Err(Error::forbidden());
+                }
+                result["webrtc_public_video_bridge"] =
+                    serde_json::to_value(bridge).map_err(|_| Error::storage())?;
+            }
+        }
+        Ok(result.to_string())
     }
 }
 
@@ -148,15 +160,19 @@ fn audience(
         ) => {}
         _ => return Err(Error::forbidden()),
     }
-    let expected_audio: BTreeSet<_> = offer["streams_offered"]
+    let expected: BTreeSet<_> = offer["streams_offered"]
         .as_array()
         .ok_or_else(Error::forbidden)?
         .iter()
-        .filter(|s| s["kind"] == "audio" && s["direction"] != "sendonly")
+        .filter(|s| {
+            matches!(s["kind"].as_str(), Some("audio" | "video"))
+                && matches!(s["direction"].as_str(), Some("recvonly" | "sendrecv"))
+        })
         .map(|s| s["id"].as_str().ok_or_else(Error::forbidden))
         .collect::<Result<_>>()?;
-    if expected_audio.is_empty()
-        || expected_audio != streams.iter().map(|cut| cut.stream_id.as_str()).collect()
+    if expected.is_empty()
+        || expected.len() != streams.len()
+        || expected != streams.iter().map(|cut| cut.stream_id.as_str()).collect()
     {
         return Err(Error::forbidden());
     }
@@ -196,6 +212,29 @@ mod tests {
             assert!(audience(&transport, &offer, &UnsupportedAdapter, vec![]).is_err());
             assert!(audience(&transport, &rtc, &UnsupportedAdapter, vec![]).is_err());
             assert!(audience(target, &offer, &UnsupportedAdapter, vec![]).is_err());
+            let av = json!({"substrate":substrate,"streams_offered":[
+                {"id":"ear","kind":"audio","direction":"sendrecv"},
+                {"id":"eye","kind":"video","direction":"recvonly"},
+                {"id":"camera","kind":"video","direction":"sendonly"}
+            ]});
+            assert!(audience(&transport, &av, &PublicNative, vec![cursor.clone()]).is_err());
+            let mut eye = cursor.clone();
+            eye.stream_id = "eye".into();
+            eye.stream_local_id = 2;
+            assert!(audience(
+                &transport,
+                &av,
+                &PublicNative,
+                vec![cursor.clone(), eye.clone()]
+            )
+            .is_ok());
+            assert!(audience(
+                &transport,
+                &av,
+                &PublicNative,
+                vec![cursor.clone(), eye.clone(), eye]
+            )
+            .is_err());
         }
     }
 }

@@ -33,6 +33,7 @@ use tokio::time::Instant;
 pub(super) struct Start {
     pub(super) root: Weak<NativeMove>,
     pub(super) record: String,
+    pub(super) nonce: String,
     pub(super) policy: Arc<Policy>,
     pub(super) principal: AuthenticatedPrincipal,
     pub(super) target: PeerConnectionProjection,
@@ -125,6 +126,7 @@ impl Start {
         let start = Arc::new(Self {
             root: Arc::downgrade(root),
             record: pending.intent().operation_id.clone(),
+            nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
             policy: runtime.media.clone(),
             principal: command.principal().clone(),
             target,
@@ -174,7 +176,7 @@ impl Start {
             ),
             counted_video_required: root.endpoint.transport
                 != connect_protocol::provisioning::EndpointTransport::Webrtc,
-            nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
+            nonce: self.nonce.clone(),
         }
     }
 

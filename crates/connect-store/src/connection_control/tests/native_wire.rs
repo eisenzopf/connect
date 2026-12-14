@@ -1,5 +1,6 @@
 //! Shared-ledger lifecycle only. Attempt issuance is NOT physical media evidence.
 use super::*;
+mod offer_journal;
 pub(super) mod offer_statements;
 mod webrtc_continuation;
 mod webrtc_ice;
@@ -1239,9 +1240,24 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
     );
     let snapshot = || {
         let c = store.connection().unwrap();
-        c.query_row("SELECT o.state,c.state,e.state,(SELECT COUNT(*) FROM journal) FROM operations o JOIN native_offer_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=o.connection_id JOIN operation_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[lease.record_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?))).unwrap()
+        c.query_row("SELECT o.state,c.state,e.state,(SELECT COUNT(*) FROM journal),o.problem_json FROM operations o JOIN native_offer_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=o.connection_id JOIN operation_effects e ON e.id=n.effect_id WHERE o.record_id=?1",[lease.record_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?))).unwrap()
     };
+    struct ChangesAtCommit(std::sync::atomic::AtomicUsize);
+    impl NativeOfferRecoveryObservation for ChangesAtCommit {
+        fn observe_retired(&self,id:&str,generation:u64)->connect_protocol::Result<NativeOfferObservation> {
+            let prior=self.0.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            Ok(NativeOfferObservation::Retired {
+                runtime_connection_id:id.to_owned(),
+                generation:if prior==0 {generation} else {generation+1},
+            })
+        }
+    }
     let before = snapshot();
+    assert_eq!(before.4, None);
+    let changing=ChangesAtCommit(Default::default());
+    assert!(store.recover_native_offer_cleanup(&changing).is_err());
+    assert!(changing.0.load(std::sync::atomic::Ordering::SeqCst)>=2);
+    assert_eq!(snapshot(),before);
     assert!(store
         .recover_native_offer_cleanup(&Observation { wrong: true })
         .is_err());
@@ -1263,6 +1279,7 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
         1
     );
     let after = snapshot();
+    assert!(after.4.is_some());
     let problem: Option<String> = store.connection().unwrap().query_row(
         "SELECT json_extract(problem_json,'$.code') FROM operations WHERE record_id=?1",
         [lease.record_id()], |r| r.get(0)
@@ -1283,6 +1300,35 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
         0
     );
     assert_eq!(snapshot(), after);
+}
+
+#[test]
+
+fn a_cancelled_offer_after_restart_is_never_relabelled_interrupted() {
+    use crate::{NativeOfferObservation, NativeOfferRecoveryObservation};
+    struct Gone;
+    impl NativeOfferRecoveryObservation for Gone {
+        fn observe_retired(&self,id:&str,generation:u64) -> connect_protocol::Result<NativeOfferObservation> {
+            Ok(NativeOfferObservation::Retired {runtime_connection_id:id.to_owned(),generation})
+        }
+    }
+    let f=cancellable();
+    let (_,proof)=prepared(&f,600);
+    let accepted=f.store.accept_native_offer_with_peer(&f.keys[0], &proof).unwrap();
+    let (lease,_)=f.store.begin_native_offer_with_peer(&f.keys[0],&proof).unwrap().unwrap();
+    drop(proof);
+    f.store.execute_operation_action(&f.keys[0],cancel_action("cancel-while-negotiating")).unwrap();
+    let path=f.store.path().to_owned();
+    let Fixture{_dir,store,..}=f;
+    drop(store);
+    let store=Store::open(&path,Limits::default()).unwrap();
+    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(),1);
+    let result:(String, Option<String>,String)=store.connection().unwrap().query_row(
+        "SELECT state,problem_json,record_id FROM operations WHERE record_id=?1",
+        [lease.record_id()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+    ).unwrap();
+    assert_eq!(result,("cancelled".to_owned(),None,accepted.record_id));
+    assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(),0);
 }
 
 #[test]

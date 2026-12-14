@@ -670,3 +670,34 @@ async fn owned_store_call_yields_current_thread_for_reserved_resolution_sql_rele
         expected
     );
 }
+
+#[tokio::test]
+async fn another_admission_cannot_consume_a_failed_offer_and_report_a_clean_drain() {
+    let (_directory, _store, runtime) = fixture();
+    let finished = runtime.work.lock().unwrap().spawn(async {});
+    while !finished.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    assert!(runtime.native_offer_intake().unwrap().is_empty());
+    assert!(!runtime.retirement_failed.load(Ordering::Acquire));
+
+    let registration = runtime.native_workers.register("offer", 1, &runtime.stop)
+        .unwrap().unwrap();
+    let abandoned = runtime.work.lock().unwrap().spawn(async move {
+        let _guard = registration;
+        std::future::pending::<()>().await;
+    });
+    abandoned.abort();
+    while !abandoned.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    // Use the admission path that previously discarded a failed JoinError.
+    // Check immediately before any other control or periodic reaper can run.
+    assert!(runtime.native_offer_intake().unwrap().is_empty());
+    assert!(runtime.retirement_failed.load(Ordering::Acquire));
+    assert!(runtime.native_workers.register("offer", 1, &runtime.stop)
+        .unwrap().is_none(), "abandoned custody must stay closed");
+    assert!(runtime.retirement_failed.load(Ordering::Acquire));
+    assert!(join_controls(&runtime).await);
+    assert!(runtime.retirement_failed.load(Ordering::Acquire));
+}

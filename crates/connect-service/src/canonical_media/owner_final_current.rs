@@ -78,6 +78,7 @@ impl<'a> Current<'a> {
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
             && root.edges.local_current()
+            && root.video_selected()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.physical_retirement.peer_ended()
             && root.allocated.get().is_some_and(|target| {
@@ -175,7 +176,13 @@ impl ReplacementFinalCurrent for Current<'_> {
     ) -> bool {
         self.current(attempt)
             && self.intent(intent)
-            && source.medium == rvoip_core::stream_lifecycle::Medium::Audio
+            && (source.medium == Medium::Audio
+                || (source.medium == Medium::Video
+                    && if source.connection == self.invocation.root.candidate {
+                        self.invocation.root.publishes_video()
+                    } else {
+                        self.invocation.root.receives_video()
+                    }))
             && self.owners.get(&source.connection).is_some_and(|owner| {
                 owner.member.conversation() == &source.conversation
                     && owner.presence.session() == &source.session

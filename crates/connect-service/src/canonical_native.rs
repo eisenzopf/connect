@@ -239,6 +239,22 @@ pub(crate) struct Reply {
     pub answered: bool,
 }
 impl Runtime {
+    pub(crate) fn native_offer_intake(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, tokio::task::JoinSet<()>>> {
+        let mut work = self.work.lock().map_err(|_| Error::storage())?;
+        self.reap_control_work(&mut work);
+        if self.stop.is_cancelled()
+            || work.len() >= self.media.store.limits().connections.saturating_mul(2)
+        {
+            return Err(Error::new(
+                "busy",
+                "Native connection workers are at capacity",
+            ));
+        }
+        Ok(work)
+    }
+
     pub(crate) async fn native_offer(
         self: &Arc<Self>,
         a: Arc<AuthorizedEnvelope>,
@@ -251,16 +267,7 @@ impl Runtime {
             .get("replacement_preparation")
             .is_none();
         {
-            let mut work = self.work.lock().map_err(|_| Error::storage())?;
-            while work.try_join_next().is_some() {}
-            if self.stop.is_cancelled()
-                || work.len() >= self.media.store.limits().connections.saturating_mul(2)
-            {
-                return Err(Error::new(
-                    "busy",
-                    "Native connection workers are at capacity",
-                ));
-            }
+            let mut work = self.native_offer_intake()?;
             let registration = if ordinary {
                 let connection = a
                     .envelope()
@@ -335,18 +342,14 @@ impl Runtime {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
         {
-            let outcome = self
-                .replacement_public_video_bridge_ready(a, physical, &credential)
-                .await;
+            let outcome=self.session_public_video_ready(&a,&physical);
             let _ = tx.send(outcome);
             return Ok(());
         }
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_phase::READY_PROFILE
         {
-            let outcome = self
-                .replacement_public_video_ready(a, physical, &credential)
-                .await;
+            let outcome = self.session_public_video_ready(&a,&physical);
             let _ = tx.send(outcome);
             return Ok(());
         }
@@ -675,8 +678,7 @@ impl Runtime {
             retirement: None,
         });
         let lease = &custody.lease;
-        let remaining = (lease.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-        let deadline = Instant::now() + Duration::from_secs(remaining);
+        let deadline = transport::deadline(lease.expires_at(), Instant::now(), chrono::Utc::now())?;
         *stage = "origin";
         let origin = self
             .native_preflight(&a, deadline, || {

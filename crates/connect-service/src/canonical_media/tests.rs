@@ -8,6 +8,7 @@ use rvoip_core::{
 use serde_json::json;
 #[cfg(feature = "test-support")]
 mod mixer_writer;
+mod telephone;
 #[test]
 fn native_data_registry_writer_does_not_block_readers_or_authorize_a_missing_connection() {
     let dir = tempfile::tempdir().unwrap();

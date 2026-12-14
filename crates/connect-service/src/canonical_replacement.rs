@@ -18,6 +18,7 @@ mod preflight;
 mod preparation;
 mod projection;
 mod public_video;
+pub(crate) use public_video::{receipt_track_digest, wait_for_post_cut_picture_turn};
 mod readiness;
 mod start;
 mod webrtc;
@@ -162,7 +163,7 @@ impl Runtime {
             jobs.remove(&record);
             return;
         };
-        while work.try_join_next().is_some() {}
+        self.reap_control_work(&mut work);
         let runtime = self.clone();
         let job = Job {
             runtime: Arc::downgrade(self),

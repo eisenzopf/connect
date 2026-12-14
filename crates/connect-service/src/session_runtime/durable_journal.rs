@@ -44,6 +44,9 @@ pub(crate) fn closeout_entry(
     recipient: &str,
     conversation: &str,
 ) -> durable::Result<RuntimeJournalEntry> {
+    if record.command == durable::Command::ConnectionOffer {
+        return crate::session_runtime::offer_journal::terminal(record, record_id, recipient);
+    }
     let (state, code) = match record.status()? {
         durable::Status::Unknown => ("unknown", None),
         durable::Status::Expired => ("failed", Some("expired")),

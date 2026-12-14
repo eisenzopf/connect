@@ -109,6 +109,9 @@ impl ParticipantPolicy for Policy {
             }
             return i.role_control(scope);
         }
+        if let Some(i)=held.downcast_ref::<super::owner_video::cleanup::Discard>() {
+            return i.control(self,scope);
+        }
         if let Some(i) = held.downcast_ref::<crate::canonical_replacement::discard::Invocation>() {
             if !std::ptr::eq(self, Arc::as_ptr(&i.policy)) {
                 return Err(ParticipantControlError::Authority);
@@ -131,6 +134,9 @@ impl ParticipantPolicy for Policy {
         }
         if let Some(i) = held.downcast_ref::<super::owner_continuation::Invocation>() {
             return i.role_control(self, scope);
+        }
+        if let Some(i) = held.downcast_ref::<super::owner_telephone::control::Invocation>() {
+            return i.control(self, scope);
         }
         if let Some(preparation) = held.downcast_ref::<super::owner_move::Preparation>() {
             return preparation.control(self, scope);

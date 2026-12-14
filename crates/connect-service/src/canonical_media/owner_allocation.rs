@@ -26,9 +26,30 @@ pub(super) struct Allocation {
     pub(super) webrtc: Option<Arc<rvoip_webrtc::canonical::WebRtcPhysicalBinding>>,
     pub(super) video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     pub(super) intent: OfferIntent,
+    pub(super) signer: OriginalSigner,
+}
+
+#[derive(Clone)]
+pub(super) struct OriginalSigner {
     credential: String,
     key_id: String,
     key: PeerSigningKey,
+}
+impl OriginalSigner {
+    pub(super) fn matches(&self, authority: &StoreInvocationAuthority) -> bool {
+        let Some(proof) = authority.peer_guard() else {
+            return false;
+        };
+        proof.current()
+            && self.credential == authority.binding().credential_id()
+            && self.key_id == proof.key_id()
+            && self.key.identity_id == proof.key.identity_id
+            && self.key.device_id == proof.key.device_id
+            && self.key.algorithm == proof.key.algorithm
+            && self.key.public_key == proof.key.public_key
+            && self.key.not_before == proof.key.not_before
+            && self.key.expires_at == proof.key.expires_at
+    }
 }
 
 impl Allocation {
@@ -46,19 +67,11 @@ impl Allocation {
         authority: &StoreInvocationAuthority,
     ) -> Result<()> {
         physical.validate(a, authority)?;
-        let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
         if !self.credentials.current()
             || !self.session.current()
             || !Weak::ptr_eq(&self.physical, &Arc::downgrade(physical))
             || physical.lifetime.is_cancelled()
-            || self.credential != authority.binding().credential_id()
-            || self.key_id != proof.key_id()
-            || self.key.identity_id != proof.key.identity_id
-            || self.key.device_id != proof.key.device_id
-            || self.key.algorithm != proof.key.algorithm
-            || self.key.public_key != proof.key.public_key
-            || self.key.not_before != proof.key.not_before
-            || self.key.expires_at != proof.key.expires_at
+            || !self.signer.matches(authority)
             || a.invocation_cancellation().is_cancelled()
         {
             return Err(Error::forbidden());
@@ -100,7 +113,10 @@ impl NativeMove {
         let marker = intent.offer["replacement_preparation"]["operation_record_id"]
             .as_str()
             .ok_or_else(Error::forbidden)?;
-        if proof.replacement_record() != Some(marker)
+        if self.allocated.get().is_some_and(|allocation| {
+            allocation.webrtc.is_some()
+                && !super::owner_video::same_offer(&allocation.intent, &intent)
+        }) || proof.replacement_record() != Some(marker)
             || self.endpoint.device != proof.key.device_id
             || !runtime
                 .replacer
@@ -294,9 +310,11 @@ impl NativeMove {
             webrtc,
             video,
             intent: intent.clone(),
-            credential: authority.binding().credential_id().to_owned(),
-            key_id: proof.key_id().to_owned(),
-            key: proof.key.clone(),
+            signer: OriginalSigner {
+                credential: authority.binding().credential_id().to_owned(),
+                key_id: proof.key_id().to_owned(),
+                key: proof.key.clone(),
+            },
         };
         self.current()?;
         saved.current(physical, a)?;

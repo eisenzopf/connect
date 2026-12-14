@@ -19,7 +19,7 @@ mod topology;
 use selected::EdgeVersion;
 #[cfg(any(test, feature = "store-projection"))]
 pub use selected::ProjectedEdge;
-pub use selected::{DirectedAudioWitness, ProjectionEpoch};
+pub use selected::{DirectedEdgeWitness, ProjectionEpoch};
 
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::selection::Witness;

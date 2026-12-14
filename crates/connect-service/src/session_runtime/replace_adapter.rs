@@ -199,7 +199,10 @@ impl ReplaceMedia for ServiceMedia {
                         .lock()
                         .get(&original)
                         .filter(|entry| entry.slot == slot && entry.new == candidate)
-                        .and_then(|entry| entry.scope.native.clone())
+                        .and_then(|entry| {
+                            entry.request_discard(slot, &candidate);
+                            entry.scope.native.clone()
+                        })
                 });
                 if let Some(plan) = plan {
                     plan.discard();

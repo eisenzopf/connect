@@ -19,6 +19,7 @@ mod retention;
 mod settlement;
 mod snapshot;
 mod telephone;
+pub(crate) use telephone::RecordedDial;
 
 use effects::effect_original;
 use settlement::finish_for;
@@ -207,6 +208,7 @@ struct Live {
     /// a restart). The live move is cancelled and this record answers.
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
+    decoder_receipt: Option<Weak<crate::canonical_media::ReadyReceipt>>,
     result_json: Arc<OnceLock<String>>,
     closed: bool,
     /// In memory only: the cancel decision itself is never written.

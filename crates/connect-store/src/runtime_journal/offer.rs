@@ -1,0 +1,121 @@
+//! Check an original connection.offer event under today's actor. The
+//! acceptance is the one immutable audience snapshot. Later entries refer
+//! to that revision, so an event never borrows a newer grant by operation ID.
+use super::*;
+use connect_protocol::membership::ContentKind;
+use rusqlite::{params, OptionalExtension};
+use serde_json::Value;
+
+pub(crate) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
+    let Some(names) = data["offer_subjects"].as_array() else {
+        return false;
+    };
+    if names.is_empty() || names.len() > 256 || !data["replacement_subjects"].is_null() {
+        return false;
+    }
+    let mut previous = None;
+    for subject in names {
+        let Some(id) = subject.as_str() else {
+            return false;
+        };
+        if id.is_empty()
+            || id.len() > 256
+            || previous.is_some_and(|p: &str| p >= id)
+            || !actor.permits_recipient(id)
+        {
+            return false;
+        }
+        previous = Some(id);
+    }
+    names
+        .iter()
+        .any(|id| id.as_str() == Some(actor.identity_id.as_str()))
+}
+
+pub(crate) fn visible(
+    c: &Connection,
+    actor: &crate::Actor,
+    conversation: &str,
+    participant: &str,
+    epoch: u64,
+    data: &Value,
+) -> Result<bool> {
+    if !actor.permits("operation.get")
+        || !actor.permits("connection.offer")
+        || data[MARKER] != true
+        || data["command_type"] != "connection.offer"
+    {
+        return Ok(false);
+    }
+    let text = |field: &str| {
+        data[field]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(Error::storage)
+    };
+    let record = text("record_id")?;
+    let session = text("session_id")?;
+    let revision = data["accepted_revision"]
+        .as_u64()
+        .filter(|v| *v > 0)
+        .ok_or_else(Error::storage)?;
+    let id = format!("rt-{record}-{revision}-0");
+    // The recipient, conversation, exact actor incarnation and logical
+    // command must all identify this very admission. Missing history is
+    // never interpreted as an empty (unrestricted) set of subjects.
+    let raw: Option<String> = c
+        .prepare_cached(
+            "SELECT data_json FROM journal
+         WHERE id=?1 AND recipient=?2 AND conversation_id=?3 AND kind='operation_accepted'
+         AND recipient_participant_id=?4 AND recipient_epoch=?5 AND resource_revision=?6
+         AND operation_record_id IS NULL",
+        )
+        .and_then(|mut q| {
+            q.query_row(
+                params![
+                    id,
+                    actor.identity_id,
+                    conversation,
+                    participant,
+                    epoch,
+                    revision
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(|_| Error::storage())?;
+    let Some(raw) = raw else { return Ok(false) };
+    let original: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+    if original[MARKER] != true
+        || original["state"] != "accepted"
+        || original["accepted_revision"] != revision
+        || !matches_subjects(actor, &original)
+    {
+        return Ok(false);
+    }
+    for name in [
+        "command_type",
+        "record_id",
+        "operation_id",
+        "session_id",
+        "connection_id",
+    ] {
+        if original[name] != text(name)? {
+            return Ok(false);
+        }
+    }
+    let current = match crate::audience::member(c, &actor.identity_id, conversation, true) {
+        Ok(member) => member,
+        Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if current.participant_id != participant || current.membership_epoch != epoch {
+        return Ok(false);
+    }
+    match crate::audience::require_original(c, actor, conversation, ContentKind::Session, session) {
+        Ok(()) => Ok(true),
+        Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => Ok(false),
+        Err(error) => Err(error),
+    }
+}

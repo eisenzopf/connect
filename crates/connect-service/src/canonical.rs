@@ -217,10 +217,10 @@ impl CanonicalHandler {
                     }
                 }
             }
-            let record = observation.record;
             if matches!(request.payload(), Payload::OperationGet(_)) {
-                crate::canonical_operations::project_preparation(&record, &mut payload);
+                observation.project_preparation(&mut payload);
             }
+            let record = observation.record;
             if let Some(subscription) = record.subscription_record_id {
                 payload["subscription_record_id"] = json!(subscription);
             }

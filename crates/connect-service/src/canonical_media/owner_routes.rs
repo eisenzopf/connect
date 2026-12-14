@@ -1,14 +1,42 @@
-//! The two directed native selections are independent. An installation
-//! with the same names after a regrant cannot inherit private media.
+//! Each directed selection has its own lifetime. Capturing an audio
+//! permission must never grant video or resurrect a withdrawn receiver.
+use super::owner_move::NativeMove;
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{Error, Result};
-use connect_session_runtime::{ConnectionId, DirectedAudioWitness, Session, SlotRef};
+use connect_session_runtime::{ConnectionId, DirectedEdgeWitness, Session, SlotRef, TrackId};
 
 pub(super) struct Directions {
     old: ConnectionId,
     remote: ConnectionId,
-    from_remote: Option<DirectedAudioWitness>,
-    to_remote: Option<DirectedAudioWitness>,
+    from_remote: Selected,
+    to_remote: Selected,
+}
+
+struct Selected {
+    audio: Option<DirectedEdgeWitness>,
+    video: Option<DirectedEdgeWitness>,
+}
+
+impl Selected {
+    fn capture(session: &Session, source: &ConnectionId, receiver: &ConnectionId) -> Self {
+        Self {
+            audio: session.directed_audio_witness(source, receiver),
+            video: TrackId::new("video")
+                .ok()
+                .and_then(|track| session.directed_witness(source, receiver, &track)),
+        }
+    }
+    fn current(&self, track: &str) -> bool {
+        self.witness(track)
+            .is_some_and(DirectedEdgeWitness::current)
+    }
+    fn witness(&self, track: &str) -> Option<&DirectedEdgeWitness> {
+        match track {
+            "audio" => self.audio.as_ref(),
+            "video" => self.video.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 impl Directions {
@@ -23,22 +51,20 @@ impl Directions {
             .read(slot, |s| Self {
                 old: old.clone(),
                 remote: remote.clone(),
-                from_remote: s.directed_audio_witness(remote, old),
-                to_remote: s.directed_audio_witness(old, remote),
+                from_remote: Selected::capture(s, remote, old),
+                to_remote: Selected::capture(s, old, remote),
             })
             .map_err(|_| Error::forbidden())
     }
 
     pub(super) fn remote_current(&self) -> bool {
-        self.from_remote
-            .as_ref()
-            .is_some_and(DirectedAudioWitness::current)
+        self.from_remote.current("audio")
     }
-
     pub(super) fn local_current(&self) -> bool {
-        self.to_remote
-            .as_ref()
-            .is_some_and(DirectedAudioWitness::current)
+        self.to_remote.current("audio")
+    }
+    pub(super) fn video_from_remote(&self) -> bool {
+        self.from_remote.current("video")
     }
 
     pub(super) fn current(
@@ -46,21 +72,72 @@ impl Directions {
         s: &Session,
         source: &ConnectionId,
         receiver: &ConnectionId,
+        track: &TrackId,
     ) -> bool {
-        if source == &self.remote {
-            self.from_remote.as_ref().is_some_and(|original| {
-                original.current()
-                    && s.directed_audio_generation(&self.remote, &self.old)
-                        == Some(original.generation())
-            })
+        let (from, to, saved) = if source == &self.remote {
+            (&self.remote, &self.old, &self.from_remote)
         } else if receiver == &self.remote {
-            self.to_remote.as_ref().is_some_and(|original| {
-                original.current()
-                    && s.directed_audio_generation(&self.old, &self.remote)
-                        == Some(original.generation())
-            })
+            (&self.old, &self.remote, &self.to_remote)
         } else {
-            false
+            return false;
+        };
+        saved.witness(track.as_str()).is_some_and(|original| {
+            original.current()
+                && s.directed_witness(from, to, track)
+                    .is_some_and(|now| now.generation() == original.generation())
+        })
+    }
+}
+
+impl NativeMove {
+    pub(super) fn receives_video(&self) -> bool {
+        self.video
+            .as_ref()
+            .is_some_and(|v| !v.mapping.receivers.is_empty())
+    }
+    pub(super) fn publishes_video(&self) -> bool {
+        self.video
+            .as_ref()
+            .is_some_and(|v| !v.mapping.publications.is_empty())
+    }
+    pub(super) fn video_selected(&self) -> bool {
+        (!self.receives_video() || self.edges.video_from_remote())
+            && (!self.publishes_video() || self.edges.to_remote.current("video"))
+    }
+}
+
+impl NativeMove {
+    /// Only the caller's frozen mapping can transport VP8. The temporary A
+    /// receive role cannot appear on the installed public programme.
+    pub(super) fn selected_ports(
+        &self,
+        edge: &rvoip_core::staged_streams::SelectedRtpEdge,
+    ) -> bool {
+        use rvoip_core::stream_lifecycle::Medium;
+        let from = &edge.source.binding.negotiated.requested;
+        let to = &edge.target.binding.negotiated.requested;
+        if from.medium != to.medium {
+            return false;
+        }
+        match from.medium {
+            Medium::Audio => true,
+            Medium::Video => self.video.as_ref().is_some_and(|video| {
+                if edge.target.connection == self.candidate {
+                    video
+                        .mapping
+                        .receivers
+                        .iter()
+                        .any(|m| m.replacement == to.logical_id)
+                } else {
+                    edge.source.connection == self.candidate
+                        && video
+                            .mapping
+                            .publications
+                            .iter()
+                            .any(|m| m.replacement == from.logical_id)
+                }
+            }),
+            _ => false,
         }
     }
 }

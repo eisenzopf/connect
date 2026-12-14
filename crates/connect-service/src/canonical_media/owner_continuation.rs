@@ -16,6 +16,13 @@ use rvoip_core::{
 pub(super) struct Authority(pub(super) Weak<NativeMove>);
 
 impl HeldAuthority for Authority {
+    fn video(&self, worker: &tokio::runtime::Handle) -> Result<Option<()>, LiveRefusal> {
+        self.0
+            .upgrade()
+            .ok_or(LiveRefusal::Stale)?
+            .prepare_video(worker)
+    }
+
     fn held(&self, phase: HeldPhase) -> Result<Box<dyn Any + Send + Sync>, LiveRefusal> {
         let root = self.0.upgrade().ok_or(LiveRefusal::Stale)?;
         let i = Invocation { root, phase };
@@ -95,8 +102,13 @@ impl Invocation {
             && match (&self.phase, scope.phase, scope.plan) {
                 (HeldPhase::Attach, ReplacementPhase::Attach, None)
                 | (HeldPhase::Activate(_), ReplacementPhase::Activate, None)
-                | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll, None) => true,
-                (HeldPhase::Commit(expected), ReplacementPhase::Commit, Some(plan)) => {
+                | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll, None)
+                | (HeldPhase::VideoPreroll { .. }, ReplacementPhase::Preroll, None)
+                | (HeldPhase::ReserveVideo, ReplacementPhase::ReserveVideo, None) => true,
+                (HeldPhase::BridgeVideo(expected), ReplacementPhase::BridgeVideo, Some(plan))
+                | (HeldPhase::WarmVideo(expected), ReplacementPhase::WarmVideo, Some(plan))
+                | (HeldPhase::FreezeVideo(expected), ReplacementPhase::FreezeVideo, Some(plan))
+                | (HeldPhase::Commit(expected), ReplacementPhase::Commit, Some(plan)) => {
                     expected.media().audience().same_intent(plan.audience())
                 }
                 _ => false,
@@ -131,9 +143,30 @@ impl Invocation {
         let active = self.started()?;
         let candidate = scope.connection == &self.root.candidate;
         let valid = match (&self.phase, intent) {
-            (HeldPhase::Commit(planned), MediaControlIntent::DeviceReplacement { plan }) => {
-                planned.media().audience().same_intent(plan)
+            (
+                HeldPhase::VideoPreroll {
+                    request: original,
+                    expected_revision,
+                },
+                MediaControlIntent::PrepareReplacementVideo {
+                    source,
+                    expected,
+                    request,
+                },
+            ) => {
+                candidate
+                    && self.root.video_selected()
+                    && source.as_str() == self.root.source.origin.runtime_connection_id()
+                    && expected == expected_revision
+                    && *request == original
             }
+            (
+                HeldPhase::Commit(planned)
+                | HeldPhase::BridgeVideo(planned)
+                | HeldPhase::WarmVideo(planned)
+                | HeldPhase::FreezeVideo(planned),
+                MediaControlIntent::DeviceReplacement { plan },
+            ) => planned.media().audience().same_intent(plan),
             (HeldPhase::Attach, MediaControlIntent::PreparePrivateAudio { expected, .. }) => {
                 candidate && *expected == 2
             }
@@ -245,7 +278,7 @@ struct Held {
 }
 
 impl Held {
-    fn receive(&self, source: &ConnectionId) -> ControlResult<Box<MediaOwner>> {
+    fn receive(&self, source: &ConnectionId, medium: Medium) -> ControlResult<Box<MediaOwner>> {
         let root = &self.invocation.root;
         let runtime = root.current().map_err(denied)?;
         let owner = runtime
@@ -255,11 +288,16 @@ impl Held {
         let from = connect_session_runtime::ConnectionId::new(source.as_str()).map_err(denied)?;
         let to =
             connect_session_runtime::ConnectionId::new(self.target.as_str()).map_err(denied)?;
-        let audio = connect_session_runtime::TrackId::new("audio").map_err(denied)?;
+        if !matches!(medium, Medium::Audio | Medium::Video)
+            || (medium == Medium::Video && root.video.is_none())
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let track = connect_session_runtime::TrackId::new(kind(medium)).map_err(denied)?;
         if !owner
             .read(root.slot, |s| {
-                root.edges.current(s, &from, &to)
-                    && s.permits_replacement_receive(&root.original, &from, &to, &audio)
+                root.edges.current(s, &from, &to, &track)
+                    && s.permits_replacement_receive(&root.original, &from, &to, &track)
             })
             .map_err(denied)?
         {
@@ -280,7 +318,7 @@ impl MediaAuthorityLease for Held {
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
-        if source.connection == i.root.candidate {
+        let medium = if source.connection == i.root.candidate {
             let owner = i.owner(&source.connection)?;
             let start = &i.started()?.start;
             if source.conversation != *owner.member.conversation()
@@ -288,14 +326,20 @@ impl MediaAuthorityLease for Held {
                 || source.participant != *owner.member.participant()
                 || source.membership_epoch != owner.member.epoch()
                 || source.connection_generation != owner.connection.generation()
-                || !start.plan.selected().iter().any(|s| {
-                    s.requested.logical_id == source.logical_id
-                        && s.requested.medium == Medium::Audio
-                        && allows(&start.target, Medium::Audio, &s.format)
-                })
             {
                 return Err(StreamControlError::Authority);
             }
+            start
+                .plan
+                .selected()
+                .iter()
+                .find(|s| {
+                    s.requested.logical_id == source.logical_id
+                        && allows(&start.target, s.requested.medium, &s.format)
+                })
+                .ok_or(StreamControlError::Authority)?
+                .requested
+                .medium
         } else {
             let entry = i.entry(&source.connection)?;
             // Registry metadata was captured during the offer. Readiness
@@ -309,8 +353,16 @@ impl MediaAuthorityLease for Held {
                 return Err(StreamControlError::NotReady);
             }
             source_descriptor_matches(source, entry, &entry.original_view, &ready)?;
-        }
-        self.receive(&source.connection)
+            entry
+                .plan
+                .selected()
+                .iter()
+                .find(|s| s.requested.logical_id == source.logical_id)
+                .ok_or(StreamControlError::Authority)?
+                .requested
+                .medium
+        };
+        self.receive(&source.connection, medium)
     }
 
     fn control_participant_receive(
@@ -323,7 +375,7 @@ impl MediaAuthorityLease for Held {
             || source.participant != *origin.member.participant()
             || source.identity != *origin.member.identity()
             || source.membership_epoch != origin.member.epoch()
-            || source.medium != Medium::Audio
+            || !matches!(source.medium, Medium::Audio | Medium::Video)
         {
             return Err(StreamControlError::Authority);
         }
@@ -331,6 +383,6 @@ impl MediaAuthorityLease for Held {
             .member
             .revalidate_principal(&source.principal, chrono::Utc::now())
             .map_err(denied)?;
-        self.receive(&source.connection)
+        self.receive(&source.connection, source.medium)
     }
 }

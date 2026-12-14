@@ -4,7 +4,7 @@
 //! authorize media on the newly selected ports.
 use super::{owner_continuation::Invocation, *};
 use connect_session_runtime::{
-    ConnectionId as AttachmentId, CutAttempt, DirectedAudioWitness, RouteView, Session, TrackId,
+    ConnectionId as AttachmentId, CutAttempt, DirectedEdgeWitness, RouteView, Session, TrackId,
 };
 use rvoip_core::{
     orchestrator::participant_control::PeerCutPublication,
@@ -28,7 +28,7 @@ impl Slots {
     fn visible(&self) -> Option<&Arc<Program>> {
         self.prepared
             .as_ref()
-            .filter(|p| p.epoch.publication.is_published())
+            .filter(|p| p.epoch.audio.publication.is_published())
             .or(self.active.as_ref())
     }
 }
@@ -39,8 +39,24 @@ struct Program {
     peer: MediaOwner,
     incoming: Vec<SelectedRtpEdge>,
     outgoing: Vec<SelectedRtpPort>,
-    epoch: Arc<Direction>,
-    send: OnceLock<Arc<Direction>>,
+    epoch: Tracks,
+    send: OnceLock<Tracks>,
+}
+
+#[derive(Clone)]
+struct Tracks {
+    audio: Arc<Direction>,
+    video: Option<Arc<Direction>>,
+}
+
+impl Tracks {
+    fn for_port(&self, medium: Medium) -> ControlResult<&Arc<Direction>> {
+        match medium {
+            Medium::Audio => Ok(&self.audio),
+            Medium::Video => self.video.as_ref().ok_or(StreamControlError::Authority),
+            _ => Err(StreamControlError::Authority),
+        }
+    }
 }
 
 struct Direction {
@@ -49,8 +65,8 @@ struct Direction {
     view: Arc<RouteView>,
     from: AttachmentId,
     to: AttachmentId,
-    audio: TrackId,
-    granted: OnceLock<DirectedAudioWitness>,
+    track: TrackId,
+    granted: OnceLock<DirectedEdgeWitness>,
     retained: Weak<Connection>,
     physical: Weak<crate::canonical_runtime::Physical>,
     successor: Arc<NativeMediaOrigin>,
@@ -82,11 +98,11 @@ impl Direction {
 
     fn selected(&self) -> bool {
         if let Some(edge) = self.granted.get() {
-            return edge.current() && self.view.admits(&self.from, &self.to, &self.audio);
+            return edge.current() && self.view.admits(&self.from, &self.to, &self.track);
         }
         self.view
             .pending(&self.attempt)
-            .is_some_and(|routes| routes.admits(&self.from, &self.to, &self.audio))
+            .is_some_and(|routes| routes.admits(&self.from, &self.to, &self.track))
     }
 }
 
@@ -108,7 +124,8 @@ impl Program {
             self.send.get().ok_or(StreamControlError::Authority)?
         } else {
             &self.epoch
-        };
+        }
+        .for_port(binding.negotiated.requested.medium)?;
         let matching = match scope.purpose {
             MediaPurpose::Publish => self.outgoing.iter().any(|p| p.matches(transport, binding)),
             MediaPurpose::Receive { source } => {
@@ -178,7 +195,7 @@ impl Routes {
         if slots
             .prepared
             .as_ref()
-            .is_some_and(|p| !p.epoch.publication.is_published())
+            .is_some_and(|p| !p.epoch.audio.publication.is_published())
         {
             return Err(StreamControlError::Authority);
         }
@@ -200,132 +217,44 @@ impl Routes {
 }
 
 /// A staged pair is invisible to both peers until the one Core release.
-pub(super) struct Pair {
-    pub(super) publication: PeerCutPublication,
-    programs: Vec<(Arc<Routes>, Arc<Program>)>,
-}
+mod pair;
+pub(super) use pair::Pair;
 
-impl Drop for Pair {
-    fn drop(&mut self) {
-        if !self.publication.is_published() {
-            for (routes, program) in &self.programs {
-                routes.withdraw(program);
-            }
+impl Routes {
+    /// Select from the programme Core actually published. The warm ports
+    /// belong to this conversation but cannot authorize release themselves.
+    pub(super) fn released_video(
+        &self,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &MediaSource,
+    ) -> ControlResult<(
+        ReadyMediaBinding,
+        Arc<dyn PacketEpoch>,
+        chrono::DateTime<chrono::Utc>,
+    )> {
+        let deny = || StreamControlError::Authority;
+        let slots = self.0.snapshot().map_err(|_| deny())?;
+        let program = slots.visible().ok_or_else(deny)?;
+        let epoch = program
+            .epoch
+            .video
+            .as_ref()
+            .filter(|p| p.current())
+            .ok_or_else(deny)?;
+        let mut matches = program.incoming.iter().filter(|edge| {
+            let b = &edge.target.binding;
+            edge.target.transport == Transport::WebRtc
+                && edge.source.matches_source(source)
+                && b.negotiated.requested.medium == Medium::Video
+                && b.negotiated.requested.logical_id == target.logical_id
+                && b.transport_id == target.transport_id
+                && b.generation == target.stream_generation
+                && b.connection_generation == target.connection_generation
+        });
+        let binding = matches.next().ok_or_else(deny)?.target.binding.clone();
+        if matches.next().is_some() {
+            return Err(deny());
         }
-    }
-}
-
-impl Pair {
-    pub(super) fn stage(
-        held: &Invocation,
-        attempt: &CutAttempt,
-        successor: &Arc<NativeMediaOrigin>,
-        edges: &[SelectedRtpEdge],
-        ports: &[SelectedRtpPort],
-    ) -> ControlResult<Self> {
-        let denied = || StreamControlError::Authority;
-        let start = &held.started()?.start;
-        let root = &held.root;
-        let allocation = root.allocated.get().ok_or_else(denied)?;
-        let view = root.retained.owner_view.get().ok_or_else(denied)?;
-        let expires = start
-            .principal
-            .expires_at
-            .ok_or_else(denied)?
-            .min(root.retained.principal.expires_at.ok_or_else(denied)?);
-        let mut pair = Self {
-            publication: PeerCutPublication::default(),
-            programs: Vec::new(),
-        };
-        let target = &root.candidate;
-        let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
-        for (this, peer, principal, routes) in [
-            (target, &remote, &start.principal, &start.routes),
-            (
-                &remote,
-                target,
-                &root.retained.principal,
-                &root.retained.routes,
-            ),
-        ] {
-            let mut owner = held.owner(this)?;
-            let other = held.owner(peer)?;
-            let incoming: Vec<_> = edges
-                .iter()
-                .filter(|e| &e.target.connection == this && &e.source.connection == peer)
-                .cloned()
-                .collect();
-            // Core separately enumerates the candidate publishers. For
-            // the retained peer only the concrete selected edge is proof.
-            let outgoing: Vec<_> = edges
-                .iter()
-                .filter(|e| &e.source.connection == this && &e.target.connection == peer)
-                .map(|e| e.source.clone())
-                .filter(|p| {
-                    this != target
-                        || ports.iter().any(|candidate| {
-                            &candidate.connection == this
-                                && candidate.matches(p.transport, &p.binding)
-                        })
-                })
-                .collect();
-            let epoch = Arc::new(Direction {
-                publication: pair.publication.clone(),
-                attempt: attempt.clone(),
-                view: view.clone(),
-                from: AttachmentId::new(peer.as_str()).map_err(|_| denied())?,
-                to: AttachmentId::new(this.as_str()).map_err(|_| denied())?,
-                audio: TrackId::new("audio").map_err(|_| denied())?,
-                granted: OnceLock::new(),
-                retained: Arc::downgrade(&root.retained),
-                successor: successor.clone(),
-                physical: allocation.physical.clone(),
-                expires,
-            });
-            if incoming.is_empty()
-                || outgoing.is_empty()
-                || !epoch.selected()
-                || !epoch.authorized()
-                || !owner.send_media.contains(&Medium::Audio)
-                || !owner.receive_media.contains(&Medium::Audio)
-            {
-                return Err(denied());
-            }
-            owner.may_route_source = true;
-            let program = Arc::new(Program {
-                principal: principal.clone(),
-                owner,
-                peer: other,
-                incoming,
-                outgoing,
-                epoch,
-                send: OnceLock::new(),
-            });
-            routes.prepare(program.clone())?;
-            pair.programs.push((routes.clone(), program));
-        }
-        let [(_, target), (_, remote)] = pair.programs.as_slice() else {
-            return Err(denied());
-        };
-        target
-            .send
-            .set(remote.epoch.clone())
-            .map_err(|_| denied())?;
-        remote
-            .send
-            .set(target.epoch.clone())
-            .map_err(|_| denied())?;
-        Ok(pair)
-    }
-
-    /// Called in the same owner turn that installs the published edges.
-    pub(super) fn seal(&self, session: &Session) -> bool {
-        self.publication.is_published()
-            && self.programs.iter().all(|(_, p)| {
-                let epoch = &p.epoch;
-                session
-                    .directed_audio_witness(&epoch.from, &epoch.to)
-                    .is_some_and(|w| epoch.granted.set(w).is_ok())
-            })
+        Ok((binding, epoch.clone(), epoch.expires))
     }
 }

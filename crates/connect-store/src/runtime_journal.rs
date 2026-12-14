@@ -16,6 +16,7 @@
 //! by the caller and stable across retries: an entry already present is not
 //! written again, so retrying a finish whose journal write failed appends each
 //! entry once.
+pub(crate) mod offer;
 use crate::journal_append::{append_new, JournalRow};
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;

@@ -38,6 +38,13 @@ impl Lifecycle {
                     .installed
                     .set(Arc::downgrade(&entry))
                     .map_err(|_| Error::forbidden())?;
+                if let Some(root) = source.root.upgrade() {
+                    if let Some(receipt) =
+                        super::ReadyReceipt::installed(&root, &entry, source.markers.clone())
+                    {
+                        let _ = source.receipt.set(Arc::new(receipt));
+                    }
+                }
                 source.adopted.cancel();
                 Ok(())
             }
@@ -53,6 +60,8 @@ pub(in crate::canonical_media) struct Source {
     offer: ReplacementOffer,
     video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     installed: OnceLock<Weak<Connection>>,
+    pub(super) markers: Arc<super::receipt::Markers>,
+    pub(super) receipt: OnceLock<Arc<super::ReadyReceipt>>,
     adopted: CancellationToken,
 }
 
@@ -130,6 +139,8 @@ impl Custody {
                 offer: start.target.offer.clone(),
             },
             installed: OnceLock::new(),
+            markers: Default::default(),
+            receipt: OnceLock::new(),
             adopted: CancellationToken::new(),
         });
         Self {

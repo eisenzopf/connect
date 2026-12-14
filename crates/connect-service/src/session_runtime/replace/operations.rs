@@ -183,7 +183,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     /// The record ID and the reported status must be from the same
     /// original, even if a later completion evicts it during this request.
-    pub(super) fn view_status(
+    pub(crate) fn view_status(
         &self,
         slot: SlotRef,
         original: &OriginalId,

@@ -61,7 +61,13 @@ impl NativeMove {
         }
         let source = self.source.clone();
         let host = runtime.clone();
+        let overlap = self.video.as_ref().and_then(|v| v.overlap());
         let work = async move {
+            // Only an armed receive-only overlap has a deadline. All other
+            // retired ports can be torn down on publication.
+            if let Some(overlap) = overlap {
+                overlap.wait(&host.stop).await;
+            }
             let current = match host.media.entries.snapshot() {
                 Ok(entries) => entries.get(&id).cloned(),
                 Err(_) => {

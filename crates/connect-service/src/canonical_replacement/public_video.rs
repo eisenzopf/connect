@@ -4,6 +4,7 @@ use connect_store::NativeReplacementPublicVideoReservation;
 use std::sync::OnceLock;
 mod bridge;
 mod bridge_activation;
+pub(crate) use bridge_activation::wait_for_post_cut_picture_turn;
 pub(super) mod bridge_journal;
 mod final_seal;
 pub(super) mod installation;
@@ -616,7 +617,7 @@ mod original_freeze_custody_tests {
 
 /// VC-D04 qualifies the one frozen public-B video stream. The receiver mints its physical
 /// decoder identity under this signed Ready. The server verifies every route-derived field.
-fn receipt_track_digest(track:&serde_json::Value,binding:&serde_json::Value,revision:u64)->Result<String> {
+pub(crate) fn receipt_track_digest(track:&serde_json::Value,binding:&serde_json::Value,revision:u64)->Result<String> {
     use sha2::{Digest,Sha256};
     let object=track.as_object().ok_or_else(Error::forbidden)?;
     let codec=binding["codec"].as_str().ok_or_else(Error::forbidden)?;

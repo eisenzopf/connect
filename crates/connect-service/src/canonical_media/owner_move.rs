@@ -200,6 +200,13 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
+        self.current_pair(&runtime)?;
+        Ok(runtime)
+    }
+
+    /// Independent incumbent and retained authority. This check never
+    /// grants anything to the targeted or withdrawn Device.
+    pub(super) fn current_pair(&self, runtime: &Runtime) -> Result<()> {
         for bound in [&self.source, &self.retained] {
             let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
             let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
@@ -237,7 +244,7 @@ impl NativeMove {
                 return Err(Error::forbidden());
             }
         }
-        Ok(runtime)
+        Ok(())
     }
 
     pub(crate) fn retirement_started(&self) -> bool {
@@ -254,6 +261,9 @@ impl NativeMove {
 
     pub(crate) fn discard(&self) {
         self.cancel.cancel();
+        if let Some(video) = self.video.as_ref() {
+            video.stop_bridge();
+        }
         self.release_preparation();
         if let Some(handle) = self.prepared.get() {
             handle.cancel();

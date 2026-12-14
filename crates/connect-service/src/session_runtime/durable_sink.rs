@@ -28,10 +28,28 @@ use std::sync::Mutex;
 /// The runtime shares a namespace across owners. Scope its internal key
 /// to the durable principal, without changing the client's original ID.
 pub(crate) fn replacement_id(tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
+    scoped_id(
+        b"connect:connection.replace:v1\0",
+        tenant,
+        principal,
+        operation,
+    )
+}
+
+pub(crate) fn offer_id(tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
+    scoped_id(
+        b"connect:connection.offer:v1\0",
+        tenant,
+        principal,
+        operation,
+    )
+}
+
+fn scoped_id(domain: &[u8], tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
     use sha2::{Digest, Sha256};
     OriginalId::new(operation).ok()?;
     let mut digest = Sha256::new();
-    digest.update(b"connect:connection.replace:v1\0");
+    digest.update(domain);
     digest.update(tenant.to_be_bytes());
     digest.update(principal.to_be_bytes());
     digest.update(operation.as_bytes());

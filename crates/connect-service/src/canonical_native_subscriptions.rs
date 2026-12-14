@@ -319,7 +319,7 @@ impl Policy {
             let stop = runtime.stop.clone();
             let listener = self.listener.clone();
             let mut work = runtime.work.lock().map_err(|_| DispatchError::Authority)?;
-            while work.try_join_next().is_some() {}
+            runtime.reap_control_work(&mut work);
             // Retain the captured outcome, Store and metadata-only listener. Permission,
             // signed exchange, proposal and original readers are not in this job.
             work.spawn(async move {

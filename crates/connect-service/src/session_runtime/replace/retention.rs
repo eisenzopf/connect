@@ -10,7 +10,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     pub(super) fn release_terminal(&self, original: &OriginalId) {
-        let (plan, completed, stamp) = {
+        let (plan, completed, negative, stamp) = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(original) else {
                 return;
@@ -35,6 +35,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // A draining receiver still needs this exact original.
                 return;
             }
+            if completed {
+                entry.decoder_receipt=entry.scope.native.as_ref().and_then(|p|p.decoder_receipt());
+            }
             entry.closed = true;
             entry.media_effects = Vec::new();
             entry.required = Vec::new();
@@ -44,7 +47,19 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             entry.credential = String::new();
             entry.result_json = Arc::default();
             let plan = std::mem::take(&mut entry.scope).native;
-            (plan, completed, entry.result_json.clone())
+            // Only the committed result belonging to this live acceptance
+            // can prove non-publication. A replay never owns the driver.
+            let negative = entry
+                .finished
+                .as_ref()
+                .filter(|record| {
+                    !completed
+                        && entry.accepted.as_ref() == Some(&record.accepted)
+                        && entry.replayed.is_none()
+                        && matches!(record.state, DurableState::Cancelled | DurableState::Failed)
+                })
+                .map(|r| r.accepted.record_id.clone());
+            (plan, completed, negative, entry.result_json.clone())
         };
         // Never enter Core or the target registry under the original index.
         if let Some(plan) = plan {
@@ -52,6 +67,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 plan.release_preparation();
             } else {
                 plan.discard();
+                if let Some(record) = negative {
+                    plan.settled_unpublished(&record);
+                }
             }
         }
         self.release_targets(std::iter::once(original.clone()));

@@ -2,6 +2,7 @@
 //! the original physical lease from before SDP through terminal release.
 //! The Session gate still owns readiness, activation and publication.
 mod lifecycle;
+mod receipt;
 use super::{
     owner_start::{Start, Started},
     *,
@@ -14,6 +15,7 @@ use crate::{
 };
 use connect_protocol::{Error, Result};
 pub(super) use lifecycle::{Custody, Lifecycle};
+pub(crate) use receipt::ReadyReceipt;
 use rvoip_core::{adapter::ConnectionAdapter, ids::ConversationId};
 use tokio::time::Instant;
 

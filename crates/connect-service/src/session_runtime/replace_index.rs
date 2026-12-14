@@ -171,3 +171,41 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         ))
     }
 }
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Unlike a live target this is a bounded read-only receipt. No
+    /// recovered record, unknown attempt or race with finishing qualifies.
+    pub(crate) fn completed_decoder(
+        &self,
+        record: &str,
+    ) -> Option<(Arc<crate::canonical_media::ReadyReceipt>, DurableRecord)> {
+        let live = self.carriers.lock();
+        let entry = live.originals.get(live.by_record.get(record)?)?;
+        let saved = entry.finished.as_ref()?;
+        if !entry.closed
+            || entry.replayed.is_some()
+            || entry.finishing
+            || entry.owed.is_some()
+            || saved.state != DurableState::Completed
+            || saved.accepted.record_id != record
+            || entry.accepted.as_ref() != Some(&saved.accepted)
+            || !matches!(saved.outcome, Some(Finish::Completed { .. }))
+        {
+            return None;
+        }
+        Some((entry.decoder_receipt.as_ref()?.upgrade()?, saved.clone()))
+    }
+
+    pub(crate) fn signed_target_resources(
+        &self,
+        record: &str,
+        intent: &connect_protocol::connection_control::OfferIntent,
+    ) -> connect_protocol::Result<connect_store::RuntimeReplacement> {
+        if let Some((receipt, saved)) = self.completed_decoder(record) {
+            let mut original = super::peer::recovered(&saved.accepted.key, &saved)?;
+            original.target = Some(receipt.resources(intent)?);
+            return Ok(original);
+        }
+        self.target_resources(record)
+    }
+}

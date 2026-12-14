@@ -30,21 +30,25 @@ impl NativeMove {
         let new = self.candidate.as_str();
         // The pair profile may not silently drop another receiver, track,
         // private consultation, or an unrelated retiring attachment.
-        let outbound = |edge: &connect_session_runtime::Edge| {
-            edge.source.as_str() == old
-                && edge.receiver.as_str() == remote
-                && edge.track.as_str() == "audio"
-        };
-        let inbound = |edge: &connect_session_runtime::Edge, to: &str| {
-            edge.source.as_str() == remote
-                && edge.receiver.as_str() == to
-                && edge.track.as_str() == "audio"
+        let exact = |edges: &[connect_session_runtime::Edge], from: &str, to: &str, video: bool| {
+            edges.len() == 1 + usize::from(video)
+                && edges
+                    .iter()
+                    .all(|edge| edge.source.as_str() == from && edge.receiver.as_str() == to)
+                && edges.iter().any(|edge| edge.track.as_str() == "audio")
+                && (!video || edges.iter().any(|edge| edge.track.as_str() == "video"))
         };
         if issued.attempt.original != self.original
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
-            || !matches!(issued.switch_sources.as_slice(), [edge] if outbound(edge))
-            || !matches!(issued.add_receivers.as_slice(), [edge] if inbound(edge, new))
-            || !issued.remove.iter().all(|edge| inbound(edge, old))
+            || !exact(&issued.switch_sources, old, remote, self.publishes_video())
+            || !exact(&issued.add_receivers, remote, new, self.receives_video())
+            || !issued.remove.iter().all(|edge| {
+                edge.source.as_str() == remote
+                    && edge.receiver.as_str() == old
+                    && (edge.track.as_str() == "audio"
+                        || (self.receives_video() && edge.track.as_str() == "video"))
+            })
+            || !self.video_selected()
             || !self.edges.remote_current()
             || !self.edges.local_current()
             || owner
@@ -63,13 +67,24 @@ impl NativeMove {
         let runtime = self.check_cut(issued)?;
         let preparation = self.prepared.get().ok_or_else(Error::forbidden)?;
         let cancel = preparation.cancellation();
-        let plan = self
-            .when_available(&cancel, || {
-                runtime
-                    .core
-                    .plan_staged_device_replacement(preparation, None)
-            })
-            .await?;
+        let video = self.video.as_ref().map(|v| v.mapping.clone());
+        let plan = match self
+            .video
+            .as_ref()
+            .map(|v| v.plan(self))
+            .transpose()?
+            .flatten()
+        {
+            Some(frozen) => frozen,
+            None => {
+                self.when_available(&cancel, || {
+                    runtime
+                        .core
+                        .plan_staged_device_replacement(preparation, video.clone())
+                })
+                .await?
+            }
+        };
         if plan.media().private_predecessor().is_some() {
             return Err(Error::forbidden());
         }
@@ -112,7 +127,7 @@ impl NativeMove {
         })
     }
 
-    async fn when_available<T>(
+    pub(super) async fn when_available<T>(
         &self,
         cancel: &CancellationToken,
         mut attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,

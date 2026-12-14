@@ -156,6 +156,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         accepted: None,
                         replayed: None,
                         finished: None,
+                        decoder_receipt: None,
                         result_json: Arc::default(),
                         closed: false,
                         cancel_requested: false,

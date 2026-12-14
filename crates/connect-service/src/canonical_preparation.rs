@@ -16,7 +16,7 @@ impl Runtime {
         let Ok(mut work) = self.work.lock() else {
             return;
         };
-        while work.try_join_next().is_some() {}
+        self.reap_control_work(&mut work);
         let runtime = self.clone();
         // This worker owns no peer/Store authority reader between its ticks.
         // EOF/Session/server retirement cancels it and drops its actual decoder.

@@ -146,7 +146,7 @@ pub(super) async fn refresh(
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
         let mut work = runtime.work.lock().map_err(|_| DispatchError::Capacity)?;
-        while work.try_join_next().is_some() {}
+        runtime.reap_control_work(&mut work);
         if runtime.stop.is_cancelled()
             || work.len() >= runtime.media.store.limits().connections.saturating_mul(2)
         {

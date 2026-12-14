@@ -9,6 +9,21 @@ use connect_session_runtime::{
 };
 use rvoip_core::stream_lifecycle::{NegotiatedStream, ReadyMediaBinding, StreamDirection};
 
+/// Anchor the monotonic limit before sampling the wall clock. Rounding
+/// the current second down gives a lease up to one extra second of authority.
+pub(super) fn deadline(
+    until: i64,
+    started: Instant,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Instant> {
+    let expires = chrono::DateTime::from_timestamp(until, 0).ok_or_else(Error::forbidden)?;
+    let remaining = (expires - now).to_std().map_err(denied)?;
+    if remaining.is_zero() {
+        return Err(Error::forbidden());
+    }
+    started.checked_add(remaining).ok_or_else(Error::forbidden)
+}
+
 pub(super) struct Transport {
     slot: SlotRef,
     negotiation: Negotiation,
@@ -124,8 +139,11 @@ impl Transport {
             .revision
             .checked_add(1)
             .ok_or_else(Error::forbidden)?;
+        let expires_at = lease.expires_at();
         let grant = Arc::new(move |revision: u64| model::OfferAuthority {
-            current: credentials.current(),
+            current: Instant::now() < deadline
+                && chrono::Utc::now().timestamp() < expires_at
+                && credentials.current(),
             binding: !stop.is_cancelled(),
             // The accepting lease includes the terminal reservation.
             capacity: true,
@@ -204,5 +222,22 @@ impl Transport {
                 ((), Vec::new())
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_last_millisecond_does_not_become_one_more_second_of_preparation() {
+        let start = Instant::now();
+        let expiry = chrono::DateTime::from_timestamp(1_900_000_000, 0).unwrap();
+        let last = chrono::Duration::milliseconds(1);
+        assert_eq!(
+            deadline(expiry.timestamp(), start, expiry - last).unwrap() - start,
+            Duration::from_millis(1)
+        );
+        assert!(deadline(expiry.timestamp(), start, expiry).is_err());
+        assert!(deadline(expiry.timestamp(), start, expiry + last).is_err());
     }
 }
