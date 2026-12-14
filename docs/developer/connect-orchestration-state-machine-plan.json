@@ -10944,12 +10944,80 @@
             "local_evidence_sha256": {
               "root/signed-80244cb6.log": "04f2209678da8df26b3c89ccf6ea6e56415c9e27c0ebe327437195f8bd3ffaaa"
             }
+          },
+          {
+            "commit": "53e0f4362a344263b8460df2b71cc0f0aae9c219",
+            "scope": "Post-split service control using the original unprovisioned bearer fixture",
+            "observed": "141 passed, 1 failed, 316 filtered. The provisioning failure remained in the fixture.",
+            "local_evidence_sha256": {
+              "root/service-proof-53e0f436.log": "54c710582a725f3d816710256c4d87e466566bf383fc6a776625779d591eb7ec"
+            }
+          },
+          {
+            "commit": "3f2bf6be7fbb0d0fee8d33c4b12050ee3f3f12cb",
+            "scope": "Clean public SDK tests after both namespace checks, before using one Core media policy",
+            "observed": "Ten attempted, zero passed. Six cases failed the private decoder threshold. Two returned storage-unavailable. The restart retry was forbidden and also emitted a runtime-drop panic. Cancellation returned failed. Two repeats of the other four cases on the same binary produced 2/4 and 1/4 passes. Controller revocation hung in Preparing, restart retries were still forbidden, and cancel was intermittent. The repeats did not reproduce the runtime-drop panic.",
+            "local_evidence_sha256": {
+              "root/signed-3f2bf6be.log": "abd6e0d2776c01b1080a9ef9c421d5b227be0c54b82d9fa6a0a7a473da2802c1",
+              "root/controls-3f2bf6be-1.log": "70b9b1b890bbd29f6333f562fc12ff066ad8e1eefc600b65bbba3d167bc889d2",
+              "root/controls-3f2bf6be-2.log": "e575fc090bdc902649fd113e63e3c7eb0b435789ebf259d3a2ee1eea62cebba8"
+            }
+          },
+          {
+            "commit": "081a3396c35cd1e2993aa446f7146351f10f3c49",
+            "scope": "Legacy statement guard after scoped changes and wall-clock expiry comparisons",
+            "observed": "Local Store integrations 22/22. Selected unit checks 70 passed, 2 ignored, 2054 filtered. Legacy counts still 197 top level and 127 executed trigger statements. Eight more runs of the original VM guard recorded 24 readings in 30856–30867. No threshold edit. Earlier failures stay on record.",
+            "local_evidence_sha256": {
+              "root/verify-081a3396-store.log": "5f99df7fcfca250df132ef9ccca7113701e3ecb6f18a8e5db6d14c00ccfc3aa3",
+              "root/verify-081a3396-unit.log": "fa3e45783737ae8ecddf3647b1178f515e95ae7d484b2f8b955d728dbd35d703",
+              "root/vm-081a3396-1.log": "85276d57bf4b099c36489de82d4115e6ac4a0c2c21369463774bd7639e82bc9d",
+              "root/vm-081a3396-2.log": "ea561bd001cb4b000c27f403295904ef7b9d4aba134c8ffd0fbd6737061c4b80",
+              "root/vm-081a3396-3.log": "bcdec9a4e1e9c1b010eca12f2a49e9cbef5d3f870bfa7c6a58b143e11d5a10df",
+              "root/vm-081a3396-4.log": "692470c5b7408ff9f1545e50ce971f68fb2c06f294412e11678de77644154190",
+              "root/vm-081a3396-5.log": "dd78f602c8946ddfb9f456204960b2c1cd34d418bf01e8d858d25cdfa1ae95d2",
+              "root/vm-081a3396-6.log": "6869c7ba53157c80a81fae4730a6fcb7ca755253eedb4271af860f3c4c7d10c8",
+              "root/vm-081a3396-7.log": "3e849c72ed05e9800c775eecced7876075fea665031a49ee6b93dae17d1cb4c1",
+              "root/vm-081a3396-8.log": "ceafd805ab9b63f910ff3dcd1496316df77f3b6c02c48f99cd1fc6c2263b5cb2"
+            }
+          },
+          {
+            "commit": "a84db6abd030bb6c8065556258d838dc4792bc2f",
+            "scope": "Exact result, missing publication evidence, stale attempt, credential and terminal owner controls",
+            "observed": "152 passed, 316 filtered, none ignored. The corrected fixture checks refusal before key provisioning and acceptance afterward. No empty success from a bare publication. Stale callback, terminal release and pending settlement tests included. Fake media in control tests does not qualify Core.",
+            "local_evidence_sha256": {
+              "root/service-proof-a84db6ab.log": "d3c1dc71874109e2154f167fc7186e5cce4f172aa1ee0c5f261377db619f08b3"
+            }
+          },
+          {
+            "commit": "22aff5dc9a03dc5808046f7a03e2430c08aca01d",
+            "scope": "Native managed cut integration type check before private policy correction",
+            "observed": "connect-service library with test-support passed cargo check with 134 warnings. No behavior is established by this check.",
+            "local_evidence_sha256": {
+              "root/check-22aff5dc.log": "b860e3970b133d585aca6ddd218e3460e407ed7a5559460be28b57dfd6284df7"
+            }
+          },
+          {
+            "commit": "c5dd756a29bec8dcc8fc024c03db3d953b49d92a",
+            "scope": "Durable scoped receipt index and owner release component suites",
+            "observed": "611 passed across 35 suites, 5 ignored. Includes the new scoped receipt history controls. The shared production receipt path still needs public qualification.",
+            "local_evidence_sha256": {
+              "root/core-c5dd756a.log": "a2b82f97d0691cbb810b94d9c25a3a3d8bb315c988e2e217e4d45ef1cc0c479b"
+            }
+          },
+          {
+            "commit": "37129241f6cb43e895381b8a68aa0858b7671bd3",
+            "scope": "Credential generation wake and active successor Store checks",
+            "observed": "Store integrations 22 passed. Selected Store units 74 passed, 2 ignored, 2054 filtered. Confirmed exact credential invalidation wakes its listener while an unrelated installation does not. A listener arriving after invalidation also observes it. This is not a signed call test.",
+            "local_evidence_sha256": {
+              "root/verify-37129241-store.log": "c4dd71bdbd1e4447896424ec877150062b3544383156fa8370bc3867215741fb",
+              "root/verify-37129241-unit.log": "6d101559bb1cdc342b750fdf5ba2a18dc82c9bfb038b002f58a414eb98170e10"
+            }
           }
         ],
         "open": [
-          "Run the full signed SDK replacement suite on 3f2bf6be with both namespace checks and the credential fixture correction. Diagnose the earliest remaining refusal.",
-          "Verify private decoder flow, Core publication, teardown, cancellation, restart, and decoded continuity with blocked dependencies.",
-          "Resolve intermittent legacy VM overruns. Measure public replacement SQL volume, remaining command switches, and service residency before table removal."
+          "Run clean signed SDK cases with shared media policy and early event registration. Isolate cancellation, intermittent storage unavailability, shutdown panic and exact authorized replay.",
+          "Verify live and recovered snapshot projection, blocked signaling and Store during decoded calls, old receiver retirement and receipt integrity.",
+          "Legacy replacement still executes 324 statements. Capture joined public cost, qualify remaining commands, then remove superseded rows and queries."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
