@@ -274,13 +274,7 @@ async fn large_journal_entries_stop_the_group_at_the_actual_binding_size() {
     };
     let db_path = db("group-body");
     let worker = Durable::open(&db_path, config).unwrap();
-    let (release, wait) = std::sync::mpsc::channel();
-    let blocker = worker
-        .try_write(move |_| {
-            wait.recv().unwrap();
-            Ok(())
-        })
-        .unwrap();
+    let (release, blocker) = running_blocker(&worker);
     let jobs: Vec<_> = (0..4)
         .map(|_| {
             worker
@@ -289,15 +283,9 @@ async fn large_journal_entries_stop_the_group_at_the_actual_binding_size() {
         })
         .collect();
     release.send(()).unwrap();
-    blocker.wait().await.unwrap();
-    for (i, job) in jobs.into_iter().enumerate() {
-        // The first write may share the blocker's zero-byte transaction.
-        let group = job.wait().await.unwrap().group;
-        if i == 0 {
-            assert!(group <= 2)
-        } else {
-            assert_eq!(group, 1)
-        }
+    assert_eq!(blocker.wait().await.unwrap().group, 1);
+    for job in jobs {
+        assert_eq!(job.wait().await.unwrap().group, 1);
     }
     assert_eq!(count(&db_path, "events"), 4);
 }

@@ -3,7 +3,7 @@
 //! two share a file, so it is never read or written here.
 use crate::check::{now_ms, storage};
 use crate::{Error, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -59,19 +59,8 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
     let expected: [u8; 32] = digest.finalize().into();
     let current = version(connection)?;
     let latest = MIGRATIONS.last().map_or(0, |m| m.0);
-    // Version 2 used an outbox in a different schema. Opening it as a
-    // fresh journal could strand outstanding client entries. No downgrade
-    // or implicit conversion of pre-alpha state.
-    if current == 2 {
-        return Err(Error::Invalid("incompatible durable journal schema"));
-    }
-    if current > latest {
-        return Err(Error::Invalid("durable schema is newer than this build"));
-    }
-    if current != 0 {
-        if fingerprint(connection, current)? != expected {
-            return Err(Error::Invalid("installation does not match durable state"));
-        }
+    if current != 0 && fingerprint(connection, current)? != expected {
+        return Err(Error::Invalid("installation does not match durable state"));
     }
     if current < latest {
         // Publish the schema and its installation fingerprint atomically.
@@ -93,30 +82,67 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
         }
         tx.commit().map_err(storage)?;
     }
-    refuse_sql_rules(connection)
+    Ok(())
 }
 
+/// An orphaned schema is a failed recovery. A missing version table alone
+/// cannot establish that this file is fresh enough to mint installation IDs.
 fn version(connection: &Connection) -> Result<i64> {
-    let present: Option<i64> = connection
-        .query_row(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_schema'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
+    refuse_sql_rules(connection)?;
+    let mut tables = connection
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'durable_*'")
+        .map_err(storage)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(storage)?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()
         .map_err(storage)?;
-    let current: i64 = if present.is_some() {
-        connection
-            .query_row(
-                "SELECT COALESCE(MAX(version),0) FROM durable_schema",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(storage)?
-    } else {
-        0
-    };
-    if present.is_some() && current == 0 {
+    if tables.is_empty() {
+        return Ok(0);
+    }
+    if !TABLES.iter().all(|table| tables.remove(*table)) {
+        return Err(Error::Invalid("incomplete durable schema"));
+    }
+    let mut history = connection
+        .prepare("SELECT version FROM durable_schema ORDER BY version")
+        .map_err(storage)?;
+    let mut current = 0;
+    let mut expected = MIGRATIONS.iter().map(|m| m.0);
+    for version in history
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(storage)?
+    {
+        let version = version.map_err(storage)?;
+        // Version 2 used an incompatible outbox. Never strand its entries.
+        if version == 2 {
+            return Err(Error::Invalid("incompatible durable journal schema"));
+        }
+        if version > MIGRATIONS.last().map_or(0, |m| m.0) {
+            return Err(Error::Invalid("durable schema is newer than this build"));
+        }
+        if Some(version) != expected.next() {
+            return Err(Error::Invalid("incomplete durable schema"));
+        }
+        current = version;
+    }
+    // A retained period must still own both tables, even after newer
+    // periods have opened. Dropped periods retain only their catalog row.
+    let mut periods = connection
+        .prepare("SELECT period FROM durable_journal_periods WHERE dropped_at IS NULL")
+        .map_err(storage)?;
+    for period in periods
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(storage)?
+    {
+        let period = period.map_err(storage)?;
+        if period <= 0
+            || !PERIOD_TABLES
+                .iter()
+                .all(|prefix| tables.remove(&format!("{prefix}{period}")))
+        {
+            return Err(Error::Invalid("incomplete durable journal period"));
+        }
+    }
+    if current == 0 || !tables.is_empty() {
         return Err(Error::Invalid("incomplete durable schema"));
     }
     Ok(current)
@@ -140,8 +166,12 @@ fn fingerprint(connection: &Connection, version: i64) -> Result<[u8; 32]> {
 /// Read the binding for a backup without installing schema, creating a
 /// database, or adopting a writer. None means no durable installation yet.
 pub fn installation_fingerprint(path: &std::path::Path) -> Result<Option<[u8; 32]>> {
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(storage)?;
+    let mut database =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(storage)?;
+    // Keep the period catalog and schema in the same read snapshot even
+    // if a live online-backup source closes or drops a period in between.
+    let connection = database.transaction().map_err(storage)?;
     let current = version(&connection)?;
     if current == 0 {
         return Ok(None);
