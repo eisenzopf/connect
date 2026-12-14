@@ -471,8 +471,8 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let ((value, effects), earlier) = self.runtime.turn_with_deadline(slot, self.now(), f)?;
-        if earlier {
+        let ((value, effects), changed) = self.runtime.turn_with_deadline(slot, self.now(), f)?;
+        if changed {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
@@ -565,7 +565,10 @@ impl SessionRuntime {
 
     /// End and remove a Session; its fences and settlements are routed.
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
-        let effects = self.runtime.close(slot)?;
+        let (effects, changed) = self.runtime.close_with_deadline(slot)?;
+        if changed {
+            self.deadlines.wake(slot.shard());
+        }
         route(&self.lanes, slot, effects);
         Ok(())
     }

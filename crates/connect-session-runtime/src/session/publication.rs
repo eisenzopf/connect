@@ -114,8 +114,11 @@ impl Session {
                     at: until,
                     timer: TimerKind::Drain,
                 });
-                self.scheduled
-                    .push((original.clone(), until, TimerKind::Drain));
+                self.scheduled.push(DeadlineChange::Arm(
+                    original.clone(),
+                    until,
+                    TimerKind::Drain,
+                ));
                 self.set_attachment(
                     &incumbent,
                     g_inc,

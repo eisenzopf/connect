@@ -100,6 +100,11 @@ impl Session {
         }
         let m = self.moves.get_mut(original).expect("checked above");
         m.plan = Some(plan.clone());
+        self.scheduled.push(DeadlineChange::Disarm(
+            original.clone(),
+            m.request.deadline,
+            TimerKind::Preparation,
+        ));
         self.receipts.set(original, ReceiptState::Publishing);
         Ok(plan)
     }
@@ -171,6 +176,11 @@ impl Session {
             }
             [] => {
                 m.plan = None;
+                self.scheduled.push(DeadlineChange::Arm(
+                    original.clone(),
+                    m.request.deadline,
+                    TimerKind::Preparation,
+                ));
                 self.receipts.set(original, ReceiptState::Preparing);
                 Ok(Vec::new())
             }

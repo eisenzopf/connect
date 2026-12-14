@@ -6,10 +6,9 @@
 //! per-Session timer or task.
 use crate::ids::{OriginalId, SessionId, TenantId};
 use crate::moves::TimerKind;
-use crate::session::{Effect, Session};
+use crate::session::{DeadlineChange, Effect, Session};
 use crate::slab::Slab;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -53,14 +52,41 @@ pub struct RuntimeStats {
     pub deadlines_fired: u64,
 }
 
-type Due = Reverse<(u64, u32, u32, TimerKind, OriginalId)>;
+type Due = (u64, u32, u32, TimerKind, OriginalId);
+
+#[derive(Default)]
+struct Deadlines(BTreeSet<Due>);
+
+impl Deadlines {
+    fn next(&self) -> Option<u64> {
+        self.0.first().map(|due| due.0)
+    }
+
+    fn apply(&mut self, slot: SlotRef, changes: Vec<DeadlineChange>) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let previous = self.next();
+        for change in changes {
+            match change {
+                DeadlineChange::Arm(id, at, kind) => {
+                    self.0.insert((at, slot.index, slot.generation, kind, id));
+                }
+                DeadlineChange::Disarm(id, at, kind) => {
+                    self.0.remove(&(at, slot.index, slot.generation, kind, id));
+                }
+            }
+        }
+        self.next() != previous
+    }
+}
 
 #[derive(Default)]
 struct Shard {
     index: HashMap<SessionKey, (u32, u32)>,
     keys: HashMap<u32, SessionKey>,
     slab: Slab<Session>,
-    deadlines: BinaryHeap<Due>,
+    deadlines: Deadlines,
 }
 
 pub struct Runtime {
@@ -146,7 +172,7 @@ impl Runtime {
             .map(|(value, _)| value)
     }
 
-    /// Return true only when this shard must wake earlier than before.
+    /// Return true when the shard's earliest deadline changed or was removed.
     /// Derive this from the actual queue, even if the caller consumes effects.
     pub fn turn_with_deadline<T>(
         &self,
@@ -167,16 +193,7 @@ impl Runtime {
         let out = f(session);
         session.publish_routes();
         let due = session.take_scheduled();
-        if due.is_empty() {
-            return Ok((out, false));
-        }
-        let previous = s.deadlines.peek().map(|Reverse((at, ..))| *at);
-        for (original, at, timer) in due {
-            s.deadlines
-                .push(Reverse((at, slot.index, slot.generation, timer, original)));
-        }
-        let earlier = s.deadlines.peek().map(|Reverse((at, ..))| *at) != previous;
-        Ok((out, earlier))
+        Ok((out, s.deadlines.apply(slot, due)))
     }
 
     /// Read-only turn (status, inspection).
@@ -191,6 +208,11 @@ impl Runtime {
 
     /// End and remove a Session. Its handle becomes stale immediately.
     pub fn close(&self, slot: SlotRef) -> Result<Vec<Effect>, RuntimeError> {
+        self.close_with_deadline(slot).map(|(effects, _)| effects)
+    }
+
+    /// Remove this incarnation's pending deadlines before its slot is reused.
+    pub fn close_with_deadline(&self, slot: SlotRef) -> Result<(Vec<Effect>, bool), RuntimeError> {
         let mut s = self.lock(slot.shard)?;
         let mut session = s
             .slab
@@ -201,7 +223,7 @@ impl Runtime {
         }
         let effects = session.end();
         session.publish_routes();
-        Ok(effects)
+        Ok((effects, s.deadlines.apply(slot, session.take_scheduled())))
     }
 
     /// Fire every deadline due at `now`, one bounded turn each. Entries for
@@ -234,12 +256,12 @@ impl Runtime {
             .map_err(|_| RuntimeError::Poisoned)?;
         let shard = shard as u32;
         let s = &mut *guard;
-        while let Some(Reverse((at, ..))) = s.deadlines.peek() {
-            if *at > now {
+        while let Some(at) = s.deadlines.next() {
+            if at > now {
                 break;
             }
-            let Reverse((_, index, generation, timer, original)) =
-                s.deadlines.pop().expect("peeked");
+            let (_, index, generation, timer, original) =
+                s.deadlines.0.pop_first().expect("peeked");
             let Some(session) = s.slab.get_mut(index, generation) else {
                 continue;
             };
@@ -252,14 +274,12 @@ impl Runtime {
                 index,
                 generation,
             };
-            for (o, at, timer) in due {
-                s.deadlines.push(Reverse((at, index, generation, timer, o)));
-            }
+            s.deadlines.apply(slot, due);
             if !effects.is_empty() {
                 fired.push((slot, effects));
             }
         }
-        Ok(s.deadlines.peek().map(|Reverse((at, ..))| *at))
+        Ok(s.deadlines.next())
     }
 
     pub fn stats(&self) -> RuntimeStats {
