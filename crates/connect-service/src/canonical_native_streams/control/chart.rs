@@ -32,11 +32,6 @@ impl Armed {
         let plan = &self.prepared;
         let wire = plan.intent();
         let revision = plan.stream_revision();
-        // End is the only optional-revision wire command here. Its exact
-        // current slot is reserved and rechecked before physical dispatch.
-        let expected = wire
-            .expected_revision
-            .or_else(|| (wire.command == Command::End).then_some(revision));
         let facts = ControlFacts {
             current_authority: !self.stop.is_cancelled()
                 && !runtime.stop.is_cancelled()
@@ -48,7 +43,7 @@ impl Armed {
                 adapter,
                 ControlEffect::ReplaceProgram | ControlEffect::PrepareParameters
             ),
-            expected_revision: expected,
+            expected_revision: wire.expected_revision,
             stream_revision: revision,
         };
         let turn = runtime

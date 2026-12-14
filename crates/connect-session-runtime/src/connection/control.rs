@@ -59,6 +59,12 @@ impl RuntimeModel {
         if !facts.current_authority || !facts.current_binding || facts.stream_revision == 0 {
             return Err(ConnectionError::WrongState);
         }
+        // The End wire command may omit its revision. Use the exact reserved
+        // slot for the chart guard only, preserving None in the signed receipt.
+        let mut facts = facts;
+        if intent == End && facts.expected_revision.is_none() {
+            facts.expected_revision = Some(facts.stream_revision);
+        }
         if facts.expected_revision != Some(facts.stream_revision) {
             return Err(ConnectionError::Conflict);
         }

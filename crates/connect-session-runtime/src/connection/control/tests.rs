@@ -34,6 +34,11 @@ fn exact_installed_v3_rows_admit_only_the_declared_effect_and_correlated_result(
         assert!(turn().applied(false, true, true).is_err());
         assert!(turn().applied(true, false, true).is_err());
         turn().applied(true, true, true).unwrap();
+        let implicit = ControlFacts {
+            expected_revision: None,
+            ..current()
+        };
+        assert_eq!(model.control(intent, implicit).is_ok(), intent == End);
         for denied in [
             ControlFacts {
                 current_authority: false,
@@ -41,10 +46,6 @@ fn exact_installed_v3_rows_admit_only_the_declared_effect_and_correlated_result(
             },
             ControlFacts {
                 current_binding: false,
-                ..current()
-            },
-            ControlFacts {
-                expected_revision: None,
                 ..current()
             },
             ControlFacts {
