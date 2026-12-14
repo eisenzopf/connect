@@ -20,7 +20,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct NativeMove {
-    runtime: Weak<Runtime>,
+    pub(super) runtime: Weak<Runtime>,
+    pub(super) retiring: AtomicBool,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -124,6 +125,7 @@ impl NativeMove {
         let deadline = Instant::now() + std::time::Duration::from_secs(30);
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime),
+            retiring: AtomicBool::new(false),
             source,
             retained,
             endpoint,

@@ -37,12 +37,14 @@ fn resources(
     token: &PreparedManagedCut,
     held: &Invocation,
     issued: &CutPlan,
+    successor: &Arc<NativeMediaOrigin>,
 ) -> ControlResult<(FinalResourceBank, Pair)> {
     let requirements = token.try_final_replacement_packet_requirements()?;
     let start = &held.started()?.start;
     let pair = Pair::stage(
         held,
         &issued.attempt,
+        successor,
         &requirements.replacement_rtp_edges,
         &requirements.replacement_rtp_publishers,
     )?;
@@ -71,6 +73,7 @@ impl Prepared {
     pub(super) async fn commit(
         self,
         issued: &CutPlan,
+        successor: &Arc<NativeMediaOrigin>,
         record: &str,
         attempt: &ExternalAttempt,
     ) -> Result<Outcome> {
@@ -103,7 +106,7 @@ impl Prepared {
             }
             root.check_cut(issued)?;
             let (selected, refused) =
-                metadata_release::recording(|| resources(&token, &held, issued));
+                metadata_release::recording(|| resources(&token, &held, issued, successor));
             let (bank, pair) = match selected {
                 Ok(resources) => resources,
                 Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => {

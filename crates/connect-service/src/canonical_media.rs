@@ -32,6 +32,8 @@ mod owner_start_control;
 mod owner_continuation;
 mod owner_final_current;
 mod owner_cut;
+mod owner_adoption;
+mod owner_execution;
 mod owner_turn;
 mod owner_observation;
 mod owner_program;
@@ -1190,7 +1192,18 @@ impl Policy {
             "initial_weak_entries_and_with_strong_owner": initial})
     }
     pub(crate) fn remove(&self, id: &ConnectionId) {
+        self.remove_selected(id, None);
+    }
+
+    fn remove_incarnation(&self, id: &ConnectionId, expected: &Arc<Connection>) {
+        self.remove_selected(id, Some(expected));
+    }
+
+    fn remove_selected(&self, id: &ConnectionId, expected: Option<&Arc<Connection>>) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if expected.is_some_and(|entry| !entries.get(id).is_some_and(|e| Arc::ptr_eq(e, entry))) {
+            return;
+        }
         if let Some(binding) = entries
             .get(id)
             .and_then(|entry| entry.established_quic.as_ref())

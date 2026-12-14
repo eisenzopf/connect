@@ -53,30 +53,30 @@ struct Direction {
     granted: OnceLock<DirectedAudioWitness>,
     retained: Weak<Connection>,
     physical: Weak<crate::canonical_runtime::Physical>,
-    endpoint: Arc<connect_store::VerifiedEndpoint>,
-    session: connect_store::RuntimeSessionWitness,
-    credentials: connect_store::RuntimeCredentialWitness,
+    successor: Arc<NativeMediaOrigin>,
     expires: chrono::DateTime<chrono::Utc>,
 }
 
 impl Direction {
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
-            && !self.endpoint.withdrawn()
-            && self.credentials.current()
-            && self.session.current()
+            && self.successor.runtime_successor_current() == Some(true)
             && self
                 .physical
                 .upgrade()
                 .is_some_and(|p| !p.lifetime.is_cancelled())
             && self.retained.upgrade().is_some_and(|remote| {
                 !remote.physical_retirement.peer_ended()
-                    && remote.lifetime.snapshot().is_ok_and(|lifetime| {
-                        lifetime
-                            .as_ref()
-                            .as_ref()
-                            .is_some_and(|lease| lease.observe_original(&remote.origin).is_ok())
-                    })
+                    && remote
+                        .origin
+                        .runtime_successor_current()
+                        .unwrap_or_else(|| {
+                            remote.lifetime.snapshot().is_ok_and(|lifetime| {
+                                lifetime.as_ref().as_ref().is_some_and(|lease| {
+                                    lease.observe_original(&remote.origin).is_ok()
+                                })
+                            })
+                        })
             })
     }
 
@@ -219,6 +219,7 @@ impl Pair {
     pub(super) fn stage(
         held: &Invocation,
         attempt: &CutAttempt,
+        successor: &Arc<NativeMediaOrigin>,
         edges: &[SelectedRtpEdge],
         ports: &[SelectedRtpPort],
     ) -> ControlResult<Self> {
@@ -277,10 +278,8 @@ impl Pair {
                 audio: TrackId::new("audio").map_err(|_| denied())?,
                 granted: OnceLock::new(),
                 retained: Arc::downgrade(&root.retained),
-                endpoint: root.endpoint.clone(),
+                successor: successor.clone(),
                 physical: allocation.physical.clone(),
-                credentials: allocation.credentials.clone(),
-                session: allocation.session.clone(),
                 expires,
             });
             if incoming.is_empty()

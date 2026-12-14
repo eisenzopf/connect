@@ -1,6 +1,20 @@
 //! Route owner commands and return observed media events.
 use super::*;
 
+impl ExternalAttempt {
+    pub(super) fn takeover(stamp: &CutAttempt) -> Self {
+        let original = &stamp.original;
+        Self {
+            id: format!(
+                "{}:takeover:{}:{}",
+                original, stamp.route_generation, stamp.sequence
+            ),
+            provider: "device-takeover",
+            idempotency_key: format!("{}:{}:{}", original, stamp.route_generation, stamp.sequence),
+        }
+    }
+}
+
 impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     fn media(&self, slot: SlotRef, effect: Effect) {
         let original = crate::session_runtime::routed_carriers::original_of(&effect).cloned();
@@ -13,15 +27,16 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         // Committing and the takeover attempt are durable before anything is
         // sent; the fresh check, when needed, runs in the same blocking step.
         let original = plan.attempt.original.clone();
-        let (accepted, credential, fresh) = {
+        let (accepted, credential, fresh, native) = {
             let live = self.lock();
             match live.get(&original) {
                 Some(entry) => (
                     entry.accepted.clone(),
                     entry.credential.clone(),
                     entry.fresh_at_switch,
+                    entry.scope.native.is_some(),
                 ),
-                None => (None, String::new(), false),
+                None => (None, String::new(), false, false),
             }
         };
         let snapshot = self.snapshot(Some(&original));
@@ -30,15 +45,15 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let media = self.media.clone();
         let authority = self.fresh.clone();
         let owner = self.owner.get().cloned();
-        let stamp = &plan.attempt;
-        let attempt = ExternalAttempt {
-            id: format!(
-                "{}:takeover:{}:{}",
-                original, stamp.route_generation, stamp.sequence
-            ),
-            provider: "device-takeover",
-            idempotency_key: format!("{}:{}:{}", original, stamp.route_generation, stamp.sequence),
-        };
+        if native {
+            // The managed adapter prepares resources first. It alone can
+            // record begin_native immediately before its final Core turn.
+            let _entered = self.runtime.enter();
+            let effects = media.cut(slot, plan, &snapshot);
+            self.take_effects(slot, Some(&original), effects);
+            return;
+        }
+        let attempt = ExternalAttempt::takeover(&plan.attempt);
         let send = move || {
             let allowed = !fresh || authority.still_authorized(&credential);
             let recorded = allowed
