@@ -28,6 +28,13 @@ pub struct SlotRef {
     generation: u32,
 }
 
+impl SlotRef {
+    /// Stable index of the deadline queue for this slot.
+    pub fn shard(self) -> usize {
+        self.shard as usize
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeError {
     AlreadyOpen,
@@ -135,6 +142,18 @@ impl Runtime {
         now: u64,
         f: impl FnOnce(&mut Session) -> T,
     ) -> Result<T, RuntimeError> {
+        self.turn_with_deadline(slot, now, f)
+            .map(|(value, _)| value)
+    }
+
+    /// Return true only when this shard must wake earlier than before.
+    /// Derive this from the actual queue, even if the caller consumes effects.
+    pub fn turn_with_deadline<T>(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        f: impl FnOnce(&mut Session) -> T,
+    ) -> Result<(T, bool), RuntimeError> {
         let mut guard = self.lock(slot.shard)?;
         let s = &mut *guard;
         let session = s
@@ -148,11 +167,16 @@ impl Runtime {
         let out = f(session);
         session.publish_routes();
         let due = session.take_scheduled();
+        if due.is_empty() {
+            return Ok((out, false));
+        }
+        let previous = s.deadlines.peek().map(|Reverse((at, ..))| *at);
         for (original, at, timer) in due {
             s.deadlines
                 .push(Reverse((at, slot.index, slot.generation, timer, original)));
         }
-        Ok(out)
+        let earlier = s.deadlines.peek().map(|Reverse((at, ..))| *at) != previous;
+        Ok((out, earlier))
     }
 
     /// Read-only turn (status, inspection).
@@ -184,36 +208,58 @@ impl Runtime {
     /// closed Sessions or already-finished moves are dropped without work.
     pub fn fire_due(&self, now: u64) -> Result<Vec<(SlotRef, Vec<Effect>)>, RuntimeError> {
         let mut fired = Vec::new();
-        for shard in 0..self.shards.len() as u32 {
-            let mut guard = self.lock(shard)?;
-            let s = &mut *guard;
-            while let Some(Reverse((at, ..))) = s.deadlines.peek() {
-                if *at > now {
-                    break;
-                }
-                let Reverse((_, index, generation, timer, original)) =
-                    s.deadlines.pop().expect("peeked");
-                let Some(session) = s.slab.get_mut(index, generation) else {
-                    continue;
-                };
-                let effects = session.expire(&original, timer, now);
-                session.publish_routes();
-                let due = session.take_scheduled();
-                self.fired.fetch_add(1, Ordering::Relaxed);
-                let slot = SlotRef {
-                    shard,
-                    index,
-                    generation,
-                };
-                for (o, at, timer) in due {
-                    s.deadlines.push(Reverse((at, index, generation, timer, o)));
-                }
-                if !effects.is_empty() {
-                    fired.push((slot, effects));
-                }
-            }
+        for shard in 0..self.shard_count() {
+            self.fire_shard_due(shard, now, &mut fired)?;
         }
         Ok(fired)
+    }
+
+    pub fn shard_count(&self) -> usize {
+        self.shards.len()
+    }
+
+    /// Drain only this queue and return its next deadline under the same
+    /// lock. An earlier admission after unlock requests a fresh wake.
+    pub fn fire_shard_due(
+        &self,
+        shard: usize,
+        now: u64,
+        fired: &mut Vec<(SlotRef, Vec<Effect>)>,
+    ) -> Result<Option<u64>, RuntimeError> {
+        let mut guard = self
+            .shards
+            .get(shard)
+            .ok_or(RuntimeError::Stale)?
+            .lock()
+            .map_err(|_| RuntimeError::Poisoned)?;
+        let shard = shard as u32;
+        let s = &mut *guard;
+        while let Some(Reverse((at, ..))) = s.deadlines.peek() {
+            if *at > now {
+                break;
+            }
+            let Reverse((_, index, generation, timer, original)) =
+                s.deadlines.pop().expect("peeked");
+            let Some(session) = s.slab.get_mut(index, generation) else {
+                continue;
+            };
+            let effects = session.expire(&original, timer, now);
+            session.publish_routes();
+            let due = session.take_scheduled();
+            self.fired.fetch_add(1, Ordering::Relaxed);
+            let slot = SlotRef {
+                shard,
+                index,
+                generation,
+            };
+            for (o, at, timer) in due {
+                s.deadlines.push(Reverse((at, index, generation, timer, o)));
+            }
+            if !effects.is_empty() {
+                fired.push((slot, effects));
+            }
+        }
+        Ok(s.deadlines.peek().map(|Reverse((at, ..))| *at))
     }
 
     pub fn stats(&self) -> RuntimeStats {

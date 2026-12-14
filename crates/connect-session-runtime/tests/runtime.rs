@@ -954,3 +954,53 @@ fn a_refusal_after_the_reservation_committed_changes_nothing() {
     assert!(e.reserve_refused(&o("op9")).is_empty());
     assert_eq!(e.phase(&o("op9")), Some(&MovePhase::Preparing));
 }
+
+#[test]
+fn only_an_earlier_head_wakes_the_host_and_the_next_deadline_is_retained() {
+    let rt = Runtime::new(1, 64);
+    let schedule = |id: &str, deadline: u64| {
+        let slot = rt
+            .open(SessionKey {
+                tenant: TenantId::new("tenant").unwrap(),
+                session: SessionId::new(id).unwrap(),
+            })
+            .unwrap();
+        let ((), wake) = rt
+            .turn_with_deadline(slot, 0, |s| {
+                *s = two_party();
+                let mut request = replace(id, None);
+                request.deadline = deadline;
+                assert!(matches!(s.admit(request), Ok(AdmitOutcome::Accepted(_))));
+            })
+            .unwrap();
+        (slot, wake)
+    };
+    let (first, wake) = schedule("first", 50);
+    assert!(wake);
+    assert!(!schedule("later", 80).1);
+    let (urgent, wake) = schedule("urgent", 10);
+    assert!(wake);
+    let (stale, wake) = schedule("stale", 10);
+    assert!(!wake);
+    rt.close(stale).unwrap();
+    let (reused, wake) = schedule("reused", 100);
+    assert!(!wake);
+    let mut fired = Vec::new();
+    assert_eq!(rt.fire_shard_due(0, 9, &mut fired), Ok(Some(10)));
+    assert!(fired.is_empty());
+    assert_eq!(rt.fire_shard_due(0, 10, &mut fired), Ok(Some(50)));
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].0, urgent);
+    fired.clear();
+    assert_eq!(rt.fire_shard_due(0, 50, &mut fired), Ok(Some(80)));
+    assert_eq!(fired[0].0, first);
+    fired.clear();
+    assert_eq!(rt.fire_shard_due(0, 100, &mut fired), Ok(None));
+    assert_eq!(fired.len(), 2);
+    assert_eq!(fired[1].0, reused);
+    assert_eq!(rt.stats().deadlines_fired, 4);
+    assert_eq!(
+        rt.fire_shard_due(1, 100, &mut fired),
+        Err(RuntimeError::Stale)
+    );
+}

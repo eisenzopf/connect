@@ -44,6 +44,7 @@ uuid.workspace = true
 ring.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # Tests publish membership permits (revocations) with permit_for_test.
 connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection", "test-support"] }
 rvoip-core-traits = { path = "../../.deps/rvoip/crates/foundation/rvoip-core-traits" }

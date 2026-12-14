@@ -15,6 +15,7 @@
 //! Inflow is bounded by move admission (one in-flight original per affected
 //! attachment); each turn returns a bounded number of effects. Lane depth is
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
+mod deadlines;
 use connect_session_runtime::{
     route, AdmitOutcome, ConnectionId, CutOutcome, CutPlan, CutRefusal, Dispatch, Effect,
     MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError, Session,
@@ -113,8 +114,6 @@ impl Dispatch for Lanes {
 /// original is retried; the Store write is idempotent under it.
 const DURABLE_UNKNOWN_RETRIES: u32 = 3;
 const DURABLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
-/// Deadline resolution of the owner's timer queue.
-const TICK: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Why a registry projection did not reach the runtime.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +132,8 @@ impl From<RuntimeError> for ProjectError {
 pub(crate) struct SessionRuntime {
     runtime: Runtime,
     lanes: Lanes,
-    clock: std::time::Instant,
+    clock: tokio::time::Instant,
+    deadlines: deadlines::Deadlines,
     stop: CancellationToken,
     /// Lane workers and the timer; joined at shutdown, never detached.
     workers: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -209,8 +209,10 @@ impl SessionRuntime {
         let (store_tx, store_rx) = unbounded_channel();
         let (notice_tx, notice_rx) = unbounded_channel();
         let depths = Arc::new(Depths::default());
+        let runtime = Runtime::new(shards, receipt_capacity);
         let this = Arc::new(Self {
-            runtime: Runtime::new(shards, receipt_capacity),
+            deadlines: deadlines::Deadlines::new(runtime.shard_count()),
+            runtime,
             lanes: Lanes {
                 media: media_tx,
                 owner: owner_tx,
@@ -218,14 +220,14 @@ impl SessionRuntime {
                 notice: notice_tx,
                 depths: depths.clone(),
             },
-            clock: std::time::Instant::now(),
+            clock: tokio::time::Instant::now(),
             stop: stop.clone(),
             agreement: Default::default(),
             status: Default::default(),
             owners: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
-        let mut handles = Vec::with_capacity(5);
+        let mut handles = Vec::with_capacity(4 + this.runtime.shard_count());
         handles.push(tokio::spawn(media_worker(
             media_rx,
             carriers.clone(),
@@ -252,7 +254,7 @@ impl SessionRuntime {
             depths,
             stop.clone(),
         )));
-        handles.push(tokio::spawn(timer(Arc::downgrade(&this), stop)));
+        this.deadlines.spawn(&this, &mut handles);
         *this.workers.lock().unwrap_or_else(|p| p.into_inner()) = handles;
         this
     }
@@ -459,7 +461,10 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let (value, effects) = self.runtime.turn(slot, self.now(), f)?;
+        let ((value, effects), earlier) = self.runtime.turn_with_deadline(slot, self.now(), f)?;
+        if earlier {
+            self.deadlines.wake(slot.shard());
+        }
         route(&self.lanes, slot, effects);
         Ok(value)
     }
@@ -552,13 +557,6 @@ impl SessionRuntime {
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
         let effects = self.runtime.close(slot)?;
         route(&self.lanes, slot, effects);
-        Ok(())
-    }
-
-    fn tick(&self) -> Result<(), RuntimeError> {
-        for (slot, effects) in self.runtime.fire_due(self.now())? {
-            route(&self.lanes, slot, effects);
-        }
         Ok(())
     }
 
@@ -692,21 +690,6 @@ async fn store_worker(
         };
         let Some(owner) = owner.upgrade() else { return };
         owner.durable_done(slot, &effect, outcome);
-    }
-}
-
-async fn timer(owner: std::sync::Weak<SessionRuntime>, stop: CancellationToken) {
-    let mut interval = tokio::time::interval(TICK);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! { biased;
-            _ = stop.cancelled() => return,
-            _ = interval.tick() => {}
-        }
-        let Some(owner) = owner.upgrade() else { return };
-        if owner.tick().is_err() {
-            return;
-        }
     }
 }
 

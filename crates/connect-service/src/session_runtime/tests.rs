@@ -868,3 +868,34 @@ async fn the_attachment_projection_carries_the_identity_until_detach() {
     assert!(owner.attached("conn-laptop").is_none(), "public ID too");
     stop.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_earlier_deadline_interrupts_a_sleep_and_stale_timers_cannot_expire_a_reused_slot() {
+    let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), CancellationToken::new());
+    let old = two_party(&owner);
+    let mut slow = replace("slow", false);
+    slow.deadline = 2_000;
+    owner.admit(old, slow).unwrap().unwrap();
+    tokio::task::yield_now().await;
+    owner.close(old).unwrap();
+    let slot = two_party(&owner);
+    let mut urgent = replace("urgent", false);
+    urgent.deadline = 17;
+    owner.admit(slot, urgent).unwrap().unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(16)).await;
+    tokio::task::yield_now().await;
+    assert_ne!(state(&owner, slot, "urgent"), Some(ReceiptState::Expired));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(state(&owner, slot, "urgent"), Some(ReceiptState::Expired));
+    assert_eq!(owner.runtime.stats().deadlines_fired, 1);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(owner.runtime.stats().deadlines_fired, 1);
+    assert!(
+        owner
+            .shutdown_until(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await
+    );
+}
