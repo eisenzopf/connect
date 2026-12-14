@@ -23,11 +23,6 @@ impl Service {
         {
             return Err(Error::forbidden());
         }
-        let canonical = binding.is_some();
-        let credential = binding.map_or_else(
-            || principal.subject.clone(),
-            |binding| binding.credential_id.clone(),
-        );
         if binding.is_some_and(|binding| !binding.matches(principal)) {
             return Err(Error::forbidden());
         }
@@ -35,24 +30,10 @@ impl Service {
         let principal = principal.clone();
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
-            let actor = store.revalidate(&credential)?;
-            let mut canonical_maximum = None;
-            if let Some(binding) = &binding {
-                let metadata = store.credential_metadata(&credential)?;
-                let expected = crate::authentication::canonical_principal(&metadata)
-                    .map_err(|_| Error::forbidden())?;
-                if principal.subject != actor.identity_id
-                    || metadata.issued_at != binding.issued_at
-                    || metadata.tenant_id != binding.tenant_id
-                    || !crate::authentication::same_assurance(
-                        &principal.assurance,
-                        &expected.assurance,
-                    )
-                {
-                    return Err(Error::forbidden());
-                }
-                canonical_maximum = Some(expected.scopes);
+            if let Some(binding) = binding {
+                return binding.revalidate_http(&store, &principal);
             }
+            let actor = store.revalidate(&principal.subject)?;
             if principal.tenant.as_deref() != Some(store.installation_id()?.as_str())
                 || principal
                     .expires_at
@@ -60,14 +41,11 @@ impl Service {
             {
                 return Err(Error::forbidden());
             }
-            let mut maximum = canonical_maximum
-                .unwrap_or_else(|| crate::authentication::canonical_scopes(&actor));
-            if !canonical {
-                let legacy = crate::StoreValidator::new(store.clone())
-                    .principal(actor.clone())
-                    .map_err(|_| Error::forbidden())?;
-                maximum.extend(legacy.scopes);
-            }
+            let mut maximum = crate::authentication::canonical_scopes(&actor);
+            let legacy = crate::StoreValidator::new(store.clone())
+                .principal(actor.clone())
+                .map_err(|_| Error::forbidden())?;
+            maximum.extend(legacy.scopes);
             if principal
                 .scopes
                 .iter()
@@ -79,14 +57,12 @@ impl Service {
                 rvoip_core::IdentityAssurance::Identified {
                     credential_kind: rvoip_core::CredentialKind::Bearer,
                 } => (),
-                rvoip_core::IdentityAssurance::UserAuthorized { .. } if canonical => (),
                 rvoip_core::IdentityAssurance::TaskScoped {
                     identity,
                     task_id,
                     scopes,
                     expires_at,
-                } if !canonical
-                    && identity.as_str() == actor.identity_id
+                } if identity.as_str() == actor.identity_id
                     && task_id == "connect-credential"
                     && scopes == &principal.scopes
                     && Some(*expires_at) == principal.expires_at =>
