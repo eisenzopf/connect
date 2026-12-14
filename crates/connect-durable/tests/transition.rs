@@ -373,22 +373,55 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
     // projection must both fail rather than treating partial authority as
     // the absence of authority.
     let db = Connection::open(&path).unwrap();
-    assert_eq!(
-        db.execute(
-            "UPDATE durable_operations SET actor_participant_id=NULL WHERE op_k=?1",
-            [key.get()]
-        )
-        .unwrap(),
-        1
-    );
-    assert!(matches!(
-        durable.read(move |r| r.operation_by_key(key)).await,
-        Err(Error::Storage)
-    ));
-    assert!(matches!(
-        durable.read(|r| r.unfinished_operations()).await,
-        Err(Error::Storage)
-    ));
+    for (malform, restore) in [
+        ("command=1", "command=2"),
+        ("accepted_revision=0", "accepted_revision=1"),
+        ("accepted_revision=2", "accepted_revision=1"),
+        ("code=2", "code=NULL"),
+        ("session_id=''", "session_id='session'"),
+        ("conversation_id=NULL", "conversation_id='conversation'"),
+        ("connection_id=''", "connection_id='source'"),
+        (
+            "actor_participant_id=NULL",
+            "actor_participant_id='participant'",
+        ),
+    ] {
+        let update = |columns: &str| {
+            assert_eq!(
+                db.execute(
+                    &format!("UPDATE durable_operations SET {columns} WHERE op_k=?1"),
+                    [key.get()],
+                )
+                .unwrap(),
+                1,
+            );
+        };
+        update(malform);
+        assert!(
+            matches!(
+                durable.read(move |r| r.operation_by_key(key)).await,
+                Err(Error::Storage)
+            ),
+            "stored projection accepted {malform}"
+        );
+        assert!(
+            matches!(
+                durable.read(|r| r.unfinished_operations()).await,
+                Err(Error::Storage)
+            ),
+            "startup projection accepted {malform}"
+        );
+        update(restore);
+        assert_eq!(
+            durable
+                .read(move |r| r.operation_by_key(key))
+                .await
+                .unwrap()
+                .value
+                .as_ref(),
+            Some(&stored)
+        );
+    }
 }
 
 #[test]

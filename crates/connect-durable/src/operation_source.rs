@@ -1,6 +1,6 @@
 //! Immutable public resource names and authority subjects. These name
 //! the facts the caller must reauthorize. They are never a retained grant.
-use crate::{check, Error, Result};
+use crate::{check, Command, Error, Result};
 use rusqlite::Row;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,11 +78,21 @@ impl OperationSource {
 
     /// The source uses the original connection column. A partial scope
     /// must fail the read, never become an unrestricted None.
-    pub(crate) fn from_row(r: &Row<'_>) -> rusqlite::Result<Option<Self>> {
-        let conversation_id = r.get::<_, Option<String>>(11)?;
+    pub(crate) fn from_row(r: &Row<'_>, command: Command) -> rusqlite::Result<Option<Self>> {
+        let Some(conversation_id) = r.get::<_, Option<String>>(11)? else {
+            for col in [12, 13, 14, 16, 17, 18, 19, 20, 21] {
+                if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+            return Ok(None);
+        };
         let connection_id = r.get::<_, Option<String>>(13)?;
         let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(16)? {
-            let a = ReplacementAuthority {
+            if command != Command::ConnectionReplace {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Some(ReplacementAuthority {
                 actor_participant_id,
                 actor_epoch: r.get(17)?,
                 initiator_identity: r.get(18)?,
@@ -90,10 +100,7 @@ impl OperationSource {
                 source_connection_id: connection_id.clone().ok_or(rusqlite::Error::InvalidQuery)?,
                 retained_connection_id: r.get(20)?,
                 candidate_connection_id: r.get(21)?,
-            };
-            a.validate(connection_id.as_deref())
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Some(a)
+            })
         } else {
             for col in 17..=21 {
                 if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
@@ -102,18 +109,16 @@ impl OperationSource {
             }
             None
         };
-        match conversation_id {
-            Some(conversation_id) => Ok(Some(Self {
-                conversation_id,
-                session_id: r.get(12)?,
-                connection_id,
-                expected_revision: r.get(14)?,
-                authority,
-            })),
-            None if authority.is_some() || connection_id.is_some() => {
-                Err(rusqlite::Error::InvalidQuery)
-            }
-            None => Ok(None),
-        }
+        let source = Self {
+            conversation_id,
+            session_id: r.get(12)?,
+            connection_id,
+            expected_revision: r.get(14)?,
+            authority,
+        };
+        source
+            .bound_bytes()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        Ok(Some(source))
     }
 }
