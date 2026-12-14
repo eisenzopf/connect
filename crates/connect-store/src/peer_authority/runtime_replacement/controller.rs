@@ -15,19 +15,7 @@ pub struct RuntimeController {
     pub retained_owner: String,
 }
 
-/// A Session change invalidates this observation even if a later grant has
-/// the very same public participant names and epochs.
-pub struct RuntimeControllerMembership(Generation);
-impl RuntimeControllerMembership {
-    pub fn current(&self) -> bool {
-        self.0.current()
-    }
-
-    /// Wait for loss of this membership only. No reauthorization on rejoin.
-    pub async fn invalidated(&self) {
-        self.0.invalidated().await;
-    }
-}
+pub use crate::runtime_membership::RuntimeControllerMembership;
 
 impl RuntimeController {
     fn check(
@@ -35,7 +23,7 @@ impl RuntimeController {
         store: &Store,
         actor: &crate::Actor,
         command: &TransitionCommand,
-    ) -> Result<Generation> {
+    ) -> Result<RuntimeControllerMembership> {
         actor.require("connection.replace")?;
         let TransitionIntent::Replace {
             endpoint_id,
@@ -96,7 +84,7 @@ impl RuntimeController {
         if meta.durable_keys != Some(self.durable_keys) || meta.tenant_id != self.tenant {
             return Err(Error::forbidden());
         }
-        let generation = self.check(store, &meta.actor, command)?;
+        let generation = self.check(store, &meta.actor, command)?.generation;
         let mode = AuthorityMode::Read;
         let mut scopes = vec![
             AuthorityScope::conversation(self.source.conversation_id(), mode)?,
@@ -157,9 +145,7 @@ impl Store {
         command: &TransitionCommand,
         controller: &RuntimeController,
     ) -> Result<RuntimeControllerMembership> {
-        controller
-            .check(self, actor, command)
-            .map(RuntimeControllerMembership)
+        controller.check(self, actor, command)
     }
 
     pub fn admit_runtime_controller_peer(

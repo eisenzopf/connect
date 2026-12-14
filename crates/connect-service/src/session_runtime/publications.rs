@@ -24,7 +24,7 @@ impl Origin {
             Self::Native(origin) => origin
                 .upgrade()
                 .is_some_and(|o| o.runtime_successor_current() == Some(true)),
-            Self::Telephone(line) => line.upgrade().is_some_and(|l| l.current()),
+            Self::Telephone(line) => line.upgrade().is_some_and(|l| l.published_present()),
         }
     }
 }
