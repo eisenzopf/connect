@@ -1,0 +1,186 @@
+//! Admit a scoped request and reserve its capacity.
+use super::*;
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Admit one replace. Authorization is decided from the grant the
+    /// service holds; nothing here reads storage.
+    pub(crate) fn submit(
+        &self,
+        slot: SlotRef,
+        grant: &ReplaceGrant,
+        submit: ReplaceSubmit,
+    ) -> Result<ReplaceStatus, ReplaceRefusal> {
+        if !grant.may_replace
+            || grant
+                .credential_expires_at
+                .is_none_or(|until| until <= chrono::Utc::now().timestamp())
+            || grant.identity != grant.participant_identity
+            || grant.identity != grant.target_identity
+            || grant.identity != submit.key.owner
+            || grant.keys != submit.key.keys
+        {
+            return Err(ReplaceRefusal::Forbidden);
+        }
+        let session =
+            crate::session_runtime::session_key(Some(&submit.key.tenant), &submit.session)
+                .ok_or(ReplaceRefusal::Forbidden)?;
+        if self.owner.resolve(&session).ok() != Some(slot)
+            || !self
+                .owner
+                .read(slot, |s| {
+                    s.conversation() == Some(submit.conversation.as_str())
+                })
+                .unwrap_or(false)
+        {
+            return Err(ReplaceRefusal::Forbidden);
+        }
+        let expected_revision = submit
+            .named
+            .expected_revision
+            .ok_or(ReplaceRefusal::Invalid)?;
+        let original = submit.key.replacement_id().ok_or(ReplaceRefusal::Invalid)?;
+        {
+            let mut live = self.carriers.lock();
+            if let Some(existing) = live.get(&original) {
+                if existing.record.digest != submit.digest
+                    || existing.record.key != submit.key
+                    || existing.slot != slot
+                {
+                    return Err(ReplaceRefusal::Conflict);
+                }
+            } else {
+                let tenant =
+                    capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
+                let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
+                // One unit per recipient of the finish, plus one (the
+                // runtime's `Resources::reserve` rule), at most 257.
+                let reserve = u16::try_from(submit.recipients.len() + 1)
+                    .unwrap_or(u16::MAX)
+                    .min(257);
+                // The accepted record is the admission's own receipt.
+                let immediate = Units {
+                    journal: 0,
+                    receipts: 1,
+                };
+                let mut capacity = self.carriers.capacity();
+                // With no live entry, a held reservation is a start-up
+                // re-hold of an earlier attempt: this retry replaces it.
+                capacity.release(&original);
+                capacity
+                    .admit(
+                        original.clone(),
+                        tenant.clone(),
+                        reserve,
+                        immediate,
+                        Scope::Tenant(&tenant),
+                        journal,
+                        receipts,
+                    )
+                    .map_err(|_| ReplaceRefusal::Capacity)?;
+                live.insert(
+                    original.clone(),
+                    Live {
+                        record: AcceptRecord {
+                            key: submit.key.clone(),
+                            command_type: "connection.replace",
+                            digest: submit.digest.clone(),
+                            conversation: submit.conversation.clone(),
+                            conversation_k: submit.conversation_k,
+                            session: submit.session.clone(),
+                            connection: submit.named.connection_id.clone(),
+                            expected_revision: submit.named.expected_revision,
+                            authority: submit.authority.clone(),
+                            terminal_reserve: reserve,
+                            expires_at: wall_ms()
+                                .and_then(|now| now.checked_add(submit.within))
+                                .and_then(|at| i64::try_from(at).ok()),
+                        },
+                        credential: grant.credential.clone(),
+                        fresh_at_switch: grant.revocable_elsewhere,
+                        recipients: submit.recipients.clone(),
+                        accepted: None,
+                        replayed: None,
+                        finished: None,
+                        result_json: None,
+                        cancel_requested: false,
+                        revision: 0,
+                        media_effects: Vec::new(),
+                        finishing: false,
+                        owed: None,
+                        retrying: false,
+                        slot,
+                        participant: submit.participant.clone(),
+                        old: submit.old.clone(),
+                        new: submit.new.clone(),
+                        required: submit.required.clone(),
+                        prepared: false,
+                        named: submit.named.clone(),
+                        scope: submit.scope.clone(),
+                        identity: grant.identity.clone(),
+                        tenant: submit.key.tenant.clone(),
+                        may_replace: grant.may_replace,
+                        credential_expires_at: grant.credential_expires_at,
+                        target: submit.scope.native.as_ref().map(|plan| plan.target()),
+                        route: None,
+                        created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
+                        accept_settled: false,
+                        accept_refused: None,
+                        accept_waiters: Vec::new(),
+                    },
+                );
+            }
+        }
+        // Resolve receive permissions, attach the candidate and decide in
+        // one owner turn. A rejected intent leaves no unowned candidate.
+        let request = MoveRequest {
+            expected_revision,
+            original: original.clone(),
+            digest: submit.digest,
+            variant: MoveVariant::ReplaceAttachment {
+                participant: submit.participant,
+                old: submit.old,
+                new: submit.new,
+            },
+            required: submit.required,
+            deadline: self
+                .owner
+                .now()
+                .saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                    let remaining = plan
+                        .deadline
+                        .saturating_duration_since(tokio::time::Instant::now());
+                    submit
+                        .within
+                        .min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+                })),
+            drain: None,
+            durable: true,
+            successor_may_receive: Default::default(),
+        };
+        let decision = self
+            .owner
+            .turn(slot, |s| match s.admit_replacement(request) {
+                Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
+                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => (Ok(()), Vec::new()),
+                Err(refused) => (Err(refused), Vec::new()),
+            });
+        let refused = match decision {
+            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
+            Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
+            Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
+            Ok(Err(_)) => ReplaceRefusal::Invalid,
+            Err(_) => ReplaceRefusal::Stopped,
+        };
+        // Not admitted: nothing was written, so nothing stays reserved.
+        let mut live = self.carriers.lock();
+        if live
+            .get(&original)
+            .is_some_and(|l| l.accepted.is_none() && l.replayed.is_none())
+        {
+            live.remove(&original);
+            self.carriers.capacity().release(&original);
+        }
+        Err(refused)
+    }
+}

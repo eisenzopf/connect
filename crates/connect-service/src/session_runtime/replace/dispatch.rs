@@ -1,0 +1,144 @@
+//! Route owner commands and return observed media events.
+use super::*;
+
+impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
+    fn media(&self, slot: SlotRef, effect: Effect) {
+        let original = crate::session_runtime::routed_carriers::original_of(&effect).cloned();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.media(slot, effect, &live);
+        self.take_effects(slot, original.as_ref(), effects);
+    }
+
+    fn cut(&self, slot: SlotRef, plan: CutPlan) {
+        // Committing and the takeover attempt are durable before anything is
+        // sent; the fresh check, when needed, runs in the same blocking step.
+        let original = plan.attempt.original.clone();
+        let (accepted, credential, fresh) = {
+            let live = self.lock();
+            match live.get(&original) {
+                Some(entry) => (
+                    entry.accepted.clone(),
+                    entry.credential.clone(),
+                    entry.fresh_at_switch,
+                ),
+                None => (None, String::new(), false),
+            }
+        };
+        let snapshot = self.snapshot(Some(&original));
+        let me = self.me.clone();
+        let sink = self.sink.clone();
+        let media = self.media.clone();
+        let authority = self.fresh.clone();
+        let owner = self.owner.get().cloned();
+        let stamp = &plan.attempt;
+        let attempt = ExternalAttempt {
+            id: format!(
+                "{}:takeover:{}:{}",
+                original, stamp.route_generation, stamp.sequence
+            ),
+            provider: "device-takeover",
+            idempotency_key: format!("{}:{}:{}", original, stamp.route_generation, stamp.sequence),
+        };
+        let send = move || {
+            let allowed = !fresh || authority.still_authorized(&credential);
+            let recorded = allowed
+                && accepted
+                    .as_ref()
+                    .is_some_and(|a| sink.begin_external(a, &attempt).is_ok());
+            if recorded {
+                let effects = media.cut(slot, plan, &snapshot);
+                if let Some(me) = me.upgrade() {
+                    me.take_effects(slot, Some(&original), effects);
+                }
+            } else if let Some(owner) = owner.and_then(|w| w.upgrade()) {
+                // Not sent: definitely unpublished. A revoked grant ends the
+                // move; an unrecorded attempt leaves it to its deadline.
+                let completed = owner.complete_cut(slot, &plan.attempt, CutOutcome::Unpublished);
+                if !allowed && matches!(completed, Ok(Ok(()))) {
+                    let _ = owner.turn(slot, |s| ((), s.cancel(&original).unwrap_or_default()));
+                }
+            }
+        };
+        // Off the calling thread always: the send re-checks authority and
+        // may write.
+        self.runtime.spawn_blocking(send);
+    }
+
+    fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
+        match effect {
+            Effect::RecordIntent { original, .. } => {
+                let Some(record) = self.lock().get(original).map(|l| l.record.clone()) else {
+                    return DurableOutcome::Refused;
+                };
+                match self.sink.accept(&record) {
+                    Ok(Accept::New(accepted)) => self.lock().accept(original, accepted),
+                    Ok(Accept::Replay(existing)) => {
+                        self.capacity().release(original);
+                        if let Some(entry) = self.lock().get_mut(original) {
+                            entry.created_at = existing.created_at;
+                            entry.record.expires_at =
+                                existing.expires_at.map(|s| s.saturating_mul(1000));
+                            entry.replayed = Some(existing);
+                            entry.settle_accept(None);
+                        }
+                        DurableOutcome::Refused
+                    }
+                    Ok(Accept::Conflict) => {
+                        self.capacity().release(original);
+                        if let Some(entry) = self.lock().get_mut(original) {
+                            entry.settle_accept(Some(ReplaceRefusal::Conflict));
+                        }
+                        DurableOutcome::Refused
+                    }
+                    Err(DurableError::Refused | DurableError::NotOpen) => {
+                        self.capacity().release(original);
+                        if let Some(entry) = self.lock().get_mut(original) {
+                            entry.settle_accept(Some(ReplaceRefusal::Stopped));
+                        }
+                        DurableOutcome::Refused
+                    }
+                    // The worker retries the same write; waiters stay.
+                    Err(DurableError::Unknown) => DurableOutcome::Unknown,
+                }
+            }
+            Effect::Settle { original, state } => {
+                let result = self
+                    .lock()
+                    .get(original)
+                    .and_then(|l| l.result_json.clone());
+                self.finish(original, finish_for(state, result))
+            }
+            Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),
+            // The finish carries every outcome; a reservation has nothing
+            // else to release.
+            _ => DurableOutcome::Committed,
+        }
+    }
+
+    fn notice(&self, slot: SlotRef, effect: Effect) {
+        let original = crate::session_runtime::routed_carriers::original_of(&effect).cloned();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.notice(slot, effect, &live);
+        self.take_effects(slot, original.as_ref(), effects);
+    }
+}
+
+/// Owner events from rvoip callbacks (readiness, role, cut result, target
+/// lost): handed to the media path in place of any polling.
+impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
+    fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
+        if let OwnerEvent::CutResult { attempt, outcome } = &event {
+            let Some(owner) = self.owner.get().and_then(Weak::upgrade) else {
+                return;
+            };
+            if !matches!(owner.complete_cut(slot, attempt, *outcome), Ok(Ok(()))) {
+                // Never forward a stale result to a leg handling a retry.
+                return;
+            }
+        }
+        let original = OriginalId::new(event.original()).ok();
+        let live = self.snapshot(original.as_ref());
+        let effects = self.media.event(slot, event, &live);
+        self.take_effects(slot, original.as_ref(), effects);
+    }
+}
