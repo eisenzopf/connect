@@ -36,8 +36,7 @@ impl Admission {
         let wire = plan.intent();
         let origin = plan.origin();
         let (tenant, principal) = plan.keys();
-        if tenant <= 0 || principal <= 0 || plan.conversation_key() <= 0 || origin.generation() != 1
-        {
+        if tenant <= 0 || principal <= 0 || plan.conversation_key() <= 0 {
             return Err(Error::forbidden());
         }
         let actor = durable::OfferAuthority {
@@ -58,6 +57,10 @@ impl Admission {
             operation: wire.operation_id.clone(),
             digest: audience.request_digest(),
             ready: None,
+            parent: Some(Arc::new(connect_store::ControlBinding::new(
+                plan.reference()?,
+                audience.request_digest(),
+            )?)),
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),
@@ -100,12 +103,38 @@ impl Admission {
         }
     }
 
-    pub(super) fn record_digest(&self) -> [u8; 32] {
+    pub(super) fn record_digest(&self) -> durable::Result<[u8; 32]> {
         if self.ready.is_some() {
-            super::audience_digest(&self.digest, &self.subjects)
-        } else {
-            self.digest
+            if self.parent.is_some() {
+                return Err(durable::Error::Invalid("unexpected control origin"));
+            }
+            return Ok(super::audience_digest(&self.digest, &self.subjects));
         }
+        let parent = self
+            .parent
+            .as_ref()
+            .ok_or(durable::Error::Invalid("missing control parent"))?;
+        let command = self.command()?;
+        let actor = issuer(&self.source, command)
+            .ok_or(durable::Error::Invalid("missing control issuer"))?;
+        if parent.origin.participant_id != actor.actor_participant_id
+            || parent.origin.membership_epoch != actor.actor_epoch
+            || Some(parent.origin.connection_id.as_str()) != self.source.connection_id.as_deref()
+            || !parent.matches_request(&self.digest)
+        {
+            return Err(durable::Error::Conflict(
+                "control parent differs from the original",
+            ));
+        }
+        let memberships = self.audience.as_ref().and_then(|a| a.control_memberships());
+        parent
+            .seal(
+                kind(command, self.digest)?.name(),
+                &self.operation,
+                &self.subjects,
+                memberships,
+            )
+            .map_err(|_| durable::Error::Invalid("invalid control binding"))
     }
 }
 
@@ -119,6 +148,7 @@ struct Ended {
 pub(super) fn details(
     record: &durable::OperationRecord,
     source: &durable::OperationSource,
+    generation: Option<u64>,
 ) -> Result<Value> {
     let bytes = record.outcome.as_deref().ok_or_else(Error::storage)?;
     let id = source.connection_id.as_deref().ok_or_else(Error::storage)?;
@@ -138,11 +168,11 @@ pub(super) fn details(
     let observed: SelectionObservation =
         serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
     observed.validate().map_err(|_| Error::storage())?;
-    // Prepared ordinary Session offers start at generation 1. A successor
-    // is a different physical owner and does not enter this command path.
+    // On cold reads the Store checks the observed generation against the
+    // signed parent from the same acceptance read used for authorization.
     if observed.command_type != command
         || observed.connection_id != id
-        || observed.connection_generation != 1
+        || generation.is_some_and(|issued| observed.connection_generation != issued)
         || Some(observed.expected_revision) != source.expected_revision
     {
         return Err(Error::storage());
@@ -160,6 +190,11 @@ impl Open {
         if !self.attempt.activating()
             || !self.attempt.acknowledged()
             || self.request.ready.is_some()
+            || self
+                .request
+                .parent
+                .as_ref()
+                .is_none_or(|p| plan.reference().as_ref().ok() != Some(&p.origin))
             || self
                 .request
                 .audience
@@ -188,15 +223,21 @@ impl Open {
         plan: &PreparedControl,
         fact: &ConnectionFact,
     ) -> Result<Pending<durable::OperationRecord>> {
-        let origin = plan.origin();
+        let parent = plan.reference()?;
         if plan.intent().command != Wire::End
+            || self
+                .request
+                .parent
+                .as_ref()
+                .is_none_or(|p| p.origin != parent)
             || fact.state != ConnectionState::Retired
-            || fact.connection.as_str() != origin.connection_id()
-            || fact.participant.as_str() != origin.participant_id()
-            || fact.membership_epoch != origin.membership_epoch()
-            || fact.generation != origin.generation() + 1
+            || fact.connection.as_str() != parent.connection_id
+            || fact.endpoint.as_str() != parent.endpoint_id
+            || fact.participant.as_str() != parent.participant_id
+            || fact.membership_epoch != parent.membership_epoch
+            || fact.generation != parent.generation + 1
             || fact.revision != 3
-            || fact.replaces.is_some()
+            || fact.replaces.as_ref().map(|id| id.as_str()) != parent.predecessor.as_deref()
             || fact.stream_revision.is_some()
         {
             return Err(Error::forbidden());
@@ -205,7 +246,7 @@ impl Open {
             journal,
             plan,
             &Ended {
-                connection_id: origin.connection_id().into(),
+                connection_id: parent.connection_id,
                 ended: true,
             },
         )

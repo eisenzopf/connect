@@ -35,6 +35,7 @@ impl Admission {
             operation: wire.operation_id.clone(),
             digest,
             ready: Some(super::ready::Scope::capture(view)?),
+            parent: None,
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),
@@ -85,6 +86,8 @@ impl Admission {
             && row.operation_id == self.operation.as_bytes()
             && row.source.as_deref() == Some(&self.source)
             && row.journal == Some(self.conversation)
-            && row.digest == self.record_digest()
+            && self
+                .record_digest()
+                .is_ok_and(|digest| row.digest == digest)
     }
 }

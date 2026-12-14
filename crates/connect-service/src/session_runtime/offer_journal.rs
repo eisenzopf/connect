@@ -44,6 +44,7 @@ pub(crate) struct Admission {
     digest: [u8; 32],
     source: durable::OperationSource,
     ready: Option<ready::Scope>,
+    parent: Option<Arc<connect_store::ControlBinding>>,
     subjects: Vec<String>,
     audience: Option<Arc<connect_store::OfferAudience>>,
     conversation: i64,
@@ -74,6 +75,8 @@ struct Fact<'a> {
     offer_subjects: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     control_memberships: Option<&'a [(String, u64)]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_binding: Option<&'a connect_store::ControlBinding>,
     state: &'a str,
     code: Option<&'a str>,
 }
@@ -136,6 +139,7 @@ pub(super) fn terminal(
         accepted_revision: record.accepted_revision,
         offer_subjects: None,
         control_memberships: None,
+        control_binding: None,
         state,
         code,
     }
@@ -166,7 +170,7 @@ impl Admission {
         {
             return Err(durable::Error::Invalid("ordinary offer principal"));
         }
-        let digest = self.record_digest();
+        let digest = self.record_digest()?;
         let reserve = self.ready.is_some().then_some(1 + names.len() as u16);
         let ids = writer.ids().clone();
         let issuing_writer = Arc::downgrade(writer);
@@ -205,6 +209,7 @@ impl Admission {
                         command_type: kind.name(),
                         accepted_revision: handle.revision(),
                         offer_subjects: Some(&self.subjects),
+                        control_binding: self.parent.as_deref(),
                         control_memberships: self
                             .audience
                             .as_deref()

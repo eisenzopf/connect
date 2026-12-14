@@ -17,6 +17,27 @@ use connect_protocol::{
 };
 use connect_session_runtime::connection::OfferOutcome;
 
+fn end_binding(request: &Admission) -> Arc<connect_store::ControlBinding> {
+    let actor = request.source.offer().unwrap();
+    Arc::new(
+        connect_store::ControlBinding::new(
+            connect_store::ControlOrigin {
+                record_id: "parent-1".into(),
+                connection_id: request.source.connection_id.clone().unwrap(),
+                generation: 1,
+                revision: 1,
+                endpoint_id: "endpoint-1".into(),
+                device_id: "device-1".into(),
+                predecessor: None,
+                participant_id: actor.actor_participant_id.clone(),
+                membership_epoch: actor.actor_epoch,
+            },
+            request.digest,
+        )
+        .unwrap(),
+    )
+}
+
 fn setup(world: &TestStore) -> Admission {
     let scope = world.replacement_authority("connection-1");
     let page = world
@@ -72,6 +93,7 @@ fn setup(world: &TestStore) -> Admission {
         operation: "offer-1".into(),
         digest: [1; 32],
         ready: Some(ready::Scope::fixture()),
+        parent: None,
         source: durable::OperationSource {
             conversation_id: world.conversation.clone(),
             session_id: "session".into(),

@@ -28,7 +28,11 @@ impl Grant {
             Some(CommandSource::Status(RuntimeObservation::Offer(held)))
                 if self.proof.offer_record() == Some(held.scope.record.as_str()) =>
             {
-                held.scope.require_control(input)?;
+                // A cold grant already checked the normalized wire digest
+                // against the sealed parent during its acceptance read.
+                if held.scope.audience.is_some() {
+                    held.scope.require_control(input)?;
+                }
                 Ok(Some(held))
             }
             None if self.proof.offer_record().is_some() => Ok(None),
