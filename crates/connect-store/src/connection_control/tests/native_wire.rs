@@ -1,5 +1,6 @@
 //! Shared-ledger lifecycle only. Attempt issuance is NOT physical media evidence.
 use super::*;
+mod offer_journal;
 pub(super) mod offer_statements;
 mod webrtc_continuation;
 mod webrtc_ice;

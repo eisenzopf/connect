@@ -314,10 +314,17 @@ fn project(
             // with the owner's membership epoch of that time; a reader whose
             // membership changed since (removed, re-added) does not see it.
             None => {
-                if !crate::runtime_journal::visible(actor, &data) {
+                if row.epoch != epoch {
                     return Ok(None);
                 }
-                if row.epoch != epoch {
+                let visible = if data["command_type"] == "connection.offer" {
+                    crate::runtime_journal::offer::visible(
+                        c, actor, cid, &row.participant, epoch, &data,
+                    )?
+                } else {
+                    crate::runtime_journal::visible(actor, &data)
+                };
+                if !visible {
                     return Ok(None);
                 }
                 let text = |key: &str| data[key].as_str().map(str::to_owned);
