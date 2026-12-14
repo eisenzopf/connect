@@ -65,8 +65,16 @@ mod tests {
         let track = TrackId::new("audio").unwrap();
         let member = ParticipantId::new("alice").unwrap();
         let other = ParticipantId::new("bob").unwrap();
-        session.project_permit(&member, 4).unwrap();
-        session.project_permit(&other, 7).unwrap();
+        for (id, epoch) in [(&member, 4), (&other, 7)] {
+            session.permit_for_test(
+                id,
+                Some(connect_session_runtime::Permit {
+                    epoch,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+        }
         let a = End {
             id: &phone,
             generation: session.attach(phone.clone(), member.clone()).unwrap(),

@@ -42,7 +42,14 @@ mod tests {
         let mut attach = |id| {
             let participant = ParticipantId::new(id).unwrap();
             let connection = ConnectionId::new(id).unwrap();
-            s.project_permit(&participant, 1).unwrap();
+            s.permit(
+                &participant,
+                Some(crate::Permit {
+                    epoch: 1,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
             s.attach(connection.clone(), participant).unwrap();
             connection
         };
