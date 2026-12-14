@@ -6,7 +6,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-fn configuration(endpoint: SocketAddr) -> ApplicationClientConfig {
+pub(crate) fn configuration(endpoint: SocketAddr) -> ApplicationClientConfig {
     ApplicationClientConfig {
         endpoint,
         credential: "private-application-canary".into(),
@@ -36,7 +36,7 @@ fn healthy() -> Outcome {
 async fn read(stream: &mut TcpStream) -> Vec<u8> {
     read_at(stream, "/v1/operations").await
 }
-async fn read_at(stream: &mut TcpStream, path: &str) -> Vec<u8> {
+pub(crate) async fn read_at(stream: &mut TcpStream, path: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut one = [0; 1];
     loop {

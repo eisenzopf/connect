@@ -18,6 +18,10 @@ pub enum ClientError {
     Authentication,
     #[error("Server response violates the negotiated contract")]
     Protocol,
+    /// An authorized canonical Session end update without a completed
+    /// Session. Inspect the exact state and record before reconciliation.
+    #[error("Session end reported {:?}. Preserve the original operation ID.", .0.state)]
+    SessionEnd(Box<crate::canonical::payloads::OperationUpdated>),
     #[error(transparent)]
     Application(#[from] Error),
 }

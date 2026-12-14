@@ -23,6 +23,7 @@ mod sdk_raw;
 mod sdk_receipts;
 mod sdk_snapshots;
 mod sdk_worker;
+mod session_end;
 mod step_up;
 use auth_refresh::RefreshReply;
 
@@ -78,6 +79,7 @@ fn canonical_cursor_facts_bind_outer_resources_to_the_authoritative_journal_even
 pub(super) enum Fault {
     PublicAudioSubscription(bool),
     SdkWorker(sdk_worker::Traffic),
+    SessionEnd(session_end::Case),
     SdkRaw,
     #[cfg(feature = "test-support")]
     VerifiedSessionHint,
@@ -223,6 +225,11 @@ pub(super) async fn controlled(
             sdk_snapshots::emit(case, request, &mut writer, &mut reader, &signer, &signal).await;
             connection.closed().await;
             server.close(0u32.into(), b"SDK snapshot fixture complete");
+            return;
+        }
+        if let Fault::SessionEnd(case) = fault {
+            session_end::emit(case, &request, &mut writer, &signer).await;
+            connection.closed().await;
             return;
         }
         if let Fault::ReplacementAllocation(case) = fault {

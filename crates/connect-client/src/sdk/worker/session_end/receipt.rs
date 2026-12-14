@@ -1,10 +1,7 @@
 //! Scope and continuity of one signed Session End operation. Incomplete
 //! observations retain the original handle without granting a retirement.
 use super::*;
-use connect_protocol::Outcome;
 use rvoip_uctp::v2::payloads::OperationState as State;
-
-const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
 pub(in crate::sdk) struct Receipt {
     pub(in crate::sdk) record: OperationRecordId,
@@ -72,82 +69,39 @@ pub(in crate::sdk) fn check<'a>(
     issued: Option<(&Value, u64)>,
 ) -> Result<(Receipt, Option<Terminal<'a>>)> {
     let bad = || Error::request(ErrorKind::Protocol, Some(key), issued.is_some());
-    let [reply, ack] = batch.frames.as_slice() else {
-        return Err(bad());
-    };
-    let (Payload::OperationUpdated(update), Payload::Ack(_)) = (reply.payload(), ack.payload())
-    else {
-        return Err(bad());
-    };
     let conversation = key.scope.conversation_id.as_ref().ok_or_else(bad)?;
     let session = key.scope.session_id.as_ref().ok_or_else(bad)?;
-    if key.command != "session.end"
-        || key.scope.connection_id.is_some()
-        || update.operation_id.as_str() != key.operation_id.as_str()
-        || update.command_type.as_deref() != Some(key.command.as_str())
-        || update.subscription_record_id.is_some()
-        || update.revision > MAX_REVISION
-    {
+    if key.command != "session.end" || key.scope.connection_id.is_some() {
         return Err(bad());
     }
-    let record = update
-        .record_id
-        .as_ref()
-        .ok_or_else(bad)?
-        .as_str()
-        .parse::<OperationRecordId>()
-        .map_err(|_| bad())?;
-    let expected = update.expected_revision.ok_or_else(bad)?;
-    if expected >= MAX_REVISION || issued.is_some_and(|(_, v)| v != expected) {
-        return Err(bad());
-    }
-    let mut receipt = Receipt {
-        record,
-        expected,
-        reason: issued
-            .map(|(input, _)| input["reason"].as_str().map(Into::into).ok_or_else(bad))
-            .transpose()?,
-        state: update.state,
-        revision: update.revision,
+    let original = issued
+        .map(|(input, v)| input["reason"].as_str().map(|r| (r, v)).ok_or_else(bad))
+        .transpose()?;
+    let checked = crate::canonical::end_receipt::check(
+        batch,
+        key.operation_id.as_str(),
+        conversation.as_str(),
+        session.as_str(),
+        original,
+    )
+    .map_err(|_| bad())?;
+    let terminal = checked.completed.as_ref().map(|_| Terminal {
+        conversation,
+        session,
+    });
+    let reason = original.map(|(reason, _)| reason.into()).or_else(|| {
+        checked
+            .completed?
+            .session
+            .ended_reason
+            .map(String::into_boxed_str)
+    });
+    let receipt = Receipt {
+        record: checked.record,
+        expected: checked.expected,
+        reason,
+        state: checked.update.state,
+        revision: checked.update.revision,
     };
-    if update.state != State::Completed {
-        if update.result.is_some()
-            || update.problem.is_some()
-                && matches!(
-                    update.state,
-                    State::Accepted | State::Preparing | State::Ready | State::Committing
-                )
-        {
-            return Err(bad());
-        }
-        return Ok((receipt, None));
-    }
-    let result = update.result.as_ref().ok_or_else(bad)?;
-    let Outcome::SessionControl(control) =
-        serde_json::from_value(result.clone()).map_err(|_| bad())?
-    else {
-        return Err(bad());
-    };
-    let view = SessionSnapshot::try_from(control.session).map_err(|_| bad())?;
-    let reason = view.ended_reason.ok_or_else(bad)?;
-    if update.problem.is_some()
-        || control.action != key.command
-        || control.operation_id != key.operation_id.as_str()
-        || control.codec_reconciliation.is_some()
-        || &view.conversation_id != conversation
-        || &view.id != session
-        || view.state != "ended"
-        || receipt.reason.as_deref().is_some_and(|v| v != reason)
-        || expected.checked_add(1) != Some(view.topology_revision.get())
-    {
-        return Err(bad());
-    }
-    receipt.reason = Some(reason.into());
-    Ok((
-        receipt,
-        Some(Terminal {
-            conversation,
-            session,
-        }),
-    ))
+    Ok((receipt, terminal))
 }
