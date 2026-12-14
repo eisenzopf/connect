@@ -42,9 +42,10 @@ impl Session {
                 && (self.may_send(connection) || self.may_receive(connection)),
             ..Default::default()
         };
+        let held = self.pending_appearance(participant);
         let state = match self.appearances.connections.get(participant) {
             None => Appearance::Accepted,
-            Some(ids) if ids.is_empty() => Appearance::Left,
+            Some(ids) if ids.is_empty() && !held => Appearance::Left,
             Some(_) => Appearance::Connected,
         };
         if state == Appearance::Connected {
@@ -55,6 +56,9 @@ impl Session {
                 || !guards.fact_target_authorized
             {
                 return Err(MoveError::NotPermitted);
+            }
+            if self.public_devices(participant) == 0 {
+                self.appearances.online += 1;
             }
         } else {
             match appearance(state, Event::ConnectionFlowObserved, &guards) {
@@ -81,6 +85,52 @@ impl Session {
         self.appearances.online
     }
 
+    /// A current claim can retain an earlier appearance while settlement is
+    /// in flight. It cannot mint a join, count as a device or authorize IO.
+    pub fn has_public_appearance(&self, participant: &ParticipantId) -> bool {
+        self.public_devices(participant) > 0 || self.pending_appearance(participant)
+    }
+
+    fn pending_appearance(&self, participant: &ParticipantId) -> bool {
+        self.pending_detach.iter().any(|id| {
+            self.attachments
+                .get(id)
+                .is_some_and(|a| &a.participant == participant && self.current_claim(id))
+        })
+    }
+
+    pub(crate) fn has_public_claim(&self) -> bool {
+        self.pending_detach.iter().any(|id| self.current_claim(id))
+    }
+
+    pub(super) fn current_claim(&self, old: &ConnectionId) -> bool {
+        let Some(m) = self.busy.get(old).and_then(|id| self.moves.get(id)) else {
+            return false;
+        };
+        let Some(attempt) = m.plan.as_ref().map(|p| &p.attempt) else {
+            return false;
+        };
+        let MoveVariant::ReplaceAttachment {
+            participant,
+            old: incumbent,
+            new,
+        } = &m.request.variant
+        else {
+            return false;
+        };
+        m.public_claim == Some(attempt.sequence)
+            && incumbent == old
+            && self.now < m.request.deadline
+            && self.connection_authorized(old)
+            && !self.pending_detach.contains(new)
+            && (self.may_send(new) || self.may_receive(new))
+            && self.permit_of(participant).is_some_and(|p| {
+                self.attachments
+                    .get(old)
+                    .is_some_and(|a| a.membership_epoch == p.epoch)
+            })
+    }
+
     /// Called under the current attachment's turn on a confirmed loss, never
     /// on packet silence. Unknown or already retired devices have no vote.
     pub(super) fn lose_flow(&mut self, connection: &ConnectionId) {
@@ -96,6 +146,16 @@ impl Session {
         };
         if !ids.contains(connection) {
             return;
+        }
+        if let Some(m) = self
+            .busy
+            .get(connection)
+            .and_then(|id| self.moves.get_mut(id))
+        {
+            if matches!(&m.request.variant,MoveVariant::ReplaceAttachment{old,..} if old==connection)
+            {
+                m.public_claim = m.plan.as_ref().map(|p| p.attempt.sequence);
+            }
         }
         let guards = GuardValues {
             event_custody_matches_fact_custody: ids.contains(connection),
@@ -128,13 +188,22 @@ impl Session {
 
     /// An attributed replacement of an already public device preserves its
     /// appearance. Preparing a candidate or draining the old receiver cannot.
-    pub(super) fn replace_public_device(&mut self, old: &ConnectionId, new: &ConnectionId) {
+    pub(super) fn replace_public_device(
+        &mut self,
+        old: &ConnectionId,
+        new: &ConnectionId,
+        held: bool,
+    ) {
         let Some(a) = self.attachments.get(old) else {
             return;
         };
         if let Some(ids) = self.appearances.connections.get_mut(&a.participant) {
-            if ids.remove(old) {
+            let offline = ids.is_empty();
+            if ids.remove(old) || held {
                 ids.insert(new.clone());
+                if offline {
+                    self.appearances.online += 1;
+                }
             }
         }
     }

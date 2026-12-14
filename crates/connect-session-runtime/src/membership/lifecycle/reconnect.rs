@@ -109,7 +109,9 @@ impl SessionMembership {
         let inputs = GuardValues {
             event_custody_matches_fact_custody: timer.session == self.session,
             event_timer_matches_fact_grace_timer: timer == current,
-            fact_no_eligible_or_pending: session.public_participants() == 0 && !authorized_pending,
+            fact_no_eligible_or_pending: session.public_participants() == 0
+                && !authorized_pending
+                && !session.has_public_claim(),
             event_now: Some(session.owner_tick()),
             fact_grace_deadline: Some(current.at),
             ..Default::default()

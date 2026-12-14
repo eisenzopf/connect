@@ -96,6 +96,7 @@ impl Session {
     }
 
     fn install_published(&mut self, original: &OriginalId, route_generation: u64) -> Vec<Effect> {
+        let held = self.current_claim(self.moves[original].request.variant.incumbent());
         let m = self.moves.get_mut(original).expect("caller checked");
         let plan = m.plan.take().expect("a cut in flight carries its plan");
         let deferred = std::mem::take(&mut m.deferred);
@@ -138,7 +139,7 @@ impl Session {
             state: ReceiptState::Published { route_generation },
         }];
         if matches!(variant, MoveVariant::ReplaceAttachment { .. }) {
-            self.replace_public_device(&incumbent, &successor);
+            self.replace_public_device(&incumbent, &successor, held);
         }
         match (&variant, phase) {
             (MoveVariant::ReplaceAttachment { .. }, MovePhase::Draining { until, .. }) => {
