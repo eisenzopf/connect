@@ -4,22 +4,30 @@ use super::*;
 use connect_protocol::Limits;
 use rusqlite::{Connection, Row};
 
-const ACTIVE:&str="
-SELECT s.id,s.conversation_id,v.tenant_id,s.initiator_id,source.id,
+use crate::session_control::projected;
+use std::sync::LazyLock;
+
+fn active(tail: &str) -> String {
+    let cols = projected::COLUMNS;
+    format!("SELECT {cols},room.tenant_id,source.id,
        a.participant_id,i.id,a.membership_epoch,
-       (p.active=1 AND i.revoked=0 AND p.membership_epoch=a.membership_epoch AND i.tenant_id=v.tenant_id),
-       CASE WHEN sp.state='present' THEN sp.role END
+       (p.active=1 AND i.revoked=0 AND p.membership_epoch=a.membership_epoch AND i.tenant_id=room.tenant_id),
+       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json
 FROM sessions s
-JOIN conversations v ON v.id=s.conversation_id
-JOIN identities initiator ON initiator.id=s.initiator_id AND initiator.tenant_id=v.tenant_id
-LEFT JOIN audience_resources r ON r.kind='session' AND r.id=s.id AND r.conversation_id=v.id
-LEFT JOIN identities source ON source.id=r.owner_id AND source.tenant_id=v.tenant_id
-LEFT JOIN resource_audiences a ON a.kind='session' AND a.id=s.id AND a.conversation_id=v.id
-LEFT JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=v.id AND p.tenant_id=v.tenant_id
-LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=v.tenant_id
+JOIN conversations room ON room.id=s.conversation_id
+LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id
+JOIN identities initiator ON initiator.id=s.initiator_id AND initiator.tenant_id=room.tenant_id
+LEFT JOIN audience_resources r ON r.kind='session' AND r.id=s.id AND r.conversation_id=room.id
+LEFT JOIN identities source ON source.id=r.owner_id AND source.tenant_id=room.tenant_id
+LEFT JOIN resource_audiences a ON a.kind='session' AND a.id=s.id AND a.conversation_id=room.id
+LEFT JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=room.id AND p.tenant_id=room.tenant_id
+LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=room.tenant_id
 LEFT JOIN session_participants sp ON sp.session_id=s.id AND sp.participant_id=p.participant_id
-     AND sp.membership_epoch=a.membership_epoch AND sp.conversation_id=v.id AND sp.tenant_id=v.tenant_id
-WHERE s.state NOT IN ('ended','rejected','cancelled','failed')";
+     AND sp.membership_epoch=a.membership_epoch AND sp.conversation_id=room.id AND sp.tenant_id=room.tenant_id
+LEFT JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
+     AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
+WHERE s.state NOT IN ('ended','rejected','cancelled','failed') {tail}")
+}
 
 pub(super) fn capacity() -> Error {
     Error::new(
@@ -31,10 +39,9 @@ pub(super) fn capacity() -> Error {
 fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get::<_, String>(0)?.into(),
-        conversation: row.get(1)?,
-        tenant: row.get(2)?,
-        initiator: row.get(3)?,
-        source: row.get(4)?,
+        view: Box::new(projected::decode(row)?),
+        tenant: row.get(17)?,
+        source: row.get(18)?,
         original: HashMap::new(),
         identities: HashSet::new(),
         generation: Generation(Arc::new(AtomicBool::new(true))),
@@ -42,17 +49,28 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
 }
 
 fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
-    let Some(id) = row.get::<_, Option<String>>(5)? else {
+    let Some(id) = row.get::<_, Option<String>>(19)? else {
         return Ok(());
     };
-    let Some(identity) = row.get::<_, Option<String>>(6)? else {
+    let Some(identity) = row.get::<_, Option<String>>(20)? else {
         return Ok(());
     };
     let member = Member {
         identity: identity.clone(),
-        epoch: row.get(7)?,
-        active: row.get::<_, Option<bool>>(8)?.unwrap_or(false),
-        present_role: row.get(9)?,
+        epoch: row.get(21)?,
+        active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
+        present_role: row.get(23)?,
+        kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        role: row.get(25)?,
+        accepted: row
+            .get::<_, Option<String>>(26)?
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map(Arc::new)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)
+            })
+            .transpose()?,
     };
     // A historical recipient's identity is retained for scope checks. Only
     // an active grant matching the exact original epoch authorizes its owner.
@@ -68,10 +86,9 @@ fn storage(_: rusqlite::Error) -> Error {
 }
 
 pub(super) fn all(c: &Connection, limits: &Limits) -> Result<Directory> {
+    static ALL: LazyLock<String> = LazyLock::new(|| active("ORDER BY s.id"));
     let mut result = Directory::default();
-    let mut statement = c
-        .prepare(&format!("{ACTIVE} ORDER BY s.id"))
-        .map_err(storage)?;
+    let mut statement = c.prepare(&ALL).map_err(storage)?;
     let mut rows = statement.query([]).map_err(storage)?;
     let mut current: Option<Session> = None;
     while let Some(row) = rows.next().map_err(storage)? {
@@ -102,9 +119,8 @@ pub(super) fn all(c: &Connection, limits: &Limits) -> Result<Directory> {
 }
 
 pub(super) fn one(c: &Connection, id: &str, limits: &Limits) -> Result<Option<Session>> {
-    let mut query = c
-        .prepare_cached(&format!("{ACTIVE} AND s.id=?1"))
-        .map_err(storage)?;
+    static ONE: LazyLock<String> = LazyLock::new(|| active("AND s.id=?1"));
+    let mut query = c.prepare_cached(&ONE).map_err(storage)?;
     let mut rows = query.query([id]).map_err(storage)?;
     let Some(row) = rows.next().map_err(storage)? else {
         return Ok(None);

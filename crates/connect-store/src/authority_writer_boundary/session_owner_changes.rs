@@ -139,6 +139,35 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
             BEGIN SELECT {change}('session-presence',{row}.session_id,NULL); END;"
         ));
     }
+
+    // A new offer needs additive changes too. They do not withdraw an
+    // established codec, route, or peer grant. Coalesce by Session at commit.
+    sql.push_str(&format!(
+        "CREATE TEMP TRIGGER IF NOT EXISTS connect_session_projection
+        AFTER UPDATE OF state,state_revision,topology_revision,updated_at,ended_reason,media ON main.sessions
+        BEGIN SELECT {change}('session-view',NEW.id,NULL); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS connect_room_projection
+        AFTER UPDATE OF revision ON main.conversations WHEN OLD.revision IS NOT NEW.revision
+        BEGIN SELECT {change}('conversation-view',NEW.id,NULL); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS connect_accepted_projection
+        AFTER UPDATE OF capabilities_json ON main.session_presence_capabilities
+        WHEN OLD.capabilities_json IS NOT NEW.capabilities_json
+        BEGIN SELECT {change}('session-view',NEW.session_id,NULL); END;"
+    ));
+    for table in ["main_sessions", "session_control"] {
+        for (event, row) in [
+            ("insert", "NEW"),
+            ("delete", "OLD"),
+            ("update", "OLD"),
+            ("update", "NEW"),
+        ] {
+            sql.push_str(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS connect_{table}_projection_{event}_{row}
+                AFTER {event} ON main.{table}
+                BEGIN SELECT {change}('session-view',{row}.session_id,NULL); END;"
+            ));
+        }
+    }
     connection.execute_batch(&sql).map_err(|_| Error::storage())
 }
 
@@ -156,6 +185,10 @@ mod tests {
             CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision);
             CREATE TABLE audience_resources(kind,id);
             CREATE TABLE session_connected_presence(session_id);
+            CREATE TABLE session_presence_capabilities(session_id,capabilities_json);
+            CREATE TABLE main_sessions(session_id);
+            CREATE TABLE session_control(session_id);
+            CREATE TABLE conversations(id,revision);
             CREATE TABLE session_participants(session_id,participant_id);
             CREATE TABLE native_connection_lifetimes(connection_id,retired,generation,runtime_epoch);
             CREATE TABLE native_consultation_legs(connection_id);
@@ -219,6 +252,7 @@ mod tests {
                 ("owner-operation".into(), "orig".into(), None),
                 ("owner-endpoint".into(), "e".into(), None),
                 ("owner-move".into(), "s".into(), Some("orig".into())),
+                ("session-view".into(), "s".into(), None),
                 ("owner-session".into(), "s".into(), None),
             ]
         );

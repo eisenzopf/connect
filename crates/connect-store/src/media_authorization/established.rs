@@ -18,7 +18,11 @@ impl Key {
     pub(crate) fn membership_session(&self) -> Option<&str> {
         matches!(
             self.relation.as_str(),
-            "session" | "session-participant" | "session-audience" | "session-presence"
+            "session"
+                | "session-participant"
+                | "session-audience"
+                | "session-presence"
+                | "session-view"
         )
         .then_some(&self.id)
     }
