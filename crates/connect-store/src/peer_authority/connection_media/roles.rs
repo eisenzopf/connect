@@ -4,7 +4,7 @@ mod roster;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 pub struct SessionRoleMediaRead {
-    roster: Option<crate::runtime_membership::Generation>,
+    roster: registry::RoleRoster,
     enrollment: Option<crate::runtime_membership::Generation>,
     native: BTreeMap<String, NativeMediaRead>,
     telephone: BTreeMap<String, crate::TelephoneMediaRead>,
@@ -12,7 +12,7 @@ pub struct SessionRoleMediaRead {
 impl SessionRoleMediaRead {
     pub fn current(&self) -> bool {
         (!self.native.is_empty() || !self.telephone.is_empty())
-            && self.roster.as_ref().is_none_or(|r| r.current())
+            && self.roster.current()
             && self.enrollment.as_ref().is_none_or(|r| r.current())
             && self.native.values().all(NativeMediaRead::current)
             && self

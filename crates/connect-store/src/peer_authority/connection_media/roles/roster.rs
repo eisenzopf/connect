@@ -1,7 +1,7 @@
 //! Prove that every current physical source for the exact participant
 //! is in the read. A different admission with the same names is stale.
 use super::*;
-use crate::runtime_membership::Generation;
+use registry::RoleRoster;
 
 impl Store {
     pub(super) fn check_role_roster(
@@ -12,7 +12,7 @@ impl Store {
         participant: &str,
         epoch: u64,
         expected: &mut BTreeSet<(String, u64)>,
-    ) -> Result<Option<Generation>> {
+    ) -> Result<RoleRoster> {
         let mut supplied = BTreeMap::new();
         for n in native.iter().filter(|n| n.session_active().is_some()) {
             if n.session_offer_live() != Some(true)
@@ -21,11 +21,16 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        let (active, generation) = match self.session_roster(conversation, session) {
-            Ok(roster) => roster,
-            Err(e) if supplied.is_empty() && e.code == "not-found" => return Ok(None),
-            Err(e) => return Err(e),
-        };
+        if supplied.is_empty() && !expected.is_empty() {
+            let owner = self.require_runtime_owner()?;
+            if let Some(empty) = owner
+                .session_offers
+                .watch_empty(&owner, conversation, session)?
+            {
+                return Ok(empty);
+            }
+        }
+        let (active, generation) = self.session_roster(conversation, session)?;
         for member in active
             .iter()
             .filter(|n| n.participant_id() == participant && n.membership_epoch() == epoch)
@@ -43,7 +48,7 @@ impl Store {
         if !supplied.is_empty() || !generation.current() {
             return Err(Error::forbidden());
         }
-        Ok(Some(generation))
+        Ok(RoleRoster::Published(generation))
     }
 
     pub(super) fn legacy_role_sources(

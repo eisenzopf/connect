@@ -9,10 +9,24 @@ use std::{
     sync::Mutex,
 };
 
+mod role;
+pub(super) use role::RoleRoster;
+
 struct Session {
+    vacancy: Weak<role::Vacancy>,
     conversation: String,
     members: HashMap<String, Weak<NativeMediaOrigin>>,
     generation: Generation,
+}
+impl Session {
+    fn new(conversation: &str) -> Self {
+        Self {
+            conversation: conversation.into(),
+            members: HashMap::new(),
+            generation: Generation::default(),
+            vacancy: Weak::new(),
+        }
+    }
 }
 type Lane = Mutex<HashMap<String, Session>>;
 pub(crate) struct Registry {
@@ -59,14 +73,15 @@ impl Registry {
             }
         }
         if let Some(current) = lane.get_mut(sid) {
+            // A failed activation also withdraws the old observation.
+            // A fresh read may then establish its own vacancy interval.
+            current.vacancy = Weak::new();
             old.invalidate(&std::mem::take(&mut current.generation));
         }
         set()?;
-        let session = lane.entry(sid.to_owned()).or_insert_with(|| Session {
-            conversation: origin.conversation_id().to_owned(),
-            members: HashMap::new(),
-            generation: Generation::default(),
-        });
+        let session = lane
+            .entry(sid.to_owned())
+            .or_insert_with(|| Session::new(origin.conversation_id()));
         session
             .members
             .insert(id.to_owned(), Arc::downgrade(origin));
@@ -127,7 +142,8 @@ impl Store {
         let (origins, stamp) = owner
             .session_offers
             .snapshot(cid, sid)?
-            .ok_or_else(|| Error::new("not-found", "No live Session offer roster"))?;
+            .filter(|(active, _)| !active.is_empty())
+            .ok_or_else(Error::forbidden)?;
         for origin in &origins {
             check_original_runtime(origin, &owner)?;
             if origin.session_offer_live() != Some(true) {
