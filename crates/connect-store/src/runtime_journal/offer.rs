@@ -32,6 +32,15 @@ pub(crate) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
         .any(|id| id.as_str() == Some(actor.identity_id.as_str()))
 }
 
+/// The server can only realize an existing receive selection. Status and
+/// cancellation still require the original selector permission.
+pub(crate) fn permission(command: &str) -> &str {
+    match command {
+        "stream.reconcile" => connect_protocol::native_streams::Command::Reconcile.required_scope(),
+        name => name,
+    }
+}
+
 /// The page and direct operation read must classify the same commands.
 pub(crate) fn connection_command(command: &str) -> bool {
     matches!(
@@ -41,6 +50,7 @@ pub(crate) fn connection_command(command: &str) -> bool {
             | "connection.update"
             | "stream.subscribe"
             | "stream.unsubscribe"
+            | "stream.reconcile"
             | "capability.advertise"
     )
 }
@@ -59,7 +69,7 @@ pub(crate) fn visible(
     else {
         return Ok(false);
     };
-    if !actor.permits("operation.get") || !actor.permits(command) || data[MARKER] != true {
+    if !actor.permits("operation.get") || !actor.permits(permission(command)) || data[MARKER] != true {
         return Ok(false);
     }
     let text = |field: &str| {
@@ -108,7 +118,7 @@ impl Acceptance<'_> {
         receipt: Option<&crate::RuntimeOffer>,
         wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<bool> {
-        if !connection_command(self.command) || !actor.permits(self.command) {
+        if !connection_command(self.command) || !actor.permits(permission(self.command)) {
             return Ok(false);
         }
         let (record, conversation, participant, epoch, revision, session) = (
@@ -164,7 +174,7 @@ impl Acceptance<'_> {
         }
         if matches!(
             self.command,
-            "stream.subscribe" | "stream.unsubscribe" | "capability.advertise"
+            "stream.subscribe" | "stream.unsubscribe" | "stream.reconcile" | "capability.advertise"
         ) && !publisher_epochs(c, conversation, session, &original, &raw)?
         {
             return Ok(false);

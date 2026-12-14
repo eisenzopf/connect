@@ -36,6 +36,7 @@ impl Index {
                     crate::RuntimeConnectionCommand::Advertise(_)
                         | crate::RuntimeConnectionCommand::Subscribe(_)
                         | crate::RuntimeConnectionCommand::Unsubscribe(_)
+                        | crate::RuntimeConnectionCommand::Reconcile(_)
                 ) {
                     Some(
                         offer

@@ -10,6 +10,12 @@ pub(in crate::peer_authority::connection_media) struct Selector {
 }
 
 impl Selector {
+    pub(super) fn matches(&self, active: &Arc<Active>, record: Option<&Arc<str>>) -> bool {
+        self.source.ptr_eq(&Arc::downgrade(active))
+            && self.membership.current()
+            && record.is_some_and(|current| Arc::ptr_eq(current, &self.record))
+    }
+
     pub(in crate::peer_authority::connection_media) fn current(&self, revision: u64) -> bool {
         self.membership.current()
             && self.source.upgrade().is_some_and(|origin| {

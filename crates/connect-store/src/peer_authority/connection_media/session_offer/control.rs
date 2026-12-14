@@ -1,6 +1,7 @@
 //! An ordinary Session control needs the exact published physical origin. An original
 //! receipt only authorizes observation under today's caller permissions.
 use super::*;
+mod reconciliation;
 use crate::peer_authority::OfferAccess;
 use crate::runtime_membership::{ConnectionScope, Generation};
 use connect_protocol::native_streams::{Command, Intent};

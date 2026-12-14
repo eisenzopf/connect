@@ -32,6 +32,14 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
     let (host, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = host.origin();
     let read = || f.store.try_native_reconciliation_read(origin);
+    let materialize = |read: &crate::NativeReconciliationRead| {
+        f.store.prepare_session_reconciliation(
+            origin,
+            read,
+            "materialize",
+            serde_json::json!({"streams": [], "sources": [], "resources_changed": false}),
+        )
+    };
     assert!(
         read().is_err(),
         "an offer does not select any future source"
@@ -85,6 +93,10 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
         assert!(slot.publish(&plan, &mut invalid, &aborted).is_err());
         if let Some(earlier) = &prior {
             assert!(earlier.current(), "rollback displaced the prior selection");
+            assert!(
+                materialize(earlier).is_err(),
+                "borrowed a busy explicit slot"
+            );
         } else {
             assert!(read().is_err());
         }
@@ -98,8 +110,38 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
         assert_eq!(current.subscription_record_id(), record);
         assert_eq!(current.stream_revision(), 1);
         assert!(current.current());
+        let (proposal, held) = materialize(&current).unwrap();
+        assert_eq!(proposal.subscription_record_id(), Some(record.as_str()));
+        assert!(proposal.check_reconciliation(&f.store, &current).is_ok());
+        assert!(materialize(&current).is_err(), "two simultaneous plans");
+        let binding = proposal.binding().unwrap();
+        let seal = |binding: &crate::ControlBinding| {
+            binding.seal(
+                "stream.reconcile",
+                "materialize",
+                proposal.audience().recipients(),
+                proposal.audience().control_memberships(),
+            )
+        };
+        seal(&binding).unwrap();
+        let mut forged = serde_json::to_value(&binding).unwrap();
+        forged["reconciliation"]["payload"]["plan"]["resources_changed"] = true.into();
+        assert!(seal(&serde_json::from_value(forged).unwrap()).is_err());
+        let mut user = signed.clone();
+        user.command = crate::PeerCommand::NativeStream(proposal.intent().clone());
+        assert!(!matches!(
+            f.store.admit_session_control_peer(
+                &user,
+                &crate::AuthorityWait::new(Duration::from_secs(1)),
+                None
+            ),
+            Ok(Some(_))
+        ));
+        drop(held);
+        assert!(proposal.check_reconciliation(&f.store, &current).is_err());
         if let Some(earlier) = prior.replace(current) {
             assert_ne!(earlier.subscription_record_id(), record);
+            assert!(materialize(&earlier).is_err());
             assert!(
                 !earlier.current(),
                 "an older selector revived at equal revision"

@@ -53,6 +53,12 @@ impl Drop for ControlSlot {
 impl PreparedControl {
     pub fn reserve(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<ControlSlot> {
         self.check(store, proof)?;
+        let slot = self.reserve_current(None)?;
+        self.check(store, proof)?;
+        Ok(slot)
+    }
+
+    pub(super) fn reserve_current(&self, selector: Option<&Selector>) -> Result<ControlSlot> {
         let active = self
             .origin()
             .session_active()
@@ -66,6 +72,14 @@ impl PreparedControl {
                     "An earlier control still owns this connection",
                 ));
             }
+            if (self.intent().command == Command::Reconcile) != selector.is_some()
+                || selector.is_some_and(|s| {
+                    !s.matches(active, control.selector.as_ref())
+                        || active.revision().ok() != Some(self.stream_revision())
+                })
+            {
+                return Err(Error::forbidden());
+            }
             control.held = Some(audience.clone());
         }
         let slot = ControlSlot {
@@ -75,7 +89,6 @@ impl PreparedControl {
             dispatched: None,
             resolved: false,
         };
-        self.check(store, proof)?;
         Ok(slot)
     }
 
