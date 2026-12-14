@@ -147,6 +147,16 @@ impl NativeMediaOrigin {
         Ok(Some(view.session_lifetime))
     }
 
+    /// The activation receipt fixes the starting revision. Only exact
+    /// committed controls on this physical origin can advance it.
+    pub fn successor_stream_revision(&self) -> Option<u64> {
+        let active = self.session_active()?;
+        let revision = active.revision().ok()?;
+        (self.runtime_successor_current() == Some(true)
+            && active.phase.load(Ordering::Acquire) == READY)
+            .then_some(revision)
+    }
+
     pub fn retire_runtime_successor(self: &Arc<Self>) {
         let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
             return;

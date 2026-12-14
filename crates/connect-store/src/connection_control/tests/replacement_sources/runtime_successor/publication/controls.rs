@@ -55,6 +55,7 @@ async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference
     let draft = Move::accepted(&mut s).await;
     let _writer = draft.db.clone();
     let origin = draft.origin.clone();
+    assert_eq!(origin.successor_stream_revision(), None);
     let signed = request(&s, Command::End);
     assert!(grant(&s, &signed).unwrap().is_none());
     origin
@@ -84,7 +85,9 @@ async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference
     assert_eq!(control.reference().unwrap(), expected);
     assert!(control.audience().control_memberships().is_none());
     let mut slot = control.reserve(&s.f.store, &proof).unwrap();
+    assert_eq!(origin.successor_stream_revision(), Some(5));
     origin.retire_runtime_successor();
+    assert_eq!(origin.successor_stream_revision(), None);
     assert!(slot.dispatch(&control).is_err());
     assert!(control.check(&s.f.store, &proof).is_err());
     assert_eq!(control.reference().unwrap(), expected);
@@ -151,4 +154,5 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
     let stale = s.f.store.prepare_session_control(&end).unwrap();
     assert!(!stale.revision_matches());
     assert_eq!(stale.stream_revision(), 6);
+    assert_eq!(origin.successor_stream_revision(), Some(6));
 }
