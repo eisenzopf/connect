@@ -47,7 +47,7 @@ use crate::replace::effect::{FinishOutcome, FinishProblem, MediaEffect, OwnerEve
 use crate::replace::lease::Lease;
 use crate::replace::live::{LiveRefusal, LiveRoute, Preparation, ReplaceContext, ReplaceLive};
 use connect_protocol::provisioning::EndpointTransport;
-use connect_session_runtime::CutOutcome;
+use connect_session_runtime::{CutAttempt, CutOutcome};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a decision refused: a [`LiveRefusal`], or an outcome that needs
@@ -1043,12 +1043,30 @@ impl Leg {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CutRecord {
+    attempt: Option<CutAttempt>,
     staged: bool,
     published: bool,
     settled: bool,
 }
 
 impl Leg {
+    /// Bind the plan as it enters this leg. A telephone leg can commit once.
+    /// A reply alone can never bind or replace its attempt.
+    pub fn bind_cut(&mut self, live: &ReplaceLive, attempt: &CutAttempt) -> Result<(), Refusal> {
+        if self.status(Stage::Commit) != Some(Status::Begun)
+            || attempt.original.as_str() != live.original
+            || self
+                .cut
+                .attempt
+                .as_ref()
+                .is_some_and(|prior| prior != attempt)
+        {
+            return Err(Refusal::Forbidden);
+        }
+        self.cut.attempt = Some(attempt.clone());
+        Ok(())
+    }
+
     /// React to an owner event for this replace; the only way the leg learns
     /// of cut results and target loss (no polling). Events for another
     /// original, or that no longer apply, change nothing.
@@ -1068,10 +1086,10 @@ impl Leg {
         event: &OwnerEvent,
     ) -> Result<Option<Progress>, Refusal> {
         match event {
-            OwnerEvent::CutResult {
-                original, outcome, ..
-            } if *original == live.original
-                && self.status(Stage::Commit) == Some(Status::Begun) =>
+            OwnerEvent::CutResult { attempt, outcome }
+                if attempt.original.as_str() == live.original
+                    && self.cut.attempt.as_ref() == Some(attempt)
+                    && self.status(Stage::Commit) == Some(Status::Begun) =>
             {
                 match outcome {
                     CutOutcome::Published => Ok(None),

@@ -95,12 +95,12 @@ th{font-weight:600}
 {
 const S={
 updated:"December 13, 2026",
-commit:"4882b027",
+commit:"3e8e91bc",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"Commands switched to the new path: 0. Live tables deleted: 0. Since December 12 (D6) the runtime keeps live state in memory only, connect-durable holds durable results in normalized tables, and connect-service wires them, with no caches in front of SQLite. Ten runtime pieces merged on December 12 and 13, each cleared by both validators; the runtime has 207 library tests. connect-durable v3 merged on the branch on December 13 after a 100-run stability check passed 100 of 100. On December 13 the runtime was found to have drifted from the YAML model; it will be generated from YAML v3, area by area.",
+summary:"The isolated Session runtime completed the 100,000-resident probe twice. Public replacement remains open after three controller refusals. The VM limit, actual cutover, decoded continuity and restart need joined evidence.",
 
-figs:[["0", "commands switched to the new path"], ["0", "live tables deleted"], ["199", "statements per replace, old path (326 with triggers)"], ["5", "durable statements per replace, new path (not switched)"], ["207", "runtime library tests"]],
-now:["connection.replace switch (Dec 13): step 3 service wiring on connect-durable v3. The durable binding is ported to v3; the switch gate has not run and nothing is deleted.", "SIP initial-telephone switch (Dec 13): next gate is the hangup test. The runtime SIP path writes no connect-store rows.", "Assistant switch (Dec 13): the owner path passes 6 of 6 behaviour cases including restart; removing the old tables is being tested and not committed.", "Journal move (Dec 13): its own step after connect-durable v3 lands, writer and all readers at once. Not started.", "connect-durable v3 (Dec 13): Merged on the branch December 13, 2026, after the rules suite passed a 100-run stability check 100 of 100 at 27a8477a (merge commit 54dbb168).", "YAML model v3 (Dec 13): a strict superset of v2, with v2 kept in history; then generate the runtime area by area. Owner rulings are on the plan page."],
+figs:[["0", "command switches accepted"], ["0", "legacy live tables removed in this integration"], ["324", "statements including triggers on the legacy replacement fixture"], ["0 / 3", "public replacements passed at 0dfffad7"], ["100,000", "unrelated Sessions in the isolated Mac probe"]],
+now:["Check the isolated installation and tenant fix against the three public refusals. The joined code still needs full signed allocation, cancellation and cutover evidence.", "Keep the failed parallel VM checks visible. Compare the new public path with the original trigger-inclusive statement budget.", "The saved assistant behavior log records two passes, three failures and three ignored cases. The earlier six-pass claim is unverified."],
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
 ["RT-0", "Baseline counters", "prog", "Dec 12, old path on the test fixture: 199 statements per replace (326 counting trigger bodies), about 30,850 VM steps, 27.7 ms in release. New path: 5 durable statements in unit tests, not switched. Earlier live figure: 740–758 statements on r083 (Dec 12).", "Measure the new path on the same fixture when replace switches."],
@@ -143,6 +143,7 @@ issues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 13", "Local integration through 87a418a6. Five new cutover probes reproduced failures, then passed with the repair. The combined runtime, orchestration and durable command passed 422 checks with four release measurements ignored. See the migration observations in the orchestration ledger."],
 ["Dec 13", "connect-durable v3 merged on the branch after the rules suite passed a 100-run stability check 100 of 100 at 27a8477a (merge commit 54dbb168). QA failures on main recorded under Open issues and assigned through the coordinator."],
 ["Dec 13", "Owner rulings on the 16 YAML rule differences: D1–D14 approved, D7 narrowed to Unknown only; D15 rejected (restore the rejoin grace period) and D16 rejected (tie presence to connections), so the runtime follows the YAML for both. D17 was removed as dead code before it reached the owner."],
 ["Dec 13", "Drift found: the runtime was hand-written from 8d6980c9 (Dec 5) instead of generated from the YAML. Inventory: 123 runtime transitions, 73 mapped, 50 missing from the YAML, 41 of 112 YAML transitions not wired, 16 rule differences. Plan: YAML model v3 (v2 kept), then generate area by area."],
@@ -197,7 +198,7 @@ log:[
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const label={done:"Done",prog:"In progress",idle:"Not started"};
 document.getElementById("summary").textContent=S.summary;
-document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · branch claude/project-thread-fo8exl at ${esc(S.commit)} · <a href="${esc(S.pr)}">draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a>`;
+document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · local branch codex/connect-runtime-v3 at ${esc(S.commit)} · <a href="${esc(S.pr)}">starting draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a>`;
 document.getElementById("strip").innerHTML=S.ws.map(w=>`<a class="cell ${w[2]}" href="#row-${w[0]}" title="${esc(w[1])}">${esc(w[0])}</a>`).join("");
 document.getElementById("figs").innerHTML=S.figs.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("");
 document.getElementById("now").innerHTML=S.now.map(n=>`<li>${esc(n)}</li>`).join("");

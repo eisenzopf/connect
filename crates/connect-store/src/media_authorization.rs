@@ -777,6 +777,7 @@ impl Control {
 mod session_owners;
 
 pub(crate) struct Registry {
+    pub(crate) endpoints: crate::endpoint_directory::Index,
     pub(crate) session_owners: session_owners::Index,
     pub(crate) established: established::Index,
     control: Mutex<Control>,
@@ -806,6 +807,7 @@ impl Registry {
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
+            endpoints: Default::default(),
             session_owners: Default::default(),
             established: Default::default(),
             control: Mutex::new(Control {

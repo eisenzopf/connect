@@ -3,6 +3,7 @@
 use super::*;
 pub(crate) mod credential_rtp;
 mod handoff;
+pub(super) mod projection;
 #[cfg(feature = "test-support")]
 mod registration_fixture;
 mod successor_fence;

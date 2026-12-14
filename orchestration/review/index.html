@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e</code></p>
-<p>20 regions, 201 input events, 230 transitions and 86 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1</code></p>
+<p>20 regions, 204 input events, 233 transitions and 86 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -1860,6 +1860,33 @@
 <dt>Atomic assignments</dt><dd>Connection.selection = preparing; Operation.notice = reserved</dd>
 <dt>Effects in declaration order</dt><dd>adapter.preparePrivateCandidate</dd>
 <dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/connection-handoff.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/preparation-refused</h3><dl>
+<dt>Input</dt><dd>move.preparation-refused</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/preparation-withdrawn</h3><dl>
+<dt>Input</dt><dd>move.preparation-withdrawn</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/preparation-expired</h3><dl>
+<dt>Input</dt><dd>move.preparation-expired</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, prepareTimerMatches, prepareExpired</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md</dd>
 <dt>Proof</dt><dd>COS-T04</dd>
 </dl></article>
 </details>

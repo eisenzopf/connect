@@ -1,6 +1,6 @@
 //! What the media path returns instead of writing the Store.
 use crate::replace::lease::Lease;
-use connect_session_runtime::{CutOutcome, SlotRef, TrackKey};
+use connect_session_runtime::{CutAttempt, CutOutcome, SlotRef, TrackKey};
 
 /// What the media path decided, instead of writing it to the Store. Each
 /// variant names the Store write it replaces; replace-media-interface.md
@@ -414,8 +414,7 @@ pub enum OwnerEvent {
     },
     /// The physical result of a cut (was the post-cut Store retry loops).
     CutResult {
-        original: String,
-        route_generation: u64,
+        attempt: CutAttempt,
         outcome: CutOutcome,
     },
     /// The target connection is gone.
@@ -511,9 +510,9 @@ impl OwnerEvent {
     /// The replace this event is for.
     pub fn original(&self) -> &str {
         match self {
+            OwnerEvent::CutResult { attempt, .. } => attempt.original.as_str(),
             OwnerEvent::ReadinessChanged { original, .. }
             | OwnerEvent::RoleChanged { original, .. }
-            | OwnerEvent::CutResult { original, .. }
             | OwnerEvent::TargetLost { original, .. }
             | OwnerEvent::CoreAvailable { original }
             | OwnerEvent::Deadline { original }

@@ -44,6 +44,7 @@ struct Fake {
     notices: Mutex<Vec<Effect>>,
     /// While true, every durable write waits (a held Store).
     held: Mutex<bool>,
+    writer_entered: tokio::sync::Notify,
     release: Condvar,
     record_intent: Mutex<Option<DurableOutcome>>,
 }
@@ -79,6 +80,7 @@ impl Carriers for Fake {
     }
     fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
         let mut held = self.held.lock().unwrap();
+        self.writer_entered.notify_one();
         while *held {
             held = self.release.wait(held).unwrap();
         }
@@ -108,7 +110,11 @@ async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 
 /// Alice moves from her laptop to her phone while talking to Bob.
 fn two_party(owner: &SessionRuntime) -> SlotRef {
-    let slot = owner.open(key("s1")).unwrap();
+    two_party_in(owner, "s1")
+}
+
+fn two_party_in(owner: &SessionRuntime, session: &str) -> SlotRef {
+    let slot = owner.open(key(session)).unwrap();
     owner
         .turn(slot, |s| {
             // As the registry projection does: the Store path authorized
@@ -134,6 +140,7 @@ fn two_party(owner: &SessionRuntime) -> SlotRef {
 
 fn replace(original: &str, durable: bool) -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o(original),
         digest: format!("digest-{original}"),
         variant: MoveVariant::ReplaceAttachment {
@@ -189,11 +196,11 @@ async fn durable_reservation_precedes_preparation_and_the_cut_reaches_the_adapte
     .await;
     let (cut_slot, plan) = fake.cuts.lock().unwrap()[0].clone();
     assert_eq!(cut_slot, slot);
-    assert_eq!(plan.original, o("m1"));
+    assert_eq!(plan.attempt.original, o("m1"));
     assert_eq!(plan.fence_senders, vec![c("laptop")]);
     assert_eq!(state(&owner, slot, "m1"), Some(ReceiptState::Publishing));
     owner
-        .complete_cut(slot, &o("m1"), CutOutcome::Published)
+        .complete_cut(slot, &plan.attempt, CutOutcome::Published)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -218,19 +225,35 @@ async fn durable_reservation_precedes_preparation_and_the_cut_reaches_the_adapte
 async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
     let fake = Arc::new(Fake::default());
     fake.hold();
+    struct Release(Arc<Fake>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.unhold();
+        }
+    }
+    let release = Release(fake.clone());
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = two_party(&owner);
-    // An ephemeral profile prepares in the admitting turn; its intent record
-    // waits in the held Store.
+    // Hold a real reservation in a different Session. The v3 ephemeral
+    // move must never submit its own reservation.
+    let blocked = two_party_in(&owner, "blocked");
+    owner
+        .admit(blocked, replace("blocked", true))
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+        .await
+        .expect("the other Session reached the held writer");
     owner.admit(slot, replace("m2", false)).unwrap().unwrap();
     ready_all(&owner, &fake, slot, "m2").await;
     eventually("cut planned while the Store is held", || {
         !fake.cuts.lock().unwrap().is_empty()
     })
     .await;
+    let plan = fake.cuts.lock().unwrap()[0].1.clone();
     owner
-        .complete_cut(slot, &o("m2"), CutOutcome::Published)
+        .complete_cut(slot, &plan.attempt, CutOutcome::Published)
         .unwrap()
         .unwrap();
     // Status answers from the receipt index while no durable write finished.
@@ -248,14 +271,19 @@ async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
     })
     .await;
     assert!(fake.durable().is_empty(), "the Store is still held");
-    fake.unhold();
-    eventually("intent and settlement recorded in order", || {
+    drop(release);
+    eventually("sibling intent followed by ephemeral settlement", || {
         let d = fake.durable();
-        d.len() >= 2
-            && matches!(d[0], Effect::RecordIntent { .. })
-            && d.iter().any(|e| matches!(e, Effect::Settle { .. }))
+        matches!(d.as_slice(),
+            [Effect::RecordIntent { original: sibling, .. },
+             Effect::Settle { original: moved, state: ReceiptState::Published { .. } }, ..]
+            if sibling == &o("blocked") && moved == &o("m2"))
     })
     .await;
+    assert!(!fake
+        .durable()
+        .iter()
+        .any(|e| matches!(e, Effect::RecordIntent { original, .. } if original == &o("m2"))));
     stop.cancel();
 }
 
@@ -330,7 +358,7 @@ async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s3"), c("laptop"), p("alice"), 1)
+        .project_attach(key("s3"), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
     // The phone's credential binding was fenced before the registry
     // projected it: the gate refuses and the caller hears why.
@@ -338,7 +366,7 @@ async fn a_projection_the_session_gate_refuses_is_reported_not_swallowed() {
         .turn(slot, |s| ((), s.fence_connection(&c("phone"))))
         .unwrap();
     assert_eq!(
-        owner.project_attach(key("s3"), c("phone"), p("alice"), 1),
+        owner.project_attach(key("s3"), c("phone"), p("alice"), 1, "cnv", 1),
         Err(super::ProjectError::Refused(MoveError::NotPermitted))
     );
     // The projected participant holds the Store path's permit; the refused
@@ -361,7 +389,7 @@ async fn a_participant_membership_revoked_is_not_readmitted_by_a_projection() {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s4"), c("laptop"), p("alice"), 3)
+        .project_attach(key("s4"), c("laptop"), p("alice"), 3, "cnv", 1)
         .unwrap();
     // The membership owner revokes Alice.
     owner
@@ -371,7 +399,7 @@ async fn a_participant_membership_revoked_is_not_readmitted_by_a_projection() {
     // higher one: refused either way, never re-granted.
     for epoch in [3, 4] {
         assert_eq!(
-            owner.project_attach(key("s4"), c("phone"), p("alice"), epoch),
+            owner.project_attach(key("s4"), c("phone"), p("alice"), epoch, "cnv", 1),
             Err(super::ProjectError::Refused(MoveError::NotPermitted))
         );
     }
@@ -386,10 +414,10 @@ async fn a_participant_membership_revoked_is_not_readmitted_by_a_projection() {
     assert_eq!((permit, phone), (None, false));
     // A stale Store authorization below what was projected is refused too.
     owner
-        .project_attach(key("s4"), c("bob"), p("bob"), 5)
+        .project_attach(key("s4"), c("bob"), p("bob"), 5, "cnv", 1)
         .unwrap();
     assert_eq!(
-        owner.project_attach(key("s4"), c("bob-2"), p("bob"), 4),
+        owner.project_attach(key("s4"), c("bob-2"), p("bob"), 4, "cnv", 1),
         Err(super::ProjectError::Refused(MoveError::NotPermitted))
     );
     stop.cancel();
@@ -401,18 +429,18 @@ async fn registry_projection_attaches_replaces_programmes_and_detaches() {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s2"), c("laptop"), p("alice"), 1)
+        .project_attach(key("s2"), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
     assert_eq!(
         owner
-            .project_attach(key("s2"), c("bob"), p("bob"), 1)
+            .project_attach(key("s2"), c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap(),
         slot,
         "one owner per Session"
     );
     assert_eq!(
         owner
-            .project_attach(key("s2"), c("bob"), p("bob"), 1)
+            .project_attach(key("s2"), c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap(),
         slot,
         "re-projection is not an error"
@@ -461,10 +489,10 @@ mod shadow {
     fn projected_with(carriers: Arc<ShadowCarriers>) -> (Arc<SessionRuntime>, SlotRef) {
         let owner = SessionRuntime::start(4, 64, carriers, CancellationToken::new());
         let slot = owner
-            .project_attach(key("s"), c("laptop"), p("alice"), 1)
+            .project_attach(key("s"), c("laptop"), p("alice"), 1, "cnv", 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .project_attach(key("s"), c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap();
         let audio = TrackId::new("audio").unwrap();
         owner
@@ -487,13 +515,13 @@ mod shadow {
         let carriers = Arc::new(ShadowCarriers::default());
         let (owner, slot) = projected_with(carriers.clone());
         let shadow = follow(&owner);
-        // The owner's intent record reaches the Store worker before the
-        // Store commits; that reply must not withdraw the followed move.
-        eventually("intent record carried", || {
-            carriers.durable.load(Ordering::Relaxed) >= 1
+        // The followed original already has a Store reservation. The
+        // ephemeral chart emits preparation directly, with no second intent.
+        eventually("candidate prepared without another reservation", || {
+            carriers.media.load(Ordering::Relaxed) >= 1
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(carriers.durable.load(Ordering::Relaxed), 0);
         assert_eq!(
             owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
             Some(MovePhase::Preparing)
@@ -652,10 +680,10 @@ mod status {
             CancellationToken::new(),
         );
         let slot = owner
-            .project_attach(key("s"), c("laptop"), p("alice"), 1)
+            .project_attach(key("s"), c("laptop"), p("alice"), 1, "cnv", 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .project_attach(key("s"), c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap();
         owner
             .turn(slot, |s| ((), s.permit_for_test(&p("alice"), None)))
@@ -685,10 +713,10 @@ mod status {
             CancellationToken::new(),
         );
         let slot = owner
-            .project_attach(key("s"), c("laptop"), p("alice"), 1)
+            .project_attach(key("s"), c("laptop"), p("alice"), 1, "cnv", 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("bob"), p("bob"), 1)
+            .project_attach(key("s"), c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap();
         // Not followed: no comparison is counted.
         owner.shadow_status("other", S::Preparing);
@@ -732,13 +760,13 @@ mod transfer {
             CancellationToken::new(),
         );
         let slot = owner
-            .project_attach(key("s"), c("agent"), p("alice"), 1)
+            .project_attach(key("s"), c("agent"), p("alice"), 1, "cnv", 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("caller"), p("carol"), 1)
+            .project_attach(key("s"), c("caller"), p("carol"), 1, "cnv", 1)
             .unwrap();
         owner
-            .project_attach(key("s"), c("expert"), p("erin"), 1)
+            .project_attach(key("s"), c("expert"), p("erin"), 1, "cnv", 1)
             .unwrap();
         let audio = TrackId::new("audio").unwrap();
         owner
@@ -849,7 +877,7 @@ async fn the_attachment_projection_carries_the_identity_until_detach() {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = owner
-        .project_attach(key("s5"), c("laptop"), p("alice"), 1)
+        .project_attach(key("s5"), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
     owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot, "cnv");
     // A switched command reads the identity from memory, not the Store.
@@ -868,3 +896,36 @@ async fn the_attachment_projection_carries_the_identity_until_detach() {
     assert!(owner.attached("conn-laptop").is_none(), "public ID too");
     stop.cancel();
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_earlier_deadline_interrupts_a_sleep_and_stale_timers_cannot_expire_a_reused_slot() {
+    let owner = SessionRuntime::start(1, 64, Arc::new(Fake::default()), CancellationToken::new());
+    let old = two_party(&owner);
+    let mut slow = replace("slow", false);
+    slow.deadline = 2_000;
+    owner.admit(old, slow).unwrap().unwrap();
+    tokio::task::yield_now().await;
+    owner.close(old).unwrap();
+    let slot = two_party(&owner);
+    let mut urgent = replace("urgent", false);
+    urgent.deadline = 17;
+    owner.admit(slot, urgent).unwrap().unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(16)).await;
+    tokio::task::yield_now().await;
+    assert_ne!(state(&owner, slot, "urgent"), Some(ReceiptState::Expired));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(state(&owner, slot, "urgent"), Some(ReceiptState::Expired));
+    assert_eq!(owner.runtime.stats().deadlines_fired, 1);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(owner.runtime.stats().deadlines_fired, 1);
+    assert!(
+        owner
+            .shutdown_until(tokio::time::Instant::now() + Duration::from_secs(1))
+            .await
+    );
+}
+
+mod attachments;

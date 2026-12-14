@@ -56,6 +56,7 @@ async fn setup() -> Setup {
     let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     std::fs::write(&signing, pair.serialize_der()).unwrap();
     let mut config = CanonicalServerConfig {
+        orchestration_model: None,
         ephemeral_bootstrap_directory: None,
         https: Vec::new(),
         webrtc: None,

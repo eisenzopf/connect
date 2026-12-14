@@ -21,6 +21,7 @@
 //!   `Replacer::status` or `DurableBinding::stored` (ruling 2).
 //!
 //! Expiries and `now` are Unix seconds, as in [`ReplaceLive`].
+#[cfg(test)]
 use crate::replace::control::ParticipantControl;
 use crate::replace::effect::MediaEffect;
 use crate::replace::lease::{Lease, LeaseKind, LiveGenerations};
@@ -83,6 +84,7 @@ pub fn refusal_code(code: &str) -> &'static str {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TargetState {
     allocation: Option<Phase>,
+    pending_physical: Option<Physical>,
     start: Option<Phase>,
 }
 
@@ -91,7 +93,10 @@ enum Phase {
     /// Begun under `lease`; Core has not answered.
     Pending { lease: Lease, intent: OfferIntent },
     /// Done for this signed intent on this physical binding.
-    Done { intent: OfferIntent, physical: u64 },
+    Done {
+        intent: OfferIntent,
+        physical: Physical,
+    },
     /// Core's outcome is unknown; the original needs reconciliation.
     Uncertain,
 }
@@ -221,7 +226,7 @@ pub enum AllocationStep {
     /// owner's status; no effect.
     Replay,
     /// Allocation begun under this lease; finish with
-    /// [`complete_allocation`].
+    /// [`settle_allocation`].
     Begun {
         lease: Lease,
         effects: Vec<MediaEffect>,
@@ -249,9 +254,14 @@ pub fn begin_allocation(
         &preparation.context.conversation_id,
         &allocation.target.actor,
     )?;
+    check_target_transport(
+        &preparation.context.target_transport,
+        offer.physical,
+        offer.webrtc_host,
+    )?;
     match &state.allocation {
         Some(Phase::Done { intent, physical })
-            if intent == offer.intent && *physical == offer.physical.id =>
+            if intent == offer.intent && *physical == offer.physical =>
         {
             return Ok(AllocationStep::Replay)
         }
@@ -270,12 +280,8 @@ pub fn begin_allocation(
         }
         None => {}
     }
-    check_target_transport(
-        &preparation.context.target_transport,
-        offer.physical,
-        offer.webrtc_host,
-    )?;
     let lease = owner.issue(LeaseKind::Target, &live.original);
+    state.pending_physical = Some(offer.physical);
     state.allocation = Some(Phase::Pending {
         lease: lease.clone(),
         intent: offer.intent.clone(),
@@ -295,11 +301,65 @@ pub struct Observed {
     pub same_credential: bool,
 }
 
-/// Prepare the target device through participant control and settle the
-/// allocation: allocated only if Core prepared it, the lease is still the
-/// owner's current one, and the replacement is live under the same
-/// credential. Anything else is uncertain and needs reconciliation.
-pub fn complete_allocation(
+/// A single-use capability for the adapter call. Extract under the owner
+/// lock, consume outside it, then compare the exact lease at settlement.
+pub struct AllocationWork {
+    lease: Lease,
+    physical: Physical,
+    device: String,
+    current: bool,
+}
+
+/// Bound to the physical owner and lease selected before calling the adapter.
+pub struct AllocationObservation {
+    lease: Lease,
+    physical: Physical,
+    seen: Option<Observed>,
+}
+
+impl AllocationWork {
+    pub fn take(
+        state: &mut TargetState,
+        owner: &LiveGenerations,
+        live: &ReplaceLive,
+        lease: &Lease,
+        physical: Physical,
+    ) -> Result<Self> {
+        if !matches!(&state.allocation, Some(Phase::Pending { lease: held, .. }) if held == lease) {
+            return Err(LiveRefusal::Stale.into());
+        }
+        let prepared = ReplaceLive::need(&live.preparation, "preparation")?;
+        if state.pending_physical != Some(physical) {
+            return Err(LiveRefusal::Stale.into());
+        }
+        state.pending_physical = None;
+        Ok(Self {
+            lease: lease.clone(),
+            physical,
+            device: prepared.context.target_device_id.clone(),
+            current: owner.current(lease) && live.current(lease),
+        })
+    }
+
+    pub fn execute(
+        self,
+        apply: impl FnOnce(&str, &str) -> Option<Observed>,
+    ) -> AllocationObservation {
+        let seen = if self.current {
+            apply(&self.lease.original, &self.device)
+        } else {
+            None
+        };
+        AllocationObservation {
+            lease: self.lease,
+            physical: self.physical,
+            seen,
+        }
+    }
+}
+
+#[cfg(test)]
+fn complete_allocation(
     state: &mut TargetState,
     owner: &LiveGenerations,
     live: &ReplaceLive,
@@ -308,6 +368,22 @@ pub fn complete_allocation(
     control: &dyn ParticipantControl,
     observed: impl FnOnce() -> Observed,
 ) -> std::result::Result<Vec<MediaEffect>, (Vec<MediaEffect>, Refusal)> {
+    let work =
+        AllocationWork::take(state, owner, live, lease, physical).map_err(|r| (Vec::new(), r))?;
+    let result = work.execute(|id, device| control.prepare(id, device).ok().map(|()| observed()));
+    settle_allocation(state, owner, live, result)
+}
+
+/// Settle only the lease returned by begin_allocation. The caller must
+/// run Core and observe the real connection outside the owner lock.
+pub fn settle_allocation(
+    state: &mut TargetState,
+    owner: &LiveGenerations,
+    live: &ReplaceLive,
+    observation: AllocationObservation,
+) -> std::result::Result<Vec<MediaEffect>, (Vec<MediaEffect>, Refusal)> {
+    let lease = &observation.lease;
+    let physical = observation.physical;
     let original = live.original.clone();
     let intent = match &state.allocation {
         Some(Phase::Pending {
@@ -316,18 +392,12 @@ pub fn complete_allocation(
         }) if held == lease => intent.clone(),
         _ => return Err((Vec::new(), LiveRefusal::Stale.into())),
     };
-    // A missing field refuses; there is no fallback (and no Core call).
-    let device = match ReplaceLive::need(&live.preparation, "preparation") {
-        Ok(preparation) => preparation.context.target_device_id.clone(),
-        Err(refusal) => return Err((Vec::new(), refusal.into())),
-    };
-    let prepared = control.prepare(&original, &device).is_ok();
-    let seen = observed();
-    let valid = prepared
+    let valid = live.preparation.is_some()
         && owner.current(lease)
         && live.current(lease)
-        && seen.replacement_live
-        && seen.same_credential;
+        && observation
+            .seen
+            .is_some_and(|seen| seen.replacement_live && seen.same_credential);
     if !valid {
         state.allocation = Some(Phase::Uncertain);
         return Err((
@@ -338,10 +408,7 @@ pub fn complete_allocation(
             ),
         ));
     }
-    state.allocation = Some(Phase::Done {
-        intent,
-        physical: physical.id,
-    });
+    state.allocation = Some(Phase::Done { intent, physical });
     Ok(vec![MediaEffect::Allocated { original }])
 }
 
@@ -384,7 +451,7 @@ pub fn begin_start(
     offer: &StartOffer<'_>,
 ) -> Result<StartStep> {
     match &state.allocation {
-        Some(Phase::Done { physical, .. }) if *physical == offer.physical.id => {}
+        Some(Phase::Done { physical, .. }) if *physical == offer.physical => {}
         Some(Phase::Done { .. }) => return Err(Refusal::forbidden()),
         _ => {
             return Err(Refusal::new(

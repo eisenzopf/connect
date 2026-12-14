@@ -105,7 +105,10 @@ def check(root):
     upstream = root / ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/payloads.rs"
     require(upstream.is_file(), "prepare the pinned rvoip dependency before checking the UCTP registry")
     names = discover_envelopes(upstream.read_text())
-    check_envelopes(names, bindings, audit, model)
+    installed = check_installed_profiles(
+        upstream.parent, load(docs / "orchestration-readiness/installed-negotiated-envelopes.json"),
+        bindings, model)
+    check_envelopes(names, bindings, audit, model, installed)
     helper = runpy.run_path(str(root / "scripts/check-gate6-http-inventory.py"))
     inventory = helper["render"]()
     mounts, operations = discover_methods(root, inventory, helper["route_calls"])
@@ -151,7 +154,8 @@ def check(root):
             "application classifier changed; recheck the native codec before relying on the reviewed assignments")
     return dict(uctp_envelopes=len(names), mounts=len(mounts), openapi_declarations=len(operations),
                 named_operations=len(operation_names), task_actions=len(task_names),
-                classified_samples=len(samples), negotiated_successors_pending_installation=len(bindings["negotiated_successor_envelopes"]))
+                classified_samples=len(samples), installed_negotiated=len(installed),
+                negotiated_successors_pending_installation=len(set(bindings["negotiated_successor_envelopes"]) - installed))
 
 
 def validate_rules(rules, catalog):
@@ -159,15 +163,54 @@ def validate_rules(rules, catalog):
             f"missing, unknown or repeated rule classification: {rules}")
 
 
-def check_envelopes(names, bindings, audit, model):
+def check_installed_profiles(source, review, bindings, model):
+    """Keep the audited baseline frozen and review each later registration in both directions."""
+    exchange = "auth_peer/exchange.rs"
+    receipt = "auth_dispatch/receiver_video_release/publication_receipt.rs"
+    same(review["sources"], [exchange, receipt], "negotiated adapter files")
+    for filename, digest in review["sources"].items():
+        require(hashlib.sha256((source / filename).read_bytes()).hexdigest() == digest,
+                f"negotiated adapter changed, recheck {filename}")
+    dispatch = (source / exchange).read_text()
+    adapter = (source / receipt).read_text()
+    rows = {row["id"]: row for row in model["transitions"]}
+    for name, binding in review["installed"].items():
+        planned = bindings["negotiated_successor_envelopes"].get(name)
+        require(planned and all(planned[k] == binding[k] for k in ("direction", "rule")),
+                f"wrong negotiated direction or owner for {name}")
+        method = binding["adapter"]
+        body = re.search(rf"\bfn {re.escape(method)}\(.*?\n    \}}", adapter, re.S)
+        require(body and f'"{name}"' in body.group() and f".{method}(" in dispatch,
+                f"missing negotiated adapter for {name}")
+        require(binding["rows"], f"missing typed rows for {name}")
+        for row_id in unique(binding["rows"], f"{name} transition"):
+            row = rows.get(row_id)
+            require(row and row["family"] == binding["rule"], f"wrong row owner for {name}")
+            if binding["direction"] == "server to original target":
+                require(binding.get("effect") in row["emit"] and "event" not in binding,
+                        f"missing output effect for {name}")
+            else:
+                require(binding.get("event") == row["on"] and "effect" not in binding,
+                        f"wrong normalized event for {name}")
+        matching = {row_id for row_id, row in rows.items()
+                    if row["family"] == binding["rule"] and
+                    (binding.get("effect") in row["emit"] or binding.get("event") == row["on"])}
+        same(matching, binding["rows"], f"negotiated transitions for {name}")
+    return set(review["installed"])
+
+
+def check_envelopes(names, bindings, audit, model, installed=frozenset()):
     chart_rules = {row["family"] for row in model["transitions"]}
     boundaries = {row["id"] for row in audit["boundary_rules"]}
     rules = set(bindings["rule_bindings"])
     same(chart_rules | boundaries, rules, "semantic and boundary catalogs")
     reviewed = bindings["envelopes"]
-    same(names, reviewed, "UCTP registrations")
+    successors = bindings["negotiated_successor_envelopes"]
+    require(installed <= set(successors) and installed.isdisjoint(reviewed),
+            "negotiated profile must be new and explicitly reviewed")
+    same(names, set(reviewed) | installed, "UCTP registrations")
     audit_roles = {r["type"]: r["entry_role"] for r in audit["envelopes"]}
-    same(names, audit_roles, "audited wire roles")
+    same(names - installed, audit_roles, "audited wire roles")
     routed = {}
     for row in model["transitions"]:
         wire = model["events"][row["on"]]["source"].split(":")[0]
@@ -187,8 +230,7 @@ def check_envelopes(names, bindings, audit, model):
         else:
             require(set(entry["rules"]) & boundaries and name not in routed,
                     f"query, projection or auth envelope routed as a command: {name}")
-    successors = bindings["negotiated_successor_envelopes"]
-    require(not (set(successors) & names), "negotiated successor installed; review and move it into the production inventory")
+    same(set(successors) & names, installed, "negotiated UCTP registrations")
     for entry in successors.values():
         require(entry["rule"] in chart_rules, f"unmapped negotiated successor {entry['rule']}")
 

@@ -15,6 +15,9 @@
 //! allow-list (so no storage crate of any kind gets in), and durable storage
 //! never links the runtime or the Store.
 
+#[path = "layering/chart_build.rs"]
+mod chart_build;
+
 use proc_macro2::{Delimiter, TokenTree};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,12 +237,9 @@ const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index#"
 /// The runtime is an allow-list keyed on source and version, not just name: a
 /// deny-list of storage crates cannot keep up with pure-Rust databases
 /// (limbo_core, turso_core, redb, sled, ...), and a name alone can be reused
-/// by a local path or renamed git crate. Today it links arc-swap and
-/// rustversion (arc-swap's build-time helper); it may gain the workspace's
-/// connect-orchestration with its serde closure. A version bump in Cargo.lock
-/// fails here, so it is seen in review. Wiring connect-orchestration in as a
-/// build-dependency will also pull in its build script's crates (serde_json,
-/// sha2 and theirs); add them here in that change.
+/// by a local path or renamed git crate. Only the orchestration compiler may
+/// use its separate serde_json and sha2 build closure. The live runtime graph
+/// keeps its original, narrower allow-list even if a package has both roles.
 const CLOSURE_RULES: &[(&str, Closure)] = &[
     (
         "connect-session-runtime",
@@ -277,7 +277,7 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
         .map(|p| (p.id.as_str(), p.version.as_str()))
         .collect();
     // Normal and build edges: everything compiled for or linked into the crate.
-    let linked: BTreeMap<&str, Vec<&str>> = meta
+    let linked: BTreeMap<&str, Vec<(&str, bool)>> = meta
         .resolve
         .nodes
         .iter()
@@ -290,7 +290,12 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
                         .iter()
                         .any(|k| matches!(k.kind.as_deref(), None | Some("build")))
                 })
-                .map(|d| d.pkg.as_str())
+                .map(|d| {
+                    let compiler = names[node.id.as_str()] == "connect-orchestration"
+                        && matches!(names[d.pkg.as_str()], "serde_json" | "sha2")
+                        && !d.dep_kinds.iter().any(|k| k.kind.is_none());
+                    (d.pkg.as_str(), compiler)
+                })
                 .collect();
             (node.id.as_str(), deps)
         })
@@ -304,18 +309,22 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
             .find(|p| p.name == *root_name && members.contains(p.id.as_str()))
             .unwrap_or_else(|| panic!("{root_name} is not a workspace member"));
         // Breadth-first walk keeping the first path to each package.
-        let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
-        let mut queue = std::collections::VecDeque::from([root.id.as_str()]);
-        let mut seen = BTreeSet::from([root.id.as_str()]);
-        while let Some(id) = queue.pop_front() {
-            for dep in linked.get(id).into_iter().flatten() {
-                if seen.insert(dep) {
-                    parent.insert(dep, id);
-                    queue.push_back(dep);
+        // Walk normal and compiler paths separately. A second edge to a
+        // compiler package must not make it available to live Session code.
+        let start = (root.id.as_str(), false);
+        let mut parent = BTreeMap::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut seen = BTreeSet::from([start]);
+        while let Some((id, compiler)) = queue.pop_front() {
+            for &(dep, build) in linked.get(id).into_iter().flatten() {
+                let next = (dep, compiler || build);
+                if seen.insert(next) {
+                    parent.insert(next, (id, compiler));
+                    queue.push_back(next);
                 }
             }
         }
-        for id in &seen {
+        for (id, compiler) in &seen {
             if *id == root.id.as_str() {
                 continue;
             }
@@ -330,7 +339,10 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
                         !allowed_members.contains(&name)
                     } else {
                         let version = versions.get(id).copied().unwrap_or("");
-                        !(id.starts_with(CRATES_IO) && registry.contains(&(name, version)))
+                        let package = (name, version);
+                        !(id.starts_with(CRATES_IO)
+                            && (registry.contains(&package)
+                                || (*compiler && chart_build::REGISTRY.contains(&package))))
                     }
                 }
                 Closure::Never(forbidden) => forbidden.contains(&name),
@@ -339,9 +351,9 @@ fn check_closures(meta: &Metadata) -> Vec<String> {
                 continue;
             }
             let mut path = vec![name];
-            let mut at = *id;
-            while let Some(up) = parent.get(at) {
-                path.push(names.get(up).copied().unwrap_or(up));
+            let mut at = (*id, *compiler);
+            while let Some(&up) = parent.get(&at) {
+                path.push(names.get(up.0).copied().unwrap_or(up.0));
                 at = up;
             }
             path.reverse();

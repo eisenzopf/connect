@@ -15,10 +15,11 @@
 //! Inflow is bounded by move admission (one in-flight original per affected
 //! attachment); each turn returns a bounded number of effects. Lane depth is
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
+mod deadlines;
 use connect_session_runtime::{
-    route, AdmitOutcome, ConnectionId, CutOutcome, CutPlan, CutRefusal, Dispatch, Effect,
-    MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError, Session,
-    SessionKey, SlotRef, TrackId, TrackKey,
+    route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
+    Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
+    Session, SessionKey, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -113,8 +114,6 @@ impl Dispatch for Lanes {
 /// original is retried; the Store write is idempotent under it.
 const DURABLE_UNKNOWN_RETRIES: u32 = 3;
 const DURABLE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
-/// Deadline resolution of the owner's timer queue.
-const TICK: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Why a registry projection did not reach the runtime.
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +132,8 @@ impl From<RuntimeError> for ProjectError {
 pub(crate) struct SessionRuntime {
     runtime: Runtime,
     lanes: Lanes,
-    clock: std::time::Instant,
+    clock: tokio::time::Instant,
+    deadlines: deadlines::Deadlines,
     stop: CancellationToken,
     /// Lane workers and the timer; joined at shutdown, never detached.
     workers: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -157,17 +157,35 @@ pub(crate) struct Attachment<'a> {
     pub(crate) membership_epoch: u64,
     pub(crate) public: &'a str,
     pub(crate) conversation: &'a str,
+    pub(crate) topology_revision: u64,
     pub(crate) identity: &'a str,
     pub(crate) role: &'a str,
 }
 
+mod attachments;
 mod projections;
 use projections::Projections;
 
 impl SessionRuntime {
-    /// Create the owner and start its four lane workers and its timer on the
-    /// current tokio runtime. Workers stop when `stop` is cancelled.
+    #[cfg(test)]
     pub(crate) fn start(
+        shards: usize,
+        receipt_capacity: usize,
+        carriers: Arc<dyn Carriers>,
+        stop: CancellationToken,
+    ) -> Arc<Self> {
+        Self::with_model(
+            crate::RuntimeModel::compiled(),
+            shards,
+            receipt_capacity,
+            carriers,
+            stop,
+        )
+    }
+
+    /// Start the lane workers and shard timers on the current Tokio runtime.
+    pub(crate) fn with_model(
+        model: crate::RuntimeModel,
         shards: usize,
         receipt_capacity: usize,
         carriers: Arc<dyn Carriers>,
@@ -178,8 +196,10 @@ impl SessionRuntime {
         let (store_tx, store_rx) = unbounded_channel();
         let (notice_tx, notice_rx) = unbounded_channel();
         let depths = Arc::new(Depths::default());
+        let runtime = Runtime::with_model(model, shards, receipt_capacity);
         let this = Arc::new(Self {
-            runtime: Runtime::new(shards, receipt_capacity),
+            deadlines: deadlines::Deadlines::new(runtime.shard_count()),
+            runtime,
             lanes: Lanes {
                 media: media_tx,
                 owner: owner_tx,
@@ -187,14 +207,14 @@ impl SessionRuntime {
                 notice: notice_tx,
                 depths: depths.clone(),
             },
-            clock: std::time::Instant::now(),
+            clock: tokio::time::Instant::now(),
             stop: stop.clone(),
             agreement: Default::default(),
             status: Default::default(),
             owners: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
-        let mut handles = Vec::with_capacity(5);
+        let mut handles = Vec::with_capacity(4 + this.runtime.shard_count());
         handles.push(tokio::spawn(media_worker(
             media_rx,
             carriers.clone(),
@@ -221,7 +241,7 @@ impl SessionRuntime {
             depths,
             stop.clone(),
         )));
-        handles.push(tokio::spawn(timer(Arc::downgrade(&this), stop)));
+        this.deadlines.spawn(&this, &mut handles);
         *this.workers.lock().unwrap_or_else(|p| p.into_inner()) = handles;
         this
     }
@@ -261,60 +281,23 @@ impl SessionRuntime {
         self.runtime.resolve(key)
     }
 
-    /// Projection from the connection registry: admit a device attachment,
-    /// opening the Session's owner on first use. The Store path authorized
-    /// the participant, so its permit is projected first (boundary exception
-    /// until the service joins through the membership owner). Re-projecting
-    /// the same attachment is not an error; any other refusal is returned.
-    pub(crate) fn project_attach(
-        &self,
-        key: SessionKey,
-        connection: ConnectionId,
-        participant: ParticipantId,
-        membership_epoch: u64,
-    ) -> Result<SlotRef, ProjectError> {
-        let slot = match self.runtime.resolve(&key) {
-            Ok(slot) => slot,
-            Err(RuntimeError::UnknownSession) => match self.runtime.open(key.clone()) {
-                Ok(slot) => slot,
-                Err(RuntimeError::AlreadyOpen) => self.runtime.resolve(&key)?,
-                Err(error) => return Err(error.into()),
-            },
-            Err(error) => return Err(error.into()),
+    /// Project the already-authorized public revision and exact membership.
+    /// Retain revocations if the participant has since lost its permit.
+    fn project_admission(
+        s: &mut Session,
+        participant: &ParticipantId,
+        epoch: u64,
+        conversation: &str,
+        revision: u64,
+    ) -> (Result<(), MoveError>, Vec<Effect>) {
+        let mut effects = match s.project_topology(conversation, revision) {
+            Ok(effects) => effects,
+            Err(refused) => return (Err(refused), Vec::new()),
         };
-        self.turn(slot, |s| {
-            let effects = match s.project_permit(&participant, membership_epoch) {
-                Ok(effects) => effects,
-                Err(refused) => return (Err(refused), Vec::new()),
-            };
-            match s.attach(connection, participant) {
-                Ok(_) | Err(MoveError::Conflict) => (Ok(()), effects),
-                Err(refused) => (Err(refused), effects),
-            }
-        })?
-        .map_err(ProjectError::Refused)?;
-        Ok(slot)
-    }
-
-    /// Projection of one attachment with its owner, public ID and Session
-    /// role (native attach in canonical_media; phone attach paths call the
-    /// same, so a phone-source replace carries its role too).
-    pub(crate) fn project_attachment(&self, a: Attachment<'_>) -> Result<SlotRef, ProjectError> {
-        let slot = self.project_attach(
-            a.key,
-            a.connection.clone(),
-            a.participant,
-            a.membership_epoch,
-        )?;
-        self.project_owner(
-            a.connection.clone(),
-            a.public,
-            a.identity,
-            slot,
-            a.conversation,
-        );
-        self.project_role(a.connection, a.role);
-        Ok(slot)
+        let accepted = s
+            .project_permit(participant, epoch)
+            .map(|more| effects.extend(more));
+        (accepted, effects)
     }
 
     /// The Session's lock-free published routes.
@@ -338,19 +321,6 @@ impl SessionRuntime {
         })
     }
 
-    /// Projection: the attachment's connection ended.
-    pub(crate) fn project_detach(
-        &self,
-        slot: SlotRef,
-        connection: &ConnectionId,
-    ) -> Result<(), RuntimeError> {
-        self.owners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(connection);
-        self.turn(slot, |s| ((), s.detach(connection)))
-    }
-
     /// One owner turn; its effects are routed after the shard lock is released.
     pub(crate) fn turn<T>(
         &self,
@@ -360,7 +330,10 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let (value, effects) = self.runtime.turn(slot, self.now(), f)?;
+        let ((value, effects), changed) = self.runtime.turn_with_deadline(slot, self.now(), f)?;
+        if changed {
+            self.deadlines.wake(slot.shard());
+        }
         route(&self.lanes, slot, effects);
         Ok(value)
     }
@@ -418,11 +391,11 @@ impl SessionRuntime {
     pub(crate) fn complete_cut(
         &self,
         slot: SlotRef,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
     ) -> Result<Result<(), MoveError>, RuntimeError> {
         let now = self.now();
-        self.turn(slot, |s| match s.complete_cut(original, outcome, now) {
+        self.turn(slot, |s| match s.complete_cut(attempt, outcome, now) {
             Ok(effects) => (Ok(()), effects),
             Err(error) => (Err(error), Vec::new()),
         })
@@ -451,15 +424,15 @@ impl SessionRuntime {
 
     /// End and remove a Session; its fences and settlements are routed.
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
-        let effects = self.runtime.close(slot)?;
-        route(&self.lanes, slot, effects);
-        Ok(())
-    }
-
-    fn tick(&self) -> Result<(), RuntimeError> {
-        for (slot, effects) in self.runtime.fire_due(self.now())? {
-            route(&self.lanes, slot, effects);
+        let (effects, changed) = self.runtime.close_with_deadline(slot)?;
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .release_slot(slot);
+        if changed {
+            self.deadlines.wake(slot.shard());
         }
+        route(&self.lanes, slot, effects);
         Ok(())
     }
 
@@ -596,21 +569,6 @@ async fn store_worker(
     }
 }
 
-async fn timer(owner: std::sync::Weak<SessionRuntime>, stop: CancellationToken) {
-    let mut interval = tokio::time::interval(TICK);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! { biased;
-            _ = stop.cancelled() => return,
-            _ = interval.tick() => {}
-        }
-        let Some(owner) = owner.upgrade() else { return };
-        if owner.tick().is_err() {
-            return;
-        }
-    }
-}
-
 /// Observation-only carriers while the Store path still decides (RT-6 steps
 /// 2 and 4a). Effects are counted and otherwise ignored; the only owner moves
 /// are replacements the Store has already reserved (see `shadow_replace`).
@@ -654,8 +612,13 @@ pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
 pub(crate) mod replace;
+mod replace_access;
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
+pub(crate) mod replace_media_policy;
+pub(crate) mod replace_participant_control;
+pub(crate) mod replace_preparation;
+pub(crate) mod replace_probe;
 pub(crate) mod replace_recovery;
 pub(crate) mod replace_submit;
 pub(crate) mod replace_wiring;

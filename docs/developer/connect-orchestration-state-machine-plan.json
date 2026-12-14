@@ -1,8 +1,8 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 80,
+  "revision": 81,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-13",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "e9df4a0446232e15a8cafd4c1d5f477f5c434818207a658dad12fcd17c2425e3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -10752,6 +10752,161 @@
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
+      },
+      "v3_local_integration": {
+        "date": "2026-12-13",
+        "branch": "codex/connect-runtime-v3",
+        "host": "Mac Studio, macOS arm64, local isolated fixtures",
+        "status": "Integration in progress. No production cutover accepted. No G6-058 cell, requirement or blocker disposition changed.",
+        "evidence_location": "Ignored .local/codex-cutover/logs under the original checkout. These component observations are outside the formal qualification count.",
+        "observations": [
+          {
+            "commit": "4eea34a0dc49bf9aa421eb43606ed8feecd1b6d9",
+            "scope": "RT-0, RT-8, connection.replace starting branch",
+            "observed": "The legacy fixture executed 199 top-level statements and 127 trigger statements. Three separate VM counts were 30842, 30840 and 30845. The complete behaviour_connection_replace target including ignored cases passed 8 and failed 2. Preparing preceded allocation readiness. Cancellation returned reconciliation_required.",
+            "local_evidence_sha256": {
+              "root/base-budget.log": "04db402c34557c04a5536f85f3fdb635854f4dd0b06df147c476af5605119a01",
+              "root/base-vm.log": "4a2dbe66bc0dd4bd76d2b3118a6bda840afdb823f66f31838ab6ffc29161a639",
+              "root/base-replace.log": "a502f3d043702c139d16e8ac342f656f8943f507aceab961e6d44f01418b6c1a"
+            }
+          },
+          {
+            "commit": "1a0dee7258633392206191a7eceff4e32ed0b9be",
+            "scope": "RT-0, RT-3, scheduler and legacy SQL guard",
+            "observed": "Five Store budget cases passed, two diagnostics ignored, 2087 other tests filtered. The same 326 statements executed. Independent Session probes detected seven injected timer faults, including retained deadlines on cancellation and close.",
+            "local_evidence_sha256": {
+              "root/fixture-statement-budget.log": "ae4c0c5f25660e6ffd1717e3f77b6d87c8e53b3e5a03ef960b39e49d9e84a1db",
+              "proof/scheduler-causal-1a0dee72.summary": "a6a93367385ba13d986eefe97fbafd5647b76004ce502f7aced6adbfc1c25bc5"
+            }
+          },
+          {
+            "commit": "807acec6cf03ba2b59458b4a7b5fb8fbf2d9ba43",
+            "scope": "RT-8, Store status observation",
+            "observed": "11 handoff status tests passed with 2083 filtered. Plain and repeated terminal reads report no recovery, while crossing expiry needs current writer authority and reports a change once. Service wake behavior still needs joined verification.",
+            "local_evidence_sha256": {
+              "root/quiet-gets.log": "402b7931ceb4f9dbf5f383120ef17b03bc5d46a45bc716c3746de0680f1cd867"
+            }
+          },
+          {
+            "commit": "0d1775cfacce446303555e0b65a85681da252f5e",
+            "scope": "RT-2, RT-3, Rust Session route publication",
+            "observed": "All five new probes failed before repair. An initial broad exclusion failed the supervisor restoration regression. Only overlapping cuts now wait. The runtime suite passed 274 with none ignored. Independent pending-table probes caught faults in generation, end fencing and peer withdrawal, then passed on restoration.",
+            "local_evidence_sha256": {
+              "root/adjacent-before.log": "1031cdea81727718085e0df9a0cd46942f83489d694e690689d8500bd23650e4",
+              "root/adjacent-after.log": "9402fc3b2bf1589c99451a57062033e6777bdace8b443c4e9cfc6880e260e84d",
+              "root/adjacent-narrow.log": "a53c09f52ab6dfed21a415fe6f084c453fcc742f315f0790d5dfe3312255cce1",
+              "proof/pending-0d1775cf.summary": "c073ddbdd4a4a61cee56f8cc57774b8d31950491f058e80edb0f27ceab8c616b"
+            }
+          },
+          {
+            "commit": "df5b89fe7de54f809e7f7ae9ce9382dfe13d4543",
+            "scope": "RT-1, RT-2, RT-3, generated v3, runtime and durable components",
+            "observed": "422 passed, zero failed, four ignored in 29 test invocations. Release-only index, page and elapsed measurements remain open. This run excludes the production adapters.",
+            "local_evidence_sha256": {
+              "root/df5b89fe-runtime.log": "10007f8022da07580cc67fed6409e5b527a59e9ced3e926094b0e7ea064f815d"
+            }
+          },
+          {
+            "commit": "87a418a6e518da364d5c520d9da650e730de4c1e",
+            "scope": "UCTP negotiated profile inventory",
+            "observed": "70 UCTP registrations include three reviewed negotiated messages. Two successors remain unregistered. 13 inventory tests passed. Static entry mapping only.",
+            "local_evidence_sha256": {
+              "root/entries-87a418a6.log": "7ac891ef3189bfd69154870e890a3c2e502529163866874c2ceac71e18a82e03"
+            }
+          },
+          {
+            "commit": "5f0f36556fc19c572347d40c2015d226bc16b2ea",
+            "scope": "RT-0 and RT-8, fixed-revision service integration before test repairs",
+            "observed": "The targeted server library filters passed 2 with 132 filtered. Service passed 123 and failed 5 with 313 filtered. Four telephone assertions inspected context before durable acceptance. A lost-finish-acknowledgment check compared randomized cursors. Follow-ups await acceptance and verify the resume position of each cursor. They need a joined rerun.",
+            "local_evidence_sha256": {
+              "root/joined-5f0f3655.log": "153366b71760fc3730ab1865dda5d855099733b77ab5d857c9204a8c24f44f53"
+            }
+          },
+          {
+            "commit": "5c3120f5c7e0a3a4f59451d16793253ef897f819",
+            "scope": "Legacy replacement SQL and VM regression controls",
+            "observed": "The Store tests ran 197 top-level statements and 127 executed trigger statements. Parallel VM counts of 30944, 30867 and 38644 failed the unchanged 31000 limit. The 24 serial samples ranged from 30854 to 30867. On an instrumented copy, unrelated unowned writes and crossing a clock second each reproduced excess work. The precise cause of the original spike is unresolved.",
+            "local_evidence_sha256": {
+              "root/verify-5c3120f5-unit.log": "cc60bf50bd7318b37b003a5cd133c0a776f8a64d54a89720884224bb229e05ed",
+              "root/verify-5c3120f5-repeat.log": "5d94ebef819896896128639b6bcbba84af70bef8cdc1a350f37c0c9b6e00ed4f",
+              "owner/vm-control.log": "189288322b776a58bb5dcc848ba938fafd4f0aaa93f6f08b8ade11e3fff2fdf1",
+              "owner/vm-probe.log": "d6642a68e149138200b329c2894b207dbd1fe72d194f08b07f541ebcf7ee3c73"
+            }
+          },
+          {
+            "commit": "0dfffad7b8df65c39bb13cd7a6e0866c8980faa3",
+            "scope": "Provisioning, journal, signed scope and presence integration",
+            "observed": "Shared-file 4/4, provisioning 18/18 and schema 4/4 passed. The focused Store set passed 31, failed the VM limit at 32531 steps and ignored 2 measurement tests. Session runtime, orchestration, durable and media aggregate passed 598 with 4 release measurements ignored. No signed media or scale acceptance.",
+            "local_evidence_sha256": {
+              "root/verify-0dfffad7-store.log": "17b2b4ed030cf98ede9474cee9756b71084adb5be379978b9384d048dc92f29b",
+              "root/verify-0dfffad7-unit.log": "4918e9d991a94939a12fa6fe5fe1ff3eb49c1b6840226d4b4b13907c89de9aa2",
+              "root/core-0dfffad7.log": "a0e6410470e1d8a90d2184627b66402337e14960bcb2e0a5b185ab023e24f1f8"
+            }
+          },
+          {
+            "commit": "f1f861e417ec207df009aabdfb9ebab446cdfc8c",
+            "scope": "Runtime membership, target allocation and recovery integration",
+            "observed": "Four-crate component run stopped on W1 after one group contained a single committed job. A complete rerun passed 598 with four release measurements ignored. The injected interleaving reproduced the W1 failure. A worker-entry handshake and independent retest are pending. The new signed allocation code is outside this component run.",
+            "local_evidence_sha256": {
+              "root/core-f1f861e4.log": "7f3ba7f897d9b3a7cae94137078707681acb7a73dc10d5ef3168f52b7d544132",
+              "root/core-f1f861e4-continue.log": "84d11adbbd72cc376114ff258c978a2a1b104c3181f400929e937709ef8cbb40",
+              "journal/w1-race.log": "fff4f7e134d82113bb769fbfe214f039db920db781c00cdbd401682e2591fc45"
+            }
+          },
+          {
+            "commit": "0dfffad7b8df65c39bb13cd7a6e0866c8980faa3",
+            "scope": "Strict allocation and SDK regression before namespace correction",
+            "observed": "All three selected server replacement cases failed at initial controller submission. Neither allocation nor continuity was established. Separately, 28 component checks passed for allocation. Removing single-use consumption or the current-lease comparison failed the directed test, and restoring the code returned the suite to 28 passes.",
+            "local_evidence_sha256": {
+              "proof/server-signed-0dfffad7.json": "001dc64fd4920f8878cb3c1d516709d0a47cb035eac61bc84ba0ea7adf5146e0",
+              "proof/server-signed-0dfffad7.log": "4ec384df749f8d7f6ccf60c2f2545fb16280c32206ffb7abbaf7c49b4a3db878",
+              "proof/media-counter-0dfffad7.log": "94e862942be6d5db6429746a42b44c0e1baa9fd04cd0101877611603b146996e",
+              "proof/media-counter-0dfffad7.py": "0a5fe5a162d3103c64dd2d40c611976d563c7c3e1654fac17dbe636f2df7db92"
+            }
+          },
+          {
+            "commit": "f1f861e417ec207df009aabdfb9ebab446cdfc8c",
+            "scope": "Verification of the five earlier service failures",
+            "observed": "The targeted server tests passed 2 with 132 filtered. Service passed 133 with 316 filtered, including four previously premature telephone fixtures, cursor resume and the Core lock-release and late-completion control. Public SDK behavior is separate.",
+            "local_evidence_sha256": {
+              "root/joined-f1f861e4.log": "db74dcd22977e707367bca857b26626a0859568d45e1f362d10fc5d0d789f24b"
+            }
+          },
+          {
+            "commit": "57d262a6cbf8de8cb1945be5d8257f8ee5225336",
+            "scope": "Startup membership and target negotiation build",
+            "observed": "Targeted server 2 and service 133 passed. Four shared-file, 18 provisioning and four schema checks passed. Store unit filters passed 35, failed one legacy VM check at 33974 and ignored two measurements. No private or public media acceptance.",
+            "local_evidence_sha256": {
+              "root/service-57d262a6.log": "c62f3375a634cc0ad7451b09f07c4df6a797f6e7ebfd05a9f04258829ffc10b2",
+              "root/verify-57d262a6-store.log": "4aaf78a6886c3adc7e72f634ec41fb49c26e342b2e01daf52ead6dc649d63b2d",
+              "root/verify-57d262a6-unit.log": "a2cb9dd8e0948c23ee22b13f1de8b13da921a59e2af81a09af33c2ded7973112"
+            }
+          },
+          {
+            "commit": "e86065bae9aa3291076af9455644f1db268da670",
+            "scope": "Current grant expiry, regrant, and durable writer controls",
+            "observed": "Independent combined tests passed 604 across 33 suites with five ignored. The worker-entry W1 and WAL W7 checks passed. Four release measurements remained ignored and the new residency probe ran separately. Store shared-file and provisioning passed 22. Unit filters passed 45 including enrollment and Session witness controls, failed the legacy VM limit at 31052 and ignored two measurements.",
+            "local_evidence_sha256": {
+              "root/core-e86065ba.log": "f9332dec8ee9e5810e61c4cd53d3f2f7c430cf73421845e52af5436fafd58914",
+              "root/verify-e86065ba-store.log": "b38e6206d673ba917c6fb3d8114eb01f2d947cc116485279164a7bcffab0034e",
+              "root/verify-e86065ba-unit.log": "9e64969f295b2d3280d7dd3034a3a42c958f7d0bbbfc7d3b6cee1843d3a3d47f"
+            }
+          },
+          {
+            "commit": "3e8e91bca22b80ecac91e1bc598c96c832457e12",
+            "scope": "RT-13 Mac arm64 isolated Session residency probe",
+            "observed": "Two explicit release runs at c9bc4697 and 3e8e91bc used the validated release YAML. Each populated 50000 then 100000 unrelated Sessions with four directed routes, three attachments and one pending move and timer per Session. At both sizes the extra move used one lookup, one turn, 12 cumulative edge changes including setup, three readiness updates, one cut attempt and one publication. No unrelated deadlines fired during the move. Exactly one fired at the first due boundary. This uses injected owner inputs and physical outcomes with no server, storage, network or decoded media. It does not qualify carrier concurrency or throughput.",
+            "local_evidence_sha256": {
+              "root/scale-c9bc4697.log": "5b5eca207ec5eb75ec1d65bbfac55fe787ee7e2937957a9adcb3b25c510ef2d0",
+              "root/scale-3e8e91bc.log": "4da17578e47e2f6bf602a7610d7f4ffd7fc3dc72f7b311b00a2a68040dc5d6cc"
+            }
+          }
+        ],
+        "open": [
+          "Confirm whether 5d9cb836 alone moves the three public failures past admission and rerun the signed SDK cases with the joined adapter.",
+          "Verify current private decoder flow and actual physical publication, teardown, cancellation, restart and decoded continuity with blocked dependencies.",
+          "The legacy VM failure is open. Verify public replacement SQL cost, remaining command switches and service-level residency before table removal."
+        ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
       "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance. CO-R035 now links the Store admission and recovery policy to the two Mac model-direction checks at the recorded-switch boundary. Its other boundaries and profiles retain specified status."

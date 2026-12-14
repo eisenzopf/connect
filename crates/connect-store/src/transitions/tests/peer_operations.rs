@@ -1080,6 +1080,11 @@ fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_reader
         .store
         .admit_peer_authority(&signed, &AuthorityWait::new(Duration::from_millis(50)))
         .unwrap();
+    let signed_pin = proof
+        .runtime_controller_witness()
+        .expect("signed controller generation");
+    assert!(signed_pin.current());
+    assert!(f.store.runtime_target_witness(&proof).is_err());
     let original = f
         .store
         .admit_transition_with_peer(&f.keys[0], command.clone(), &proof)
@@ -1141,6 +1146,18 @@ fn endpoint_replacement_admits_only_immutable_intent_while_current_packet_reader
             &AuthorityWait::new(Duration::from_millis(50)),
         )
         .unwrap();
+    assert!(signed_pin.current());
+    f.store
+        .execute_provisioning(
+            &f.keys[0],
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "retire-controller".into(),
+                key_id: "peer-key".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(!signed_pin.current());
 }
 #[test]
 fn canonical_transition_admission_reuses_exact_proof_and_never_renews_original_expiry() {

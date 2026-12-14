@@ -333,6 +333,8 @@ impl Store {
         };
         Ok((
             PeerAuthorityGuard {
+                membership: None,
+                credential_witness: None,
                 _owner: owner,
                 _scopes: held,
                 metadata,
@@ -341,6 +343,7 @@ impl Store {
                 request: binding.clone(),
                 creation_id: None,
                 native_member: None,
+                replacement_record: None,
             },
             plan,
         ))

@@ -4,6 +4,7 @@ use crate::{
     Actor, AuthorityMode, AuthorityScope, NativeConnectionFlowFact, NativeMediaOrigin,
     PeerAuthorityGuard, PeerCommand, Store,
 };
+mod appearance;
 use connect_protocol::{
     events::{
         JournalData, SessionJoinedParticipant, SessionParticipantJoined, SessionParticipantLeft,
@@ -138,19 +139,10 @@ pub(crate) fn observed_join(
     connection: &str,
     at: i64,
 ) -> Result<()> {
-    let joined:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_connected_presence WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='joined')",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if joined {
+    let Some((subject, participant)) = appearance::join(c, cid, sid, pid, epoch, connection, at)?
+    else {
         return Ok(());
-    }
-    let identity: String = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1",
-            [pid],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let subject = crate::audience::member(c, &identity, cid, true)?;
-    let (kind,role,name):(String,String,String)=c.query_row("SELECT p.kind,sp.role,COALESCE(i.display_name,i.alias) FROM participants p JOIN identities i ON i.id=p.identity_id JOIN session_participants sp ON sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE sp.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND sp.state='present' AND p.active=1",params![sid,pid,epoch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+    };
     c.execute(
         "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
         params![sid, crate::now()],
@@ -160,14 +152,7 @@ pub(crate) fn observed_join(
         fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
         session: crate::session_control::view(c, cid, sid)?,
         membership_epoch: epoch,
-        participant: SessionJoinedParticipant {
-            participant_id: pid.into(),
-            identity_id: subject.identity_id.clone(),
-            kind: serde_json::from_value(serde_json::json!(kind)).map_err(|_| Error::storage())?,
-            role,
-            display_name: name,
-            joined_at: at / 1000,
-        },
+        participant,
         via_connection: connection.into(),
     });
     append(c, store, data, &subject)
@@ -194,6 +179,16 @@ pub(crate) fn reconcile_is_unchanged(c: &Connection, store: &Store, sid: &str) -
 /// A valid replacement preserves only a previously observed appearance; it
 /// does not enter connected_now or manufacture readiness/Session activation.
 pub(crate) fn has_departed_presence(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
+    Ok(appearance_wake(c, store, sid)?.0)
+}
+
+/// Whether an appearance needs immediate reconciliation, and the next
+/// expiry (Unix milliseconds) of a claim that is protecting an appearance.
+pub(crate) fn appearance_wake(
+    c: &Connection,
+    store: &Store,
+    sid: &str,
+) -> Result<(bool, Option<i64>)> {
     let mut statement=c.prepare_cached(
         "SELECT presence.participant_id,presence.membership_epoch,EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id WHERE sp.session_id=presence.session_id AND sp.participant_id=presence.participant_id AND sp.membership_epoch=presence.membership_epoch AND sp.state='present' AND s.state IN ('accepted','ready','active')) FROM session_connected_presence presence WHERE presence.session_id=?1 AND presence.state='joined' AND NOT EXISTS(SELECT 1 FROM connections c WHERE c.session_id=presence.session_id AND c.participant_id=presence.participant_id AND c.membership_epoch=presence.membership_epoch AND c.state NOT IN ('retired','failed','interrupted'))",
     ).map_err(|_|Error::storage())?;
@@ -215,22 +210,22 @@ pub(crate) fn has_departed_presence(c: &Connection, store: &Store, sid: &str) ->
         [sid],|row|row.get(0),
     ).map_err(|_|Error::storage())?;
     if departed {
-        return Ok(true);
+        return Ok((true, None));
     }
+    let mut next = None;
     for (participant, epoch, admitted) in missing {
-        if !admitted
-            || !crate::transitions::native_replacement_preserves_joined_presence(
-                c,
-                store,
-                sid,
-                &participant,
-                epoch,
-            )?
-        {
-            return Ok(true);
+        if !admitted {
+            return Ok((true, None));
         }
+        let Some(until) =
+            crate::transitions::joined_presence_until(c, store, sid, &participant, epoch)?
+        else {
+            return Ok((true, None));
+        };
+        let deadline = until.saturating_mul(1_000);
+        next = Some(next.map_or(deadline, |held: i64| held.min(deadline)));
     }
-    Ok(false)
+    Ok((false, next))
 }
 
 /// Runs inside the mutation/observed-retirement transaction, never from silence.
@@ -274,7 +269,7 @@ pub(crate) fn reconcile(
             .filter(|(target, _)| *target == pid || *target == "*")
             .map(|(_, r)| r)
             .unwrap_or("all-connections-ended");
-        let _ = original;
+        appearance::leave(original, cid, sid, &pid, epoch, &old, !admitted || !live)?;
         c.execute(
             "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
             params![sid, crate::now()],

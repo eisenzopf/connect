@@ -12,7 +12,7 @@
 //! re-INVITE does), and reports the outcome to the owner afterwards. An
 //! unpublished cut withdraws its pending table; a revocation while it is in
 //! flight withdraws it too.
-use crate::{ConnectionId, Edge, OriginalId, TrackId};
+use crate::{ConnectionId, CutAttempt, Edge, TrackId};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -96,7 +96,7 @@ impl RouteTable {
 #[derive(Debug, Default)]
 pub struct RouteView {
     current: ArcSwap<RouteTable>,
-    pending: ArcSwapOption<BTreeMap<OriginalId, Arc<RouteTable>>>,
+    pending: ArcSwapOption<BTreeMap<CutAttempt, Arc<RouteTable>>>,
 }
 
 impl RouteView {
@@ -104,12 +104,12 @@ impl RouteView {
         self.current.load_full()
     }
 
-    /// The table that holds once `original`'s cut in flight is published.
-    pub fn pending(&self, original: &OriginalId) -> Option<Arc<RouteTable>> {
+    /// The table that holds once this exact cut attempt is published.
+    pub fn pending(&self, attempt: &CutAttempt) -> Option<Arc<RouteTable>> {
         self.pending
             .load()
             .as_ref()
-            .and_then(|map| map.get(original).cloned())
+            .and_then(|map| map.get(attempt).cloned())
     }
 
     pub fn admits(&self, source: &ConnectionId, receiver: &ConnectionId, track: &TrackId) -> bool {
@@ -120,7 +120,7 @@ impl RouteView {
     pub(crate) fn publish(
         &self,
         mut current: RouteTable,
-        pending: BTreeMap<OriginalId, RouteTable>,
+        pending: BTreeMap<CutAttempt, RouteTable>,
     ) -> bool {
         let previous = self.current.load();
         let changed = !previous.same_routes(&current);

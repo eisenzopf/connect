@@ -21,6 +21,7 @@
 //! - B5 the physical binding validated for this invocation (the adapter
 //!   runs `Physical::validate` and hands the result in; false refuses).
 use super::*;
+#[cfg(test)]
 use connect_media::replace::control::ParticipantControl;
 use connect_media::replace::live::{
     Allocation, ConnectionProjection, NativeMedia, Preparation, ReadyInputs, SessionProjection,
@@ -83,6 +84,15 @@ pub(crate) struct GatePlan {
     pub(crate) mapped: Option<Vec<String>>,
     pub(crate) counted_video_required: bool,
     pub(crate) nonce: String,
+}
+
+/// The exact lease and decoder gate issued once before transport IO.
+pub(crate) struct StartWork {
+    slot: SlotRef,
+    original: OriginalId,
+    lease: Lease,
+    pub(crate) until: i64,
+    pub(crate) gate: Option<ReadyGate>,
 }
 
 /// One readiness observation as the adapter received it.
@@ -173,6 +183,7 @@ fn projection(
 /// owner; device and address fields the owner does not hold stay empty
 /// (C3 reads only the context, the actor, the target's transport and the
 /// expiries).
+#[cfg(test)]
 fn owned(
     session: &SessionProjection,
     scope: &OwnerScope,
@@ -251,6 +262,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         original: &OriginalId,
         endpoint: &TargetEndpoint,
         view: &TargetView,
+        intent: &OfferIntent,
         deadline: i64,
     ) -> Result<(), Refusal> {
         if self.targets().contains_key(original) {
@@ -265,7 +277,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .membership(held.slot, &held.participant, &held.old)
             .ok_or_else(Refusal::forbidden)?;
         let scope = self
-            .owner_scope(original, &held, &membership)
+            .owner_scope(&held, &membership)
             .ok_or_else(Refusal::forbidden)?;
         // The actor is the owner's membership of the moving participant,
         // never the request's.
@@ -283,13 +295,40 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             present: membership.present,
         };
         let context = ReplaceContext::of(&scope, endpoint);
-        let source = owned(&session, &scope, &scope.source, endpoint, deadline);
-        let retained = owned(&session, &scope, &scope.retained, endpoint, deadline);
+        let (source, retained, target_generation) = match &held.scope.native {
+            Some(plan) => {
+                plan.current().map_err(|_| Refusal::forbidden())?;
+                (
+                    plan.source
+                        .project_for_replacement(&scope.source, deadline)?,
+                    plan.retained
+                        .project_for_replacement(&scope.retained, deadline)?,
+                    view.connection.generation,
+                )
+            }
+            #[cfg(test)]
+            None => (
+                owned(&session, &scope, &scope.source, endpoint, deadline),
+                owned(&session, &scope, &scope.retained, endpoint, deadline),
+                scope
+                    .source
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(Refusal::forbidden)?,
+            ),
+            #[cfg(not(test))]
+            None => return Err(Refusal::forbidden()),
+        };
+        let source_generation = source.target.connection.generation;
+        if source_generation.checked_add(1) != Some(target_generation) {
+            return Err(Refusal::forbidden());
+        }
+        let source_session = source.target.session.clone();
         let preparation = Arc::new(Preparation {
             context,
             caller: session.clone(),
             source: SourceMedia::Native(Box::new(source)),
-            source_session: session.clone(),
+            source_session,
             accepted_capabilities: view.accepted_capabilities.clone(),
             retained,
             expires_at: deadline,
@@ -297,19 +336,20 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let allocation = Arc::new(Allocation {
             source: preparation.clone(),
             target: session.clone(),
-            target_intent: None,
+            target_intent: Some(intent.offer.clone()),
         });
-        let target = projection(
+        let mut target = projection(
             &session,
             &view.connection,
             successor.as_str(),
             endpoint,
             &view.accepted_capabilities,
         );
+        target.offer = intent.offer.clone();
         let ready = ReadyInputs {
-            source_generation: scope.source.generation,
-            target_generation: scope.source.generation.saturating_add(1),
-            offer: serde_json::Value::Null,
+            source_generation,
+            target_generation,
+            offer: intent.offer.clone(),
         };
         self.targets()
             .entry(original.clone())
@@ -340,17 +380,20 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     /// Drop the target memory of a replace whose successor is `connection`.
-    pub(super) fn forget_target(&self, connection: &ConnectionId) {
-        let originals: Vec<OriginalId> = self
-            .lock()
-            .iter()
-            .filter(|(_, l)| &l.new == connection)
-            .map(|(o, _)| o.clone())
-            .collect();
+    pub(super) fn forget_target(&self, slot: SlotRef, connection: &ConnectionId) {
+        let originals = self.lock().successors(slot, connection);
+        self.release_targets(originals);
+    }
+
+    pub(super) fn release_targets(&self, originals: impl IntoIterator<Item = OriginalId>) {
         let mut targets = self.targets();
         let mut leases = self.leases();
         for original in originals {
             if targets.remove(&original).is_some() {
+                leases.revoke(
+                    connect_media::replace::LeaseKind::Preparation,
+                    original.as_str(),
+                );
                 leases.revoke(connect_media::replace::LeaseKind::Target, original.as_str());
                 leases.revoke(connect_media::replace::LeaseKind::Start, original.as_str());
             }
@@ -359,10 +402,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 }
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
-    /// A signed target allocates the replace's reservation: decided by C3's
-    /// `begin_allocation`, prepared through `control`, settled by
-    /// `complete_allocation`. `observed` reports the replacement's liveness
-    /// and credential after Core answered.
+    #[cfg(test)]
     pub(crate) fn allocate_target(
         &self,
         slot: SlotRef,
@@ -371,6 +411,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         view: &TargetView,
         control: &dyn ParticipantControl,
         observed: impl FnOnce() -> Observed,
+    ) -> Result<TargetReply, Refusal> {
+        self.allocate_with(slot, arrival, endpoints, view, |id, device| {
+            control.prepare(id, device).ok().map(|()| observed())
+        })
+    }
+
+    pub(crate) fn allocate_with(
+        &self,
+        slot: SlotRef,
+        arrival: &TargetArrival,
+        endpoints: &dyn TargetEndpoints,
+        view: &TargetView,
+        apply: impl FnOnce(&str, &str) -> Option<Observed>,
     ) -> Result<TargetReply, Refusal> {
         if !arrival.physical_valid {
             return Err(Refusal::forbidden());
@@ -397,7 +450,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 "Replacement target belongs to another endpoint",
             ));
         }
-        carriers.prepare_target(original, &endpoint, view, deadline)?;
+        carriers.prepare_target(original, &endpoint, view, &arrival.intent, deadline)?;
         let live = carriers.snapshot(Some(original));
         // The participant's identity and membership are the owner's; the
         // core refuses a signing principal that is not that identity.
@@ -433,21 +486,27 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             AllocationStep::Begun { lease, effects } => (lease, effects),
         };
         carriers.take_effects(slot, Some(original), effects);
-        // The lease was issued after the first snapshot.
+        // No owner lock may span an adapter call. In particular, a
+        // disconnect or cancel can revoke this lease while Core is busy.
+        let live = carriers.snapshot(Some(original));
+        let work = {
+            let mut targets = carriers.targets();
+            let target = targets.get_mut(original).ok_or_else(Refusal::forbidden)?;
+            core::AllocationWork::take(
+                &mut target.state,
+                &carriers.leases(),
+                &live,
+                &lease,
+                arrival.physical,
+            )?
+        };
+        let observed = work.execute(apply);
         let live = carriers.snapshot(Some(original));
         let settled = {
             let mut targets = carriers.targets();
             let target = targets.get_mut(original).ok_or_else(Refusal::forbidden)?;
             let leases = carriers.leases();
-            let settled = core::complete_allocation(
-                &mut target.state,
-                &leases,
-                &live,
-                &lease,
-                arrival.physical,
-                control,
-                observed,
-            );
+            let settled = core::settle_allocation(&mut target.state, &leases, &live, observed);
             if settled.is_ok() {
                 target.allocated = Some((arrival.physical, arrival.webrtc));
             }
@@ -468,6 +527,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// The allocated target starts its media: decided by C3's `begin_start`,
     /// run by `start(until)` (the adapter's resource start), settled by
     /// `complete_start`. A start builds the readiness gate from `plan`.
+    #[cfg(test)]
     pub(crate) fn start_target(
         &self,
         slot: SlotRef,
@@ -476,12 +536,33 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         peer_proof: bool,
         start: impl FnOnce(i64) -> bool,
     ) -> Result<TargetReply, Refusal> {
+        let Some(work) = self.begin_target_start(slot, arrival, plan)? else {
+            return Ok(TargetReply::Replay);
+        };
+        let started = start(work.until);
+        self.finish_target_start(work, started, peer_proof)
+    }
+
+    pub(crate) fn begin_target_start(
+        &self,
+        slot: SlotRef,
+        arrival: &TargetArrival,
+        plan: GatePlan,
+    ) -> Result<Option<StartWork>, Refusal> {
         if !arrival.physical_valid {
             return Err(Refusal::forbidden());
         }
         let carriers = &self.carriers;
         let original = &arrival.original;
-        let (deadline, _, _, _) = carriers.live_original(original)?;
+        let (deadline, cancelled, _, _) = carriers.live_original(original)?;
+        if cancelled
+            || !carriers
+                .lock()
+                .get(original)
+                .is_some_and(|l| l.slot == slot && l.prepared)
+        {
+            return Err(Refusal::forbidden());
+        }
         {
             let mut targets = carriers.targets();
             let target = targets.get_mut(original).ok_or_else(|| {
@@ -512,7 +593,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             core::begin_start(&mut target.state, &mut leases, &live, &offer)?
         };
         let (lease, until, effects) = match step {
-            StartStep::Replay => return Ok(TargetReply::Replay),
+            StartStep::Replay => return Ok(None),
             StartStep::Begun {
                 lease,
                 until,
@@ -520,7 +601,48 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             } => (lease, until, effects),
         };
         carriers.take_effects(slot, Some(original), effects);
-        let started = start(until);
+        let mapped = plan
+            .mapped
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let gate = ReadyGate::new(
+            &live,
+            &plan.streams,
+            until,
+            mapped.as_deref(),
+            plan.counted_video_required,
+            plan.nonce,
+        )
+        .ok();
+        Ok(Some(StartWork {
+            slot,
+            original: original.clone(),
+            lease,
+            until,
+            gate,
+        }))
+    }
+
+    pub(crate) fn finish_target_start(
+        &self,
+        work: StartWork,
+        started: bool,
+        peer_proof: bool,
+    ) -> Result<TargetReply, Refusal> {
+        let StartWork {
+            slot,
+            original,
+            lease,
+            gate,
+            until,
+        } = work;
+        let original = &original;
+        let carriers = &self.carriers;
+        let started = started
+            && chrono::Utc::now().timestamp() < until
+            && carriers
+                .live_original(original)
+                .is_ok_and(|(_, cancelled, ..)| !cancelled);
         let live = carriers.snapshot(Some(original));
         let settled = {
             let mut targets = carriers.targets();
@@ -535,19 +657,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 peer_proof,
             );
             if settled.is_ok() {
-                let mapped: Option<Vec<&str>> = plan
-                    .mapped
-                    .as_ref()
-                    .map(|ids| ids.iter().map(String::as_str).collect());
-                target.gate = ReadyGate::new(
-                    &live,
-                    &plan.streams,
-                    until,
-                    mapped.as_deref(),
-                    plan.counted_video_required,
-                    plan.nonce,
-                )
-                .ok();
+                target.gate = gate;
                 target.start_lease = Some(lease);
             }
             settled
@@ -598,7 +708,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let carriers = &self.carriers;
         let original = &arrival.original;
         // B2
-        let (deadline, _, successor, required) = carriers.live_original(original)?;
+        let (deadline, cancelled, successor, required) = carriers.live_original(original)?;
+        if cancelled {
+            return Err(Refusal::forbidden());
+        }
+        let plan = {
+            let live = carriers.lock();
+            live.get(original)
+                .filter(|entry| entry.slot == slot && entry.prepared)
+                .ok_or_else(Refusal::forbidden)?
+                .scope
+                .native
+                .clone()
+        };
         let live = carriers.snapshot(Some(original));
         let observed = {
             let mut targets = carriers.targets();
@@ -607,7 +729,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             let (physical, webrtc) = target.allocated.ok_or_else(Refusal::forbidden)?;
             let websocket = arrival.physical.transport == PhysicalTransport::WebSocket;
             if webrtc.is_some() != websocket
-                || physical.id != arrival.physical.id
+                || physical != arrival.physical
                 || webrtc != arrival.webrtc
             {
                 return Err(Refusal::forbidden());
@@ -637,8 +759,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             gate.observed(arrival.now, arrival.audio, arrival.video)
         };
         if observed {
-            for track in &required {
-                self.ready(slot, original, &successor, track);
+            if let Some(plan) = plan {
+                // Decoder evidence is one signal. Only C1 can release a
+                // real native cut after duplex IO and delivery confirmation.
+                plan.decoder_observed().map_err(|_| Refusal::forbidden())?;
+            } else {
+                for track in &required {
+                    self.ready(slot, original, &successor, track);
+                }
             }
         }
         Ok(ReadyReply::Captured { observed })

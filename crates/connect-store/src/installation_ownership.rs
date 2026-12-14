@@ -85,6 +85,8 @@ pub struct InstallationOwnership {
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
     facts: crate::authority_facts::Facts,
+    pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
+    pub(crate) memberships: crate::runtime_membership::Index,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
 }
@@ -177,6 +179,8 @@ impl InstallationOwnership {
             retirement_signals: Mutex::new(vec![]),
             change_signals: Mutex::new(vec![]),
             facts: Default::default(),
+            memberships: Default::default(),
+            credential_generations: Default::default(),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
         });

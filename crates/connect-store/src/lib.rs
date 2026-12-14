@@ -158,6 +158,9 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
+pub use peer_authority::{
+    RuntimeCredentialWitness, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;
@@ -175,7 +178,10 @@ pub use incoming_contacts::SmsObservation;
 mod provider_message_endpoints;
 mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
+mod endpoint_directory;
 mod provisioning;
+mod runtime_membership;
+pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 #[cfg(feature = "test-support")]
 pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
@@ -194,6 +200,7 @@ mod session_invitations;
 mod session_lifecycle;
 mod session_participant_lifecycle;
 mod session_reconnect;
+pub use session_reconnect::Reconnect;
 mod session_terminal_lifecycle;
 pub use session_invitations::decisions::{
     SessionInvitationDecision, SessionInvitationDecisionClaim, SessionInvitationDecisionOutcome,

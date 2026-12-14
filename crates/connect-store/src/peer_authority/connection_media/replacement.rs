@@ -637,6 +637,8 @@ fn make_read(
                 session: phone.session().clone(),
                 actor: phone.member().clone(),
                 conversation_revision: phone.conversation_revision(),
+                conversation_k: resolved.retained.session.conversation_k,
+                initiator_identity: resolved.retained.session.initiator_identity.clone(),
                 present: true,
             };
             NativeReplacementSourceRead::Telephone(phone, session)

@@ -310,6 +310,21 @@ impl Runtime {
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
+            == "connect-replacement-preparation-v1"
+        {
+            let result = tokio::task::spawn_blocking(move || self.allocate_session_target(&a, &physical))
+                .await.map_err(|_| Error::storage()).and_then(|r| r);
+            let _ = tx.send(result);
+            return Ok(());
+        }
+        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
+            == "connect-replacement-media-v1" && physical.binding.transport() != rvoip_core::Transport::WebSocket
+        {
+            let outcome = Box::pin(self.start_session_target(a, physical)).await;
+            let _ = tx.send(outcome);
+            return Ok(());
+        }
+        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
         {
             let outcome = self
@@ -330,7 +345,7 @@ impl Runtime {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == "connect-replacement-ready-v1"
         {
-            let outcome = self.replacement_ready(a, physical, &credential).await;
+            let outcome = self.session_target_ready(&a, &physical);
             let _ = tx.send(outcome);
             return Ok(());
         }

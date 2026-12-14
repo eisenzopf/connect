@@ -24,6 +24,16 @@ pub(crate) mod public_continuation;
 mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
+pub(crate) mod owner_move;
+mod owner_allocation;
+mod owner_projection;
+mod owner_start;
+mod owner_start_control;
+mod owner_continuation;
+mod owner_audio;
+mod owner_routes;
+mod owner_packets;
+mod owner_ready;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -80,6 +90,9 @@ pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
 pub(crate) struct Connection {
     domain: crate::back_reference::BackRef<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
+    /// Original negotiated input to owner-driven media changes. Current
+    /// lifetime, credential and exact registry generation are checked at use.
+    pub(crate) original_view: Arc<PeerConnectionProjection>,
     pub principal: AuthenticatedPrincipal,
     pub profile: Arc<NativeMediaProfile>,
     pub plan: NativeOfferPlan,
@@ -100,6 +113,8 @@ pub(crate) struct Connection {
     /// The Session owner's published routes (RT-6 step 5). Media checks
     /// read it without the owner; an attachment it does not know is unfenced.
     pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
+    /// The exact live attachment installed by this physical activation.
+    owner_attachment: std::sync::OnceLock<(connect_session_runtime::SlotRef, u64)>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -999,6 +1014,7 @@ impl Policy {
         }
         let negotiated_remote = Published::new(plan.remote_capabilities().clone());
         let connection = Arc::new(Connection {
+            original_view: Arc::new(read.target().clone()),
             domain: Arc::downgrade(self).into(),
             origin,
             principal,
@@ -1015,17 +1031,20 @@ impl Policy {
             binding: Published::new(None),
             preparation: Published::new(None),
             owner_view: Default::default(),
+            owner_attachment: Default::default(),
         });
         connection
             .prepare_snapshot_route(&self.store, None)
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
-        self.project_attach(&connection, &read.target().presence_role);
+        self.project_attach(&connection, read.target());
         Ok(connection)
     }
-    /// Shadow projection only: the Store path still decides every move.
-    fn project_attach(&self, connection: &Connection, role: &str) {
+
+    fn project_attach(&self, connection: &Connection, view: &PeerConnectionProjection) {
+        let role = &view.presence_role;
+        let topology_revision = view.session.session.topology_revision;
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -1042,26 +1061,37 @@ impl Policy {
         };
         match owner.project_attachment(crate::session_runtime::Attachment {
             key,
-            connection: id,
+            connection: id.clone(),
             participant,
             membership_epoch: origin.membership_epoch(),
             public: origin.connection_id(),
             conversation: origin.conversation_id(),
+            topology_revision,
             identity: &connection.principal.subject,
             role,
         }) {
-            Ok(slot) => {
-                // Load the conversation key once on activation, outside
-                // any owner turn or projection lock (boundary entry 3).
-                let conversation = origin.conversation_id();
-                if owner
-                    .load_conversation(conversation, || {
-                        self.store.conversation_key(conversation).ok().flatten()
-                    })
-                    .is_none()
-                {
+            Ok((slot, generation)) => {
+                let _ = connection.owner_attachment.set((slot, generation));
+                // Removal can win between registry publication and this
+                // owner turn. Undo only this exact physical admission.
+                let runtime_id = ConnectionId::from_string(origin.runtime_connection_id());
+                if !self.entries.snapshot().is_ok_and(|all| {
+                    all.get(&runtime_id)
+                        .is_some_and(|live| std::ptr::eq(live.as_ref(), connection))
+                }) {
+                    self.project_detach(connection);
+                    return;
+                }
+                if !owner.project_origin(
+                    &id,
+                    slot,
+                    origin.conversation_id(),
+                    view.session.conversation_k,
+                    &view.session.initiator_identity,
+                    origin.membership_epoch(),
+                ) {
                     tracing::warn!(target: "connect_service::session_runtime",
-                        "Session conversation key unavailable");
+                        "Session authorization projection unavailable");
                 }
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
@@ -1077,23 +1107,46 @@ impl Policy {
             }
         }
     }
-    fn project_detach(&self, connection: &Connection) {
+    /// Called after the sealed public observation commits, never for a
+    /// private preparation. A late callback cannot join a replacement slot.
+    pub(crate) fn project_public_flow(&self, connection: &Connection) {
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
         let origin = &connection.origin;
-        let (Some(key), Ok(id)) = (
-            crate::session_runtime::session_key(
-                connection.principal.tenant.as_deref(),
-                origin.session_id(),
-            ),
+        let (Some(&(slot, generation)), Ok(id), Ok(participant)) = (
+            connection.owner_attachment.get(),
             connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+            connect_session_runtime::ParticipantId::new(origin.participant_id()),
         ) else {
             return;
         };
-        if let Ok(slot) = owner.resolve(&key) {
-            let _ = owner.project_detach(slot, &id);
+        if !matches!(
+            owner.turn(slot, |s| {
+                let result = if s.conversation() == Some(origin.conversation_id()) {
+                    s.public_flow(&id, &participant, origin.membership_epoch(), generation)
+                        .is_ok()
+                } else {
+                    false
+                };
+                (result, vec![])
+            }),
+            Ok(true)
+        ) {
+            tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
         }
+    }
+    fn project_detach(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let (Some(&(slot, generation)), Ok(id)) = (
+            connection.owner_attachment.get(),
+            connect_session_runtime::ConnectionId::new(connection.origin.runtime_connection_id()),
+        ) else {
+            return;
+        };
+        let _ = owner.project_disconnect(slot, &id, generation);
     }
     pub(crate) fn origin(&self, id: &ConnectionId) -> Option<Arc<NativeMediaOrigin>> {
         self.entries
@@ -1506,6 +1559,9 @@ impl MediaPolicy for Policy {
         scope: &rvoip_core::orchestrator::participant_control::DeviceReplacementSignalScope<'_>,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(i) = held.and_then(|h| h.downcast_ref::<owner_continuation::Invocation>()) {
+            return i.signal(self, scope);
+        }
         if let Some(i) = held.and_then(|h| {
             h.downcast_ref::<crate::telephone_replacement::continuation::Invocation>()
         }) {
@@ -1618,6 +1674,12 @@ impl MediaPolicy for Policy {
         intent: &MediaControlIntent<'_>,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
+        if let Some(i) = held.downcast_ref::<owner_continuation::Invocation>() {
+            return i.media_control(self, scope, intent);
+        }
+        if let Some(start) = held.downcast_ref::<owner_start_control::Invocation>() {
+            return start.control(self, scope, intent);
+        }
         #[cfg(feature = "test-support")]
         if let Some(result) = crate::canonical_replacement::probe_held_start_control_for_test(
             self, scope, intent, held,

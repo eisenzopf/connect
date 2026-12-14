@@ -116,18 +116,21 @@ async fn rig() -> Rig {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner.clone(), carriers.clone());
+    let key = SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    };
     let slot = owner
-        .open(SessionKey {
-            tenant: TenantId::new("tnt").unwrap(),
-            session: SessionId::new("ses").unwrap(),
-        })
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
+    assert_eq!(
+        owner
+            .project_attach(key, c("bob"), p("bob"), 1, "cnv", 1)
+            .unwrap(),
+        slot
+    );
     owner
         .turn(slot, |s| {
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
-            s.attach(c("bob"), p("bob")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
                 s.subscribe(Edge {
                     source: c(a),
@@ -172,8 +175,12 @@ async fn rig() -> Rig {
         required: vec![audio(Direction::Receive), audio(Direction::Send)],
         within: 60_000,
         recipients: vec!["idn-alice".into()],
-        named: Default::default(),
+        named: crate::session_runtime::replace_submit::Named {
+            expected_revision: Some(1),
+            ..Default::default()
+        },
         scope: ReplaceScope {
+            native: None,
             request: Some(TransitionRequest {
                 operation_id: operation.into(),
                 conversation_id: "cnv".into(),
@@ -194,7 +201,12 @@ async fn rig() -> Rig {
         },
     };
     replacer.submit(slot, &grant, submit).unwrap();
-    let original = OriginalId::new(operation).unwrap();
+    let original = crate::session_runtime::durable_sink::replacement_id(
+        KEYS.tenant,
+        KEYS.principal,
+        operation,
+    )
+    .unwrap();
     replacer.accepted(slot, &original).await.unwrap();
     woken(&media.prepared, "prepare").await;
     Rig {
@@ -649,5 +661,29 @@ async fn another_devices_endpoint_is_refused() {
         r.carriers.snapshot(Some(&r.original)).context.is_none(),
         "nothing bound"
     );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn core_allocation_holds_no_owner_locks_and_loss_beats_late_completion() {
+    let r = rig().await;
+    let called = std::cell::Cell::new(false);
+    let result = r.replacer.allocate_with(
+        r.slot,
+        &arrival(&r, "t-alloc"),
+        &provisioned(),
+        &view(),
+        |_, _| {
+            assert!(r.carriers.live.try_lock().is_ok());
+            assert!(r.carriers.targets.try_lock().is_ok());
+            assert!(r.carriers.leases.try_lock().is_ok());
+            called.set(true);
+            r.replacer.target_lost(r.slot, &c("phone"));
+            Some(LIVE)
+        },
+    );
+    assert!(called.get());
+    assert!(result.is_err());
+    assert!(r.carriers.snapshot(Some(&r.original)).allocation.is_none());
     r.stop.cancel();
 }

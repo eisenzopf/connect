@@ -1,0 +1,115 @@
+//! Verify the signed decoder report for the exact live physical target.
+//! The report cannot replace the receiver's own duplex and delivery evidence.
+use super::{owner_move::NativeMove, *};
+use crate::{
+    canonical_native::Reply,
+    canonical_runtime::{Physical, Runtime},
+    session_runtime::{
+        replace::target::{ReadyArrival, READY_PROFILE},
+        replace_submit,
+    },
+};
+use connect_media::replace::target::{Preroll, ReadyFacts};
+use connect_protocol::{Error, Result};
+use rvoip_core::staged_streams::audio_subscriptions::AudioReplacementPreparation;
+
+struct Audio(Arc<AudioReplacementPreparation>);
+impl Preroll for Audio {
+    fn is_current(&self) -> bool {
+        self.0.is_current()
+    }
+}
+
+impl NativeMove {
+    pub(crate) fn decoder_observed(&self) -> Result<()> {
+        self.current()?;
+        let audio = self.audio.get().ok_or_else(Error::forbidden)?;
+        audio.decoder_observed(self.original.as_str(), true);
+        Ok(())
+    }
+}
+
+impl Runtime {
+    pub(crate) fn session_target_ready(
+        self: &Arc<Self>,
+        command: &AuthorizedEnvelope,
+        physical: &Arc<Physical>,
+    ) -> Result<Reply> {
+        let intent = crate::canonical_native::intent(command.envelope())?;
+        let marker = &intent.offer["replacement_preparation"];
+        if marker["profile"] != READY_PROFILE {
+            return Err(Error::forbidden());
+        }
+        let record = marker["operation_record_id"]
+            .as_str()
+            .ok_or_else(Error::forbidden)?
+            .to_owned();
+        let owner = self.replacer.get().ok_or_else(Error::forbidden)?;
+        let (key, original, slot, named) =
+            owner.find_record(&record).ok_or_else(Error::forbidden)?;
+        let root = owner.native_plan(&record).ok_or_else(Error::forbidden)?;
+        if !Arc::ptr_eq(&root.current()?, self)
+            || slot != root.slot
+            || original != root.original
+            || key.operation != intent.operation_id
+        {
+            return Err(Error::forbidden());
+        }
+        let grant = root.allocated.get().ok_or_else(Error::forbidden)?;
+        grant.current(physical, command)?;
+        let arrival = root.arrival(self, command, physical, intent)?;
+        let started = root
+            .started
+            .get()
+            .ok_or_else(|| Error::new("not-ready", "Replacement media has not started"))?;
+        let activation = started
+            .start
+            .activation
+            .get()
+            .ok_or_else(Error::forbidden)?;
+        let handle = root.prepared.get().ok_or_else(Error::forbidden)?;
+        let audio = root
+            .audio
+            .get()
+            .and_then(|control| control.audio_preparation(original.as_str()))
+            .map(Audio);
+        let facts = ReadyFacts {
+            committed: handle.is_committed(),
+            cancelled: handle.cancellation().is_cancelled() || root.cancel.is_cancelled(),
+            replacement_live: self.native_connection_live(&root.candidate),
+            controller_revision: started.controller.revision(),
+            confirmed_generation: activation
+                .try_confirmed_generation()
+                .map_err(|_| Error::forbidden())?,
+        };
+        let ready = ReadyArrival {
+            original: original.clone(),
+            profile: READY_PROFILE,
+            physical: arrival.physical,
+            physical_valid: arrival.physical_valid,
+            webrtc: arrival.webrtc,
+            observation: &arrival.intent.offer["replacement_preparation"]["readiness"],
+            facts,
+            audio: audio.as_ref().map(|a| a as &dyn Preroll),
+            video: None,
+            now: arrival.now,
+        };
+        owner
+            .target_ready(slot, &ready)
+            .map_err(|e| Error::new(e.code, e.message))?;
+        grant.current(physical, command)?;
+        let view = owner.view(slot, &original).ok_or_else(Error::forbidden)?;
+        if view.record_id != record {
+            return Err(Error::forbidden());
+        }
+        Ok(Reply {
+            record: replace_submit::live_record(
+                &key.operation,
+                &named,
+                &view,
+                &owner.status(slot, &original),
+            ),
+            answered: false,
+        })
+    }
+}

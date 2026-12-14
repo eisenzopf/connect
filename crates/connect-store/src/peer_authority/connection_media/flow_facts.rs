@@ -122,8 +122,8 @@ impl Store {
                 origin.session_id(),
             )?;
             crate::session_participant_lifecycle::joined(&tx, self, origin, &fact)?;
+            crate::session_reconnect::connected(&tx, origin.session_id())?;
         }
-        crate::session_reconnect::connected(&tx, origin.session_id())?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(original)
     }

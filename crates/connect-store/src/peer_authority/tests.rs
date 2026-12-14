@@ -18,6 +18,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(key_seconds: i64) -> Self {
+        Self::with_scope(key_seconds, Scope::collaboration(vec!["*".into()]))
+    }
+    fn with_scope(key_seconds: i64, scope: Scope) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
@@ -28,11 +31,7 @@ impl Fixture {
             .unwrap()
             .id;
         let user = store
-            .issue(
-                &identity,
-                Scope::collaboration(vec!["*".into()]),
-                crate::now() + 600,
-            )
+            .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
         store
@@ -1145,6 +1144,7 @@ fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() 
 }
 
 mod read_receipts;
+mod runtime_replacement;
 
 mod session_control;
 mod session_decisions;

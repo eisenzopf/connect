@@ -381,6 +381,7 @@ fn configured_native_profiles_resolve_relative_trust_paths_and_redact_credential
     local.validate().unwrap();
     assert!(!format!("{local:?}").contains("private-config-secret"));
     let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local");
+    std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let path = dir.path().join("sdk.toml");
     std::fs::write(&path, toml::to_string(&local).unwrap()).unwrap();

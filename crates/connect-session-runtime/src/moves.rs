@@ -8,6 +8,8 @@
 //! - [`MoveVariant::TransferResponsibility`]: another participant takes the
 //!   speaking role. The old sender is fenced at the cut and keeps only an
 //!   explicitly requested receive-only observer leg.
+pub(crate) mod selection;
+
 use crate::ids::{ConnectionId, OriginalId, ParticipantId};
 use crate::session::TrackKey;
 use std::collections::BTreeMap;
@@ -75,6 +77,8 @@ pub struct DrainPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveRequest {
+    /// Expected Session topology revision of the operation.
+    pub expected_revision: u64,
     pub original: OriginalId,
     /// Canonical intent digest. A retry with another digest conflicts.
     pub digest: String,
@@ -237,26 +241,37 @@ pub(crate) struct Expected {
 #[derive(Clone, Debug)]
 pub(crate) struct Move {
     pub(crate) request: MoveRequest,
-    pub(crate) phase: MovePhase,
+    pub(crate) flow: selection::Flow,
     pub(crate) readiness: Readiness,
     pub(crate) expected: Expected,
     /// The plan handed to the adapter while the cut is in flight. Completion
     /// applies exactly this plan, never a recomputed one.
     pub(crate) plan: Option<CutPlan>,
+    /// A followed Store publication may have projected its revision before
+    /// the physical acknowledgement reaches this Session.
+    pub(crate) projected_cut: bool,
+    /// A previously public incumbent detached while this exact attempt was
+    /// being published. It can preserve appearance only to the original deadline.
+    pub(crate) public_claim: Option<u64>,
     /// Withdrawals that arrived while the cut was in flight. They are applied
     /// in the same turn that learns the publication outcome.
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,
-    /// The durable profile's reservation has not been answered by the store
-    /// yet (`move.reserved` or `move.reserve-refused`). Cleared by either
-    /// answer, so the store answers each reservation at most once.
-    pub(crate) awaiting_reservation: bool,
+}
+
+/// A single physical publication, scoped by the Session slot that issued
+/// it. Retrying an unpublished cut can target the same route generation.
+/// The adapter returns this entire token unchanged, including on reconcile.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CutAttempt {
+    pub original: OriginalId,
+    pub route_generation: u64,
+    pub sequence: u64,
 }
 
 /// What the adapter must do at the guarded publication.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutPlan {
-    pub original: OriginalId,
-    pub route_generation: u64,
+    pub attempt: CutAttempt,
     /// Directed edges whose source moves from the incumbent to the successor.
     pub switch_sources: Vec<crate::session::Edge>,
     /// Edges the successor starts receiving at the cut.

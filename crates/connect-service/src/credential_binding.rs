@@ -8,6 +8,7 @@ use std::{any::Any, sync::Arc};
 /// Validated binding facts, not an owned current-authority grant by themselves.
 #[derive(Clone)]
 pub struct StoreCredentialBinding {
+    pub(crate) controller: Option<connect_store::RuntimeCredentialWitness>,
     pub(crate) credential_id: String,
     pub(crate) issued_at: i64,
     pub(crate) tenant_id: String,
@@ -17,7 +18,10 @@ pub struct StoreCredentialBinding {
     /// The store actor's operation grant for `connection.replace`, read with
     /// the credential (`Actor::permits`), so a runtime replace needs no
     /// Store read to authorize.
+    pub(crate) actor: Arc<connect_store::Actor>,
     pub(crate) may_replace: bool,
+    pub(crate) may_read_operation: bool,
+    pub(crate) may_cancel_operation: bool,
     principal: AuthenticatedPrincipal,
 }
 impl StoreCredentialBinding {
@@ -29,7 +33,7 @@ impl StoreCredentialBinding {
         let meta = store.credential_metadata(id)?;
         Self::from_metadata(&meta, credential)
     }
-    pub(crate) fn from_peer_read(
+    pub(crate) fn from_peer(
         proof: &PeerAuthorityGuard,
         credential: &ValidatedBearer,
     ) -> Result<Self> {
@@ -40,7 +44,10 @@ impl StoreCredentialBinding {
         // identity Read prevents the protected credential from changing.
         Self::from_metadata(&proof.metadata, credential)
     }
-    fn from_metadata(meta: &CredentialMetadata, credential: &ValidatedBearer) -> Result<Self> {
+    pub(crate) fn from_metadata(
+        meta: &CredentialMetadata,
+        credential: &ValidatedBearer,
+    ) -> Result<Self> {
         let id = credential
             .token_id
             .as_deref()
@@ -50,6 +57,26 @@ impl StoreCredentialBinding {
         let issued = std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_secs(meta.issued_at as u64))
             .ok_or_else(Error::forbidden)?;
+        if credential.issued_at != Some(issued) {
+            return Err(Error::forbidden());
+        }
+        Self::check_principal(meta, p)?;
+        Ok(Self {
+            controller: None,
+            credential_id: id.into(),
+            issued_at: meta.issued_at,
+            tenant_id: meta.tenant_id.clone(),
+            actor: Arc::new(meta.actor.clone()),
+            may_replace: meta.actor.permits("connection.replace"),
+            may_read_operation: meta.actor.permits("operation.get"),
+            may_cancel_operation: meta.actor.permits("operation.cancel"),
+            durable_keys: meta.durable_keys.map(|(tenant, principal)| {
+                connect_session_runtime::binding::DurableKeys { tenant, principal }
+            }),
+            principal: p.clone(),
+        })
+    }
+    fn check_principal(meta: &CredentialMetadata, p: &AuthenticatedPrincipal) -> Result<()> {
         let expected =
             crate::authentication::canonical_principal(meta).map_err(|_| Error::forbidden())?;
         let maximum = expected.scopes;
@@ -61,22 +88,37 @@ impl StoreCredentialBinding {
                 time <= chrono::Utc::now() || time.timestamp() > meta.actor.expires_at
             })
             || !crate::authentication::same_assurance(&p.assurance, &expected.assurance)
-            || credential.issued_at != Some(issued)
             || p.scopes.iter().any(|scope| !maximum.contains(scope))
         {
             return Err(Error::forbidden());
         }
-        Ok(Self {
-            credential_id: id.into(),
-            issued_at: meta.issued_at,
-            tenant_id: meta.tenant_id.clone(),
-            may_replace: meta.actor.permits("connection.replace"),
-            durable_keys: meta.durable_keys.map(|(tenant, principal)| {
-                connect_session_runtime::binding::DurableKeys { tenant, principal }
-            }),
-            principal: p.clone(),
-        })
+        Ok(())
     }
+
+    /// Metadata must be borrowed from the current peer guard. The canonical
+    /// floor and the validated bearer's narrower permissions still apply.
+    pub(crate) fn authorize_held(
+        &self,
+        proof: &PeerAuthorityGuard,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<String> {
+        let meta = &proof.metadata;
+        if !proof.current()
+            || !self.matches(principal)
+            || principal
+                .subject
+                .starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX)
+            || !principal.has_scope(connect_protocol::REQUIRED_SCOPE)
+            || self.credential_id != meta.actor.credential_id
+            || self.issued_at != meta.issued_at
+            || self.tenant_id != meta.tenant_id
+        {
+            return Err(Error::forbidden());
+        }
+        Self::check_principal(meta, principal)?;
+        Ok(self.credential_id.clone())
+    }
+
     pub fn credential_id(&self) -> &str {
         &self.credential_id
     }
@@ -179,3 +221,7 @@ mod replace_grant_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
+mod witness;

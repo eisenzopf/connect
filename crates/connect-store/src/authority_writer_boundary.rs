@@ -77,6 +77,8 @@ struct Slot {
     facts_change: Option<crate::authority_facts::Change>,
     /// This Unit reached COMMIT; state facts are kept again when it ends.
     state_change: Option<crate::authority_facts::Change>,
+    endpoint_changes: crate::endpoint_directory::Suspended,
+    membership_changes: crate::runtime_membership::Suspended,
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
@@ -498,49 +500,63 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established, owners, tokens, changes, mut facts) =
-            if let Ok(mut slot) = self.state.slot.lock() {
-                if let Some(owner) = &slot.owner {
-                    let rows = connection
-                        .total_changes()
-                        .saturating_sub(slot.changes_before);
-                    crate::authority_facts::rows_changed(owner, rows);
-                }
-                slot.failed |= !clean
-                    || slot.birth.is_some()
-                    || slot.phase_ledger.is_some()
-                    || slot.history.is_some();
-                slot.birth = None;
-                slot.history = None;
-                let phase = slot.phase_ledger.take();
-                let owner = slot.owner.take();
-                slot.established_changes.clear();
-                slot.established_insert_changes.clear();
-                let established = std::mem::take(&mut slot.established_suspended);
-                slot.connection = 0;
-                slot.active = false;
-                (
-                    std::mem::take(&mut slot.proofs),
-                    phase,
-                    owner,
-                    established,
-                    std::mem::take(&mut slot.owner_suspended),
-                    std::mem::take(&mut slot.owner_tokens),
-                    std::mem::take(&mut slot.committed_changes),
-                    (slot.facts_change.take(), slot.state_change.take()),
-                )
-            } else {
-                (
-                    Vec::new(),
-                    None,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Default::default(),
-                    Vec::new(),
-                    (None, None),
-                )
-            };
+        let (
+            proofs,
+            phase,
+            owner,
+            established,
+            endpoints,
+            memberships,
+            owners,
+            tokens,
+            changes,
+            mut facts,
+        ) = if let Ok(mut slot) = self.state.slot.lock() {
+            if let Some(owner) = &slot.owner {
+                let rows = connection
+                    .total_changes()
+                    .saturating_sub(slot.changes_before);
+                crate::authority_facts::rows_changed(owner, rows);
+            }
+            slot.failed |= !clean
+                || slot.birth.is_some()
+                || slot.phase_ledger.is_some()
+                || slot.history.is_some();
+            slot.birth = None;
+            slot.history = None;
+            let phase = slot.phase_ledger.take();
+            let owner = slot.owner.take();
+            slot.established_changes.clear();
+            slot.established_insert_changes.clear();
+            let established = std::mem::take(&mut slot.established_suspended);
+            slot.connection = 0;
+            slot.active = false;
+            (
+                std::mem::take(&mut slot.proofs),
+                phase,
+                owner,
+                established,
+                std::mem::take(&mut slot.endpoint_changes),
+                std::mem::take(&mut slot.membership_changes),
+                std::mem::take(&mut slot.owner_suspended),
+                std::mem::take(&mut slot.owner_tokens),
+                std::mem::take(&mut slot.committed_changes),
+                (slot.facts_change.take(), slot.state_change.take()),
+            )
+        } else {
+            (
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
+                Default::default(),
+                Default::default(),
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+                (None, None),
+            )
+        };
         // SQL has committed or rolled back, and nobody else can write yet.
         let committed = facts.1.is_some();
         let known = owner.as_ref().map(|owner| owner.facts().known());
@@ -571,6 +587,17 @@ impl Unit {
         }
         // Reconcile exact facts while the original writer and sole SQL Unit
         // still own custody. No callback runs on a packet executor.
+        if let Some(owner) = owner.as_ref().filter(|_| !memberships.is_empty()) {
+            owner
+                .memberships
+                .settle(connection, memberships, clean && owner.current());
+        }
+        if !endpoints.is_empty() {
+            store
+                .media_authorization
+                .endpoints
+                .settle(connection, endpoints, clean);
+        }
         for route in established {
             if let Some(owner) = owner.as_ref().filter(|owner| clean && owner.current()) {
                 route.reconcile(store, connection, owner);

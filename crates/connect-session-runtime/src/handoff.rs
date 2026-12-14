@@ -54,8 +54,8 @@
 //! [`Handoffs::cut_completed`], the event that unblocks it.
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::{
-    CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness, ReadyOutcome,
-    RoleScope, TimerKind,
+    CutAttempt, CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness,
+    ReadyOutcome, RoleScope, TimerKind,
 };
 use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use crate::session::{
@@ -99,6 +99,8 @@ pub struct ConsultRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandoffRequest {
+    /// Expected Session topology revision of the operation.
+    pub expected_revision: u64,
     pub original: OriginalId,
     pub digest: String,
     /// The applied consultation this handoff commits, if any. Without one this
@@ -965,23 +967,27 @@ impl Handoffs {
         let original = request.original.clone();
         let linked = request.consultation.clone();
         let admitted = s
-            .admit(MoveRequest {
-                original: original.clone(),
-                digest: request.digest,
-                variant: MoveVariant::TransferResponsibility {
-                    from: request.from,
-                    from_connection: request.from_connection,
-                    to: request.to,
-                    to_connection: request.to_connection,
-                    disposition: request.disposition,
-                    scope: request.scope,
+            .admit_move(
+                MoveRequest {
+                    expected_revision: request.expected_revision,
+                    original: original.clone(),
+                    digest: request.digest,
+                    variant: MoveVariant::TransferResponsibility {
+                        from: request.from,
+                        from_connection: request.from_connection,
+                        to: request.to,
+                        to_connection: request.to_connection,
+                        disposition: request.disposition,
+                        scope: request.scope,
+                    },
+                    required: request.required,
+                    deadline: request.deadline,
+                    drain: None,
+                    durable: request.durable,
+                    successor_may_receive: request.successor_may_receive,
                 },
-                required: request.required,
-                deadline: request.deadline,
-                drain: None,
-                durable: request.durable,
-                successor_may_receive: request.successor_may_receive,
-            })
+                linked.as_ref(),
+            )
             .map_err(HandoffError::Move)?;
         let effects = match admitted {
             AdmitOutcome::Replay(receipt) => return Ok(Admitted::Replay(receipt)),
@@ -1019,12 +1025,13 @@ impl Handoffs {
     pub fn cut_completed(
         &mut self,
         s: &mut Session,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
         now: u64,
     ) -> Result<Vec<HandoffEffect>, MoveError> {
+        let original = &attempt.original;
         let mut effects: Vec<HandoffEffect> =
-            session(s.complete_cut(original, outcome, now)?).collect();
+            session(s.complete_cut(attempt, outcome, now)?).collect();
         // A linked handoff whose successor was revoked while its cut was in
         // flight settles as revoked, not as a success, with the generation
         // the cut published.

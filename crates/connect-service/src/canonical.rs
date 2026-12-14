@@ -62,17 +62,10 @@ impl CanonicalHandler {
         {
             return Err(Error::forbidden());
         }
-        if !authority.peer_guard().is_some_and(|proof| proof.current()) {
-            return Err(Error::forbidden());
-        }
-        let credential = self
-            .service
-            .authorize_local_principal(
-                authorized.principal(),
-                Some(authority.binding()),
-                Some(connect_protocol::REQUIRED_SCOPE),
-            )
-            .await?;
+        let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
+        let credential = authority
+            .binding()
+            .authorize_held(proof, authorized.principal())?;
         if scope_policy::required_scope(request.payload())
             .is_some_and(|scope| !authorized.principal().has_scope(scope))
         {
@@ -120,6 +113,7 @@ impl CanonicalHandler {
             Some(authority),
             Some(authorized),
             Some(&binding),
+            &mut None,
         )
         .await
     }
@@ -131,6 +125,7 @@ impl CanonicalHandler {
         authority: Option<&crate::StoreInvocationAuthority>,
         authorized: Option<&AuthorizedEnvelope>,
         binding: Option<&crate::StoreCredentialBinding>,
+        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
     ) -> connect_protocol::Result<Vec<Envelope>> {
         // Switched commands authorize from the caller's binding, in memory.
         let caller =
@@ -186,6 +181,7 @@ impl CanonicalHandler {
                 .canonical_operation_held(
                     credential,
                     caller.clone(),
+                    http_guard,
                     connect_store::PeerOperationClaim {
                         action,
                         conversation_id: request.scope(Scope::Conversation).map(str::to_owned),

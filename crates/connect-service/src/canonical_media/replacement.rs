@@ -651,6 +651,7 @@ impl super::Policy {
             })
             .transpose()?;
         let entry = Arc::new(super::Connection {
+            original_view: Arc::new(metadata.target().clone()),
             domain: Arc::downgrade(self).into(),
             origin,
             principal: target.principal.clone(),
@@ -670,6 +671,7 @@ impl super::Policy {
             binding: super::Published::new(Some(binding)),
             preparation: Default::default(),
             owner_view: Default::default(),
+            owner_attachment: Default::default(),
         });
         entry
             .prepare_snapshot_route(&self.store, None)

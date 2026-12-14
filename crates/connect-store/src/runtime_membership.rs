@@ -1,0 +1,148 @@
+//! One bounded original-audience index per installation. Its startup read and
+//! refreshes run on the owning writer. The hot path holds no SQLite handle.
+mod load;
+mod writer;
+
+use crate::media_authorization::established::Key;
+use crate::{Actor, RuntimeReplacement, Store};
+use connect_protocol::{Error, Limits, Result};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock, RwLock,
+};
+
+/// Every grant for the same live Session generation shares one irreversible
+/// fence. A later re-grant cannot revive a previously handed out proof.
+#[derive(Clone)]
+pub(crate) struct Generation(Arc<AtomicBool>);
+impl Generation {
+    pub(crate) fn current(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn invalidate(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct Member {
+    identity: String,
+    epoch: u64,
+    active: bool,
+    /// An invited or departed member can still recover an owned operation.
+    /// Only present Session members can bind a new target.
+    present_role: Option<String>,
+}
+
+struct Session {
+    id: Arc<str>,
+    conversation: String,
+    tenant: String,
+    initiator: String,
+    source: Option<String>,
+    original: HashMap<String, Member>,
+    identities: HashSet<String>,
+    generation: Generation,
+}
+
+impl Session {
+    fn permits(&self, actor: &Actor, original: &RuntimeReplacement) -> bool {
+        actor.identity_id == original.owner
+            && self.conversation == original.conversation
+            && self.tenant == original.tenant
+            && self.initiator == original.initiator
+            && self
+                .source
+                .as_deref()
+                .is_some_and(|identity| actor.permits_recipient(identity))
+            && self.identities.contains(&original.retained_owner)
+            && self
+                .original
+                .get(&original.participant)
+                .is_some_and(|member| {
+                    member.active
+                        && member.identity == original.owner
+                        && member.epoch == original.epoch
+                        && (original.target.is_none() || member.present_role.is_some())
+                })
+    }
+}
+
+#[derive(Default)]
+struct Directory {
+    sessions: HashMap<Arc<str>, Session>,
+    /// Only reverse edges of currently installed, bounded Sessions.
+    dependents: HashMap<Key, BTreeSet<Arc<str>>>,
+    suspended: Suspended,
+}
+
+#[derive(Default)]
+pub(crate) struct Index(OnceLock<Installed>);
+
+struct Installed {
+    // A later joined handle cannot raise the original installation bound.
+    limits: Limits,
+    directory: RwLock<Directory>,
+}
+
+/// A pending ticket ceases to match if a later writer replaces it.
+pub(crate) type Suspended = HashMap<String, Arc<()>>;
+
+impl Index {
+    /// None means no active projection. Historical SQL must positively prove
+    /// a terminal Session before authorizing any such original.
+    pub(crate) fn permit(
+        &self,
+        actor: &Actor,
+        original: &RuntimeReplacement,
+    ) -> Result<Option<Generation>> {
+        let index = self
+            .0
+            .get()
+            .ok_or_else(|| Error::new("authority-busy", "Session membership has not loaded"))?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        if directory.suspended.contains_key(&original.session) {
+            return Err(Error::new(
+                "authority-busy",
+                "Session membership is changing",
+            ));
+        }
+        let Some(session) = directory.sessions.get(original.session.as_str()) else {
+            return Ok(None);
+        };
+        if !session.permits(actor, original) || !session.generation.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(session.generation.clone()))
+    }
+}
+
+impl Store {
+    /// Called after recovery and before command admission. The immediate
+    /// transaction excludes a concurrent first install or unobserved commit.
+    pub fn load_runtime_memberships(&self) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = &owner.memberships;
+        if index.0.get().is_some() {
+            return Ok(());
+        }
+        let mut c = self.connection()?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        if index.0.get().is_none() {
+            let directory = load::all(&tx, self.limits())?;
+            if !owner.current() {
+                return Err(Error::forbidden());
+            }
+            index
+                .0
+                .set(Installed {
+                    limits: self.limits().clone(),
+                    directory: RwLock::new(directory),
+                })
+                .map_err(|_| Error::storage())?;
+        }
+        tx.rollback().map_err(|_| Error::storage())
+    }
+}

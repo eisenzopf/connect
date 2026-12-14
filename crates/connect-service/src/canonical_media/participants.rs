@@ -129,6 +129,12 @@ impl ParticipantPolicy for Policy {
             }
             return i.control(scope);
         }
+        if let Some(i) = held.downcast_ref::<super::owner_continuation::Invocation>() {
+            return i.role_control(self, scope);
+        }
+        if let Some(preparation) = held.downcast_ref::<super::owner_move::Preparation>() {
+            return preparation.control(self, scope);
+        }
         self.replacement_preparation_control(scope, held)
     }
     fn current_handoff_control(

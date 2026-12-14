@@ -179,16 +179,29 @@ async fn subscribe(
     operation: &str,
     remote: &str,
 ) {
+    select_remote(client, cid, connection, operation, remote, 1, true).await;
+}
+
+pub(crate) async fn select_remote(
+    client: &mut CanonicalClient,
+    cid: &str,
+    connection: &str,
+    operation: &str,
+    remote: &str,
+    revision: u64,
+    subscribe: bool,
+) {
     let mut s = scope(cid, Some(connection), Some(operation));
-    s.expected_revision = Some(1);
-    let mut reply_to = client
-        .send_value(
+    s.expected_revision = Some(revision);
+    let (method, body) = if subscribe {
+        (
             "stream.subscribe",
             json!({"subscriptions":[{"strm_id":remote}]}),
-            s.clone(),
         )
-        .await
-        .unwrap();
+    } else {
+        ("stream.unsubscribe", json!({"strm_ids":[remote]}))
+    };
+    let mut reply_to = client.send_value(method, body, s.clone()).await.unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     let mut completed = false;
     loop {

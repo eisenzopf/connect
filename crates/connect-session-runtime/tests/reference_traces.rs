@@ -125,6 +125,7 @@ fn session() -> Session {
 
 fn replace(drain: u64) -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("op7"),
         digest: "d".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -212,7 +213,9 @@ fn m01_one_switch_receipt_precedes_presentation() {
     // move.publish-request → core.compareAndPublishOriginal
     let plan = s.begin_cut(&o("op7"), 2).unwrap();
     // physical-publication → notify.originalPublication + journal.settleOriginalCut; selection draining
-    let after = s.complete_cut(&o("op7"), CutOutcome::Published, 3).unwrap();
+    let after = s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 3)
+        .unwrap();
     assert!(has(&after, |e| matches!(
         e,
         Effect::Settle {
@@ -227,10 +230,10 @@ fn m01_one_switch_receipt_precedes_presentation() {
     ));
     // second physical-publication: out-of-state
     assert_eq!(
-        s.complete_cut(&o("op7"), CutOutcome::Published, 4),
+        s.complete_cut(&plan.attempt, CutOutcome::Published, 4),
         Err(MoveError::NotPreparing)
     );
-    assert_eq!(s.route_generation(), plan.route_generation);
+    assert_eq!(s.route_generation(), plan.attempt.route_generation);
     // notice.retry / publication-receipt belong to the notification worker and
     // never retire the old receiver: the move is still draining.
     assert!(matches!(
@@ -309,9 +312,11 @@ fn m03_uncertain_cut_resolves_with_the_original_witness() {
     let g = prepare(&mut s, replace(997));
     s.observe_ready(&o("op7"), &rx("mic"), g);
     s.observe_ready(&o("op7"), &rx("camera"), g);
-    s.begin_cut(&o("op7"), 1).unwrap();
+    let plan = s.begin_cut(&o("op7"), 1).unwrap();
     // move.publish-unknown → executor.reconcileOriginalCut
-    let unknown = s.complete_cut(&o("op7"), CutOutcome::Uncertain, 2).unwrap();
+    let unknown = s
+        .complete_cut(&plan.attempt, CutOutcome::Uncertain, 2)
+        .unwrap();
     assert!(has(&unknown, |e| matches!(e, Effect::Reconcile { .. })));
     // move.publish-request: out-of-state while the original cut is unresolved.
     assert_eq!(s.begin_cut(&o("op7"), 2), Err(CutRefusal::InFlight));
@@ -323,7 +328,9 @@ fn m03_uncertain_cut_resolves_with_the_original_witness() {
     ));
     // physical-publication (the original witness) → draining; the withdrawal
     // then removes the published sender's routes in the same turn.
-    let published = s.complete_cut(&o("op7"), CutOutcome::Published, 3).unwrap();
+    let published = s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 3)
+        .unwrap();
     assert!(matches!(
         s.phase(&o("op7")),
         Some(MovePhase::Draining { until: 1_000, .. })
@@ -376,6 +383,7 @@ fn m04_definite_preparation_refusal_keeps_the_original_route() {
     .unwrap();
     let before: Vec<Edge> = s.edges().cloned().collect();
     let request = MoveRequest {
+        expected_revision: 1,
         original: o("h1"),
         digest: "h".into(),
         variant: MoveVariant::TransferResponsibility {
@@ -461,8 +469,9 @@ fn m14_a_notification_timer_cannot_end_the_predecessor_drain() {
     let g = prepare(&mut s, replace(1_000));
     s.observe_ready(&o("op7"), &rx("mic"), g);
     s.observe_ready(&o("op7"), &rx("camera"), g);
-    s.begin_cut(&o("op7"), 1).unwrap();
-    s.complete_cut(&o("op7"), CutOutcome::Published, 1).unwrap();
+    let plan = s.begin_cut(&o("op7"), 1).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 1)
+        .unwrap();
     // A timer of another kind at now=5000: drainTimerMatches rejects.
     assert!(s
         .expire(&o("op7"), TimerKind::Preparation, 5_000)

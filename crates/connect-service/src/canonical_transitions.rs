@@ -217,9 +217,15 @@ impl Service {
         use crate::session_runtime::replace_submit as submit;
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
-        let admission = submit::admission(replacer.owner(), caller, command)?;
-        let original = connect_session_runtime::OriginalId::new(&command.operation_id)
-            .map_err(|_| Error::new("invalid-request", "Invalid operation ID"))?;
+        let mut admission = submit::admission(replacer.owner(), caller, command)?;
+        let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
+        let controller = binding.runtime_controller_witness(runtime.media.store.clone()).await?;
+        crate::canonical_media::owner_move::NativeMove::capture(runtime, binding, controller, &mut admission)?;
+        let original = admission
+            .submit
+            .key
+            .replacement_id()
+            .ok_or_else(|| Error::new("invalid-request", "Invalid operation ID"))?;
         let slot = admission.slot;
         let status = replacer
             .submit(slot, &admission.grant, admission.submit)

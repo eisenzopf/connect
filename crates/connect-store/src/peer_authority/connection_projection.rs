@@ -93,7 +93,14 @@ pub(crate) fn current_projection(
     initial: bool,
 ) -> Result<PeerConnectionProjection> {
     let member = crate::audience::member(c, &actor.identity_id, &intent.conversation_id, true)?;
-    let session = crate::session_control::view(c, &intent.conversation_id, &intent.session_id)?;
+    let crate::session_control::SessionProjection {
+        session,
+        conversation_k,
+        conversation_revision,
+        initiator_identity,
+        ..
+    } = crate::session_control::projection(c, &intent.conversation_id, &intent.session_id)?
+        .open()?;
     if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
         return Err(Error::forbidden());
     }
@@ -123,13 +130,7 @@ pub(crate) fn current_projection(
     if offer != intent.offer || row.transport != intent.endpoint_transport()?.as_str() {
         return Err(Error::forbidden());
     }
-    let conversation_revision = crate::authority_facts::row(
-        c,
-        "SELECT revision FROM conversations WHERE id=?1 AND closed=0",
-        rusqlite::params![&intent.conversation_id],
-        |r| r.get(0),
-    )?
-    .ok_or_else(Error::forbidden)?;
+
     let handoff_preparation =
         crate::connection_control::handoff_preparation::current(c, actor, intent)?;
     let private =
@@ -163,6 +164,8 @@ pub(crate) fn current_projection(
             state: row.state,
         },
         session: PeerSessionProjection {
+            conversation_k,
+            initiator_identity,
             session,
             actor: member,
             conversation_revision,

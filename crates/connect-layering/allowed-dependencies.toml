@@ -47,6 +47,7 @@ dev = ["connect-orchestration"]
 # ---- L1 core -----------------------------------------------------------------
 
 [crate.connect-session-runtime]
+normal = ["connect-orchestration"]
 # In-memory owner of live Sessions. Deliberately no storage dependency.
 dev = ["connect-session-runtime"]
 

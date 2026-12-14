@@ -7,6 +7,10 @@ use connect_protocol::{membership::MemberView, session_control::SessionView};
 #[derive(Clone)]
 pub struct PeerSessionProjection {
     pub session: SessionView,
+    /// Stable journal address and Session audience identity from the same
+    /// resource projection. Neither field is taken from a command.
+    pub conversation_k: i64,
+    pub initiator_identity: String,
     pub actor: MemberView,
     /// The durable Conversation revision governs this membership view; Core
     /// must never mutate/persist a competing membership registry.
@@ -73,21 +77,27 @@ impl Store {
             )?;
             let member =
                 crate::audience::member(tx, &actor.identity_id, &request.conversation_id, true)?;
-            let session =
-                crate::session_control::view(tx, &request.conversation_id, &request.session_id)?;
-            let conversation_revision = tx
-                .query_row(
-                    "SELECT revision FROM conversations WHERE id=?1",
-                    [&request.conversation_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
+            let crate::session_control::SessionProjection {
+                session,
+                conversation_k,
+                conversation_revision,
+                initiator_identity,
+                ..
+            } = crate::session_control::projection(
+                tx,
+                &request.conversation_id,
+                &request.session_id,
+            )?
+            .open()?;
+
             let present = crate::authority_facts::one(tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,member.participant_id,member.membership_epoch], |r| r.get(0))?;
             crate::identity::actor_from_connection(tx, credential)?;
             Ok(PeerSessionProjection {
                 session,
                 actor: member,
                 conversation_revision,
+                conversation_k,
+                initiator_identity,
                 present,
             })
         })

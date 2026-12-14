@@ -14,7 +14,7 @@ fn p(s: &str) -> ParticipantId {
     ParticipantId::new(s).unwrap()
 }
 fn o(s: &str) -> OriginalId {
-    OriginalId::new(s).unwrap()
+    crate::session_runtime::durable_sink::replacement_id(KEYS.tenant, KEYS.principal, s).unwrap()
 }
 fn audio(direction: Direction) -> TrackKey {
     TrackKey {
@@ -34,6 +34,7 @@ struct Sink {
     finish_calls: std::sync::atomic::AtomicU32,
     /// Begin records wait like finishes while held.
     hold_begins: AtomicBool,
+    hold_accept: AtomicBool,
 }
 impl Sink {
     fn wait_released(&self) {
@@ -58,6 +59,9 @@ impl DurableSink for Sink {
         self.memory.stored(key)
     }
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+        if self.hold_accept.load(Ordering::Acquire) {
+            self.wait_released();
+        }
         self.memory.accept(record)
     }
     fn begin_external(
@@ -131,7 +135,7 @@ impl ReplaceMedia for Media {
     }
     fn cut(&self, _slot: SlotRef, plan: CutPlan, live: &ReplaceLive) -> Vec<MediaEffect> {
         // The snapshot names the replace being cut.
-        assert_eq!(live.original, plan.original.as_str());
+        assert_eq!(live.original, plan.attempt.original.as_str());
         self.cuts.lock().unwrap().push(plan);
         Vec::new()
     }
@@ -203,21 +207,24 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner, carriers.clone());
+    let key = SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    };
     let slot = replacer
         .owner()
-        .open(SessionKey {
-            tenant: TenantId::new("tnt").unwrap(),
-            session: SessionId::new("ses").unwrap(),
-        })
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
+    assert_eq!(
+        replacer
+            .owner()
+            .project_attach(key, c("bob"), p("bob"), 1, "cnv", 1)
+            .unwrap(),
+        slot
+    );
     replacer
         .owner()
         .turn(slot, |s| {
-            // The Session gate admits only permitted participants.
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
-            s.attach(c("bob"), p("bob")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
                 s.subscribe(Edge {
                     source: c(a),
@@ -282,7 +289,10 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         required: vec![audio(Direction::Receive), audio(Direction::Send)],
         within,
         recipients: vec!["idn-alice".into(), "idn-bob".into()],
-        named: Default::default(),
+        named: crate::session_runtime::replace_submit::Named {
+            expected_revision: Some(1),
+            ..Default::default()
+        },
         scope: Default::default(),
     }
 }
@@ -304,9 +314,13 @@ fn finished(r: &Rig, operation: &str) -> Option<DurableRecord> {
 
 async fn prepared(r: &Rig, operation: &str) {
     eventually("prepare", || {
-        r.media.effects.lock().unwrap().iter().any(
-            |e| matches!(e, Effect::Prepare { original, .. } if original.as_str() == operation),
-        ) && r.replacer.status(r.slot, &o(operation)) == ReplaceStatus::Preparing
+        r.media
+            .effects
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Effect::Prepare { original, .. } if *original == o(operation)))
+            && r.replacer.status(r.slot, &o(operation)) == ReplaceStatus::Preparing
     })
     .await;
     assert_eq!(
@@ -354,7 +368,7 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
         .set_result(&o("op-ok"), r#"{"generation":2}"#.into());
     r.sink.hold();
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     // Published in memory, but not reported done before the finish commits.
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(
@@ -454,7 +468,7 @@ async fn target_lost_after_the_switch_keeps_the_completed_finish() {
     prepared(&r, "op-late").await;
     let plan = ready_and_cut(&r, "op-late").await;
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-late").is_some()).await;
     r.replacer.target_lost(r.slot, &c("phone"));
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -484,7 +498,7 @@ async fn retry_with_the_same_operation_is_one_replace_and_another_intent_conflic
     );
     let plan = ready_and_cut(&r, "op-retry").await;
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-retry").is_some()).await;
     // A lost result: the same submission returns the same finish, no new cut.
     let again = r
@@ -720,7 +734,7 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
     let accepted = r.sink.memory.record(&key).unwrap().accepted;
     r.sink.failing_finishes.store(8, Ordering::Release);
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish attempts fail", || {
         r.sink.finish_calls.load(Ordering::Acquire) >= 4
     })
@@ -765,7 +779,7 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
         ..Default::default()
     };
     assert_eq!(r.sink.writes(), accepted);
-    let original = || "op-tel".to_owned();
+    let original = || o("op-tel").as_str().to_owned();
     let owner_only = vec![
         MediaEffect::MediaPhaseBegun {
             original: original(),
@@ -868,7 +882,7 @@ async fn a_cancel_after_the_cut_starts_is_refused_and_stays_committing() {
         ReplaceStatus::Committing
     );
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-late-cancel").is_some()).await;
     let done = finished(&r, "op-late-cancel").unwrap();
     assert_eq!(done.state, DurableState::Completed, "not cancelled");
@@ -905,7 +919,7 @@ async fn status_says_preparing_only_once_the_media_path_finished_preparation() {
     r.carriers.report(
         r.slot,
         vec![MediaEffect::Prepared {
-            original: "op-gate".into(),
+            original: o("op-gate").as_str().into(),
         }],
     );
     assert_eq!(
@@ -969,7 +983,12 @@ async fn the_snapshot_membership_is_the_owners_and_a_claimed_one_is_refused() {
     r.replacer
         .owner()
         .turn(r.slot, |s| {
-            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+            let grant = connect_session_runtime::Permit {
+                epoch: 2,
+                may_send: true,
+                may_receive: true,
+            };
+            ((), s.permit_for_test(&p("alice"), Some(grant)))
         })
         .unwrap();
     let moved = r.carriers.snapshot(Some(&o("op-member")));
@@ -1024,7 +1043,7 @@ async fn durable_media_effects_never_block_the_media_call() {
     let r = accepted_rig("op-lane").await;
     r.sink.hold_begins.store(true, Ordering::Release);
     r.sink.hold();
-    let original = || "op-lane".to_owned();
+    let original = || o("op-lane").as_str().to_owned();
     *r.media.emit.lock().unwrap() = vec![
         MediaEffect::DialBegun {
             original: original(),
@@ -1084,11 +1103,11 @@ async fn durable_effects_from_a_thread_outside_the_runtime_go_to_the_lane() {
     r.sink.hold();
     *r.media.emit.lock().unwrap() = vec![
         MediaEffect::CutBegun {
-            original: "op-thread".into(),
+            original: o("op-thread").as_str().into(),
             revision: 1,
         },
         MediaEffect::Finished {
-            original: "op-thread".into(),
+            original: o("op-thread").as_str().into(),
             outcome: FinishOutcome::Cancelled,
         },
     ];
@@ -1125,7 +1144,7 @@ async fn a_failed_dial_begin_sends_no_invite() {
     let r = accepted_rig("op-dial").await;
     r.sink.memory.fail_next(DurableError::Refused);
     *r.media.emit.lock().unwrap() = vec![MediaEffect::DialBegun {
-        original: "op-dial".into(),
+        original: o("op-dial").as_str().into(),
         revision: 1,
         call_id: "call-dial".into(),
     }];
@@ -1156,7 +1175,7 @@ async fn a_failed_cut_begin_applies_no_cut() {
     let r = accepted_rig("op-cutfail").await;
     r.sink.memory.fail_next(DurableError::Unknown);
     *r.media.emit.lock().unwrap() = vec![MediaEffect::CutBegun {
-        original: "op-cutfail".into(),
+        original: o("op-cutfail").as_str().into(),
         revision: 7,
     }];
     Carriers::media(&*r.carriers, r.slot, prepare_effect("op-cutfail"));
@@ -1193,6 +1212,7 @@ fn scoped(operation: &str) -> ReplaceSubmit {
     use connect_protocol::transitions::{TransitionIntent, TransitionRequest};
     let mut submit = submit(operation, 60_000);
     submit.scope = ReplaceScope {
+            native: None,
         request: Some(TransitionRequest {
             operation_id: operation.into(),
             conversation_id: "cnv".into(),
@@ -1238,6 +1258,7 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
         .submit(r.slot, &grant(), scoped("op-context"))
         .unwrap();
     let original = o("op-context");
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
 
     let before = r.carriers.snapshot(Some(&original));
     let origin = before.origin.as_ref().expect("admission's origin");
@@ -1247,7 +1268,7 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
             origin.credential.as_str(),
             origin.digest.as_str()
         ),
-        ("op-context", "cred", "digest-op-context")
+        (accepted.record_id.as_str(), "cred", "digest-op-context")
     );
     assert_eq!(origin.request.intent.retained(), "conn-bob");
     let credential = before
@@ -1308,7 +1329,12 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
     // follows the owner, not admission's epoch.
     owner
         .turn(r.slot, |s| {
-            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+            let grant = connect_session_runtime::Permit {
+                epoch: 2,
+                may_send: true,
+                may_receive: true,
+            };
+            ((), s.permit_for_test(&p("alice"), Some(grant)))
         })
         .unwrap();
     let rejoined = r.carriers.snapshot(Some(&original));
@@ -1433,6 +1459,7 @@ async fn an_observer_moved_to_a_phone_cannot_send_audio() {
         .submit(r.slot, &grant(), scoped("op-observer"))
         .unwrap();
     let original = o("op-observer");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
 
     let live = r.carriers.snapshot(Some(&original));
@@ -1486,6 +1513,7 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
     let r = rig();
     let original = o("op-assemble");
     let held = Held {
+        record_id: None,
         revision: 3,
         slot: r.slot,
         participant: p("alice"),
@@ -1503,7 +1531,10 @@ async fn the_snapshot_is_assembled_from_owner_memory_only() {
         route: None,
     };
     let live = assemble(&original, &held, Default::default(), None, None, None);
-    assert_eq!((live.original.as_str(), live.revision), ("op-assemble", 3));
+    assert_eq!(
+        (live.original.as_str(), live.revision),
+        (original.as_str(), 3)
+    );
     // No scope or target: no context; an unknown expiry is no authority.
     assert!(live.context.is_none() && live.origin.is_none());
     let credential = live.credential.unwrap();
@@ -1526,12 +1557,13 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
         .submit(r.slot, &grant(), scoped("op-demote"))
         .unwrap();
     let original = o("op-demote");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
     let before = r.carriers.snapshot(Some(&original)).context.unwrap();
     assert_eq!(before.role, "speaker");
     assert!(phone_may_send_audio(&before));
 
-    r.replacer.role_changed(&c("laptop"), "observer");
+    r.replacer.role_changed(&c("laptop"), "cnv", 2, "observer");
     assert_eq!(
         r.media.roles.lock().unwrap().as_slice(),
         &[("observer".to_owned(), Some("observer".to_owned()))],
@@ -1543,7 +1575,7 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
 
     // Counter: a change for a connection the owner has not projected
     // reaches no replace and projects nothing.
-    r.replacer.role_changed(&c("stranger"), "speaker");
+    r.replacer.role_changed(&c("stranger"), "cnv", 2, "speaker");
     assert_eq!(r.media.roles.lock().unwrap().len(), 1);
     assert_eq!(owner.role_of(&c("stranger")), None);
     r.stop.cancel();
@@ -1564,6 +1596,7 @@ async fn the_snapshot_carries_the_telephone_context_route_and_leases() {
         .submit(r.slot, &grant(), scoped("op-phone"))
         .unwrap();
     let original = o("op-phone");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
     let route = LiveRoute {
         route_ref: "route-1".into(),
@@ -1620,6 +1653,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
                     membership_epoch: 1,
                     public: &public,
                     conversation: "cnv",
+                    topology_revision: 1,
                     identity: &identity,
                     role,
                 })
@@ -1627,7 +1661,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
         }
         None => {
             let slot = owner
-                .project_attach(key, c(phone), p(participant), 1)
+                .project_attach(key, c(phone), p(participant), 1, "cnv", 1)
                 .unwrap();
             owner.project_owner(c(phone), &public, &identity, slot, "cnv");
         }
@@ -1673,6 +1707,7 @@ async fn a_phone_source_replace_carries_the_phone_attach_role() {
         let (grant, submit) = phone_submit(phone, participant, &operation);
         r.replacer.submit(r.slot, &grant, submit).unwrap();
         let original = o(&operation);
+        r.replacer.accepted(r.slot, &original).await.unwrap();
         assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
         let live = r.carriers.snapshot(Some(&original));
         match audio {
@@ -1690,3 +1725,207 @@ async fn a_phone_source_replace_carries_the_phone_attach_role() {
     }
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn a_stale_adapter_callback_cannot_end_a_second_takeover() {
+    let r = rig();
+    let submit = submit("op-retry", 60_000);
+    let key = submit.key.clone();
+    r.replacer.submit(r.slot, &grant(), submit).unwrap();
+    prepared(&r, "op-retry").await;
+    let first = ready_and_cut(&r, "op-retry").await;
+    r.replacer
+        .complete_cut(r.slot, &first.attempt, CutOutcome::Unpublished);
+
+    // A dependency has changed. Request a fresh attempt for the same original.
+    let owner = r.replacer.owner();
+    let next = owner
+        .turn(r.slot, |s| {
+            (
+                s.begin_cut(&first.attempt.original, owner.now()).unwrap(),
+                Vec::new(),
+            )
+        })
+        .unwrap();
+    assert_ne!(first.attempt, next.attempt);
+    r.carriers.cut(r.slot, next.clone());
+    eventually("second takeover sent", || {
+        r.media.cuts.lock().unwrap().len() == 2
+    })
+    .await;
+    let attempts = r.sink.memory.record(&key).unwrap().attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_ne!(attempts[0].id, attempts[1].id);
+    assert_ne!(attempts[0].idempotency_key, attempts[1].idempotency_key);
+    for outcome in [
+        CutOutcome::Unpublished,
+        CutOutcome::Uncertain,
+        CutOutcome::Published,
+    ] {
+        r.replacer.complete_cut(r.slot, &first.attempt, outcome);
+        assert_eq!(
+            owner
+                .read(r.slot, |s| s.issued_cut(&first.attempt.original).cloned())
+                .unwrap(),
+            Some(next.attempt.clone())
+        );
+    }
+    r.replacer
+        .complete_cut(r.slot, &next.attempt, CutOutcome::Published);
+    eventually("finish retry", || finished(&r, "op-retry").is_some()).await;
+    assert_eq!(
+        r.sink.memory.record(&key).unwrap().state,
+        DurableState::Completed
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn stale_topology_and_foreign_scope_reserve_nothing_and_never_attach_a_candidate() {
+    let r = rig();
+    for (wrong, refusal) in [
+        ("tenant", ReplaceRefusal::Forbidden),
+        ("session", ReplaceRefusal::Forbidden),
+        ("conversation", ReplaceRefusal::Forbidden),
+        ("missing revision", ReplaceRefusal::Invalid),
+        ("revision", ReplaceRefusal::Conflict),
+    ] {
+        let mut request = submit("scope", 60_000);
+        match wrong {
+            "tenant" => request.key.tenant = "other".into(),
+            "session" => request.session = "other".into(),
+            "conversation" => request.conversation = "other".into(),
+            "missing revision" => request.named.expected_revision = None,
+            _ => request.named.expected_revision = Some(2),
+        }
+        assert_eq!(
+            r.replacer.submit(r.slot, &grant(), request),
+            Err(refusal),
+            "{wrong}"
+        );
+        assert_eq!(r.sink.writes(), Writes::default());
+        assert!(r
+            .replacer
+            .owner()
+            .read(r.slot, |s| s.attachment(&c("phone")).is_none()
+                && s.receipt_count() == 0)
+            .unwrap());
+    }
+    r.replacer
+        .submit(r.slot, &grant(), submit("scope", 60_000))
+        .unwrap();
+    prepared(&r, "scope").await;
+    let mut expired = grant();
+    expired.credential_expires_at = Some(0);
+    assert_eq!(
+        r.replacer.submit(r.slot, &expired, submit("scope", 60_000)),
+        Err(ReplaceRefusal::Forbidden)
+    );
+    assert_eq!(r.sink.writes().accepts, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_role_projection_cannot_roll_back_the_topology_or_change_conversation() {
+    let r = rig();
+    let owner = r.replacer.owner();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    r.replacer.role_changed(&c("laptop"), "cnv", 9, "observer");
+    r.replacer.role_changed(&c("laptop"), "cnv", 8, "speaker");
+    r.replacer
+        .role_changed(&c("laptop"), "another", 10, "speaker");
+    assert_eq!(owner.read(r.slot, |s| s.topology_revision()).unwrap(), 9);
+    assert_eq!(owner.role_of(&c("laptop")).as_deref(), Some("observer"));
+    assert_eq!(
+        r.replacer
+            .submit(r.slot, &grant(), submit("old-revision", 60_000)),
+        Err(ReplaceRefusal::Conflict)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn target_resolves_the_accepted_record_only_during_its_live_window() {
+    let r = accepted_rig("record-check").await;
+    let original = o("record-check");
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
+    assert!(r.replacer.find_record("record-check").is_none());
+    assert!(r.replacer.find_record(original.as_str()).is_none());
+    assert!(r.replacer.find_record("foreign-record").is_none());
+    let (key, id, slot, _) = r.replacer.find_record(&accepted.record_id).unwrap();
+    assert_eq!(id, original);
+    assert_eq!(key, submit("record-check", 60_000).key);
+    assert_eq!(slot, r.slot);
+    r.replacer.cancel(slot, &id);
+    assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    eventually("cancel settled", || finished(&r, "record-check").is_some()).await;
+    r.replacer.forget(&id);
+    assert!(r.replacer.find(&key).is_none());
+    assert!(r.replacer.find_record(&accepted.record_id).is_none());
+    assert_eq!(
+        r.replacer.stored(&key).unwrap().unwrap().accepted.record_id,
+        accepted.record_id
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn telephone_context_needs_the_committed_handle_for_this_principal_and_operation() {
+    let r = rig();
+    let owner = r.replacer.owner();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
+    let operation = "op-await-accept";
+    let submit = scoped(operation);
+    let key = submit.key.clone();
+    let original = o(operation);
+    r.sink.hold_accept.store(true, Ordering::Release);
+    r.sink.hold();
+    let result = r.replacer.submit(r.slot, &grant(), submit);
+    let bound = r.carriers.bind_target(&original, telephone("dev-phone"));
+    let before = r.carriers.snapshot(Some(&original));
+    r.sink.release();
+    result.unwrap();
+    assert!(bound);
+    assert!(before.origin.is_none() && before.context.is_none());
+
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
+    let after = r.carriers.snapshot(Some(&original));
+    let origin = after.origin.unwrap();
+    assert_eq!(origin.request.operation_id, operation);
+    assert_ne!(origin.request.operation_id, original.as_str());
+    assert_eq!(origin.record_id, accepted.record_id);
+    assert_eq!(
+        after.context.unwrap().operation_record_id,
+        accepted.record_id
+    );
+    for foreign in [
+        crate::session_runtime::durable_sink::replacement_id(
+            KEYS.tenant,
+            KEYS.principal + 1,
+            operation,
+        )
+        .unwrap(),
+        OriginalId::new(operation).unwrap(),
+    ] {
+        let other = r.carriers.snapshot(Some(&foreign));
+        assert!(other.origin.is_none() && other.context.is_none());
+    }
+    let current = r.sink.memory.record(&key).unwrap().accepted;
+    let mut stale = current.clone();
+    stale.accepted_revision += 1;
+    let mut unrelated = current.clone();
+    unrelated.record_id.push_str("-other");
+    for wrong in [stale, unrelated] {
+        assert_eq!(
+            r.sink.memory.finish(&wrong, &Finish::Unknown, &[]),
+            Err(DurableError::NotOpen)
+        );
+    }
+    assert_eq!(r.sink.memory.record(&key).unwrap().accepted, current);
+    assert_eq!(r.sink.writes().finishes, 0);
+    r.stop.cancel();
+}
+#[path = "replace_peer_tests.rs"]
+mod peer_resources;

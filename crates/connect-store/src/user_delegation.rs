@@ -10,6 +10,7 @@ use sha2::Sha256;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserAuthorization {
+    pub(crate) issuer_credential_id: String,
     pub user_id: String,
     pub scopes: Vec<String>,
 }
@@ -165,6 +166,7 @@ impl Store {
             credential: IssuedCredential { id, token: secret },
             identity_id: request.identity_id,
             authorization: UserAuthorization {
+                issuer_credential_id: issuer.to_owned(),
                 user_id: actor.identity_id,
                 scopes: request.operations,
             },
@@ -212,6 +214,7 @@ pub(crate) fn revalidate(
         return Err(Error::unauthorized());
     }
     Ok(Some(UserAuthorization {
+        issuer_credential_id: issuer,
         user_id,
         scopes: request.operations,
     }))

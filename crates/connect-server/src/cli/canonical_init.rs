@@ -137,7 +137,9 @@ fn populate(
     let now = chrono::Utc::now();
     let expires = chrono::DateTime::from_timestamp(now.timestamp() + 30 * 86400, 0)
         .context("Canonical bootstrap expiry")?;
+    private_write(&directory.join("connect.yaml"), connect_service::MODEL_YAML)?;
     let server = CanonicalServerConfig {
+        orchestration_model: Some("connect.yaml".into()),
         native_session_observe_owner: false,
         ephemeral_bootstrap_directory: None,
         https: Vec::new(),

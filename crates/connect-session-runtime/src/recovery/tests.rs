@@ -993,3 +993,23 @@ fn property_decisions_do_not_depend_on_input_order() {
         assert_eq!(sorted(&first), sorted(&second), "seed {seed}");
     }
 }
+
+#[test]
+fn missing_attempt_custody_refuses_the_whole_recovery_plan() {
+    let ops = [op("a", OperationPhase::Accepted)];
+    for phase in [
+        EffectPhase::Submitting,
+        EffectPhase::Unknown,
+        EffectPhase::Confirmed { undone: false },
+    ] {
+        let mut lost = fx("e", "a", Reach::External, phase);
+        lost.attempt = "".into();
+        let result = recover(&RecoveryInput {
+            current_epoch: LIVE,
+            now: 100,
+            operations: &ops,
+            effects: &[lost],
+        });
+        assert_eq!(result, Err(RecoveryError::RejectedRecord("a".into())));
+    }
+}

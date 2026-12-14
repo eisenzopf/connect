@@ -2,7 +2,7 @@
 //! The first registration publishes a load slot before resolving the key.
 //! Other Sessions in this conversation share it until the last detach.
 use super::{ConnectionId, SessionRuntime, SlotRef};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,11 +12,14 @@ pub(crate) struct Attached {
     pub(crate) slot: SlotRef,
     pub(crate) conversation: Arc<str>,
     pub(crate) conversation_k: Option<i64>,
+    pub(crate) initiator: Option<Arc<str>>,
+    pub(crate) membership_epoch: Option<u64>,
 }
 
 struct Projected {
     identity: Arc<str>,
     public: Arc<str>,
+    origin: Option<(Arc<str>, u64)>,
     slot: SlotRef,
     conversation: Arc<str>,
 }
@@ -30,19 +33,42 @@ struct Conversation {
 #[derive(Default)]
 pub(super) struct Projections {
     by_runtime: HashMap<ConnectionId, Projected>,
+    by_slot: HashMap<SlotRef, HashSet<ConnectionId>>,
     by_public: HashMap<Arc<str>, ConnectionId>,
     roles: HashMap<ConnectionId, Arc<str>>,
     conversations: HashMap<Arc<str>, Conversation>,
 }
 
 impl Projections {
-    pub(super) fn remove(&mut self, connection: &ConnectionId) {
+    pub(super) fn remove(&mut self, slot: SlotRef, connection: &ConnectionId) -> bool {
+        if self
+            .by_runtime
+            .get(connection)
+            .is_some_and(|p| p.slot != slot)
+        {
+            return false;
+        }
         self.roles.remove(connection);
         self.remove_owner(connection);
+        true
+    }
+
+    pub(super) fn release_slot(&mut self, slot: SlotRef) {
+        if let Some(attached) = self.by_slot.remove(&slot) {
+            for id in attached {
+                self.remove(slot, &id);
+            }
+        }
     }
 
     fn remove_owner(&mut self, connection: &ConnectionId) {
         if let Some(old) = self.by_runtime.remove(connection) {
+            if let Some(ids) = self.by_slot.get_mut(&old.slot) {
+                ids.remove(connection);
+                if ids.is_empty() {
+                    self.by_slot.remove(&old.slot);
+                }
+            }
             if self.by_public.get(&old.public) == Some(connection) {
                 self.by_public.remove(&old.public);
             }
@@ -74,6 +100,11 @@ impl SessionRuntime {
             .or_default()
             .attachments += 1;
         projections.remove_owner(&connection);
+        projections
+            .by_slot
+            .entry(slot)
+            .or_default()
+            .insert(connection.clone());
         let public: Arc<str> = public.into();
         projections
             .by_public
@@ -82,11 +113,52 @@ impl SessionRuntime {
             connection,
             Projected {
                 identity: identity.into(),
+                origin: None,
                 public,
                 slot,
                 conversation,
             },
         );
+    }
+
+    /// Fill the immutable authorization source from the same signed
+    /// attachment projection. Never bind a delayed read to a reused slot.
+    pub(crate) fn project_origin(
+        &self,
+        connection: &ConnectionId,
+        slot: SlotRef,
+        conversation: &str,
+        key: i64,
+        initiator: &str,
+        epoch: u64,
+    ) -> bool {
+        if key <= 0 || initiator.is_empty() || epoch == 0 {
+            return false;
+        }
+        let mut owners = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = owners.by_runtime.get(connection) else {
+            return false;
+        };
+        if entry.slot != slot || &*entry.conversation != conversation {
+            return false;
+        }
+        let Some(loaded) = owners.conversations.get(conversation) else {
+            return false;
+        };
+        if *loaded.key.get_or_init(|| Some(key)) != Some(key) {
+            return false;
+        }
+        let Some(entry) = owners.by_runtime.get_mut(connection) else {
+            return false;
+        };
+        let origin = (Arc::from(initiator), epoch);
+        match &entry.origin {
+            Some(current) => *current == origin,
+            None => {
+                entry.origin = Some(origin);
+                true
+            }
+        }
     }
 
     /// A failed activation closes admission for this load. A fresh
@@ -128,6 +200,54 @@ impl SessionRuntime {
             .cloned()
     }
 
+    /// Route a role observation to the Session that owns the runtime ID.
+    /// Release the index lock before entering its shard.
+    pub(super) fn project_role_revision_at(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+        expected: Option<(SlotRef, u64)>,
+    ) -> bool {
+        let slot = {
+            let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(entry) = projections.by_runtime.get(connection) else {
+                return false;
+            };
+            if entry.conversation.as_ref() != conversation
+                || expected.is_some_and(|(slot, _)| slot != entry.slot)
+            {
+                return false;
+            }
+            entry.slot
+        };
+        self.turn(slot, |s| {
+            let Some(participant) = s
+                .attachment(connection)
+                .filter(|a| {
+                    a.state == connect_session_runtime::AttachmentState::Active
+                        && expected.is_none_or(|(_, generation)| a.generation == generation)
+                })
+                .map(|a| a.participant.clone())
+            else {
+                return (false, Vec::new());
+            };
+            let Ok(mut effects) = s.project_topology(conversation, revision) else {
+                return (false, Vec::new());
+            };
+            if !connect_protocol::session_control::role_permits_rtp_source(role) {
+                match s.restrict_observer(&participant) {
+                    Ok(more) => effects.extend(more),
+                    Err(_) => return (false, effects),
+                }
+            }
+            self.project_role(connection.clone(), role);
+            (true, effects)
+        })
+        .unwrap_or(false)
+    }
+
     /// The identity behind an attached connection, from memory.
     pub(crate) fn owner_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
         self.owners
@@ -157,6 +277,11 @@ impl SessionRuntime {
         Some(Attached {
             runtime: runtime.clone(),
             identity: projected.identity.clone(),
+            initiator: projected
+                .origin
+                .as_ref()
+                .map(|(initiator, _)| initiator.clone()),
+            membership_epoch: projected.origin.as_ref().map(|(_, epoch)| *epoch),
             slot: projected.slot,
             conversation: projected.conversation.clone(),
             conversation_k: projections

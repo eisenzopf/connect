@@ -82,6 +82,7 @@ fn session() -> (Runtime, SlotRef, Arc<RouteView>) {
 
 fn replace(drain: Option<u64>) -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("r1"),
         digest: "r1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -149,11 +150,13 @@ fn routes_are_readable_without_the_owner_and_fences_apply_in_the_deciding_turn()
 #[test]
 fn a_cut_in_flight_publishes_the_post_cut_table_and_completion_makes_it_current() {
     let (runtime, slot, view) = session();
-    cut_in_flight(&runtime, slot, None);
+    let plan = cut_in_flight(&runtime, slot, None);
     // The incumbent still serves until the adapter switches.
     assert!(admits(&view, "laptop", "bob"));
     assert!(!admits(&view, "phone", "bob"));
-    let pending = view.pending(&o("r1")).expect("post-cut table published");
+    let pending = view
+        .pending(&plan.attempt)
+        .expect("post-cut table published");
     assert!(pending.admits(&c("phone"), &c("bob"), &t("audio")));
     assert!(pending.admits(&c("bob"), &c("phone"), &t("audio")));
     assert!(!pending.admits(&c("laptop"), &c("bob"), &t("audio")));
@@ -161,7 +164,7 @@ fn a_cut_in_flight_publishes_the_post_cut_table_and_completion_makes_it_current(
 
     runtime
         .turn(slot, 0, |s| {
-            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 20)
         })
         .unwrap()
         .unwrap();
@@ -173,19 +176,19 @@ fn a_cut_in_flight_publishes_the_post_cut_table_and_completion_makes_it_current(
     );
     assert_eq!(current.route_generation, pending.route_generation);
     assert!(current.sends(&c("phone")) && !current.sends(&c("laptop")));
-    assert!(view.pending(&o("r1")).is_none());
+    assert!(view.pending(&plan.attempt).is_none());
 }
 
 #[test]
 fn a_drain_keeps_the_old_device_receiving_in_both_tables() {
     let (runtime, slot, view) = session();
-    cut_in_flight(&runtime, slot, Some(500));
-    let pending = view.pending(&o("r1")).unwrap();
+    let plan = cut_in_flight(&runtime, slot, Some(500));
+    let pending = view.pending(&plan.attempt).unwrap();
     assert!(pending.admits(&c("bob"), &c("laptop"), &t("audio")));
     assert!(!pending.sends(&c("laptop")));
     runtime
         .turn(slot, 0, |s| {
-            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 20)
         })
         .unwrap()
         .unwrap();
@@ -196,14 +199,14 @@ fn a_drain_keeps_the_old_device_receiving_in_both_tables() {
 #[test]
 fn an_unpublished_cut_withdraws_its_pending_table() {
     let (runtime, slot, view) = session();
-    cut_in_flight(&runtime, slot, None);
+    let plan = cut_in_flight(&runtime, slot, None);
     runtime
         .turn(slot, 0, |s| {
-            s.complete_cut(&o("r1"), CutOutcome::Unpublished, 20)
+            s.complete_cut(&plan.attempt, CutOutcome::Unpublished, 20)
         })
         .unwrap()
         .unwrap();
-    assert!(view.pending(&o("r1")).is_none());
+    assert!(view.pending(&plan.attempt).is_none());
     assert!(
         admits(&view, "laptop", "bob"),
         "the incumbent keeps serving"
@@ -213,12 +216,12 @@ fn an_unpublished_cut_withdraws_its_pending_table() {
 #[test]
 fn a_revocation_while_the_cut_is_in_flight_withdraws_the_pending_table_at_once() {
     let (runtime, slot, view) = session();
-    cut_in_flight(&runtime, slot, None);
+    let plan = cut_in_flight(&runtime, slot, None);
     runtime
         .turn(slot, 0, |s| s.withdraw(&p("alice"), Withdrawal::Send, 1))
         .unwrap();
     assert!(
-        view.pending(&o("r1")).is_none(),
+        view.pending(&plan.attempt).is_none(),
         "the adapter cannot switch to a table built on the old grant"
     );
     assert!(!view.current().sends(&c("laptop")), "sending is fenced now");
@@ -239,13 +242,13 @@ fn fences_name_only_attachments_the_owner_knows() {
     let table = view.current();
     assert!(!table.fences_send("laptop") && !table.fences_receive("laptop"));
     assert!(!table.fences_send("unknown") && !table.fences_receive("unknown"));
-    cut_in_flight(&runtime, slot, None);
-    let pending = view.pending(&o("r1")).unwrap();
+    let plan = cut_in_flight(&runtime, slot, None);
+    let pending = view.pending(&plan.attempt).unwrap();
     assert!(pending.fences_send("laptop") && pending.fences_receive("laptop"));
     assert!(!pending.fences_send("phone") && !pending.fences_receive("phone"));
     runtime
         .turn(slot, 0, |s| {
-            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 20)
         })
         .unwrap()
         .unwrap();
@@ -265,14 +268,28 @@ fn fences_name_only_attachments_the_owner_knows() {
 #[test]
 fn a_draining_device_is_fenced_for_sending_only() {
     let (runtime, slot, view) = session();
-    cut_in_flight(&runtime, slot, Some(500));
+    let plan = cut_in_flight(&runtime, slot, Some(500));
     runtime
         .turn(slot, 0, |s| {
-            s.complete_cut(&o("r1"), CutOutcome::Published, 20)
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 20)
         })
         .unwrap()
         .unwrap();
     let table = view.current();
     assert!(table.fences_send("laptop"));
     assert!(!table.fences_receive("laptop"));
+}
+
+#[test]
+fn a_withdrawn_plan_cannot_retrieve_a_retry_table() {
+    let (runtime, slot, view) = session();
+    let first = cut_in_flight(&runtime, slot, None).attempt;
+    let second = runtime
+        .turn(slot, 20, |s| {
+            s.complete_cut(&first, CutOutcome::Unpublished, 20).unwrap();
+            s.begin_cut(&first.original, 21).unwrap().attempt
+        })
+        .unwrap();
+    assert!(view.pending(&first).is_none());
+    assert!(view.pending(&second).is_some());
 }

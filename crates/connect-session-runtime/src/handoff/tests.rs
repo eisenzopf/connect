@@ -124,6 +124,7 @@ fn applied(s: &mut Session, h: &mut Handoffs) -> OriginalId {
 
 fn handoff_request(original: &str, disposition: Disposition) -> HandoffRequest {
     HandoffRequest {
+        expected_revision: 1,
         original: o(original),
         digest: format!("d-{original}"),
         consultation: Some(o("k1")),
@@ -424,7 +425,17 @@ use crate::session::Withdrawal;
 
 fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<HandoffEffect> {
     applied(s, h);
-    let fx = accepted(h.handoff(s, handoff_request("h1", disposition)));
+    let mut request = handoff_request("h1", disposition);
+    request.durable = true;
+    let fx = accepted(h.handoff(s, request));
+    assert_eq!(
+        s.move_transition(&o("h1")),
+        Some("ORCH-HANDOFF/begin-linked")
+    );
+    assert!(matches!(
+        s.reserved(&o("h1")).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
     assert_eq!(
         fx[0],
         HandoffEffect::RecordIntent {
@@ -451,11 +462,10 @@ fn commit(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> Vec<Ha
     );
     let g = candidate_generation(s);
     s.observe_ready(&o("h1"), &tx(), g);
-    s.begin_cut(&o("h1"), 2).unwrap();
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
     // Under the cut in flight the floor still holds.
     assert_eq!(violation(s, h), None);
-    h.cut_completed(s, &o("h1"), CutOutcome::Published, 3)
-        .unwrap()
+    h.cut_completed(s, &h1, CutOutcome::Published, 3).unwrap()
 }
 
 #[test]
@@ -497,8 +507,8 @@ fn handoff_leave_retires_the_primary_and_honours_the_audience() {
     accepted(h.handoff(&mut s, req));
     let g = candidate_generation(&s);
     s.observe_ready(&o("h1"), &tx(), g);
-    s.begin_cut(&o("h1"), 2).unwrap();
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!s
         .edges()
@@ -519,9 +529,9 @@ fn handoff_that_does_not_publish_keeps_the_private_context() {
     accepted(h.handoff(&mut s, handoff_request("h1", Disposition::Observe)));
     let g = candidate_generation(&s);
     s.observe_ready(&o("h1"), &tx(), g);
-    s.begin_cut(&o("h1"), 2).unwrap();
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
     // Uncertain: still committing, still private.
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Uncertain, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Uncertain, 3)
         .unwrap();
     assert_eq!(
         h.phase(&o("k1")),
@@ -529,7 +539,7 @@ fn handoff_that_does_not_publish_keeps_the_private_context() {
     );
     assert_eq!(violation(&s, &h), None);
     // Reconciled as not published: preparing again, then cancelled.
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Unpublished, 4)
+    h.cut_completed(&mut s, &h1, CutOutcome::Unpublished, 4)
         .unwrap();
     assert_eq!(
         h.phase(&o("k1")),
@@ -591,7 +601,13 @@ fn plain_warm_handoff_goes_straight_to_the_executor() {
     req.consultation = None;
     req.to_connection = c("x");
     req.to = p("supervisor");
+    req.durable = true;
     let fx = accepted(h.handoff(&mut s, req));
+    assert_eq!(s.move_transition(&o("h1")), Some("ORCH-HANDOFF/begin"));
+    assert!(matches!(
+        s.reserved(&o("h1")).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
     assert!(matches!(
         fx[0],
         HandoffEffect::RecordIntent { linked: None, .. }
@@ -600,12 +616,12 @@ fn plain_warm_handoff_goes_straight_to_the_executor() {
 }
 
 /// Admit the linked handoff and start its cut; the cut is left in flight.
-fn cut_in_flight(s: &mut Session, h: &mut Handoffs, disposition: Disposition) {
+fn cut_in_flight(s: &mut Session, h: &mut Handoffs, disposition: Disposition) -> CutAttempt {
     applied(s, h);
     accepted(h.handoff(s, handoff_request("h1", disposition)));
     let g = candidate_generation(s);
     s.observe_ready(&o("h1"), &tx(), g);
-    s.begin_cut(&o("h1"), 2).unwrap();
+    s.begin_cut(&o("h1"), 2).unwrap().attempt
 }
 
 fn withdraw(s: &mut Session, h: &mut Handoffs, who: &str, what: Withdrawal) {
@@ -621,9 +637,9 @@ fn revocation_during_the_cut_is_not_undone_by_the_restoration() {
     // the handoff cut is in flight.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "supervisor", Withdrawal::Receive);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(
         !has(&s, "b", "x"),
@@ -635,9 +651,9 @@ fn revocation_during_the_cut_is_not_undone_by_the_restoration() {
     // The customer revoked during the cut: nothing is mapped to or from it.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "customer", Withdrawal::All);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!s
         .edges()
@@ -648,9 +664,9 @@ fn revocation_during_the_cut_is_not_undone_by_the_restoration() {
     // when the cut publishes, and no held route is mapped onto it.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "consultant", Withdrawal::All);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!s
         .edges()
@@ -665,9 +681,9 @@ fn a_send_withdrawal_during_the_cut_keeps_the_receive_route() {
     // consultant it was handed to; only its own sending stops.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "customer", Withdrawal::Send);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(has(&s, "b", "r"), "the muted customer lost the consultant");
     assert!(!has(&s, "r", "b") && !has(&s, "r", "a") && !has(&s, "r", "x"));
@@ -677,9 +693,9 @@ fn a_send_withdrawal_during_the_cut_keeps_the_receive_route() {
     // consultant.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "customer", Withdrawal::Receive);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(has(&s, "r", "b"));
     assert!(!has(&s, "b", "r"));
@@ -691,10 +707,10 @@ fn an_unreported_epoch_change_fails_closed() {
     // direction, so every route touching that participant is dropped.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     let epoch = s.epoch(&p("customer")) + 1;
     s.withdraw(&p("customer"), Withdrawal::Send, epoch);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!s
         .edges()
@@ -711,8 +727,8 @@ fn revocation_before_the_cut_drops_the_mapped_route() {
     withdraw(&mut s, &mut h, "supervisor", Withdrawal::Receive);
     let g = candidate_generation(&s);
     s.observe_ready(&o("h1"), &tx(), g);
-    s.begin_cut(&o("h1"), 2).unwrap();
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    let h1 = s.begin_cut(&o("h1"), 2).unwrap().attempt;
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!has(&s, "b", "x"));
     assert!(has(&s, "b", "r"));
@@ -749,6 +765,7 @@ fn revocation_while_a_return_waits_drops_the_restored_route() {
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -765,14 +782,14 @@ fn revocation_while_a_return_waits_drops_the_restored_route() {
     .unwrap();
     let g = s.attachment(&c("x2")).unwrap().generation;
     s.observe_ready(&o("m1"), &tx(), g);
-    s.begin_cut(&o("m1"), 2).unwrap();
+    let m1 = s.begin_cut(&o("m1"), 2).unwrap().attempt;
     accepted(h.return_to_retained(&mut s, return_request("ret1")));
     assert_eq!(h.return_phase(&o("ret1")), Some(&ReturnPhase::Restoring));
     // The customer is revoked while the return waits for the blocking cut.
     let epoch = s.epoch(&p("customer")) + 1;
     s.withdraw(&p("customer"), Withdrawal::All, epoch);
     h.withdrawn(&s, &p("customer"), Withdrawal::All);
-    h.cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+    h.cut_completed(&mut s, &m1, CutOutcome::Unpublished, 3)
         .unwrap();
     assert!(!has(&s, "a", "r") && !has(&s, "r", "a"));
     assert!(has(&s, "a", "x"));
@@ -902,6 +919,7 @@ fn an_automatic_return_blocked_by_a_cut_waits_for_that_cut() {
     let mut h = Handoffs::new(16);
     applied(&mut s, &mut h);
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -918,7 +936,7 @@ fn an_automatic_return_blocked_by_a_cut_waits_for_that_cut() {
     .unwrap();
     let g = s.attachment(&c("x2")).unwrap().generation;
     s.observe_ready(&o("m1"), &tx(), g);
-    s.begin_cut(&o("m1"), 2).unwrap();
+    let m1 = s.begin_cut(&o("m1"), 2).unwrap().attempt;
     let fx = h.binding_lost(&mut s, &o("k1"), &c("b"));
     assert!(!ended(&fx, "b"));
     assert_eq!(
@@ -927,7 +945,7 @@ fn an_automatic_return_blocked_by_a_cut_waits_for_that_cut() {
     );
     assert_eq!(violation(&s, &h), None);
     let fx = h
-        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+        .cut_completed(&mut s, &m1, CutOutcome::Unpublished, 3)
         .unwrap();
     assert!(ended(&fx, "b"));
     assert!(has(&s, "a", "r") && has(&s, "r", "a") && has(&s, "a", "x"));
@@ -969,12 +987,12 @@ fn revoking_a_private_party_while_a_handoff_waits_ends_the_context() {
     // outcome instead of going back to Active.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     let fx = h.binding_lost(&mut s, &o("k1"), &c("a"));
     assert!(!ended(&fx, "a"));
     assert!(!s.attachment(&c("a")).unwrap().sends);
     let fx = h
-        .cut_completed(&mut s, &o("h1"), CutOutcome::Unpublished, 3)
+        .cut_completed(&mut s, &h1, CutOutcome::Unpublished, 3)
         .unwrap();
     assert!(ended(&fx, "a"), "{fx:?}");
     assert!(!s
@@ -987,9 +1005,9 @@ fn revoking_a_private_party_while_a_handoff_waits_ends_the_context() {
     // successor.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     h.binding_lost(&mut s, &o("k1"), &c("b"));
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(!s
         .edges()
@@ -1003,10 +1021,10 @@ fn a_successor_revoked_during_a_leave_cut_settles_revoked_not_success() {
     // cut is in flight, and the cut publishes.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Leave);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Leave);
     h.binding_lost(&mut s, &o("k1"), &c("b"));
     let fx = h
-        .cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+        .cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     let rg = match s.phase(&o("h1")) {
         Some(MovePhase::Alone {
@@ -1151,6 +1169,7 @@ fn a_party_that_is_not_active_is_refused() {
     let mut s = fixture();
     s.attach(c("a2"), p("agent")).unwrap();
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1184,11 +1203,11 @@ fn an_unreported_change_after_a_reported_withdrawal_still_fails_closed() {
     // touching the customer is dropped.
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
     withdraw(&mut s, &mut h, "customer", Withdrawal::Receive);
     let epoch = s.epoch(&p("customer")) + 1;
     s.withdraw(&p("customer"), Withdrawal::Send, epoch);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert!(
         !has(&s, "r", "b"),
@@ -1221,11 +1240,12 @@ fn a_remote_already_held_by_another_consultation_is_refused() {
 
 /// A replace of the supervisor's device with its cut left in flight, which
 /// blocks any programme change for `x`.
-fn supervisor_cut_in_flight(s: &mut Session, original: &str, deadline: u64) {
+fn supervisor_cut_in_flight(s: &mut Session, original: &str, deadline: u64) -> CutAttempt {
     if s.attachment(&c("x2")).is_none() {
         s.attach(c("x2"), p("supervisor")).unwrap();
     }
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o(original),
         digest: format!("d-{original}"),
         variant: MoveVariant::ReplaceAttachment {
@@ -1242,7 +1262,7 @@ fn supervisor_cut_in_flight(s: &mut Session, original: &str, deadline: u64) {
     .unwrap();
     let g = s.attachment(&c("x2")).unwrap().generation;
     s.observe_ready(&o(original), &tx(), g);
-    s.begin_cut(&o(original), 2).unwrap();
+    s.begin_cut(&o(original), 2).unwrap().attempt
 }
 
 #[test]
@@ -1289,6 +1309,7 @@ fn an_original_the_executor_already_holds_cannot_be_reused() {
     s.admit_attachment(c("y"), p("other")).unwrap();
     s.admit_attachment(c("y2"), p("other")).unwrap();
     s.admit(MoveRequest {
+        expected_revision: 1,
         original: o("p1"),
         digest: "d-p1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1389,13 +1410,13 @@ fn a_blocked_apply_runs_when_the_blocking_cut_ends() {
     let mut h = Handoffs::new(16);
     accepted(h.consult(&s, consult_request("k1", false)));
     h.observe_ready(&o("k1"), &tx(), candidate_generation(&s));
-    supervisor_cut_in_flight(&mut s, "m1", 100);
+    let m1 = supervisor_cut_in_flight(&mut s, "m1", 100);
     let before = edges(&s);
     assert_eq!(h.apply(&mut s, &o("k1"), 3), Err(ApplyRefusal::Busy));
     assert_eq!(edges(&s), before, "nothing changed part-way");
     assert!(h.has_pending());
     let fx = h
-        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 4)
+        .cut_completed(&mut s, &m1, CutOutcome::Unpublished, 4)
         .unwrap();
     assert!(fx.iter().any(|x| matches!(
         x,
@@ -1416,9 +1437,9 @@ fn a_blocked_apply_runs_when_the_blocking_cut_ends() {
 fn a_blocked_handoff_restoration_runs_when_the_blocking_cut_ends() {
     let mut s = fixture();
     let mut h = Handoffs::new(16);
-    cut_in_flight(&mut s, &mut h, Disposition::Observe);
-    supervisor_cut_in_flight(&mut s, "m1", 100);
-    h.cut_completed(&mut s, &o("h1"), CutOutcome::Published, 3)
+    let h1 = cut_in_flight(&mut s, &mut h, Disposition::Observe);
+    let m1 = supervisor_cut_in_flight(&mut s, "m1", 100);
+    h.cut_completed(&mut s, &h1, CutOutcome::Published, 3)
         .unwrap();
     assert_eq!(
         h.phase(&o("k1")),
@@ -1428,7 +1449,7 @@ fn a_blocked_handoff_restoration_runs_when_the_blocking_cut_ends() {
     assert!(h.has_pending());
     assert_eq!(h.live_records(), 2, "the consultation and its link");
     let fx = h
-        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 4)
+        .cut_completed(&mut s, &m1, CutOutcome::Unpublished, 4)
         .unwrap();
     assert!(fx.contains(&HandoffEffect::StopHold {
         original: o("h1"),
@@ -1601,6 +1622,7 @@ fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
     applied(&mut s, &mut h);
     // The supervisor is moving to another device; its cut is in flight.
     let replace = MoveRequest {
+        expected_revision: 1,
         original: o("m1"),
         digest: "d-m1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -1617,7 +1639,7 @@ fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
     s.admit(replace).unwrap();
     let g = s.attachment(&c("x2")).unwrap().generation;
     s.observe_ready(&o("m1"), &tx(), g);
-    s.begin_cut(&o("m1"), 2).unwrap();
+    let m1 = s.begin_cut(&o("m1"), 2).unwrap().attempt;
     let before = edges(&s);
     let fx = accepted(h.return_to_retained(&mut s, return_request("ret1")));
     assert_eq!(fx.len(), 1, "only the intent: {fx:?}");
@@ -1627,7 +1649,7 @@ fn return_blocked_by_a_cut_in_flight_waits_for_that_cut_not_a_poll() {
     assert!(h.has_pending());
     // The cut does not publish: the restoration runs in that same turn.
     let fx = h
-        .cut_completed(&mut s, &o("m1"), CutOutcome::Unpublished, 3)
+        .cut_completed(&mut s, &m1, CutOutcome::Unpublished, 3)
         .unwrap();
     assert!(fx.contains(&HandoffEffect::CloseCandidate {
         original: o("ret1"),
@@ -1778,7 +1800,9 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                         CutOutcome::Uncertain,
                     ]);
                     let committing = h.links.contains_key(&o("h1"));
-                    let _ = h.cut_completed(&mut s, &o(m), outcome, now);
+                    if let Some(attempt) = s.issued_cut(&o(m)).cloned() {
+                        let _ = h.cut_completed(&mut s, &attempt, outcome, now);
+                    }
                     if committing && !h.consultations.contains_key(&o("k1")) {
                         handed_off += 1;
                     }
@@ -1818,6 +1842,7 @@ fn random_histories_keep_the_private_floor_and_the_indexes() {
                     // the supervisor starts a device move.
                     if rng.below(3) == 0 {
                         let _ = s.admit(MoveRequest {
+                            expected_revision: 1,
                             original: o("m1"),
                             digest: "d-m1".into(),
                             variant: MoveVariant::ReplaceAttachment {

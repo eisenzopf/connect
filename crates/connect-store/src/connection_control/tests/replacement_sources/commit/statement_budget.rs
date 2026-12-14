@@ -156,14 +156,19 @@ fn a_replacement_with_its_trigger_bodies_stays_within_budget() {
         "connection.replace top-level {top} executed trigger body statements {ran} total {}",
         top + ran
     );
+    assert!(triggers > 0 && ran > 0, "missing Store trigger trace");
     assert!(
         top + triggers <= REPLACE_WITH_TRIGGERS,
-        "{}",
+        "traced {}",
         top + triggers
     );
+    assert!(top + ran <= REPLACE_EXECUTED, "executed {}", top + ran);
 }
-/// Top-level plus trigger-body statements of one replacement.
-const REPLACE_WITH_TRIGGERS: u64 = u64::MAX;
+// Mac Store fixture at 4eea34a0. Count both the conservative estimate
+// (all bodies of fired triggers) and statements that actually executed.
+// The signed, end-to-end replacement has its own acceptance budget.
+const REPLACE_WITH_TRIGGERS: u64 = 479;
+const REPLACE_EXECUTED: u64 = 326;
 
 /// One replacement, from its prepared scene to the projected commit;
 /// `before` runs on the scene's Store first.
@@ -261,9 +266,8 @@ fn replace_wall_time() {
 }
 
 /// SQLite VM instructions on the primary connection for the same span as the
-/// trigger-body count above. Run alone with `--ignored`.
+/// trigger-body count above. Includes trigger predicates hidden from traces.
 #[test]
-#[ignore = "measurement"]
 fn replace_vm_steps() {
     let _exclusive = exclusive_unit_test();
     use crate::connection_control::tests::native_wire::offer_statements as counter;
@@ -297,6 +301,10 @@ fn replace_vm_steps() {
         steps.push(counter::finish_vm_steps(&m.f.store));
     }
     println!("connection.replace vm steps {steps:?}");
+    // The three isolated baseline trials took 30,840–30,845 steps.
+    for observed in steps {
+        assert!((1..=31_000).contains(&observed), "VM steps: {observed}");
+    }
 }
 
 /// So that a test may change any row.

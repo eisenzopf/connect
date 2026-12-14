@@ -1,0 +1,164 @@
+//! Production signed endpoints and real selected routes, with observation of the Session owner.
+#![recursion_limit = "256"]
+#![allow(clippy::unwrap_used)]
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use connect_client::{canonical::CanonicalClientConfig, ClientConfig};
+use connect_protocol::provisioning::*;
+use connect_server::{
+    canonical::{CanonicalServerConfig, RunningCanonicalServer},
+    cli::init,
+    config::ServerConfig,
+};
+use connect_store::Scope;
+use serde_json::{json, Value};
+use std::{path::Path, time::Duration};
+#[path = "support/canonical_listener_fixture.rs"]
+mod canonical_listener_fixture;
+use canonical_listener_fixture::*;
+#[path = "support/canonical_native_connections/identities.rs"]
+mod canonical_native_connections;
+#[path = "behaviour/replace_support.rs"]
+#[allow(dead_code)]
+mod replace_support;
+
+use connect_client::session_control::{Action, Request};
+use replace_support::{call, select_remote, topology_revision, Call, SESSION};
+use tokio::time::Instant;
+
+const OLD: &str = "codec-target";
+const RETAINED: &str = "codec-source";
+
+async fn pair(call: &Call, forward: bool, reverse: bool) -> (Option<u64>, Option<u64>) {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let actual = call
+            .f
+            .server
+            .service
+            .native_audio_pair_for_test(OLD, RETAINED);
+        if let Some((a, b)) = actual {
+            if a.is_some() == forward && b.is_some() == reverse {
+                return (a, b);
+            }
+        }
+        assert!(
+            Instant::now() < end,
+            "owner {actual:?}, wanted old-to-retained={forward} retained-to-old={reverse}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn finish(call: Call) {
+    call.old.shutdown().await.unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while call
+        .f
+        .server
+        .service
+        .native_audio_pair_for_test(OLD, RETAINED)
+        .is_some()
+    {
+        assert!(
+            Instant::now() < end,
+            "detached endpoint retained its original slot"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let _ = call.retained.shutdown().await;
+    call.f.server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selected_routes_are_directed_and_regrant_has_new_custody() {
+    let mut call = call().await;
+    let before = pair(&call, true, true).await;
+    assert_ne!(before.0, before.1);
+    assert!(call
+        .f
+        .server
+        .service
+        .native_audio_pair_for_test(OLD, OLD)
+        .is_none());
+    assert!(call
+        .f
+        .server
+        .service
+        .native_audio_pair_for_test(OLD, "absent")
+        .is_none());
+    select_remote(
+        &mut call.old,
+        &call.cid,
+        OLD,
+        "remove-voice",
+        "codec-voice",
+        2,
+        false,
+    )
+    .await;
+    let one = pair(&call, true, false).await;
+    assert_eq!(one.0, before.0, "the opposite selection was not changed");
+    select_remote(
+        &mut call.old,
+        &call.cid,
+        OLD,
+        "restore-voice",
+        "codec-voice",
+        3,
+        true,
+    )
+    .await;
+    let after = pair(&call, true, true).await;
+    assert_ne!(after.1, before.1);
+    finish(call).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observer_loses_only_its_send_routes_and_old_generation_stays_invalid() {
+    let mut call = call().await;
+    let before = pair(&call, true, true).await;
+    let client =
+        connect_client::sdk::Client::connect(call.observer.clone(), "tnt_default".parse().unwrap())
+            .await
+            .unwrap();
+    let options = connect_client::sdk::RequestOptions::new(Duration::from_secs(10)).unwrap();
+    let room = client
+        .conversation_by_id(call.cid.parse().unwrap())
+        .refresh(options.clone())
+        .await
+        .unwrap();
+    let peer = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id.as_str() == call.f.peer.identity_id)
+        .unwrap()
+        .id
+        .as_str()
+        .to_owned();
+    let _ = client.close(options).await;
+    for (step, role) in ["observer", "speaker"].iter().enumerate() {
+        let revision = topology_revision(&call).await;
+        call.old
+            .session_command(Request {
+                operation_id: format!("route-role-{step}"),
+                conversation_id: call.cid.clone(),
+                session_id: SESSION.into(),
+                by_participant: None,
+                expected_revision: Some(revision),
+                action: Action::Role {
+                    participant_id: peer.clone(),
+                    role: (*role).into(),
+                },
+            })
+            .await
+            .unwrap();
+        let active = pair(&call, true, step == 1).await;
+        if step == 1 {
+            assert_ne!(
+                active.1, before.1,
+                "role restoration reused an old selection"
+            );
+        }
+    }
+    finish(call).await;
+}

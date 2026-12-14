@@ -6,10 +6,9 @@
 //! per-Session timer or task.
 use crate::ids::{OriginalId, SessionId, TenantId};
 use crate::moves::TimerKind;
-use crate::session::{Effect, Session};
+use crate::session::{DeadlineChange, Effect, Session};
 use crate::slab::Slab;
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -26,6 +25,13 @@ pub struct SlotRef {
     shard: u32,
     index: u32,
     generation: u32,
+}
+
+impl SlotRef {
+    /// Stable index of the deadline queue for this slot.
+    pub fn shard(self) -> usize {
+        self.shard as usize
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,17 +52,45 @@ pub struct RuntimeStats {
     pub deadlines_fired: u64,
 }
 
-type Due = Reverse<(u64, u32, u32, TimerKind, OriginalId)>;
+type Due = (u64, u32, u32, TimerKind, OriginalId);
+
+#[derive(Default)]
+struct Deadlines(BTreeSet<Due>);
+
+impl Deadlines {
+    fn next(&self) -> Option<u64> {
+        self.0.first().map(|due| due.0)
+    }
+
+    fn apply(&mut self, slot: SlotRef, changes: Vec<DeadlineChange>) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        let previous = self.next();
+        for change in changes {
+            match change {
+                DeadlineChange::Arm(id, at, kind) => {
+                    self.0.insert((at, slot.index, slot.generation, kind, id));
+                }
+                DeadlineChange::Disarm(id, at, kind) => {
+                    self.0.remove(&(at, slot.index, slot.generation, kind, id));
+                }
+            }
+        }
+        self.next() != previous
+    }
+}
 
 #[derive(Default)]
 struct Shard {
     index: HashMap<SessionKey, (u32, u32)>,
     keys: HashMap<u32, SessionKey>,
     slab: Slab<Session>,
-    deadlines: BinaryHeap<Due>,
+    deadlines: Deadlines,
 }
 
 pub struct Runtime {
+    model: crate::RuntimeModel,
     shards: Box<[Mutex<Shard>]>,
     hasher: RandomState,
     receipt_capacity: usize,
@@ -67,8 +101,14 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(shards: usize, receipt_capacity: usize) -> Self {
+        Self::with_model(crate::RuntimeModel::compiled(), shards, receipt_capacity)
+    }
+
+    /// Open the runtime after validating the model shipped with the server.
+    pub fn with_model(model: crate::RuntimeModel, shards: usize, receipt_capacity: usize) -> Self {
         let shards = shards.clamp(1, 4096);
         Self {
+            model,
             shards: (0..shards).map(|_| Mutex::new(Shard::default())).collect(),
             hasher: RandomState::new(),
             receipt_capacity,
@@ -95,7 +135,9 @@ impl Runtime {
         if s.index.contains_key(&key) {
             return Err(RuntimeError::AlreadyOpen);
         }
-        let (index, generation) = s.slab.insert(Session::new(self.receipt_capacity));
+        let (index, generation) = s
+            .slab
+            .insert(Session::with_model(self.model, self.receipt_capacity));
         s.index.insert(key.clone(), (index, generation));
         s.keys.insert(index, key);
         Ok(SlotRef {
@@ -126,6 +168,18 @@ impl Runtime {
         now: u64,
         f: impl FnOnce(&mut Session) -> T,
     ) -> Result<T, RuntimeError> {
+        self.turn_with_deadline(slot, now, f)
+            .map(|(value, _)| value)
+    }
+
+    /// Return true when the shard's earliest deadline changed or was removed.
+    /// Derive this from the actual queue, even if the caller consumes effects.
+    pub fn turn_with_deadline<T>(
+        &self,
+        slot: SlotRef,
+        now: u64,
+        f: impl FnOnce(&mut Session) -> T,
+    ) -> Result<(T, bool), RuntimeError> {
         let mut guard = self.lock(slot.shard)?;
         let s = &mut *guard;
         let session = s
@@ -139,11 +193,7 @@ impl Runtime {
         let out = f(session);
         session.publish_routes();
         let due = session.take_scheduled();
-        for (original, at, timer) in due {
-            s.deadlines
-                .push(Reverse((at, slot.index, slot.generation, timer, original)));
-        }
-        Ok(out)
+        Ok((out, s.deadlines.apply(slot, due)))
     }
 
     /// Read-only turn (status, inspection).
@@ -158,6 +208,11 @@ impl Runtime {
 
     /// End and remove a Session. Its handle becomes stale immediately.
     pub fn close(&self, slot: SlotRef) -> Result<Vec<Effect>, RuntimeError> {
+        self.close_with_deadline(slot).map(|(effects, _)| effects)
+    }
+
+    /// Remove this incarnation's pending deadlines before its slot is reused.
+    pub fn close_with_deadline(&self, slot: SlotRef) -> Result<(Vec<Effect>, bool), RuntimeError> {
         let mut s = self.lock(slot.shard)?;
         let mut session = s
             .slab
@@ -168,43 +223,63 @@ impl Runtime {
         }
         let effects = session.end();
         session.publish_routes();
-        Ok(effects)
+        Ok((effects, s.deadlines.apply(slot, session.take_scheduled())))
     }
 
     /// Fire every deadline due at `now`, one bounded turn each. Entries for
     /// closed Sessions or already-finished moves are dropped without work.
     pub fn fire_due(&self, now: u64) -> Result<Vec<(SlotRef, Vec<Effect>)>, RuntimeError> {
         let mut fired = Vec::new();
-        for shard in 0..self.shards.len() as u32 {
-            let mut guard = self.lock(shard)?;
-            let s = &mut *guard;
-            while let Some(Reverse((at, ..))) = s.deadlines.peek() {
-                if *at > now {
-                    break;
-                }
-                let Reverse((_, index, generation, timer, original)) =
-                    s.deadlines.pop().expect("peeked");
-                let Some(session) = s.slab.get_mut(index, generation) else {
-                    continue;
-                };
-                let effects = session.expire(&original, timer, now);
-                session.publish_routes();
-                let due = session.take_scheduled();
-                self.fired.fetch_add(1, Ordering::Relaxed);
-                let slot = SlotRef {
-                    shard,
-                    index,
-                    generation,
-                };
-                for (o, at, timer) in due {
-                    s.deadlines.push(Reverse((at, index, generation, timer, o)));
-                }
-                if !effects.is_empty() {
-                    fired.push((slot, effects));
-                }
-            }
+        for shard in 0..self.shard_count() {
+            self.fire_shard_due(shard, now, &mut fired)?;
         }
         Ok(fired)
+    }
+
+    pub fn shard_count(&self) -> usize {
+        self.shards.len()
+    }
+
+    /// Drain only this queue and return its next deadline under the same
+    /// lock. An earlier admission after unlock requests a fresh wake.
+    pub fn fire_shard_due(
+        &self,
+        shard: usize,
+        now: u64,
+        fired: &mut Vec<(SlotRef, Vec<Effect>)>,
+    ) -> Result<Option<u64>, RuntimeError> {
+        let mut guard = self
+            .shards
+            .get(shard)
+            .ok_or(RuntimeError::Stale)?
+            .lock()
+            .map_err(|_| RuntimeError::Poisoned)?;
+        let shard = shard as u32;
+        let s = &mut *guard;
+        while let Some(at) = s.deadlines.next() {
+            if at > now {
+                break;
+            }
+            let (_, index, generation, timer, original) =
+                s.deadlines.0.pop_first().expect("peeked");
+            let Some(session) = s.slab.get_mut(index, generation) else {
+                continue;
+            };
+            let effects = session.expire(&original, timer, now);
+            session.publish_routes();
+            let due = session.take_scheduled();
+            self.fired.fetch_add(1, Ordering::Relaxed);
+            let slot = SlotRef {
+                shard,
+                index,
+                generation,
+            };
+            s.deadlines.apply(slot, due);
+            if !effects.is_empty() {
+                fired.push((slot, effects));
+            }
+        }
+        Ok(s.deadlines.next())
     }
 
     pub fn stats(&self) -> RuntimeStats {

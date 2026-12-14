@@ -50,9 +50,11 @@ fn accepted_handoff_get_and_planner_share_readers_and_get_uses_no_sql_writer() {
     external.execute_batch("BEGIN IMMEDIATE").unwrap();
     let view = f
         .store
-        .observe_operation_get(&f.keys[0], &claim, Some(&peer));
+        .observe_operation_get_with_recovery(&f.keys[0], &claim, Some(&peer));
     external.execute_batch("ROLLBACK").unwrap();
-    let record = view.unwrap().operation;
+    let (view, recovered) = view.unwrap();
+    assert!(!recovered);
+    let record = view.operation;
     assert_eq!(record.record_id, origin.record_id());
     assert_eq!(record.state, OperationState::Accepted);
     assert_eq!(record.revision, 0);
@@ -125,14 +127,23 @@ fn accepted_handoff_get_crossing_original_expiry_requires_fresh_recovery_writer(
     drop(peer);
     let (claim, peer) = peer_get(&f, &request);
     assert!(!Store::peer_scopes(&peer).held_write_scopes().is_empty());
-    let recovered = f
+    let (snapshot, changed) = f
         .store
-        .observe_operation_get(&f.keys[0], &claim, Some(&peer))
-        .unwrap()
-        .operation;
+        .observe_operation_get_with_recovery(&f.keys[0], &claim, Some(&peer))
+        .unwrap();
+    assert!(changed, "expiry recovery must wake observers");
+    let recovered = snapshot.operation;
     assert_eq!(recovered.record_id, original.record_id);
     assert_eq!(recovered.state, OperationState::Failed);
     assert!(recovered.effects.is_empty());
+    drop(peer);
+    let (claim, peer) = peer_get(&f, &request);
+    let (stable, changed) = f
+        .store
+        .observe_operation_get_with_recovery(&f.keys[0], &claim, Some(&peer))
+        .unwrap();
+    assert_eq!(stable.operation, recovered);
+    assert!(!changed, "the same terminal result must not wake observers");
 }
 
 fn command_for(

@@ -28,6 +28,25 @@ impl State {
                     FunctionFlags::SQLITE_UTF8,
                     move |context| {
                         let relation: String = context.get(0)?;
+                        // Reuse the existing typed row footprint, even when
+                        // no RTP route or handoff owner is currently enrolled.
+                        if matches!(
+                            relation.as_str(),
+                            "owner-session" | "session" | "session-participant"
+                        ) {
+                            let sid: String = context.get(1)?;
+                            if let Ok(mut slot) = state.slot.lock() {
+                                slot.pending_changes.session(sid);
+                            }
+                        }
+                        if matches!(
+                            relation.as_str(),
+                            "participant" | "endpoint" | "owner-endpoint" | "conversation"
+                        ) {
+                            if let Ok(mut slot) = state.slot.lock() {
+                                slot.pending_changes.session_authority = true;
+                            }
+                        }
                         if relation.starts_with("owner-")
                             && state
                                 .registry
@@ -130,6 +149,25 @@ impl State {
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
+        if let Some(owner) = &slot.owner {
+            if owner.credential_generations.invalidate(&changes).is_err() {
+                return true;
+            }
+            if owner
+                .memberships
+                .suspend(&changes, &mut slot.membership_changes)
+                .is_err()
+            {
+                return true;
+            }
+        }
+        if registry
+            .endpoints
+            .suspend(&changes, &mut slot.endpoint_changes)
+            .is_err()
+        {
+            return true;
+        }
         if registry
             .session_owners
             .suspend_affected(&changes, &mut slot.owner_suspended)
@@ -287,6 +325,9 @@ fn fact(table: &str, media_ceiling: MediaCeiling) -> Option<Fact> {
                 "address",
                 "capabilities_json",
                 "verification_state",
+                "revision",
+                "route_owner_id",
+                "secret_ref",
             ],
         ),
         "conversations" => ("conversation", "id", None, &["id", "tenant_id", "closed"]),

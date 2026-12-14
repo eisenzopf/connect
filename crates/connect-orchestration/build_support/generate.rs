@@ -1,3 +1,5 @@
+#[path = "guard_values.rs"]
+mod guard_values;
 use super::model::{operand, Chart, Event, Kind, Row};
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -647,6 +649,7 @@ fn typed_group(
         .unwrap();
     }
     writeln!(rust, "}}").unwrap();
+    guard_values::generate(rust, m, &rows, &guards)?;
     writeln!(
         rust,
         "/// Same decision as `Model::decide_typed` for this group, with typed\n/// state and caller-supplied guard results. No allocation.\npub fn step(state: State, event: Event, guards: &impl Guards) -> Result<(State, Step), Refusal> {{\nmatch event {{"

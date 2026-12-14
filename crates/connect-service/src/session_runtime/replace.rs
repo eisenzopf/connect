@@ -10,17 +10,25 @@
 //! Authorization is granted from owner state at admission. One fresh durable
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
+#[path = "replace_audio.rs"]
+pub(crate) mod audio;
+#[path = "replace_adapter.rs"]
+pub(crate) mod adapter;
+#[path = "replace_index.rs"]
+mod index;
+#[path = "replace_peer.rs"]
+mod peer;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
 };
-use super::{Admitted, Carriers, DurableOutcome, SessionRuntime};
+use super::{Carriers, DurableOutcome, SessionRuntime};
 use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant, OriginalId,
-    ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
+    ConnectionId, CutAttempt, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant,
+    OriginalId, ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use connect_media::replace::live::{CurrentMembership, LiveCredential, ReplaceOrigin};
@@ -87,6 +95,7 @@ pub(crate) struct ReplaceGrant {
 /// Session owner; none of it is read back from the Store.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReplaceScope {
+    pub(crate) native: Option<Arc<crate::canonical_media::owner_move::NativeMove>>,
     pub(crate) request: Option<connect_protocol::transitions::TransitionRequest>,
     pub(crate) retained: Option<ConnectionId>,
     pub(crate) candidate: Option<String>,
@@ -229,6 +238,7 @@ impl Live {
 /// What a snapshot copies out of one live entry before reading the owner
 /// (the carriers' lock is never held across an owner read).
 struct Held {
+    record_id: Option<String>,
     revision: u64,
     slot: SlotRef,
     participant: ParticipantId,
@@ -250,6 +260,7 @@ impl Held {
     fn of(l: &Live) -> Self {
         Self {
             revision: l.revision,
+            record_id: l.accepted.as_ref().map(|a| a.record_id.clone()),
             slot: l.slot,
             participant: l.participant.clone(),
             old: l.old.clone(),
@@ -286,7 +297,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
     owner: OnceLock<Weak<SessionRuntime>>,
-    live: Mutex<HashMap<OriginalId, Live>>,
+    live: Mutex<index::Index>,
     /// Protected room for every admitted replace's terminal facts.
     capacity: Mutex<CapacityLedger<OriginalId>>,
     budgets: Arc<dyn CapacityBudgets>,
@@ -319,7 +330,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             media,
             fresh,
             owner: OnceLock::new(),
-            live: Mutex::new(HashMap::new()),
+            live: Mutex::new(index::Index::default()),
             capacity: Mutex::new(CapacityLedger::new()),
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
@@ -339,14 +350,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let Some(held) = held else {
             return ReplaceLive::assemble(OwnerSnapshot {
                 original: original.as_str().to_owned(),
-                leases: self.lease_snapshot(),
+                leases: self.lease_snapshot(original),
                 ..OwnerSnapshot::default()
             });
         };
         let membership = self.membership(held.slot, &held.participant, &held.old);
-        let scope = membership
-            .as_ref()
-            .and_then(|m| self.owner_scope(original, &held, m));
+        let scope = membership.as_ref().and_then(|m| self.owner_scope(&held, m));
         let side = self
             .targets
             .lock()
@@ -356,7 +365,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         assemble(
             original,
             &held,
-            self.lease_snapshot(),
+            self.lease_snapshot(original),
             membership,
             scope,
             side,
@@ -365,23 +374,19 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 
     fn lease_snapshot(
         &self,
+        original: &OriginalId,
     ) -> std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64> {
         self.leases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .snapshot()
+            .for_original(original.as_str())
     }
 
     /// The owner-held half of the context: the participant's current
     /// membership and the source and retained attachments as the Session
     /// owner and the registry's projection hold them now. None when either
     /// attachment is gone, belongs to someone else, or has no public ID.
-    fn owner_scope(
-        &self,
-        original: &OriginalId,
-        held: &Held,
-        membership: &CurrentMembership,
-    ) -> Option<OwnerScope> {
+    fn owner_scope(&self, held: &Held, membership: &CurrentMembership) -> Option<OwnerScope> {
         let owner = self.owner()?;
         let retained = held.scope.retained.clone()?;
         let (source_generation, retained_generation) = owner
@@ -397,7 +402,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .ok()
             .flatten()?;
         Some(OwnerScope {
-            operation_record_id: original.as_str().to_owned(),
+            operation_record_id: held.record_id.clone()?,
             conversation_id: held.conversation.clone(),
             session_id: held.session.clone(),
             participant_id: membership.participant_id.clone(),
@@ -688,7 +693,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         self.capacity().held(Scope::Tenant(tenant))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OriginalId, Live>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, index::Index> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -824,12 +829,14 @@ fn assemble(
         original: original.as_str().to_owned(),
         revision: held.revision,
         leases,
-        origin: held.scope.request.clone().map(|request| ReplaceOrigin {
-            record_id: original.as_str().to_owned(),
-            request,
-            credential: held.credential.clone(),
-            digest: held.digest.clone(),
-        }),
+        origin: held.scope.request.clone().zip(held.record_id.clone()).map(
+            |(request, record_id)| ReplaceOrigin {
+                record_id,
+                request,
+                credential: held.credential.clone(),
+                digest: held.digest.clone(),
+            },
+        ),
         credential: Some(LiveCredential {
             credential_id: held.credential.clone(),
             identity_id: held.identity.clone(),
@@ -894,7 +901,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
         // Committing and the takeover attempt are durable before anything is
         // sent; the fresh check, when needed, runs in the same blocking step.
-        let original = plan.original.clone();
+        let original = plan.attempt.original.clone();
         let (accepted, credential, fresh) = {
             let live = self.lock();
             match live.get(&original) {
@@ -912,10 +919,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let media = self.media.clone();
         let authority = self.fresh.clone();
         let owner = self.owner.get().cloned();
+        let stamp = &plan.attempt;
         let attempt = ExternalAttempt {
-            id: format!("{}:takeover:{}", original, plan.route_generation),
+            id: format!(
+                "{}:takeover:{}:{}",
+                original, stamp.route_generation, stamp.sequence
+            ),
             provider: "device-takeover",
-            idempotency_key: format!("{}:{}", original, plan.route_generation),
+            idempotency_key: format!("{}:{}:{}", original, stamp.route_generation, stamp.sequence),
         };
         let send = move || {
             let allowed = !fresh || authority.still_authorized(&credential);
@@ -931,8 +942,8 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
             } else if let Some(owner) = owner.and_then(|w| w.upgrade()) {
                 // Not sent: definitely unpublished. A revoked grant ends the
                 // move; an unrecorded attempt leaves it to its deadline.
-                let _ = owner.complete_cut(slot, &original, CutOutcome::Unpublished);
-                if !allowed {
+                let completed = owner.complete_cut(slot, &plan.attempt, CutOutcome::Unpublished);
+                if !allowed && matches!(completed, Ok(Ok(()))) {
                     let _ = owner.turn(slot, |s| ((), s.cancel(&original).unwrap_or_default()));
                 }
             }
@@ -949,14 +960,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     return DurableOutcome::Refused;
                 };
                 match self.sink.accept(&record) {
-                    Ok(Accept::New(accepted)) => {
-                        if let Some(entry) = self.lock().get_mut(original) {
-                            entry.created_at = accepted.created_at;
-                            entry.accepted = Some(accepted);
-                            entry.settle_accept(None);
-                        }
-                        DurableOutcome::Committed
-                    }
+                    Ok(Accept::New(accepted)) => self.lock().accept(original, accepted),
                     Ok(Accept::Replay(existing)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
@@ -993,7 +997,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     .and_then(|l| l.result_json.clone());
                 self.finish(original, finish_for(state, result))
             }
-            Effect::Reconcile { original, .. } => self.finish(original, Finish::Unknown),
+            Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),
             // The finish carries every outcome; a reservation has nothing
             // else to release.
             _ => DurableOutcome::Committed,
@@ -1012,6 +1016,15 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
 /// lost): handed to the media path in place of any polling.
 impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
+        if let OwnerEvent::CutResult { attempt, outcome } = &event {
+            let Some(owner) = self.owner.get().and_then(Weak::upgrade) else {
+                return;
+            };
+            if !matches!(owner.complete_cut(slot, attempt, *outcome), Ok(Ok(()))) {
+                // Never forward a stale result to a leg handling a retry.
+                return;
+            }
+        }
         let original = OriginalId::new(event.original()).ok();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.event(slot, event, &live);
@@ -1122,6 +1135,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         submit: ReplaceSubmit,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
         if !grant.may_replace
+            || grant
+                .credential_expires_at
+                .is_none_or(|until| until <= chrono::Utc::now().timestamp())
             || grant.identity != grant.participant_identity
             || grant.identity != grant.target_identity
             || grant.identity != submit.key.owner
@@ -1129,12 +1145,30 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             return Err(ReplaceRefusal::Forbidden);
         }
-        let original =
-            OriginalId::new(&submit.key.operation).map_err(|_| ReplaceRefusal::Invalid)?;
+        let session = super::session_key(Some(&submit.key.tenant), &submit.session)
+            .ok_or(ReplaceRefusal::Forbidden)?;
+        if self.owner.resolve(&session).ok() != Some(slot)
+            || !self
+                .owner
+                .read(slot, |s| {
+                    s.conversation() == Some(submit.conversation.as_str())
+                })
+                .unwrap_or(false)
+        {
+            return Err(ReplaceRefusal::Forbidden);
+        }
+        let expected_revision = submit
+            .named
+            .expected_revision
+            .ok_or(ReplaceRefusal::Invalid)?;
+        let original = submit.key.replacement_id().ok_or(ReplaceRefusal::Invalid)?;
         {
             let mut live = self.carriers.lock();
             if let Some(existing) = live.get(&original) {
-                if existing.record.digest != submit.digest || existing.record.key != submit.key {
+                if existing.record.digest != submit.digest
+                    || existing.record.key != submit.key
+                    || existing.slot != slot
+                {
                     return Err(ReplaceRefusal::Conflict);
                 }
             } else {
@@ -1209,7 +1243,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         tenant: submit.key.tenant.clone(),
                         may_replace: grant.may_replace,
                         credential_expires_at: grant.credential_expires_at,
-                        target: None,
+                        target: submit.scope.native.as_ref().map(|plan| plan.target()),
                         route: None,
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
@@ -1219,41 +1253,44 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 );
             }
         }
-        // The successor may receive exactly what the incumbent receives now.
-        let old = submit.old.clone();
-        let new = submit.new.clone();
-        let participant = submit.participant.clone();
-        let grant_sources: BTreeSet<ConnectionId> = self
-            .owner
-            .turn(slot, |s| {
-                let _ = s.attach(new.clone(), participant.clone());
-                let sources = s
-                    .edges()
-                    .filter(|e| e.receiver == old && e.source != new)
-                    .map(|e| e.source.clone())
-                    .collect();
-                (sources, Vec::new())
-            })
-            .map_err(|_| ReplaceRefusal::Stopped)?;
+        // Resolve receive permissions, attach the candidate and decide in
+        // one owner turn. A rejected intent leaves no unowned candidate.
         let request = MoveRequest {
+            expected_revision,
             original: original.clone(),
-            digest: submit.digest.clone(),
+            digest: submit.digest,
             variant: MoveVariant::ReplaceAttachment {
                 participant: submit.participant,
                 old: submit.old,
                 new: submit.new,
             },
             required: submit.required,
-            deadline: self.owner.now() + submit.within,
+            deadline: self
+                .owner
+                .now()
+                .saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                    let remaining = plan
+                        .deadline
+                        .saturating_duration_since(tokio::time::Instant::now());
+                    submit
+                        .within
+                        .min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+                })),
             drain: None,
             durable: true,
-            successor_may_receive: grant_sources,
+            successor_may_receive: Default::default(),
         };
-        let refused = match self.owner.admit(slot, request) {
-            Ok(Ok(Admitted::Accepted | Admitted::Replay(_))) => {
-                return Ok(self.status(slot, &original))
-            }
-            Ok(Err(MoveError::Conflict)) => ReplaceRefusal::Conflict,
+        let decision = self
+            .owner
+            .turn(slot, |s| match s.admit_replacement(request) {
+                Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
+                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => (Ok(()), Vec::new()),
+                Err(refused) => (Err(refused), Vec::new()),
+            });
+        let refused = match decision {
+            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
+            Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
             Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
             Ok(Err(_)) => ReplaceRefusal::Invalid,
             Err(_) => ReplaceRefusal::Stopped,
@@ -1398,18 +1435,15 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .and_then(|entry| entry.accept_refused)
     }
 
-    /// The live replace `owner` submitted as `operation`, with its Session
-    /// and the scope its record names. Another owner's replace is not found.
+    /// Resolve the original under its exact tenant, principal and public ID.
     pub(crate) fn find(
         &self,
-        owner: &str,
-        operation: &str,
+        key: &OperationKey,
     ) -> Option<(OriginalId, SlotRef, super::replace_submit::Named)> {
-        let original = OriginalId::new(operation).ok()?;
+        let original = key.replacement_id()?;
         let live = self.carriers.lock();
         let entry = live.get(&original)?;
-        (entry.record.key.owner == owner)
-            .then(|| (original.clone(), entry.slot, entry.named.clone()))
+        (&entry.record.key == key).then(|| (original, entry.slot, entry.named.clone()))
     }
 
     /// The stored record of a replace this process does not hold live
@@ -1457,8 +1491,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         }
     }
 
-    pub(crate) fn complete_cut(&self, slot: SlotRef, original: &OriginalId, outcome: CutOutcome) {
-        let _ = self.owner.complete_cut(slot, original, outcome);
+    pub(crate) fn complete_cut(&self, slot: SlotRef, attempt: &CutAttempt, outcome: CutOutcome) {
+        self.carriers.deliver(
+            slot,
+            OwnerEvent::CutResult {
+                attempt: attempt.clone(),
+                outcome,
+            },
+        );
     }
 
     /// The authorized Session role of the participant behind `connection`
@@ -1466,35 +1506,21 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// takes it, and every live replace moving that attachment is told
     /// through [`OwnerEvent::RoleChanged`]; its next snapshot carries the
     /// new role. An unattached connection projects nothing.
-    pub(crate) fn role_changed(&self, connection: &ConnectionId, role: &str) {
-        if self.owner.owner_of(connection).is_none() {
-            return;
-        }
-        self.owner.project_role(connection.clone(), role);
-        let moving: Vec<(OriginalId, SlotRef, ParticipantId)> = self
-            .carriers
-            .lock()
-            .iter()
-            .filter(|(_, l)| &l.old == connection && l.finished.is_none())
-            .map(|(o, l)| (o.clone(), l.slot, l.participant.clone()))
-            .collect();
-        for (original, slot, participant) in moving {
-            self.carriers.deliver(
-                slot,
-                OwnerEvent::RoleChanged {
-                    original: original.as_str().to_owned(),
-                    participant: participant.as_str().to_owned(),
-                    role: role.to_owned(),
-                },
-            );
-        }
+    pub(crate) fn role_changed(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+    ) {
+        self.role_changed_at(connection, conversation, revision, role, None);
     }
 
     /// The target device left or lost its authority before or after the cut.
     pub(crate) fn target_lost(&self, slot: SlotRef, connection: &ConnectionId) {
         // The target memory goes with it: a later readiness or start finds
         // no allocation, and the leases it held are no longer current.
-        self.carriers.forget_target(connection);
+        self.carriers.forget_target(slot, connection);
         let _ = self.owner.project_detach(slot, connection);
     }
 
@@ -1548,16 +1574,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             live.remove(original);
             drop(live);
             self.carriers
-                .targets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(original);
+                .release_targets(std::iter::once(original.clone()));
         }
     }
 }
 
 #[path = "replace_target.rs"]
-mod target;
+pub(crate) mod target;
 
 #[cfg(test)]
 #[path = "replace_tests.rs"]

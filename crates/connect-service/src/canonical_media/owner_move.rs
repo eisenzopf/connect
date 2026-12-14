@@ -1,0 +1,393 @@
+//! Native device replacement under the Session owner. Preparation is local
+//! to Core. Only the executor can promote a still-current preparation.
+use super::*;
+use crate::canonical_runtime::Runtime;
+use crate::session_runtime::replace_submit::Admission;
+use connect_protocol::{transitions::TransitionIntent, Error, Result};
+use connect_session_runtime::{OriginalId, SlotRef};
+use connect_store::VerifiedEndpoint;
+use rvoip_core::ids::ParticipantId;
+use rvoip_core::orchestrator::participant_control::{
+    ControlResult as ParticipantResult, DeviceReplacementPreparation, ParticipantControlError,
+    ParticipantReplacementAuthority, ParticipantReplacementControl, ParticipantReplacementLease,
+    ParticipantReplacementScope, ReplacementPhase,
+};
+use rvoip_core::participant_transitions::{
+    EndpointConfirmationPolicy, ParticipantReplacementMutation,
+};
+use std::sync::OnceLock;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) struct NativeMove {
+    runtime: Weak<Runtime>,
+    pub(crate) source: Arc<Connection>,
+    pub(crate) retained: Arc<Connection>,
+    pub(crate) endpoint: Arc<VerifiedEndpoint>,
+    pub(crate) credential: crate::StoreCredentialBinding,
+    pub(super) controller: connect_store::RuntimeCredentialWitness,
+    pub(super) edges: super::owner_routes::Directions,
+    pub(crate) slot: SlotRef,
+    pub(crate) original: OriginalId,
+    pub(crate) candidate: ConnectionId,
+    pub(crate) deadline: Instant,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) prepared: OnceLock<Arc<DeviceReplacementPreparation>>,
+    pub(super) allocated: OnceLock<super::owner_allocation::Allocation>,
+    pub(super) started: OnceLock<Arc<super::owner_start::Started>>,
+    pub(super) audio:
+        OnceLock<Arc<crate::session_runtime::replace_participant_control::RvoipParticipantControl>>,
+}
+
+impl std::fmt::Debug for NativeMove {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeMove").finish_non_exhaustive()
+    }
+}
+
+impl NativeMove {
+    /// Resolve the caller, both media owners and the provisioned endpoint
+    /// before the durable acceptance. The request cannot supply principals.
+    pub(crate) fn capture(
+        runtime: &Arc<Runtime>,
+        credential: &crate::StoreCredentialBinding,
+        controller: connect_store::RuntimeCredentialWitness,
+        admission: &mut Admission,
+    ) -> Result<()> {
+        use connect_protocol::provisioning::EndpointTransport;
+        let submit = &mut admission.submit;
+        let request = submit.scope.request.as_ref().ok_or_else(Error::forbidden)?;
+        let TransitionIntent::Replace {
+            endpoint_id: Some(id),
+            ..
+        } = &request.intent
+        else {
+            return Ok(());
+        };
+        let endpoint = runtime
+            .endpoints
+            .verified(id)
+            .ok_or_else(Error::forbidden)?;
+        let authority = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
+        let actor = &credential.actor;
+        if endpoint.tenant != credential.tenant_id
+            || endpoint.identity != actor.identity_id
+            || actor.identity_id != submit.key.owner
+            || !actor.permits("connection.replace")
+            || !actor.permits_recipient(&authority.initiator_identity)
+            || !actor.permits_recipient(&authority.retained_identity)
+            || !actor.permits_recipient(&endpoint.route_owner)
+        {
+            return Err(Error::forbidden());
+        }
+        if !matches!(
+            endpoint.transport,
+            EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+        ) {
+            return Ok(());
+        }
+        let get = |id: &connect_session_runtime::ConnectionId| {
+            runtime
+                .media
+                .entry(&ConnectionId::from_string(id.as_str()))
+                .map_err(|_| Error::forbidden())
+        };
+        let source = get(&submit.old)?;
+        let retained = get(submit
+            .scope
+            .retained
+            .as_ref()
+            .ok_or_else(Error::forbidden)?)?;
+        if source.principal.subject != actor.identity_id
+            || retained.principal.subject != authority.retained_identity
+            || source.origin.membership_epoch() != authority.actor_epoch
+            || source.origin.participant_id() != authority.actor_participant_id
+            || source.origin.connection_id() != authority.source_connection_id
+            || retained.origin.connection_id() != authority.retained_connection_id
+            || source.original_view.connection.endpoint_id == *id
+        {
+            return Err(Error::forbidden());
+        }
+        for conn in [&source, &retained] {
+            if conn.origin.session_id() != request.session_id
+                || conn.origin.conversation_id() != request.conversation_id
+                || conn.original_view.session.initiator_identity != authority.initiator_identity
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        let original = submit.key.replacement_id().ok_or_else(Error::forbidden)?;
+        // Preserve the existing native preparation window across all waits.
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let plan = Arc::new(Self {
+            runtime: Arc::downgrade(runtime),
+            source,
+            retained,
+            endpoint,
+            credential: credential.clone(),
+            controller,
+            edges: super::owner_routes::Directions::capture(
+                runtime,
+                admission.slot,
+                &submit.old,
+                submit
+                    .scope
+                    .retained
+                    .as_ref()
+                    .ok_or_else(Error::forbidden)?,
+            )?,
+            slot: admission.slot,
+            original,
+            candidate: ConnectionId::from_string(submit.new.as_str()),
+            deadline,
+            cancel: runtime.stop.child_token(),
+            prepared: OnceLock::new(),
+            allocated: OnceLock::new(),
+            started: OnceLock::new(),
+            audio: OnceLock::new(),
+        });
+        plan.current()?;
+        submit.scope.native = Some(plan);
+        Ok(())
+    }
+
+    pub(crate) fn current(&self) -> Result<Arc<Runtime>> {
+        let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
+        if self.cancel.is_cancelled()
+            || Instant::now() >= self.deadline
+            || self.credential.actor.expires_at <= chrono::Utc::now().timestamp()
+            || !self.controller.current()
+            || !runtime.endpoints.current(&self.endpoint)
+            || self.allocated.get().is_some_and(|a| {
+                !a.session.current()
+                    || !a.credentials.current()
+                    || a.physical
+                        .upgrade()
+                        .is_none_or(|p| p.lifetime.is_cancelled())
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        for bound in [&self.source, &self.retained] {
+            let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
+            let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+            let (slot, generation) = bound
+                .owner_attachment
+                .get()
+                .copied()
+                .ok_or_else(Error::forbidden)?;
+            let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+            let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
+                .map_err(|_| Error::forbidden())?;
+            if slot != self.slot
+                || owner
+                    .read(slot, |s| {
+                        s.attachment(&attachment).is_some_and(|a| {
+                            a.generation == generation
+                                && a.participant.as_str() == bound.origin.participant_id()
+                                && matches!(
+                                    a.state,
+                                    connect_session_runtime::AttachmentState::Active
+                                )
+                                && s.permit_of(&a.participant)
+                                    .is_some_and(|p| p.epoch == bound.origin.membership_epoch())
+                        })
+                    })
+                    .ok()
+                    != Some(true)
+                || !Arc::ptr_eq(bound, &entry)
+                || !runtime.native_connection_live(&id)
+                || !runtime.media.connection_lifetime_current(
+                    &bound.origin,
+                    Some(&bound.lifetime_binding().map_err(|_| Error::forbidden())?),
+                )?
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(runtime)
+    }
+
+    pub(crate) fn discard(&self) {
+        self.cancel.cancel();
+        if let Some(audio) = self.audio.get() {
+            audio.forget(self.original.as_str());
+        }
+        if let Some(handle) = self.prepared.get() {
+            handle.cancel();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Preparation {
+    pub(super) plan: Arc<NativeMove>,
+    intent: ParticipantReplacementMutation,
+    role: String,
+}
+
+impl NativeMove {
+    pub(crate) fn target(&self) -> connect_media::replace::TargetEndpoint {
+        let endpoint = &self.endpoint;
+        connect_media::replace::TargetEndpoint {
+            endpoint_id: endpoint.id.clone(),
+            endpoint_revision: endpoint.revision,
+            device_id: endpoint.device.clone(),
+            device_kind: endpoint.device_kind.clone(),
+            device_platform: endpoint.device_platform.clone(),
+            transport: endpoint.transport.clone(),
+            address: endpoint.address.clone(),
+            capabilities: endpoint.capabilities.clone(),
+            secret_ref: endpoint.secret_ref.clone(),
+            route_owner_id: endpoint.route_owner.clone(),
+        }
+    }
+
+    pub(crate) fn reserve(self: &Arc<Self>, record_id: &str, role: &str) -> Result<()> {
+        let runtime = self.current()?;
+        let session = SessionId::from_string(self.source.origin.session_id());
+        let expected_revision = runtime
+            .core
+            .try_participant_revision(&session)
+            .map_err(crate::canonical_runtime::participant_observation_error)?;
+        let intent = ParticipantReplacementMutation {
+            operation_id: record_id.to_owned(),
+            correlation_id: record_id.to_owned(),
+            expected_revision,
+            participant: ParticipantId::from_string(self.source.origin.participant_id()),
+            source: ConnectionId::from_string(self.source.origin.runtime_connection_id()),
+            retained: ConnectionId::from_string(self.retained.origin.runtime_connection_id()),
+            replacement: self.candidate.clone(),
+            endpoint: EndpointId::from_string(self.endpoint.id.clone()),
+            device: DeviceId::from_string(self.endpoint.device.clone()),
+            confirmation: EndpointConfirmationPolicy::MediaOnly,
+        };
+        let held = Preparation {
+            plan: self.clone(),
+            intent: intent.clone(),
+            role: role.to_owned(),
+        };
+        let handle=runtime.core.prepare_staged_device_replacement_with_held(
+            &session,self.credential.principal().clone(),intent.clone(),self.deadline,self.cancel.clone(),&held
+        ).map_err(|e| {
+            tracing::debug!(target:"connect_service::session_runtime",?e,"Core declined native replacement preparation");
+            Error::forbidden()
+        })?;
+        if handle.intent() != &intent
+            || handle.is_committed()
+            || handle.cancellation().is_cancelled()
+            || handle.prepared_binding().appearance().role()
+                != &crate::canonical_runtime::participant_role(role)
+            || self.current().is_err()
+        {
+            handle.cancel();
+            return Err(Error::forbidden());
+        }
+        self.prepared.set(handle).map_err(|other| {
+            other.cancel();
+            Error::new("conflict", "The original preparation was already installed")
+        })?;
+        if self.cancel.is_cancelled() {
+            self.discard();
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+impl Preparation {
+    pub(super) fn control(
+        &self,
+        policy: &Policy,
+        scope: &ParticipantReplacementScope<'_>,
+    ) -> ParticipantResult<ParticipantReplacementControl> {
+        let runtime = self
+            .plan
+            .runtime
+            .upgrade()
+            .ok_or(ParticipantControlError::Authority)?;
+        if !std::ptr::eq(policy, Arc::as_ptr(&runtime.media)) {
+            return Err(ParticipantControlError::Authority);
+        }
+        self.current(scope)?;
+        ParticipantReplacementControl::new(
+            Box::new(self.clone()),
+            self.plan.cancel.clone(),
+            self.plan.deadline,
+        )
+    }
+}
+
+impl ParticipantReplacementLease for Preparation {
+    fn current(
+        &self,
+        scope: &ParticipantReplacementScope<'_>,
+    ) -> ParticipantResult<ParticipantReplacementAuthority> {
+        let p = &self.plan;
+        let deny = || ParticipantControlError::Authority;
+        let runtime = p.current().map_err(|_| deny())?;
+        let principal = p.credential.principal();
+        let source = &p.source;
+        if scope.phase != ReplacementPhase::Prepare
+            || scope.plan.is_some()
+            || scope.intent != &self.intent
+            || scope.conversation.as_str() != source.origin.conversation_id()
+            || scope.session.as_str() != source.origin.session_id()
+            || !rvoip_core::staged_streams::reliable_data::same_credential(
+                principal,
+                scope.principal,
+            )
+        {
+            return Err(deny());
+        }
+        let owner = runtime.session_owner.get().ok_or_else(deny)?;
+        let source_id =
+            connect_session_runtime::ConnectionId::new(source.origin.runtime_connection_id())
+                .map_err(|_| deny())?;
+        if owner.role_of(&source_id).as_deref() != Some(self.role.as_str()) {
+            return Err(deny());
+        }
+        let current = |entry: &Connection| -> ParticipantResult<MediaOwner> {
+            let owner = entry
+                .owner(&entry.original_view, &entry.principal, false)
+                .map_err(|_| deny())?;
+            entry
+                .activation()
+                .map_err(|_| deny())?
+                .ok_or_else(deny)?
+                .current(owner)
+                .map_err(|_| deny())
+        };
+        let old = current(source)?;
+        let _retained = current(&p.retained)?;
+        if old.member.participant() != &self.intent.participant
+            || old.member.epoch() != source.origin.membership_epoch()
+        {
+            return Err(deny());
+        }
+        let binding = IdentityBinding::from_authenticated(
+            &source.principal,
+            IdentityId::from_string(p.endpoint.identity.clone()),
+            chrono::Utc::now(),
+        )
+        .map_err(|_| deny())?;
+        let mut endpoint = EndpointBinding::provision(
+            binding.clone(),
+            self.intent.endpoint.clone(),
+            self.intent.device.clone(),
+            crate::canonical_runtime::core_transport(&p.endpoint.transport).map_err(|_| deny())?,
+            p.endpoint.address.clone(),
+        )
+        .map_err(|_| deny())?;
+        endpoint
+            .verify(&binding, "connect-store".into(), chrono::Utc::now())
+            .map_err(|_| deny())?;
+        Ok(ParticipantReplacementAuthority {
+            actor: current_member(principal, &source.original_view.session).map_err(|_| deny())?,
+            target: old.member,
+            endpoint,
+            may_send_audio: self.role != "observer" && old.receive_media.contains(&Medium::Audio),
+            may_receive_audio: old.send_media.contains(&Medium::Audio),
+        })
+    }
+}

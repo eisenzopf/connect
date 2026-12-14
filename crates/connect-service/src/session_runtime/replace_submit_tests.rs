@@ -23,9 +23,12 @@ fn key() -> SessionKey {
 fn caller() -> Caller {
     Caller {
         credential: "cred".into(),
+        binding: None,
         identity: "idn-alice".into(),
         tenant: "tnt".into(),
         may_replace: true,
+        may_read_operation: true,
+        may_cancel_operation: true,
         keys: Some(DurableKeys {
             tenant: 3,
             principal: 5,
@@ -57,12 +60,20 @@ fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
     let alice = ParticipantId::new("alice").unwrap();
     let bob = ParticipantId::new("bob").unwrap();
     let slot = owner
-        .project_attach(key(), c("rt-laptop"), alice, 1)
+        .project_attach(key(), c("rt-laptop"), alice, 1, "cnv", 4)
         .unwrap();
-    owner.project_attach(key(), c("rt-bob"), bob, 1).unwrap();
+    owner
+        .project_attach(key(), c("rt-bob"), bob, 1, "cnv", 4)
+        .unwrap();
     owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot, "cnv");
     owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "cnv");
-    assert_eq!(owner.load_conversation("cnv", || Some(7)), Some(7));
+    for name in ["rt-laptop", "rt-bob"] {
+        assert!(owner.project_origin(&c(name), slot, "cnv", 7, "idn-initiator", 1));
+    }
+    assert_eq!(
+        owner.load_conversation("cnv", || panic!("already projected")),
+        Some(7)
+    );
     (owner, slot, stop)
 }
 
@@ -78,6 +89,14 @@ async fn the_submit_maps_public_connections_to_the_owners_attachments() {
     assert_ne!(submit.new, submit.old);
     assert_eq!(submit.key.owner, "idn-alice");
     assert_eq!(submit.key.operation, "op-1");
+    let proof = submit.authority.as_ref().unwrap();
+    assert_eq!(proof.initiator_identity, "idn-initiator");
+    assert_eq!(proof.actor_participant_id, "alice");
+    assert_eq!(proof.actor_epoch, 1);
+    assert_eq!(proof.retained_identity, "idn-bob");
+    assert_eq!(proof.source_connection_id, "conn-laptop");
+    assert_eq!(proof.retained_connection_id, "conn-bob");
+    assert_eq!(proof.candidate_connection_id, None);
     assert_eq!(submit.recipients, vec!["idn-alice".to_owned()]);
     assert_eq!(submit.digest, digest(&command).unwrap());
     assert_eq!(submit.digest.len(), 64);
@@ -99,6 +118,8 @@ async fn connections_the_owner_does_not_hold_are_refused() {
             c("rt-tablet"),
             ParticipantId::new("alice").unwrap(),
             1,
+            "cnv",
+            4,
         )
         .unwrap();
     owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot, "cnv");
@@ -153,12 +174,11 @@ async fn the_conversation_comes_from_the_owner_and_another_is_refused() {
 
 #[tokio::test]
 async fn moving_another_identitys_connection_is_refused_by_the_grant() {
-    // bob's connection as the source: the owner's identity for it is bob's,
-    // so Replacer::submit refuses (participant identity is not the caller).
     let (owner, _slot, stop) = owner();
-    let admitted = admission(&owner, &caller(), &command("conn-bob", "conn-laptop", None)).unwrap();
-    assert_eq!(admitted.grant.participant_identity, "idn-bob");
-    assert_ne!(admitted.grant.identity, admitted.grant.participant_identity);
+    assert_eq!(&*owner.attached("conn-bob").unwrap().identity, "idn-bob");
+    let denied =
+        admission(&owner, &caller(), &command("conn-bob", "conn-laptop", None)).unwrap_err();
+    assert_eq!(denied.code, "forbidden");
     stop.cancel();
 }
 
@@ -206,6 +226,14 @@ fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
         },
     );
     assert_eq!(failed.state, OperationState::Failed);
+    assert_eq!(failed.conversation_id.as_deref(), Some("cnv"));
+    assert_eq!(failed.session_id.as_deref(), Some("ses"));
+    assert_eq!(failed.connection_id.as_deref(), Some("conn-1"));
+    assert_eq!(failed.expected_revision, Some(7));
+    assert_eq!(
+        (failed.created_at, failed.updated_at, failed.expires_at),
+        (100, 110, Some(120))
+    );
     assert_eq!(failed.problem, Some(serde_json::json!({"code": "expired"})));
 }
 
@@ -217,7 +245,14 @@ async fn activation_is_shared_across_sessions_and_released_at_last_detach() {
         ..key()
     };
     let slot2 = owner
-        .project_attach(other, c("rt-peer"), ParticipantId::new("peer").unwrap(), 1)
+        .project_attach(
+            other,
+            c("rt-peer"),
+            ParticipantId::new("peer").unwrap(),
+            1,
+            "cnv",
+            4,
+        )
         .unwrap();
     owner.project_owner(c("rt-peer"), "conn-peer", "idn-peer", slot2, "cnv");
     owner.project_detach(slot, &c("rt-laptop")).unwrap();
@@ -247,5 +282,255 @@ async fn an_attachment_in_a_different_conversation_cannot_be_retained() {
     let refused =
         admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap_err();
     assert_eq!(refused.code, "forbidden");
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn replacement_admission_validates_session_tenant_and_live_credential() {
+    let (owner, _, stop) = owner();
+    let request = command("conn-laptop", "conn-bob", None);
+    let mut other = request.clone();
+    other.session_id = "other".into();
+    assert_eq!(
+        admission(&owner, &caller(), &other).unwrap_err().code,
+        "forbidden"
+    );
+    for caller in [
+        Caller {
+            tenant: "other".into(),
+            ..caller()
+        },
+        Caller {
+            may_replace: false,
+            ..caller()
+        },
+        Caller {
+            expires_at: Some(0),
+            ..caller()
+        },
+        Caller {
+            expires_at: None,
+            ..caller()
+        },
+    ] {
+        assert_eq!(
+            admission(&owner, &caller, &request).unwrap_err().code,
+            "forbidden"
+        );
+    }
+    stop.cancel();
+}
+
+#[test]
+fn original_is_stable_across_refresh_and_distinct_across_tenants_and_people() {
+    let first = caller().key("shared").unwrap();
+    let original = first.replacement_id().unwrap();
+    assert_eq!(first.operation, "shared");
+    assert_eq!(
+        original,
+        Caller {
+            credential: "refreshed".into(),
+            ..caller()
+        }
+        .key("shared")
+        .unwrap()
+        .replacement_id()
+        .unwrap()
+    );
+    for (tenant, principal) in [(3, 6), (4, 5)] {
+        let mut other = first.clone();
+        other.keys = DurableKeys { tenant, principal };
+        assert_ne!(other.replacement_id(), Some(original.clone()));
+        assert_ne!(target_id(&other).unwrap(), target_id(&first).unwrap());
+    }
+    assert!(caller().key("invalid id").is_err());
+}
+
+#[tokio::test]
+async fn an_origin_cannot_be_rebound_or_used_after_membership_rollover() {
+    let (owner, slot, stop) = owner();
+    let laptop = c("rt-laptop");
+    for (conv, key, identity, epoch) in [
+        ("other", 7, "idn-initiator", 1),
+        ("cnv", 8, "idn-initiator", 1),
+        ("cnv", 7, "foreign", 1),
+        ("cnv", 7, "idn-initiator", 2),
+    ] {
+        assert!(!owner.project_origin(&laptop, slot, conv, key, identity, epoch));
+    }
+    let request = command("conn-laptop", "conn-bob", None);
+    assert!(admission(&owner, &caller(), &request).is_ok());
+    owner
+        .turn(slot, |s| {
+            let effects = s.permit_for_test(
+                &ParticipantId::new("alice").unwrap(),
+                Some(connect_session_runtime::Permit {
+                    epoch: 2,
+                    may_send: true,
+                    may_receive: true,
+                }),
+            );
+            ((), effects)
+        })
+        .unwrap();
+    assert_eq!(
+        admission(&owner, &caller(), &request).unwrap_err().code,
+        "forbidden"
+    );
+    stop.cancel();
+}
+
+#[test]
+fn status_requires_both_current_grants_and_the_exact_original_resources() {
+    use connect_protocol::transitions::OperationAction;
+    let named = Named::of(&command("conn-laptop", "conn-bob", None));
+    for cancel in [false, true] {
+        let action = if cancel {
+            OperationAction::Cancel {
+                operation_id: "cancel".into(),
+                target_operation_id: "op-1".into(),
+                reason: None,
+            }
+        } else {
+            OperationAction::Get {
+                operation_id: "op-1".into(),
+            }
+        };
+        let claim = connect_store::PeerOperationClaim {
+            action,
+            conversation_id: named.conversation_id.clone(),
+            session_id: named.session_id.clone(),
+            connection_id: named.connection_id.clone(),
+        };
+        caller().authorize_status(&claim, &named).unwrap();
+        for denied in [
+            Caller {
+                may_replace: false,
+                ..caller()
+            },
+            Caller {
+                expires_at: Some(0),
+                ..caller()
+            },
+            Caller {
+                may_read_operation: cancel,
+                may_cancel_operation: !cancel,
+                ..caller()
+            },
+        ] {
+            assert_eq!(
+                denied.authorize_status(&claim, &named).unwrap_err().code,
+                "forbidden"
+            );
+        }
+        for field in 0..3 {
+            let mut wrong = claim.clone();
+            let resource = match field {
+                0 => &mut wrong.conversation_id,
+                1 => &mut wrong.session_id,
+                _ => &mut wrong.connection_id,
+            };
+            *resource = Some("foreign".into());
+            assert_eq!(
+                caller().authorize_status(&wrong, &named).unwrap_err().code,
+                "forbidden"
+            );
+        }
+        if cancel {
+            let mut bad = claim.clone();
+            if let OperationAction::Cancel { operation_id, .. } = &mut bad.action {
+                *operation_id = "op-1".into();
+            }
+            assert_eq!(
+                caller().authorize_status(&bad, &named).unwrap_err().code,
+                "invalid-request"
+            );
+        }
+    }
+}
+
+/// The same business tenant can name data in multiple installations. The
+/// authenticated Core namespace must select the Session before we attach
+/// an original, and must never replace the journal's business tenant key.
+#[tokio::test]
+async fn bearer_namespaces_session_by_installation_and_operation_by_tenant() {
+    use rvoip_auth_core::BearerValidator;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        connect_store::Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap(),
+    );
+    let alice = store.create_identity("alice").unwrap().id;
+    let token = store
+        .issue(
+            &alice,
+            connect_store::Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let credential = crate::StoreValidator::canonical(store.clone())
+        .validate_credential(&token.token)
+        .await
+        .unwrap();
+    let binding = crate::StoreCredentialBinding::from_validated(&store, &credential).unwrap();
+    let bound = Caller::of(binding.credential_id(), &binding);
+    let installation = binding.principal().tenant.as_deref().unwrap();
+    assert_ne!(installation, bound.tenant);
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, Arc::new(ShadowCarriers::default()), stop.clone());
+    let request = command("conn-laptop", "conn-bob", None);
+    let session =
+        crate::session_runtime::session_key(Some(installation), &request.session_id).unwrap();
+    let mut slot = None;
+    for (id, public, who, identity) in [
+        ("rt-laptop", "conn-laptop", "alice", alice.as_str()),
+        ("rt-bob", "conn-bob", "bob", "idn-bob"),
+    ] {
+        let attached = owner
+            .project_attach(
+                session.clone(),
+                c(id),
+                ParticipantId::new(who).unwrap(),
+                1,
+                "cnv",
+                4,
+            )
+            .unwrap();
+        owner.project_owner(c(id), public, identity, attached, "cnv");
+        assert!(owner.project_origin(&c(id), attached, "cnv", 7, &alice, 1));
+        slot = Some(attached);
+    }
+    assert!(owner
+        .resolve(&crate::session_runtime::session_key(Some(&bound.tenant), "ses").unwrap())
+        .is_err());
+    let accepted = admission(&owner, &bound, &request).unwrap();
+    assert_eq!(Some(accepted.slot), slot);
+    assert_eq!(accepted.submit.key.tenant, binding.tenant_id);
+    assert_eq!(Some(accepted.submit.key.keys), binding.durable_keys);
+    for invalid in [
+        Caller {
+            tenant: installation.into(),
+            ..bound.clone()
+        },
+        Caller {
+            credential: "another".into(),
+            ..bound.clone()
+        },
+        Caller {
+            keys: Some(DurableKeys {
+                tenant: 100,
+                principal: 100,
+            }),
+            ..bound.clone()
+        },
+    ] {
+        assert_eq!(
+            admission(&owner, &invalid, &request).unwrap_err().code,
+            "forbidden"
+        );
+    }
     stop.cancel();
 }

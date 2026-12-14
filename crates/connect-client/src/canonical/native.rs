@@ -131,7 +131,20 @@ impl CanonicalClient {
         let batch = self
             .request_value("connection.offer", payload, scope)
             .await?;
-        super::calls::operation_reply(&batch, &command.operation_id)
+        // The ACK closes the exchange. Allocation must still name the
+        // original reservation and precede readiness or movement.
+        let update = super::calls::operation_reply(&batch, &command.operation_id)?;
+        if update.record_id != root.record_id
+            || update.command_type.as_deref() != Some("connection.replace")
+            || update.expected_revision != Some(command.expected_revision)
+            || update.revision < root.revision
+            || update.state != rvoip_uctp::v2::OperationState::Preparing
+            || update.result.is_some()
+            || update.problem.is_some()
+        {
+            return Err(ClientError::Protocol);
+        }
+        Ok(update)
     }
     /// Begin the separately signed media phase on the same allocated target.
     /// Receive the server parameter offer and use answer_connection_offer with

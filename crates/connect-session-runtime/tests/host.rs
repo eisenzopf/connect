@@ -111,6 +111,7 @@ fn host_with_call() -> (Host<Recorder>, SlotRef) {
 
 fn durable_replace() -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("r1"),
         digest: "d1".into(),
         variant: MoveVariant::ReplaceAttachment {
@@ -202,38 +203,39 @@ fn held_store_leaves_established_media_untouched_and_the_receipt_pending() {
 #[test]
 fn media_effects_are_routed_before_durable_ones_in_the_same_turn() {
     let (host, slot) = host_with_call();
-    host.turn(slot, 0, |s| {
-        let mut request = durable_replace();
-        request.durable = false;
-        let AdmitOutcome::Accepted(mut effects) = s.admit(request).unwrap() else {
-            panic!()
-        };
-        let generation = effects
-            .iter()
-            .find_map(|e| match e {
-                Effect::Prepare { generation, .. } => Some(*generation),
-                _ => None,
-            })
-            .unwrap();
-        for k in [
-            key(Direction::Receive, "audio"),
-            key(Direction::Send, "audio"),
-        ] {
-            effects.extend(s.observe_ready(&o("r1"), &k, generation).1);
-        }
-        (s.begin_cut(&o("r1"), 10).unwrap(), effects)
-    })
-    .unwrap();
+    let plan = host
+        .turn(slot, 0, |s| {
+            let mut request = durable_replace();
+            request.durable = false;
+            let AdmitOutcome::Accepted(mut effects) = s.admit(request).unwrap() else {
+                panic!()
+            };
+            let generation = effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::Prepare { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .unwrap();
+            for k in [
+                key(Direction::Receive, "audio"),
+                key(Direction::Send, "audio"),
+            ] {
+                effects.extend(s.observe_ready(&o("r1"), &k, generation).1);
+            }
+            (s.begin_cut(&o("r1"), 10).unwrap(), effects)
+        })
+        .unwrap();
     let first = host.dispatch().take();
     let lanes: Vec<Lane> = first.iter().map(|(l, _)| *l).collect();
-    // Preparation goes first; the intent record and the cut request keep
-    // their decision order behind it.
-    assert_eq!(lanes, vec![Lane::Media, Lane::Store, Lane::Owner]);
+    // Ephemeral preparation emits no journal reservation. Publication
+    // below still arms the actual drain before the settlement reaches SQL.
+    assert_eq!(lanes, vec![Lane::Media, Lane::Owner]);
 
     host.turn(slot, 0, |s| {
         (
             (),
-            s.complete_cut(&o("r1"), CutOutcome::Published, 100)
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 100)
                 .unwrap(),
         )
     })

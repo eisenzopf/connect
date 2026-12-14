@@ -1034,6 +1034,7 @@ name = "connect-session-runtime"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "connect-orchestration",
  "connect-session-runtime",
  "serde_json",
 ]
@@ -4005,6 +4006,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "dashmap",
  "serde",
  "serde_json",
  "sha2",

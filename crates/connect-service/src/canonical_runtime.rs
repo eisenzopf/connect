@@ -62,6 +62,7 @@ pub struct CanonicalRuntimeSnapshot {
     pub replacement_preparations: usize,
 }
 pub(crate) struct Runtime {
+    pub(crate) model: crate::RuntimeModel,
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
@@ -81,6 +82,7 @@ pub(crate) struct Runtime {
     pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
     /// The process's one connect-durable handle (boundary entry 8), opened
     /// and recovered while this runtime is built.
+    pub(crate) endpoints: connect_store::EndpointDirectory,
     pub(crate) durable: Arc<connect_durable::Durable>,
     /// Capacity start-up recovery holds again before the owner admits.
     pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
@@ -280,12 +282,14 @@ impl Runtime {
         Self::with_control_owners(
             store,
             Arc::new(crate::orchestration_owner::ControlOwners::default()),
+            crate::RuntimeModel::compiled(),
             false,
         )
     }
     pub(crate) fn with_control_owners(
         store: Arc<connect_store::Store>,
         control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+        model: crate::RuntimeModel,
         native_session_observe_owner: bool,
     ) -> Result<Arc<Self>> {
         let limits = store.limits();
@@ -295,6 +299,11 @@ impl Runtime {
                 "Canonical media capacity exceeds the supported engine profile",
             ));
         }
+        // Reject unsupported runtime journals before native recovery mutates
+        // installation state or background workers begin accepting events.
+        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
+            .inspect_err(|error| tracing::error!(?error, "Durable startup refused"))
+            .map_err(|_| Error::storage())?;
         let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
         let core = Orchestrator::new_with_guarded_media_executor(
             rvoip_core::Config {
@@ -365,10 +374,10 @@ impl Runtime {
         });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
-        // Start-up recovery of runtime-owned operations, before any owner.
-        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
-            .map_err(|_| Error::storage())?;
+        store.load_runtime_memberships()?;
         Ok(Arc::new(Self {
+            model,
+            endpoints: store.endpoint_directory()?,
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
             replacer: std::sync::OnceLock::new(),
@@ -419,6 +428,8 @@ impl Runtime {
     }
 }
 pub(crate) struct Physical {
+    /// Correlation only. Authorization also checks the exact physical Arc.
+    pub(crate) binding_id: u64,
     _packet_observers: connect_store::PacketObserverScope,
     pub(crate) browser_origin: Option<String>,
     pub(crate) lifecycle: rvoip_uctp::v2::native_lifecycle::NativeLifecycleMux,
@@ -438,7 +449,9 @@ impl Physical {
         context: NativeTransportContext,
         packet_observers: connect_store::PacketObserverScope,
     ) -> Arc<Self> {
+        static NEXT_BINDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
+            binding_id: NEXT_BINDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             _packet_observers: packet_observers,
             browser_origin: context.browser_origin().map(str::to_owned),
             lifetime: context.lifetime.clone(),

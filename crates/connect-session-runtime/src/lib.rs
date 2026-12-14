@@ -22,6 +22,7 @@ pub mod handoff;
 mod host;
 mod ids;
 pub mod membership;
+mod model;
 mod moves;
 mod receipts;
 pub mod recovery;
@@ -32,13 +33,16 @@ mod slab;
 pub use directory::{Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef};
 pub use host::{route, Dispatch, Host, Lane};
 pub use ids::{ConnectionId, InvalidId, OriginalId, ParticipantId, SessionId, TenantId, TrackId};
+pub use model::{ModelMismatch, RuntimeModel};
 pub use moves::{
-    CutOutcome, CutPlan, CutRefusal, Disposition, DrainPolicy, MovePhase, MoveRequest, MoveVariant,
-    ReadyOutcome, RetireReason, RoleScope, TimerKind,
+    CutAttempt, CutOutcome, CutPlan, CutRefusal, Disposition, DrainPolicy, MovePhase, MoveRequest,
+    MoveVariant, ReadyOutcome, RetireReason, RoleScope, TimerKind,
 };
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
+#[cfg(any(test, feature = "store-projection"))]
+pub use session::ProjectedEdge;
 pub use session::{
-    AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, Floor, MoveError, Permit,
-    Session, SessionWork, TrackKey, Withdrawal,
+    AdmitOutcome, Attachment, AttachmentState, DirectedAudioWitness, Direction, Edge, Effect,
+    Floor, MoveError, Permit, ProjectionEpoch, Session, SessionWork, TrackKey, Withdrawal,
 };
