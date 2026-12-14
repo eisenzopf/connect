@@ -241,6 +241,16 @@ impl CanonicalHandler {
             return Ok(vec![reply(request, "operation.updated", payload)?]);
         }
         if let Some(command) = crate::canonical_sessions::command(request)? {
+            if matches!(&command.action, connect_protocol::session_control::Action::End { .. }) {
+                // Signed commands transfer the unique AuthorizedEnvelope at
+                // handle_replies_body. Only the canonical HTTP route enters here.
+                if authority.is_some() || authorized.is_some() {
+                    return Err(Error::forbidden());
+                }
+                let issuer = caller.as_ref().ok_or_else(Error::forbidden)?;
+                let response = self.http_session_end(request, issuer, command, http_guard).await?;
+                return Ok(vec![response]);
+            }
             let initialization = command.clone();
             let initialization_credential = credential.clone();
             let record = self
@@ -484,6 +494,21 @@ impl CanonicalHandler {
                 HandlerReplies::new(vec![result])
             } else {
                 HandlerReplies::new(vec![result, complete])
+            };
+        }
+        if matches!(authorized.envelope().payload(), Payload::SessionEnd(_)) {
+            let original = authorized.envelope().clone();
+            let result = async {
+                let credential = self.authorize(&authorized).await?;
+                self.signed_session_end(authorized, credential).await
+            }.await;
+            return match result {
+                Ok(response) => HandlerReplies::new(vec![
+                    response,
+                    reply(&original, "ack", json!({"details":{"reply_complete":true}}))
+                        .map_err(|_| DispatchError::Closed)?,
+                ]),
+                Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
             };
         }
         // This lane transfers the unique signed invocation to the resource

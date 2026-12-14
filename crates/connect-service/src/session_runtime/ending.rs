@@ -5,11 +5,13 @@ use connect_durable as durable;
 use connect_protocol::session_control::{Action, Request};
 use std::sync::Arc;
 
+mod dispatch;
+mod entry;
 mod journal;
-mod physical;
 mod observation;
-pub(crate) use observation::Observation;
+mod physical;
 pub(super) use journal::terminal;
+pub(crate) use observation::Observation;
 
 pub(super) fn source(
     row: &durable::OperationRecord,
@@ -33,8 +35,8 @@ pub(super) fn source(
     ))
 }
 
-pub(crate) enum Reservation {
-    New(durable::Accepted),
+pub(crate) enum Reservation<T = durable::Accepted> {
+    New(T),
     Replay(durable::OperationRecord),
 }
 
@@ -117,15 +119,30 @@ impl Admission {
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn reserve(
         self: Arc<Self>,
         writer: &durable::Durable,
         journal: Arc<dyn JournalWriter>,
     ) -> durable::Result<Reservation> {
+        self.accept_with(writer, journal, |_, handle| Ok(handle))
+            .await
+    }
+
+    // The production dispatch is part of the accepting transaction. An
+    // expired grant or a refused effect cannot strand an accepted command.
+    async fn accept_with<T: Send + 'static>(
+        self: Arc<Self>,
+        writer: &durable::Durable,
+        journal: Arc<dyn JournalWriter>,
+        begin: impl FnOnce(&mut durable::Tx<'_>, durable::Accepted) -> durable::Result<T>
+            + Send
+            + 'static,
+    ) -> durable::Result<Reservation<T>> {
         let ids = writer.ids().clone();
         let mut unit = journal.unit(1).map_err(|_| durable::Error::Storage)?;
         let original = writer
-            .write(move |tx| {
+            .write_retained(move |tx| {
                 if self.until <= chrono::Utc::now().timestamp_millis() {
                     return Err(durable::Error::Forbidden("expired Session end"));
                 }
@@ -148,7 +165,7 @@ impl Admission {
                         if let Some(unit) = unit.as_mut() {
                             unit.appended(1);
                         }
-                        Reservation::New(handle)
+                        Reservation::New(begin(tx, handle)?)
                     }
                 };
                 Ok((admission, unit))

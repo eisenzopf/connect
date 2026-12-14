@@ -11,7 +11,7 @@ use connect_store::{PeerOperationClaim, RuntimeEndRecord};
 
 pub(crate) struct Observation {
     pub(crate) scope: RuntimeEndRecord,
-    record: OperationRecord,
+    pub(super) record: OperationRecord,
 }
 
 impl Observation {

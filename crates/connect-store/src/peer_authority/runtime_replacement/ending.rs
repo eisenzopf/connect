@@ -66,7 +66,6 @@ impl RuntimeEndRecord {
     }
 
     fn check(&self, c: &Connection, meta: &CredentialMetadata) -> Result<()> {
-        meta.actor.require("operation.get")?;
         if meta.actor.identity_id != self.owner
             || meta.tenant_id != self.tenant
             || meta.durable_keys != Some(self.keys)
@@ -98,7 +97,10 @@ impl RuntimeEndRecord {
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         self.check(c, meta)?;
         match &request.command {
-            PeerCommand::Operation(claim) => self.operation(claim)?,
+            PeerCommand::Operation(claim) => {
+                meta.actor.require("operation.get")?;
+                self.operation(claim)?;
+            }
             PeerCommand::SessionControl(command) => self.retry(command)?,
             _ => return Err(Error::forbidden()),
         }
@@ -126,7 +128,35 @@ impl Store {
                 resources: original.scopes()?,
             },
             |c, meta| {
+                meta.actor.require("operation.get")?;
                 original.check(c, meta)?;
+                Ok(None)
+            },
+        )
+    }
+
+    /// A same-command retry needs the command scope. A separate status
+    /// request additionally requires operation.get.
+    pub fn admit_runtime_end_reply(
+        &self,
+        credential: &str,
+        expires_at: i64,
+        command: &Request,
+        original: &RuntimeEndRecord,
+        wait: &AuthorityWait,
+    ) -> Result<RuntimeOperationGuard> {
+        self.authorize_operation_scope(
+            credential,
+            expires_at,
+            wait,
+            GuardScope {
+                record: &original.record,
+                kind: RecordKind::SessionEnd,
+                resources: original.scopes()?,
+            },
+            |c, meta| {
+                original.check(c, meta)?;
+                original.retry(command)?;
                 Ok(None)
             },
         )

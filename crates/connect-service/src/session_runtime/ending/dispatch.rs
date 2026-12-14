@@ -1,0 +1,167 @@
+//! The registered control worker owns the dispatch. The network request
+//! waits on one receipt, never on a polling read of the operation table.
+use super::{durable as d, terminal, Admission, Observation, Request, Reservation};
+use crate::{canonical_runtime::Runtime, session_runtime::durable_sink::OperationKey};
+use connect_protocol::{Error, Result};
+use connect_store::{AuthorityWait, PeerAuthorityRequest, RuntimeSessionEnd, Store};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::oneshot, time::Instant};
+
+pub(super) fn rejected(error: d::Error) -> Error {
+    match error {
+        d::Error::Busy => Error::new(
+            "authority-busy",
+            "Session end writer has no available capacity",
+        ),
+        d::Error::Conflict(_) => Error::new("conflict", "Session end original conflicts"),
+        d::Error::Forbidden(_) => Error::forbidden(),
+        _ => Error::storage(),
+    }
+}
+
+pub(super) struct Dispatch {
+    pub key: OperationKey,
+    pub credential: String,
+    pub request: Request,
+    pub peer: Option<PeerAuthorityRequest>,
+    pub cutoff: Instant,
+}
+
+impl Dispatch {
+    async fn reacquire(&self, store: Arc<Store>) -> Result<RuntimeSessionEnd> {
+        let peer = self.peer.clone();
+        let request = self.request.clone();
+        let credential = self.credential.clone();
+        let until = self.cutoff;
+        tokio::task::spawn_blocking(move || {
+            let wait = AuthorityWait::new(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(2)),
+            );
+            let proof = peer
+                .as_ref()
+                .map(|verified| store.admit_peer_authority(verified, &wait))
+                .transpose()?;
+            let grant = store.session_end_projection(&credential, request, proof.as_ref())?;
+            if Instant::now() >= until {
+                return Err(Error::forbidden());
+            }
+            Ok(grant)
+        })
+        .await
+        .map_err(|_| Error::storage())?
+    }
+
+    /// A lost physical outcome is never an invitation to dispatch again.
+    /// Preserve the exact committing attempt even when its issuer expires.
+    async fn uncertain(
+        &self,
+        runtime: &Runtime,
+        handle: Arc<d::Accepted>,
+        effect: d::EffectKey,
+    ) -> Result<d::OperationRecord> {
+        let mut unit = runtime.media.store.runtime_journal_unit(1)?;
+        let id = runtime.durable.ids().encode(handle.op());
+        let actor = self.key.owner.clone();
+        let done = runtime
+            .durable
+            .write_retained(move |tx| {
+                let row = tx.close_operation(
+                    handle.op(),
+                    d::OperationState::Committing,
+                    handle.revision(),
+                    d::Close::Unknown,
+                )?;
+                tx.lose_effect_outcome(effect)?;
+                tx.append_transition_journal(&[terminal(&row, &id, &actor)?])?;
+                unit.appended(1);
+                Ok((row, unit))
+            })
+            .await
+            .map_err(rejected)?;
+        Ok(done.value.0)
+    }
+
+    async fn execute(
+        &self,
+        runtime: &Arc<Runtime>,
+        grant: RuntimeSessionEnd,
+    ) -> Result<d::OperationRecord> {
+        let writer = &runtime.durable;
+        runtime.end_turn(&grant)?;
+        if self.cutoff <= Instant::now() || runtime.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        let plan = Admission::from_grant(&grant).map_err(rejected)?;
+        let cutoff = self.cutoff;
+        let started = plan
+            .accept_with(writer, runtime.media.store.clone(), move |tx, handle| {
+                grant.verify_original(&handle)?;
+                if cutoff <= Instant::now() {
+                    return Err(d::Error::Forbidden("expired Session end"));
+                }
+                let attempt = tx.begin_effect_kept(
+                    &handle,
+                    d::EffectIntent {
+                        provider: d::Provider::DeviceSignal,
+                        provider_ref: None,
+                    },
+                )?;
+                Ok((attempt, grant))
+            })
+            .await
+            .map_err(rejected)?;
+        let ((handle, effect), grant) = match started {
+            Reservation::Replay(row) => return Ok(row),
+            Reservation::New(original) => original,
+        };
+        let handle = Arc::new(handle);
+        let signal = writer.control_signal(&handle, effect).map_err(rejected)?;
+        let joined = tokio::time::timeout_at(
+            self.cutoff,
+            runtime.join_session_end(grant, &handle, &signal),
+        )
+        .await;
+        let Ok(Ok(joined)) = joined else {
+            return self.uncertain(runtime, handle, effect).await;
+        };
+        let Ok(final_grant) = self.reacquire(runtime.media.store.clone()).await else {
+            return self.uncertain(runtime, handle, effect).await;
+        };
+        let recipient = self.key.owner.clone();
+        let id = writer.ids().encode(handle.op());
+        let committed = writer
+            .finish_session_end(handle.clone(), &signal, Arc::new(final_grant), move |row| {
+                terminal(row, &id, &recipient)
+            })
+            .await;
+        let (row, proof) = match committed {
+            Ok(done) => done,
+            Err(_) => return self.uncertain(runtime, handle, effect).await,
+        };
+        joined.committed(&signal, &row, proof)?;
+        runtime
+            .consultation_audiences
+            .lock()
+            .map_err(|_| Error::storage())?
+            .retain(|_, a| a.session != self.request.session_id);
+        Ok(row)
+    }
+
+    pub(super) async fn submit(
+        self,
+        runtime: &Arc<Runtime>,
+        grant: RuntimeSessionEnd,
+    ) -> Result<Box<Observation>> {
+        let (tx, rx) = oneshot::channel();
+        let worker = runtime.clone();
+        runtime.spawn_native_control(async move {
+            let result = self.execute(&worker, grant).await.and_then(|row| {
+                Observation::stored(&self.key, worker.durable.ids().encode(row.op), &row)
+            });
+            let _ = tx.send(result);
+        })?;
+        rx.await.map_err(|_| Error::storage())?
+    }
+}
