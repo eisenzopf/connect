@@ -213,7 +213,8 @@ impl Custody {
             .await
             .map_err(|_| Error::new("cleanup-unconfirmed", "Original RTC route did not retire"));
         if let Some(entry) = self.source.installed.get().and_then(Weak::upgrade) {
-            runtime.media.remove_incarnation(id, &entry);
+            entry.physical_retirement.before_detach(&runtime.stop).await;
+            runtime.media.remove_physical(id, &entry.physical_retirement);
         }
         result.and(route)
     }

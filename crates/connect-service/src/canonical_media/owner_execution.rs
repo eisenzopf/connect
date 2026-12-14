@@ -53,6 +53,11 @@ impl Completion {
         };
         let runtime = prepared.runtime.clone();
         let attempt = &self.plan.attempt;
+        // Core may close OLD inside commit. Protect only its Session
+        // entry until we project the answer, never its physical route.
+        let Some(_projection) = root.source.physical_retirement.before_projection() else {
+            return;
+        };
         let Some((accepted, external)) = self.owner.begin_native(root, attempt).await else {
             return;
         };

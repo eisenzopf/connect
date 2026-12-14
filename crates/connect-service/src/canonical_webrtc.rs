@@ -386,11 +386,15 @@ impl Runtime {
                     "Original RTC retirement is not confirmed",
                 ));
             }
-            self.media.remove(id);
+            if let Some(entry) = &owned.entry {
+                entry.physical_retirement.before_detach(&self.stop).await;
+                self.media.remove_physical(id, &entry.physical_retirement);
+            }
         }
         if owned.lease().is_err() {
             return Ok(());
         }
+        let retirement = owned.entry.as_ref().map(|e| e.physical_retirement.clone());
         let retired = Retired {
             lease: owned.lease.take(),
             attempt: owned.attempt.take(),
@@ -441,6 +445,9 @@ impl Runtime {
             .await;
             let code = match settled {
                 Ok(Ok(())) => {
+                    if let Some(token) = &retirement {
+                        token.committed();
+                    }
                     tracing::debug!(
                         target: "connect_service::runtime_retention",
                         stage = "durable-retirement-recorded",
@@ -572,6 +579,7 @@ impl Runtime {
         let id = ConnectionId::from_string(origin.runtime_connection_id().to_owned());
         // Register cleanup custody before any reservation/configuration can fail.
         owned.id = Some(id.clone());
+        entry.physical_retirement.bind(&physical.lifetime);
         owned.entry = Some(entry.clone());
         owned.peer = Some(peer.clone());
         let binding = host.reserve_physical(&peer, physical.lifetime.child_token())?;
