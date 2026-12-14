@@ -27,6 +27,84 @@ fn original(fx: Fixture) -> AcceptIntent<'static> {
 }
 
 #[tokio::test]
+async fn end_receipt_is_not_an_offer_grant_and_restarts_without_its_parent() {
+    let path = db("end-source");
+    let d = open(&path);
+    let fx = fixture(&d).await;
+    let end = AcceptIntent {
+        command: Command::ConnectionEnd,
+        terminal_reserve: None,
+        ..original(fx)
+    };
+    let scope = || {
+        let mut s = source(9);
+        s.authority = Some(OperationAuthority::End(s.offer().unwrap().clone()));
+        s
+    };
+    for (request, invalid) in [
+        (original(fx), scope()),
+        (end, source(9)),
+        (
+            end,
+            OperationSource {
+                connection_id: None,
+                ..scope()
+            },
+        ),
+        (
+            end,
+            OperationSource {
+                authority: None,
+                ..scope()
+            },
+        ),
+    ] {
+        assert!(matches!(
+            d.write(move |tx| tx.accept_with_source(request, Some(&invalid)))
+                .await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    let created = d
+        .write(move |tx| tx.accept_with_source(end, Some(&scope())).map(accepted))
+        .await
+        .unwrap();
+    assert_eq!(created.cost.data_statements(), 1);
+    let handle = created.value;
+    let key = handle.op();
+    let finished = d
+        .write(move |tx| tx.finish(handle, Outcome::Succeeded(None)))
+        .await
+        .unwrap();
+    assert_eq!(finished.cost.data_statements(), 1);
+    d.close();
+    let reopened = open(&path);
+    let found = reopened
+        .read(move |r| r.operation_by_key(key))
+        .await
+        .unwrap();
+    assert_eq!(found.cost.data_statements(), 1);
+    let row = found.value.unwrap();
+    assert_eq!(row, finished.value);
+    let saved = row.source.as_ref().unwrap();
+    assert_eq!(saved.as_ref(), &scope());
+    assert!(saved.offer().is_none() && saved.replacement().is_none());
+    assert_eq!(saved.end().unwrap().actor_epoch, 9);
+    assert!(matches!(
+        reopened
+            .write(move |tx| tx.accept_with_source(original(fx), Some(&source(9))))
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    let again = reopened
+        .write(move |tx| tx.accept_with_source(end, Some(&scope())))
+        .await
+        .unwrap();
+    assert!(matches!(again.value, Accept::Replay(r) if r == row));
+    reopened.close();
+}
+
+#[tokio::test]
 async fn offer_carries_its_original_epoch_and_has_no_replacement_fields_after_restart() {
     let path = db("offer-source");
     let d = open(&path);
