@@ -11,8 +11,13 @@ CREATE TABLE session_participant_facts (
  FOREIGN KEY(session_id,conversation_id) REFERENCES sessions(id,conversation_id),
  FOREIGN KEY(session_id,participant_id,membership_epoch)
  REFERENCES session_participants(session_id,participant_id,membership_epoch),
- CHECK(json_extract(fact_json,'$.kind')=kind AND json_extract(fact_json,'$.data.fact_id')=fact_id
- AND json_extract(fact_json,'$.data.session.id')=session_id AND json_extract(fact_json,'$.data.session.conversation_id')=conversation_id)
+ CHECK(json_extract(fact_json,'$.kind') IS kind AND json_extract(fact_json,'$.data.fact_id') IS fact_id
+ AND json_extract(fact_json,'$.data.session.id') IS session_id
+ AND json_extract(fact_json,'$.data.session.conversation_id') IS conversation_id
+ AND json_type(fact_json,'$.data.membership_epoch') IS 'integer'
+ AND json_extract(fact_json,'$.data.membership_epoch') IS membership_epoch
+ AND CASE kind WHEN 'session_participant_joined' THEN json_extract(fact_json,'$.data.participant.participant_id')
+               ELSE json_extract(fact_json,'$.data.participant_id') END IS participant_id)
 );
 CREATE TRIGGER session_participant_fact_immutable BEFORE UPDATE ON session_participant_facts
  BEGIN SELECT RAISE(ABORT,'original participant fact is immutable'); END;

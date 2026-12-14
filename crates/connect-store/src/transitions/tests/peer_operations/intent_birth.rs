@@ -240,7 +240,10 @@ fn intent_pending_departure_refuses_read_birth_even_without_a_started_boundary()
     {
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
-        let fact=serde_json::json!({"kind":"session_participant_joined","data":{"fact_id":"prior-joined","session":{"id":f.sid,"conversation_id":f.cid}}}).to_string();
+        let fact=serde_json::json!({"kind":"session_participant_joined","data":{
+            "fact_id":"prior-joined","session":{"id":f.sid,"conversation_id":f.cid},
+            "membership_epoch":1,"participant":{"participant_id":f.parts[2]}
+        }}).to_string();
         c.execute("INSERT INTO session_participant_facts(fact_id,conversation_id,session_id,participant_id,
             membership_epoch,kind,fact_json,audience_json)
             VALUES('prior-joined',?1,?2,?3,1,'session_participant_joined',?4,'[]')",params![f.cid,f.sid,f.parts[2],fact]).unwrap();

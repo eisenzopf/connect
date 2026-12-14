@@ -475,14 +475,18 @@ fn complete(
         Action::Leave { participant_id } => Some((participant_id.as_str(), "explicit-leave")),
         _ => None,
     };
-    crate::session_participant_lifecycle::reconcile(
-        c,
-        store,
-        &r.conversation_id,
-        &r.session_id,
-        departure,
-    )?;
-    let session = view(c, &r.conversation_id, &r.session_id)?;
+    let session = if matches!(r.action, Action::End { .. }) {
+        crate::session_participant_lifecycle::ended(c, store, &r.conversation_id, &r.session_id)?
+    } else {
+        crate::session_participant_lifecycle::reconcile(
+            c,
+            store,
+            &r.conversation_id,
+            &r.session_id,
+            departure,
+        )?;
+        view(c, &r.conversation_id, &r.session_id)?
+    };
     emit(c, actor, r, &session, store)?;
     if matches!(r.action, Action::Reject { .. } | Action::Cancel { .. }) {
         let (reason_code, reason) = r.action.reason();

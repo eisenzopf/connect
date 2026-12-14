@@ -34,24 +34,9 @@ pub(crate) fn fields(data: &JournalData) -> Result<(&str, &SessionView, &str, u6
         _ => Err(Error::storage()),
     }
 }
-fn audience(c: &Connection, cid: &str, sid: &str, subject: &MemberView) -> Result<Vec<MemberView>> {
-    let mut q=c.prepare("SELECT p.identity_id FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 AND sp.state IN ('present','left') ORDER BY p.participant_id").map_err(|_|Error::storage())?;
-    let ids = q
-        .query_map([sid], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::storage())?;
-    let mut members = ids
-        .iter()
-        .map(|id| crate::audience::member(c, id, cid, true))
-        .collect::<Result<Vec<_>>>()?;
-    if !members.iter().any(|m| {
-        m.participant_id == subject.participant_id && m.membership_epoch == subject.membership_epoch
-    }) {
-        members.push(subject.clone());
-    }
-    Ok(members)
-}
+mod publication;
+mod terminal;
+pub(crate) use terminal::ended;
 fn append(
     c: &Connection,
     store: &Store,
@@ -59,68 +44,10 @@ fn append(
     subject: &MemberView,
     allowed: impl Fn(&MemberView) -> bool,
 ) -> Result<()> {
-    let (id, session, pid, epoch, kind) = fields(&data)?;
-    let mut members = audience(c, &session.conversation_id, &session.id, subject)?;
-    members.retain(allowed);
-    if !members.iter().any(|m| m.participant_id == pid && m.membership_epoch == epoch) {
-        return Err(Error::forbidden());
-    }
-    if !crate::conversations::capacity(c, members.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Participant lifecycle journal capacity exhausted",
-        ));
-    }
-    let count: u64 = c
-        .query_row("SELECT COUNT(*) FROM session_participant_facts", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
-    let (_, held) = crate::session_control::ending::budget::pending(c);
-    if count.saturating_add(held) >= store.limits().operation_receipts {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Participant lifecycle fact capacity exhausted",
-        ));
-    }
-    c.execute(
-        "INSERT INTO session_participant_facts(fact_id,conversation_id,session_id,participant_id,
-           membership_epoch,kind,fact_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![
-            id,
-            session.conversation_id,
-            session.id,
-            pid,
-            epoch,
-            kind,
-            serde_json::to_string(&data).map_err(|_| Error::storage())?,
-            serde_json::to_string(&members).map_err(|_| Error::storage())?
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    let correlation: Option<(String, String)> = c
-        .query_row(
-            "SELECT actor,operation_id FROM journal_context WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    crate::events::session_journal::SessionJournal {
-        conversation: &session.conversation_id,
-        kind,
-        revision: session.revision,
-        data: serde_json::json!({"source_kind":"session","source_id":session.id,"session_id":session.id,"participant_id":pid,"participant_fact_id":id,"participant_fact":data}),
-        source: serde_json::json!({"kind":"connect-session-lifecycle","correlation_id":id}),
-        record: None,
-    }
-    .append(
-        c,
-        members.iter().map(|member| {
-            (member.identity_id.as_str(), Some((member.participant_id.as_str(), member.membership_epoch)))
-        }),
-        correlation.as_ref().map(|(owner, operation)| (owner.as_str(), operation.as_str())),
-    )
+    let (_, session, _, _, _) = fields(&data)?;
+    let current = publication::current(c, &session.conversation_id, &session.id)?;
+    let fact = publication::Fact::new(data, &current, subject, allowed)?;
+    publication::publish(c, store, vec![fact])
 }
 mod join;
 pub(crate) use join::{joined, observed_join, session_joined};

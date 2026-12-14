@@ -19,10 +19,23 @@ fn latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen(
     let pid = f.member(0).participant_id;
     let mut c = f.conversation_fixture_writer();
     let append = |c: &Connection, id: &str, epoch: i64, kind: &str| {
-        let fact = serde_json::json!({"kind":kind, "data":{
+        let mut fact = serde_json::json!({"kind":kind, "data":{
             "fact_id":id,"session":{"id":f.sid,"conversation_id":f.cid},
-            "participant_id":pid,"membership_epoch":epoch
+            "membership_epoch":epoch
         }});
+        if kind == JOIN {
+            fact["data"]["participant"] = serde_json::json!({"participant_id":pid});
+        } else {
+            fact["data"]["participant_id"] = serde_json::json!(pid);
+        }
+        match id {
+            "missing" => {
+                fact["data"].as_object_mut().unwrap().remove("participant");
+            }
+            "wrong-epoch" => fact["data"]["membership_epoch"] = serde_json::json!(epoch + 1),
+            "wrong-subject" => fact["data"]["participant_id"] = serde_json::json!("other"),
+            _ => (),
+        }
         c.execute("INSERT INTO session_participant_facts
             (fact_id,conversation_id,session_id,participant_id,membership_epoch,kind,fact_json,audience_json)
             VALUES(?1,?2,?3,?4,?5,?6,?7,'[]')",
@@ -32,6 +45,9 @@ fn latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen(
     const LEFT: &str = "session_participant_left";
     assert!(appearances(&c, &f.sid, &pid).is_empty());
     assert!(append(&c, "unbound", 2, JOIN).is_err());
+    assert!(append(&c, "missing", 1, JOIN).is_err());
+    assert!(append(&c, "wrong-epoch", 1, JOIN).is_err());
+    assert!(append(&c, "wrong-subject", 1, LEFT).is_err());
     assert_eq!(append(&c, "z", 1, JOIN).unwrap(), 1);
     {
         let tx = c.transaction().unwrap();

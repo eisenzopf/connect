@@ -308,4 +308,5 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
         .is_err());
 }
 
+#[path = "session_presence_tests/projection.rs"]
 mod projection;

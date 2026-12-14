@@ -276,8 +276,7 @@ impl Store {
                     "reconnect-grace-expired",
                 )?;
                 tx.execute_cached("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1", params![sid,crate::now()]).map_err(|_|Error::storage())?;
-                crate::session_participant_lifecycle::reconcile(&tx, self, cid, sid, None)?;
-                let fact = crate::session_control::view(&tx, cid, sid)?;
+                let fact = crate::session_participant_lifecycle::ended(&tx, self, cid, sid)?;
                 crate::session_control::emit_invitation_decision(
                     &tx, cid, sid, "end", &fact, self,
                 )?;
