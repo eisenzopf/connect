@@ -154,9 +154,6 @@ impl Acceptance<'_> {
         {
             return Ok(false);
         }
-        if self.command != "connection.offer" && !self.control(&original, receipt, wire)? {
-            return Ok(false);
-        }
         if matches!(self.command, "stream.subscribe" | "stream.unsubscribe")
             && !publisher_epochs(c, conversation, session, &original, &raw)?
         {
@@ -177,7 +174,10 @@ impl Acceptance<'_> {
             ContentKind::Session,
             session,
         ) {
-            Ok(()) => Ok(true),
+            // Changed-intent conflicts identify an earlier operation.
+            // Only a currently authorized caller can learn that distinction.
+            Ok(()) if self.command == "connection.offer" => Ok(true),
+            Ok(()) => self.control(&original, receipt, wire),
             Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => Ok(false),
             Err(error) => Err(error),
         }
