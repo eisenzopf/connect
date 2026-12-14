@@ -16,19 +16,37 @@ impl std::fmt::Debug for SessionInvitationCancellation {
         f.write_str("SessionInvitationCancellation(redacted)")
     }
 }
+/// Held from before dispatch through the final physical-current check.
+/// A later refresh cannot re-arm an exchange that lost its owner.
+pub struct SessionInvitationWatch {
+    generation: crate::runtime_membership::Generation,
+    owner: Arc<InstallationOwnership>,
+}
+impl SessionInvitationWatch {
+    pub fn current(&self) -> bool {
+        self.owner.current() && self.generation.current()
+    }
+    pub fn invalidated(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let generation = self.generation.clone();
+        async move { generation.invalidated().await }
+    }
+}
 impl SessionInvitationSource {
     /// Register before sending. None means the target is no longer pending
     /// or its owner is unavailable. If a request was already sent, only
     /// the original journal may confirm cancellation and supply its reason.
-    pub fn cancellation_hint(
-        &self,
-        session_id: &str,
-    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+    pub fn watch(&self, session_id: &str) -> Option<SessionInvitationWatch> {
         if !self.owner.current() {
             return None;
         }
-        let generation = self.owner.memberships.invitation_generation(session_id, self)?;
-        Some(async move { generation.invalidated().await })
+        let generation = self
+            .owner
+            .memberships
+            .invitation_generation(session_id, self)?;
+        Some(SessionInvitationWatch {
+            generation,
+            owner: self.owner.clone(),
+        })
     }
 }
 
