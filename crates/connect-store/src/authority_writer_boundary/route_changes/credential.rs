@@ -16,11 +16,6 @@ pub(crate) fn signed_metadata_change(table: &str) -> String {
             "OLD.operations IS NOT NEW.operations OR OLD.recipients IS NOT NEW.recipients
                 OR OLD.expires_at IS NOT NEW.expires_at",
         ),
-        "peer_signing_keys" => (
-            "signed-key",
-            "key_id",
-            "OLD.not_before IS NOT NEW.not_before OR OLD.expires_at IS NOT NEW.expires_at",
-        ),
         "identities" => (
             "signed-principal",
             "id",
