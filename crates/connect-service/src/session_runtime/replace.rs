@@ -14,6 +14,8 @@
 mod index;
 #[path = "replace_adapter.rs"]
 pub(crate) mod adapter;
+#[path = "replace_peer.rs"]
+mod peer;
 use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,

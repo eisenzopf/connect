@@ -158,6 +158,7 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
+pub use peer_authority::{RuntimeOperationGuard, RuntimeReplacement, RuntimeTarget};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;

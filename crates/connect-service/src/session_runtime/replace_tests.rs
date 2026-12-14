@@ -1927,3 +1927,5 @@ async fn telephone_context_needs_the_committed_handle_for_this_principal_and_ope
     assert_eq!(r.sink.writes().finishes, 0);
     r.stop.cancel();
 }
+#[path = "replace_peer_tests.rs"]
+mod peer_resources;
