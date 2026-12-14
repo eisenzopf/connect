@@ -29,7 +29,7 @@ impl Drop for Watch {
     }
 }
 
-async fn withdrawn(grant: &RuntimeCredentialWitness) {
+pub(super) async fn withdrawn(grant: &RuntimeCredentialWitness) {
     let millis = grant
         .deadline()
         .saturating_mul(1000)
