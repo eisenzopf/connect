@@ -2017,15 +2017,33 @@ async fn w7_checkpoints_are_requested_every_n_commits_and_bound_the_wal() {
                 .expect("append");
         }
         let requests = durable.checkpoint_requests() - base;
+        // Sample the physical allocation before any observation can
+        // checkpoint the log. Missing metadata cannot count as zero.
         let wal = std::fs::metadata(format!("{}-wal", path.display()))
-            .map(|m| m.len())
-            .unwrap_or(0);
+            .expect("the active writer has a WAL")
+            .len();
+        assert!(wal > 0);
         let side = rusqlite::Connection::open(&path).expect("side");
-        let frames: (i64, i64, i64) = side
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .expect("frames");
+        // The background checkpointer may still own SQLite's checkpoint
+        // lock. Its busy sentinel is not a measurement. Only retry that
+        // sentinel, never a valid measurement outside the asserted bound.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let frames = loop {
+            let sample: (i64, i64, i64) = side
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .expect("frames");
+            if sample != (1, -1, -1) {
+                assert!(
+                    matches!(sample, (0, log, copied) if log > 0 && (0..=log).contains(&copied)),
+                    "invalid WAL measurement: {sample:?}"
+                );
+                break sample;
+            }
+            assert!(std::time::Instant::now() < deadline, "no valid WAL sample");
+            tokio::task::yield_now().await;
+        };
         let restarts = durable.wal_restarts();
         println!(
             "w7 every={every} requests={requests} restarts={restarts} wal_bytes={wal} frames={frames:?}"

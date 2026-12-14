@@ -14,6 +14,7 @@ pub enum ProvisioningStep<'a> {
     DropRecipients(&'a str),
     DropAdmin(&'a str),
     Revoke(&'a str),
+    RestoreRevokedCredential(&'a str),
     RestoreRevokedEndpoint(&'a str),
     RebindRevokedEndpoint(&'a str),
 }
@@ -93,6 +94,10 @@ impl Store {
             ),
             Revoke(id) => update(
                 "UPDATE credentials SET revoked=1 WHERE id=?1 AND identity_id=?2",
+                id,
+            ),
+            RestoreRevokedCredential(id) => update(
+                "UPDATE credentials SET revoked=0 WHERE id=?1 AND identity_id=?2",
                 id,
             ),
             RestoreRevokedEndpoint(id) => update(

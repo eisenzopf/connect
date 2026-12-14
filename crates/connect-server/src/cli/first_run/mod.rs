@@ -86,7 +86,7 @@ pub fn inspect(directory: &Path) -> Result<SetupState> {
         "Setup configuration no longer matches its local paths/port"
     );
     let store = Store::open_administration(&server.database, server.limits)?;
-    store.integrity_check()?;
+    init::verify_existing(&store, &server.database)?;
     for name in [&state.human_config, &state.agent_config] {
         let client = ClientConfig::load(&directory.join(name))?;
         let actor = store.authenticate(&client.credential)?;
@@ -94,6 +94,10 @@ pub fn inspect(directory: &Path) -> Result<SetupState> {
             client.endpoint == state.bind
                 && actor.identity_id == client.identity_id
                 && actor.credential_id == client.credential_id
+                && store
+                    .identity_durable_keys(&actor.identity_id)?
+                    .keys
+                    .is_some()
                 && !actor.permits("admin"),
             "Local communication credential no longer matches setup"
         );
@@ -156,10 +160,7 @@ pub fn initialize(directory: &Path, bind: SocketAddr) -> Result<SetupState> {
     let reservation = UdpSocket::bind(bind)
         .context("Native port is occupied; choose --bind with another loopback port")?;
     let bind = reservation.local_addr()?;
-    init::initialize_quiet(&staging, false, bind)?;
-    let server = crate::config::ServerConfig::load(&staging.join("server.toml"))?;
-    let store = Store::open_administration(&server.database, server.limits)?;
-    // Fresh staging installation, no server running: keys at creation.
+    let store = init::initialize_fresh(&staging, false, false, bind, false)?;
     let human = crate::cli::init::identity(&store, "human")?;
     let agent = crate::cli::init::identity(&store, "agent")?;
     for (alias, identity, peer) in [("human", &human, &agent), ("agent", &agent, &human)] {

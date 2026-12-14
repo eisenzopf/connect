@@ -6,7 +6,7 @@ use connect_server::{
     cli::{first_run, init::private_replace},
     setup_vault::CheckpointVault,
 };
-use connect_store::Store;
+use connect_store::{provisioning_fixture::ProvisioningStep::RestoreRevokedCredential, Store};
 #[test]
 fn current_operator_metadata_installation_and_expiry_guard_vault_access() {
     let tmp = tempfile::tempdir().unwrap();
@@ -32,6 +32,17 @@ fn current_operator_metadata_installation_and_expiry_guard_vault_access() {
         .unwrap_err()
         .to_string()
         .contains("another installation"));
+    // Expire one admitted vault while leaving the original valid. This
+    // isolates the revocation check without restoring an expired grant.
+    let second = ClientConfig::load(&other.join("operator.toml")).unwrap();
+    let other_store = Store::open(&other.join("state.sqlite3"), Default::default()).unwrap();
+    foreign.authorize().unwrap();
+    other_store
+        .with_credential_expiry_for_test(&second.identity_id, &second.credential_id, || ())
+        .unwrap();
+    assert!(foreign.authorize().is_err());
+    assert!(foreign.reference(operation).is_err());
+    vault.authorize().unwrap();
     let original = ClientConfig::load(&operator_path).unwrap();
     let mut wrong = original.clone();
     wrong.identity_id = "different-identity".into();
@@ -50,26 +61,37 @@ fn current_operator_metadata_installation_and_expiry_guard_vault_access() {
     let store = Store::open(&database, Default::default()).unwrap();
     let actor = store.authenticate(&original.credential).unwrap();
     let c = rusqlite::Connection::open(&database).unwrap();
-    c.execute(
-        "UPDATE credentials SET expires_at=0 WHERE id=?1",
-        [&original.credential_id],
-    )
-    .unwrap();
-    assert!(vault.authorize().is_err());
-    c.execute(
-        "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-        rusqlite::params![original.credential_id, actor.expires_at],
-    )
-    .unwrap();
+    let raw = c
+        .execute(
+            "UPDATE credentials SET expires_at=0 WHERE id=?1",
+            [&original.credential_id],
+        )
+        .unwrap_err();
+    assert!(
+        raw.to_string().contains("connect_store_writer_guard_v1"),
+        "{raw}"
+    );
+    vault.authorize().unwrap();
     store.revoke(&actor, &original.credential_id).unwrap();
     assert!(vault.reference(operation).is_err());
     assert!(vault.read(&reference).is_err());
     assert!(CheckpointVault::open(&operator_path, &server_path, None).is_err());
-    assert!(c
-        .execute(
-            "UPDATE credentials SET revoked=0 WHERE id=?1",
-            [&original.credential_id],
+    let denied = store
+        .apply_provisioning_fixture_for_test(
+            &original.identity_id,
+            RestoreRevokedCredential(&original.credential_id),
         )
-        .is_err());
+        .unwrap_err();
+    assert_eq!(
+        denied.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation),
+        "{denied}"
+    );
+    assert!(
+        denied
+            .to_string()
+            .contains("credential ownership and issuance are immutable"),
+        "{denied}"
+    );
     assert!(vault.authorize().is_err());
 }
