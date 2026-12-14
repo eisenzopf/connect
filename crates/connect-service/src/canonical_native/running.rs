@@ -1,6 +1,7 @@
 //! One tracked ordinary offer from a scoped acceptance through physical
 //! retirement. Only the worker holds dispatch and terminal publication rights.
 use super::*;
+mod settlement;
 use crate::session_runtime::{
     durable_sink::{DurableKeys, OperationKey},
     offer_journal::{Admission, Observation, Open, Registered, Reservation},
@@ -85,6 +86,9 @@ impl Running {
             .acceptance(&runtime.durable, store.clone());
         let open = match receipt.wait().await.map_err(rejected)?.value {
             Reservation::Replay(row) => {
+                if !admission.matches_record(&row) {
+                    return Err(Error::forbidden());
+                }
                 // accept_with_source matched the original command, signed
                 // digest, issuer, audience and membership. Never dispatch.
                 prepared.check_session_admission(store, proof)?;
@@ -109,10 +113,12 @@ impl Running {
         let registered = match replacer.offers().register(key.clone(), &open, stop.clone()) {
             Ok(registered) => registered,
             Err(error) => {
-                open.settle(store.clone(), OfferOutcome::Refused)?
-                    .wait()
-                    .await
-                    .map_err(rejected)?;
+                settlement::finish(
+                    runtime,
+                    &open,
+                    open.settle(store.clone(), OfferOutcome::Refused)?,
+                )
+                .await?;
                 return Err(error);
             }
         };
@@ -136,12 +142,9 @@ impl Running {
                 } else {
                     OfferOutcome::Refused
                 };
-                let done = open
-                    .settle(store.clone(), outcome)?
-                    .wait()
-                    .await
-                    .map_err(rejected)?;
-                registered.publish(done.value)?;
+                let row = settlement::finish(runtime, &open, open.settle(store.clone(), outcome)?)
+                    .await?;
+                registered.publish(row)?;
                 return Err(error);
             }
         };
@@ -177,6 +180,10 @@ impl Running {
         Ok(record)
     }
 
+    pub(super) fn registered(&self) -> Result<()> {
+        self.open.registered(&self.lease)
+    }
+
     pub(super) fn committing(&self) -> Result<()> {
         if !self.lease.current() {
             return Err(Error::forbidden());
@@ -192,29 +199,39 @@ impl Running {
         if !self.lease.current() {
             return Err(Error::forbidden());
         }
-        let mut pending = self.open.ready(
+        let pending = self.open.ready(
             runtime.media.store.clone(),
             &evidence.expected,
             &evidence.bindings,
         )?;
-        let done = pending.wait().await.map_err(rejected)?;
+        let done = settlement::finish(runtime, &self.open, pending).await?;
         self.done.store(true, Ordering::Release);
-        self.lease.publish_ready(&done.value)?;
+        self.lease.publish_ready(&done)?;
         let record = response(
             &self.key,
             self.lease.origin().offer_record_id().to_owned(),
-            done.value.clone(),
+            done.clone(),
         )?;
-        self.registered.publish(done.value)?;
+        self.registered.publish(done)?;
         Ok(record)
     }
 
     /// Called only after positive evidence that this exact engine route
     /// has ended. A failed or cancelled negotiation must not stay open.
-    pub(super) async fn released(&self, runtime: &Runtime) -> Result<()> {
+    pub(super) async fn released(
+        &self,
+        runtime: &Runtime,
+        fact: Option<&connect_session_runtime::connection::ConnectionFact>,
+    ) -> Result<()> {
         self.lease.retire();
         if self.done.load(Ordering::Acquire) {
-            return Ok(());
+            let fact = fact.ok_or_else(|| {
+                Error::new(
+                    "reconciliation-required",
+                    "Missing original Session retirement",
+                )
+            })?;
+            return settlement::retire(runtime, &self.open, fact).await;
         }
         let outcome = if self.stop.is_cancelled() {
             OfferOutcome::Cancelled
@@ -223,10 +240,10 @@ impl Running {
         } else {
             OfferOutcome::Failed
         };
-        let mut receipt = self.open.settle(runtime.media.store.clone(), outcome)?;
-        let result = receipt.wait().await.map_err(rejected)?;
+        let receipt = self.open.settle(runtime.media.store.clone(), outcome)?;
+        let result = settlement::finish(runtime, &self.open, receipt).await?;
         self.done.store(true, Ordering::Release);
-        self.registered.publish(result.value)
+        self.registered.publish(result)
     }
 }
 
@@ -263,7 +280,7 @@ impl Running {
             .value
             .ok_or_else(|| Error::new("conflict", "Connection name is in use"))?;
         prepared.check_session_admission(store, grant)?;
-        if hex::encode(row.digest) != admission.scoped_digest() {
+        if !admission.matches_record(&row) {
             return Err(Error::new("conflict", "Original offer conflicts"));
         }
         let id = runtime.durable.ids().encode(row.op);

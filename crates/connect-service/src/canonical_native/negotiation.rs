@@ -85,6 +85,12 @@ impl Runtime {
         *stage = "session-offer";
         custody.transport =
             transport::Transport::start(self, &entry, lease, &prepared, &physical, deadline)?;
+        if let Attempt::Session(operation) = lease {
+            if custody.transport.is_none() {
+                return Err(Error::forbidden());
+            }
+            operation.registered()?;
+        }
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());
         let owner = entry
