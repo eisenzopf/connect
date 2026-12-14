@@ -178,7 +178,7 @@ pub(super) async fn decode(
         until,
     )
     .await;
-    eprintln!("bridge B decoded RTP {stamp}, rejected a changed coordinate, then decoded {post} on the same track beyond anchor {floor}");
+    eprintln!("bridge B decoded RTP {stamp}, rejected a changed coordinate, then decoded {post} on the same track at or after provisional RTP floor {floor}");
     received.streams.push(stream);
     received.video = video;
     let mut marker = renew(allocation.clone());

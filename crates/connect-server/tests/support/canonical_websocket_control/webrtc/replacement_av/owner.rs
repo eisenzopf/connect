@@ -31,6 +31,8 @@ mod cancellation;
 mod offer;
 #[path = "owner/bridge.rs"]
 mod pre_cut;
+#[path = "owner/receipt.rs"]
+mod receipt;
 
 async fn scenario(bridge: bool, cancel: bool) {
     let pair::Pair {
@@ -100,32 +102,39 @@ async fn scenario(bridge: bool, cancel: bool) {
     ready["payload"]["replacement_preparation"]["readiness"] = observation;
 
     let until = Instant::now() + Duration::from_secs(10);
-    submit_original_ready(&mut target_peer, ready.clone(), &cid, operation, &record).await;
-    let public_ready = if bridge {
-        pre_cut::decode(
-            &mut target_peer,
-            &replacement,
-            &mut c,
-            &allocation,
-            &public_intent,
-            &blue,
-            &directory,
-            until,
-        )
-        .await
-    } else {
-        decode_original_public_video(
-            &mut target_peer,
-            &replacement,
-            &mut c,
-            &allocation,
-            &public_intent,
-            &blue,
-            &directory,
-            until,
-        )
-        .await
-    };
+    let public_ready = private_marker::with_original_playout(
+        [&mut a.audio, &mut a.video, &mut b.audio, &mut b.video],
+        async {
+            submit_original_ready(&mut target_peer, ready.clone(), &cid, operation, &record).await;
+            if bridge {
+                pre_cut::decode(
+                    &mut target_peer,
+                    &replacement,
+                    &mut c,
+                    &allocation,
+                    &public_intent,
+                    &blue,
+                    &directory,
+                    until,
+                )
+                .await
+            } else {
+                decode_original_public_video(
+                    &mut target_peer,
+                    &replacement,
+                    &mut c,
+                    &allocation,
+                    &public_intent,
+                    &blue,
+                    &directory,
+                    until,
+                )
+                .await
+            }
+        },
+    )
+    .await
+    .expect("OLD and retained streams remain open during receiver B preparation");
     eprintln!(
         "public B: independently decoded first blue VP8 keyframe at the original MID and SSRC"
     );
@@ -162,86 +171,26 @@ async fn scenario(bridge: bool, cancel: bool) {
         )
         .await;
     } else {
-        let released = target_peer.read().await;
-        assert_eq!(
-            released.kind(),
-            "connection.ready",
-            "{:?}",
-            released.original()
-        );
-        let release = &released.original()["payload"]["receiver_video_release"];
-        let floor: connect_protocol::replacement_receiver_video_release::ReceiverVideoRelease =
-            serde_json::from_value(release.clone()).unwrap();
-        floor.validate().unwrap();
-        assert_eq!(floor.operation_record_id, record);
-        assert_eq!(floor.operation_id, operation);
-        assert_eq!(floor.target_connection_id, candidate);
-        assert_eq!(floor.stream_id, public_intent.public_stream_id);
-        eprintln!(
-            "released B: last OLD ordinal {}, first eligible native ordinal {}, {}",
-            floor.original_frame.last_old_ordinal, floor.original_frame.ordinal, release["floor"]
-        );
-        let status = timeout(Duration::from_secs(5), async {
-            loop {
-                let view = signed_original_status(&mut target_peer, &cid, operation).await;
-                assert_eq!(view["record_id"], record);
-                match view["state"].as_str() {
-                    Some("preparing" | "committing") => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
-                    }
-                    Some("completed") => break view,
-                    _ => panic!("Unexpected result {view}"),
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(status["native_replacement_prepared"], false);
-        assert_eq!(status["receiver_video_release"], *release);
-        assert_eq!(status["result"]["session_revision"], revision + 1);
-        assert!(submit_original_ready(
-            &mut target_peer,
-            renew(ready.clone()),
-            &cid,
-            operation,
-            &record
+        private_marker::with_original_playout(
+            [&mut b.audio, &mut b.video, &mut c.audio, &mut c.video],
+            receipt::observe(
+                &f,
+                &target_config,
+                &mut target_peer,
+                &cid,
+                operation,
+                &record,
+                &candidate,
+                &public_intent.public_stream_id,
+                revision,
+                ready,
+                public_ready,
+                decoded_samples,
+                &host,
+            ),
         )
         .await
-        .is_none());
-        assert!(submit_original_ready(
-            &mut target_peer,
-            renew(public_ready.clone()),
-            &cid,
-            operation,
-            &record
-        )
-        .await
-        .is_none());
-        let mut changed = renew(ready);
-        changed["payload"]["replacement_preparation"]["readiness"]["audio"]["decoded_samples"] =
-            json!(decoded_samples + 960);
-        denied_ready(&mut target_peer, changed).await;
-        let mut foreign = Peer::open_config(&f, &target_config).await;
-        denied_ready(&mut foreign, renew(public_ready.clone())).await;
-        foreign.socket.close(None).await.unwrap();
-        drop(foreign);
-        let mut changed = renew(public_ready);
-        changed["payload"]["replacement_preparation"]["public_video_readiness"]["decoded_frames"] =
-            json!(2);
-        denied_ready(&mut target_peer, changed).await;
-        assert_eq!(
-            signed_original_status(&mut target_peer, &cid, operation).await,
-            status
-        );
-        eprintln!("receipt: exact private and public observations acknowledged; changed counts and a distinct signed socket refused");
-        timeout(Duration::from_secs(5), async {
-            while host.adapter().route_count() != 2 || host.available_slots() != 1 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(host.adapter().total_allocations(), 3);
+        .expect("Retained and successor streams stay open during signed replay");
         drain(&mut b);
         drain(&mut c);
         let green = green.unwrap();
