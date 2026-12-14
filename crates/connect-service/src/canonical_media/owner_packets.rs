@@ -101,7 +101,7 @@ impl MediaAuthorityLease for AudioLease {
 }
 
 impl Start {
-    fn lease(
+    pub(super) fn lease(
         &self,
         scope: &MediaScope<'_>,
         purpose: Option<&LocalAudioPurpose>,
@@ -147,53 +147,5 @@ impl Start {
             owner,
             epoch: grant.clone(),
         }))
-    }
-}
-
-impl MediaPolicy for Start {
-    fn current_established_rtp_packet(
-        &self,
-        scope: &MediaScope<'_>,
-        transport: Transport,
-        binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
-    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.routes.admit(scope, transport, binding)
-    }
-
-    fn current_control(
-        &self,
-        scope: &MediaScope<'_>,
-        intent: &MediaControlIntent<'_>,
-        held: &(dyn Any + Send + Sync),
-    ) -> ControlResult<MediaControl> {
-        self.policy.current_control(scope, intent, held)
-    }
-    fn current_device_replacement_signal(
-        &self,
-        scope: &rvoip_core::orchestrator::participant_control::DeviceReplacementSignalScope<'_>,
-        held: Option<&(dyn Any + Send + Sync)>,
-    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        self.policy.current_device_replacement_signal(scope, held)
-    }
-    fn current_audio_preparation(
-        &self,
-        scope: &MediaScope<'_>,
-        purpose: &LocalAudioPurpose,
-    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        self.lease(scope, Some(purpose), false)
-    }
-    fn current_local_audio(
-        &self,
-        scope: &MediaScope<'_>,
-        purpose: &LocalAudioPurpose,
-    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        self.lease(scope, Some(purpose), true)
-    }
-    fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        self.lease(
-            scope,
-            None,
-            matches!(scope.purpose, MediaPurpose::Receive { .. }),
-        )
     }
 }

@@ -157,6 +157,7 @@ impl Successor {
             runtime.media.remove_incarnation(&root.candidate, entry);
             return Err(error);
         }
+        started.start.unregister();
         Ok(observation)
     }
 

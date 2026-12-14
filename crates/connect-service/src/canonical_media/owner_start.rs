@@ -221,13 +221,14 @@ impl Start {
             .supports_data()
             .then(|| Arc::new(data_writes::PendingObserver::new(scope.clone())));
         let current = self.authorize(&a, physical, deadline).await?;
+        self.register().map_err(|_| Error::forbidden())?;
         let controller = native
             .configure_negotiated_media_with_held(
                 id,
                 &a,
                 ConversationId::from_string(view.conversation_id.clone()),
                 scope,
-                self.clone(),
+                self.policy.clone(),
                 self.profile.clone(),
                 observer.clone().map(|o| o as Arc<dyn NativeDataObserver>),
                 8,
