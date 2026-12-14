@@ -1,6 +1,7 @@
 //! Controlled attribution/rollback fixtures; production owns actual IO proof.
 use super::*;
 mod activation;
+mod end_capacity;
 struct Observation(crate::NativeConnectionFlowFact);
 impl crate::NativeConnectionFlowObservation for Observation {
     fn observe(&self) -> crate::Result<crate::NativeConnectionFlowFact> {

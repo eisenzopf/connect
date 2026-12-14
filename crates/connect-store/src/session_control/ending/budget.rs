@@ -117,7 +117,13 @@ impl durable::TransitionCapacity for Limits {
             return Err(durable::Error::Busy);
         }
         let other = self.book.pending(c);
-        let units = fanout(c, scope, other.departures, self.receipts)?;
+        let units = fanout(
+            c,
+            &scope.conversation_id,
+            &scope.session_id,
+            other.departures,
+            self.receipts,
+        )?;
         let total = Units {
             events: other
                 .events
@@ -183,17 +189,13 @@ impl durable::TransitionCapacity for Limits {
 /// The participant facts use a separate receipt ceiling.
 fn fanout(
     c: &Connection,
-    scope: &durable::OperationSource,
+    conversation: &str,
+    session: &str,
     promised: u64,
     limit: u64,
 ) -> durable::Result<Units> {
-    let people = crate::audience::source_members(
-        c,
-        &scope.conversation_id,
-        ContentKind::Session,
-        &scope.session_id,
-    )
-    .map_err(|_| durable::Error::Storage)?;
+    let people = crate::audience::source_members(c, conversation, ContentKind::Session, session)
+        .map_err(|_| durable::Error::Storage)?;
     if people.is_empty() {
         return Err(durable::Error::Forbidden("missing end audience"));
     }
@@ -202,7 +204,7 @@ fn fanout(
              CASE WHEN COUNT(*)>0 THEN (SELECT COUNT(*) FROM session_participant_facts) ELSE 0 END
          FROM session_connected_presence p JOIN session_participant_facts f ON f.fact_id=p.fact_id
          WHERE p.session_id=?1 AND p.state='joined' AND f.conversation_id=?2 AND f.session_id=p.session_id",
-        params![scope.session_id,scope.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        params![session,conversation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
     ).map_err(|_|durable::Error::Storage)?;
     if departures != 0
         && !used
@@ -217,4 +219,14 @@ fn fanout(
         .and_then(|n| n.checked_add(1))
         .ok_or(durable::Error::Busy)?;
     Ok(Units { events, departures })
+}
+
+#[cfg(test)]
+pub(crate) fn delivery_cost(
+    c: &Connection,
+    conversation: &str,
+    session: &str,
+    limit: u64,
+) -> durable::Result<(u64, u64)> {
+    fanout(c, conversation, session, 0, limit).map(|v| (v.events, v.departures))
 }

@@ -5,6 +5,8 @@ use connect_protocol::{
 };
 use serde_json::json;
 
+#[path = "session_control_tests/end_capacity.rs"]
+mod end_capacity;
 #[path = "session_control_tests/end_journal.rs"]
 mod end_journal;
 #[path = "session_control_tests/end_projection.rs"]

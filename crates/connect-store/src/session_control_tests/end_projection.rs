@@ -5,7 +5,7 @@ use crate::RuntimeJournalEntry;
 use connect_durable as d;
 use std::sync::Arc;
 
-fn open(store: &Store) -> Arc<d::Durable> {
+pub(super) fn open(store: &Store) -> Arc<d::Durable> {
     let journal = d::TransitionJournal::new(
         crate::register_runtime_journal_writer,
         |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
