@@ -113,3 +113,62 @@ fn invitation_writer_resolves_originals_without_resolving_replays() {
         }
     }
 }
+
+#[test]
+fn owner_live_invitation_and_three_physical_waiters_share_one_fact() {
+    for count in [1, 3] {
+        let f = Fixture::new();
+        f.store.load_runtime_memberships().unwrap();
+        let mut invite = f.invite();
+        let Action::Invite { participants, .. } = &mut invite.action else {
+            panic!()
+        };
+        participants.truncate(count);
+        let (_, _, _) = measure(&f, invite, &format!("issue-active={count}"));
+        let sources = invitation_sources(&f, "invite");
+        assert_eq!(sources.len(), count);
+        let waits: Vec<_> = sources
+            .iter()
+            .flat_map(|s| (0..3).map(move |_| (s, s.watch("main-session").unwrap())))
+            .collect();
+        let cancel = f.request(
+            "cancel-active",
+            Some(0),
+            Action::Cancel {
+                reason_code: 487,
+                reason: "declined".into(),
+            },
+        );
+        let (outcome, _, _) = measure(&f, cancel.clone(), &format!("cancel-active={count}"));
+        let mut c = f.store.connection().unwrap();
+        c.trace(Some(trace));
+        drop(c);
+        READS.set([0; 4]);
+        for (_source, watch) in &waits {
+            assert!(!watch.current());
+            let result = watch
+                .committed()
+                .expect("successful writer did not release the original receipt");
+            assert!(
+                matches!(result,crate::SessionInvitationResolution::Cancelled(note) if note.reason=="declined")
+            );
+        }
+        let actual = READS.get();
+        f.store.connection().unwrap().trace(None);
+        eprintln!("invitation terminal read counts {count} targets x 3 routes = {actual:?}");
+        assert_eq!(actual, [0; 4]);
+        for (source, watch) in &waits {
+            assert_eq!(
+                watch.committed(),
+                f.store
+                    .session_invitation_resolution(source)
+                    .unwrap()
+                    .as_ref()
+            );
+        }
+        let (replay, replay_reads, _) =
+            measure(&f, cancel, &format!("replay-cancel-active={count}"));
+        assert_eq!(outcome, replay);
+        assert_eq!(replay_reads[3], 0);
+    }
+}

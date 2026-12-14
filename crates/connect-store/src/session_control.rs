@@ -248,10 +248,16 @@ pub(crate) fn terminal(c: &Connection, r: &Request, state: &str, reason: &str) -
     c.execute("UPDATE session_bindings SET state='ended',updated_at=?2 WHERE session_id=?1 AND state='ready'",params![r.session_id,crate::now()]).map_err(|_|Error::storage())?;
     Ok(())
 }
-pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -> Result<Outcome> {
+pub(crate) fn apply(
+    c: &Connection,
+    actor: &Actor,
+    r: &Request,
+    store: &Store,
+    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
+) -> Result<Outcome> {
     resources(c, store, actor, r)?;
     let own = own(c, actor, r)?;
-    apply_checked(c, actor, r, store, own, None)
+    apply_checked(c, actor, r, store, own, None, publication)
 }
 
 fn apply_checked(
@@ -261,6 +267,7 @@ fn apply_checked(
     store: &Store,
     own: connect_protocol::membership::MemberView,
     targets: Option<Vec<connect_protocol::membership::MemberView>>,
+    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
 ) -> Result<Outcome> {
     let current = view(c, &r.conversation_id, &r.session_id);
     let new = matches!(&current,Err(error) if error.code=="forbidden")
@@ -326,7 +333,9 @@ fn apply_checked(
             if old.as_ref().is_none_or(|s| s.state != "invited") {
                 return Err(conflict());
             }
-            crate::session_invitations::cancellations::freeze(c, r, &own)?;
+            *publication = crate::session_invitations::cancellations::freeze(
+                c, r, &own, store.limits.participants,
+            )?;
             let changed=c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state='invited'",[&r.session_id]).map_err(|_|Error::storage())?;
             if changed == 0 {
                 return Err(conflict());

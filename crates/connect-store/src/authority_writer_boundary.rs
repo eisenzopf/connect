@@ -92,6 +92,22 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Called on the same connection after COMMIT, while the original
+    /// writer still holds the SQL Unit. Never attach to a newer ticket
+    /// obtained by another handle for the same installation.
+    pub(crate) fn committed_invitation(
+        &self,
+        receipt: Box<crate::session_invitations::publication::Publication>,
+    ) {
+        if let Ok(slot) = self.slot.lock() {
+            if slot.active && !slot.failed {
+                if let Some(ticket) = slot.membership_changes.get(receipt.session()) {
+                    ticket.bind_invitation(receipt);
+                }
+            }
+        }
+    }
+
     pub(crate) fn new(registry: &Arc<crate::media_authorization::Registry>) -> Arc<Self> {
         Arc::new(Self {
             slot: Mutex::new(Slot::default()),

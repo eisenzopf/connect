@@ -35,7 +35,8 @@ fn a_second_route_committing_after_registration_keeps_the_exact_original_receipt
         let resolution = || f.store.session_invitation_resolution(&checked.0).unwrap();
         assert_eq!(resolution(), None);
         // One route is waiting and a second has not yet registered a hint.
-        let mut hint = pin!(checked.0.watch(&invite.session_id).unwrap().invalidated());
+        let held = checked.0.watch(&invite.session_id).unwrap();
+        let mut hint = pin!(held.invalidated());
         let mut cx = Context::from_waker(Waker::noop());
         assert!(hint.as_mut().poll(&mut cx).is_pending());
         let mut request = f.request.clone();
@@ -46,6 +47,7 @@ fn a_second_route_committing_after_registration_keeps_the_exact_original_receipt
             .apply_session_invitation_decision(&f.user, claim.clone(), &proof, &|| false)
             .is_err());
         assert!(hint.as_mut().poll(&mut cx).is_pending());
+        assert!(held.committed().is_none());
         assert_eq!(resolution(), None);
         let committed = f
             .store
@@ -53,6 +55,15 @@ fn a_second_route_committing_after_registration_keeps_the_exact_original_receipt
             .unwrap();
         drop(proof);
         assert!(hint.as_mut().poll(&mut cx).is_ready());
+        {
+            let _busy = f.store.connection().unwrap();
+            assert_eq!(
+                held.committed(),
+                Some(&SessionInvitationResolution::Decided(Box::new(
+                    committed.clone()
+                )))
+            );
+        }
         assert!(checked.0.watch(&invite.session_id).is_none());
         assert_eq!(
             resolution(),
