@@ -9,7 +9,7 @@ pub(in crate::sdk) struct RoutingWaiters(Option<Arc<Notify>>);
 impl RoutingWaiters {
     // Arm while holding NativeCache. notify_waiters covers a release that
     // precedes the first poll. No caller or historical observation is stored.
-    fn arm(&mut self) -> OwnedNotified {
+    pub(super) fn arm(&mut self) -> OwnedNotified {
         self.0.get_or_insert_default().clone().notified_owned()
     }
 

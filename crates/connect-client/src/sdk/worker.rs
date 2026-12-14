@@ -223,7 +223,6 @@ impl Shared {
                 if let Err(error) = tick {
                     break error.kind;
                 }
-                let reconciliation_wakeup = reconciliations.wakeup();
                 let now = tokio::time::Instant::now();
                 if stopping.is_cancelled() {
                     break ErrorKind::Cancelled;
@@ -241,7 +240,7 @@ impl Shared {
                         match result {Ok(kind)=>break kind, Err(_)=>{media_join_failed=true;break ErrorKind::Protocol;}}
                     },
                     _=tokio::time::sleep_until(next_deadline.unwrap_or_else(||now+Duration::from_secs(60))), if next_deadline.is_some()=>continue,
-                    _=tokio::time::sleep_until(reconciliation_wakeup.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(60))), if reconciliation_wakeup.is_some()=>{},
+                    _=reconciliations.wait(&owned_slots,&owned_abandoned)=>{},
                     _=events.wait(&owned_slots,&owned_abandoned)=>{},
                     frame=peer.receive_owned_frame()=> {
                         let frame = match frame { Ok(frame)=>frame, Err(error)=>break Error::transport(error,None).kind };
