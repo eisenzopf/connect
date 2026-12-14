@@ -120,7 +120,7 @@ struct Published {
 pub struct Tx<'c> {
     /// Allocated only for jobs that issue operation handles.
     pub(crate) issuance: Option<Arc<AtomicBool>>,
-    pub(crate) closed_offers: Vec<crate::offer_dispatch::Original>,
+    pub(crate) offer_changes: Vec<crate::offer_dispatch::Change>,
     pub(crate) sql: &'c Connection,
     pub(crate) transition: Option<&'c TransitionJournal>,
     pub(crate) installation: &'c [u8; 16],
@@ -220,6 +220,7 @@ type JournalWaiter = (
 );
 
 pub(crate) struct State {
+    signals: crate::offer_dispatch::Signals,
     pub(crate) connection: Connection,
     transition: Option<TransitionJournal>,
     installation: [u8; 16],

@@ -162,8 +162,14 @@ impl Tx<'_> {
                 return self.poison(error);
             }
             operation.issuance = self.issue();
-            if effect.provider == Provider::DeviceSignal && operation.offer.is_some() {
+            if let (Provider::DeviceSignal, Some(offer)) = (effect.provider, &operation.offer) {
                 operation.device_signal = Some(EffectKey(key));
+                self.offer_changes
+                    .push(crate::offer_dispatch::Change::Begin(
+                        operation.op(),
+                        EffectKey(key),
+                        offer.clone(),
+                    ));
             }
         }
         self.keys.effect = key;
@@ -202,6 +208,10 @@ impl Tx<'_> {
             return self.poison(Error::Conflict("provider reference is already known"));
         }
         self.bytes += 24 + provider_ref.map_or(0, str::len);
+        if settled.provider == Provider::DeviceSignal {
+            self.offer_changes
+                .push(crate::offer_dispatch::Change::End(settled.op, effect));
+        }
         Ok(settled)
     }
 
@@ -235,6 +245,10 @@ impl Tx<'_> {
             .map_err(storage)?
             .ok_or(Error::Conflict("external effect changed since it was read"))?;
         self.bytes += 8;
+        if closed.provider == Provider::DeviceSignal {
+            self.offer_changes
+                .push(crate::offer_dispatch::Change::End(closed.op, effect));
+        }
         Ok(closed)
     }
 }

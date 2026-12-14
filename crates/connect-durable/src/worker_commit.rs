@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
-    closed_offers: Vec<crate::offer_dispatch::Original>,
+    offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     reply: Reply,
     cost: Cost,
@@ -93,7 +93,7 @@ impl State {
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
                     issuance: None,
-                    closed_offers: Vec::new(),
+                    offer_changes: Vec::new(),
                     transition: self.transition.as_ref(),
                     sql: &self.connection,
                     installation: &self.installation,
@@ -112,7 +112,7 @@ impl State {
                     continue;
                 };
                 let Tx {
-                    closed_offers,
+                    offer_changes,
                     issuance,
                     undo,
                     finished,
@@ -143,7 +143,7 @@ impl State {
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
-                            closed_offers,
+                            offer_changes,
                             issuance,
                             reply: ran.reply,
                             cost: meter::since(started),
@@ -185,12 +185,18 @@ impl State {
                 }
                 return;
             }
+            let mut suspended = Vec::new();
+            for job in &ready {
+                self.signals
+                    .suspend(&job.offer_changes, &job.finished, &mut suspended);
+            }
             let commit_at = meter::snapshot();
             let committed = !aborted && self.execute("COMMIT").is_ok();
             if !committed {
                 if !self.connection.is_autocommit() {
                     let _ = self.execute("ROLLBACK");
                 }
+                crate::offer_dispatch::Signals::rollback(suspended);
                 (self.keys, self.tally) = bounds;
                 self.live.undo(undo_all);
                 for job in ready {
@@ -204,6 +210,9 @@ impl State {
                 continue;
             }
             let commit_cost = meter::since(commit_at);
+            for job in &ready {
+                self.signals.publish(&job.offer_changes, &job.finished);
+            }
             self.publish();
             self.commits += 1;
             if self.checkpoint_every > 0 && self.commits.is_multiple_of(self.checkpoint_every) {
@@ -218,9 +227,6 @@ impl State {
             let mut finished_all = Vec::new();
             let mut appended_all = Vec::new();
             for job in ready {
-                for offer in job.closed_offers {
-                    offer.close();
-                }
                 if let Some(ticket) = job.issuance {
                     ticket.store(true, Ordering::Release);
                 }

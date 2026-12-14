@@ -273,6 +273,7 @@ impl Durable {
                         }
                     };
                 let mut state = State {
+                    signals: Default::default(),
                     transition: config.transition_journal,
                     connection,
                     installation,

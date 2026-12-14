@@ -275,3 +275,77 @@ async fn terminal_commit_withdraws_dispatch_even_if_the_service_keeps_the_begun_
     .unwrap();
     assert!(d.claim_offer(&h, key).is_err());
 }
+
+async fn active_offer(d: &Durable, fx: Fixture) -> (Accepted, EffectKey) {
+    d.write(move |tx| {
+        let input = AcceptIntent {
+            expires_at: Some(i64::MAX),
+            ..original(fx)
+        };
+        let h = accepted(tx.accept_with_source(input, Some(&source(9)))?);
+        tx.begin_effect_kept(&h, signal())
+    })
+    .await
+    .unwrap()
+    .value
+}
+
+#[tokio::test]
+async fn committed_signal_cannot_first_dispatch_after_operation_cancelled() {
+    let d = open(&db("late-cancel"));
+    let (h, key) = active_offer(&d, fixture(&d).await).await;
+    let stale = d
+        .write(move |tx| {
+            tx.finish_kept(&h, Outcome::Cancelled(None))?;
+            Ok(h)
+        })
+        .await
+        .unwrap()
+        .value;
+    assert!(
+        d.claim_offer(&stale, key).is_err(),
+        "late signal after CANCELLED"
+    );
+}
+
+#[tokio::test]
+async fn committed_signal_cannot_first_dispatch_after_failed_effect() {
+    let d = open(&db("late-settle"));
+    let (h, key) = active_offer(&d, fixture(&d).await).await;
+    d.write(move |tx| tx.settle_effect(key, Settlement::Failed, None))
+        .await
+        .unwrap();
+    assert!(d.claim_offer(&h, key).is_err(), "late signal after FAILED");
+}
+
+#[tokio::test]
+async fn committed_signal_cannot_first_dispatch_after_close_unknown() {
+    let d = open(&db("late-unknown"));
+    let (h, key) = active_offer(&d, fixture(&d).await).await;
+    let op = h.op();
+    let revision = h.revision();
+    d.write(move |tx| tx.close_operation(op, OperationState::Committing, revision, Close::Unknown))
+        .await
+        .unwrap();
+    assert!(d.claim_offer(&h, key).is_err(), "late signal after UNKNOWN");
+}
+
+#[tokio::test]
+async fn failed_settlement_retains_exact_right_but_committed_unknown_withdraws_it() {
+    let d = open(&db("unknown-settlement"));
+    let (h, key) = active_offer(&d, fixture(&d).await).await;
+    assert!(d
+        .write(move |tx| {
+            tx.settle_effect(key, Settlement::Failed, None)?;
+            tx.fault_abort_transaction();
+            Ok(())
+        })
+        .await
+        .is_err());
+    let claim = d.claim_offer(&h, key).unwrap();
+    assert!(claim.open());
+    d.write(move |tx| tx.lose_effect_outcome(key))
+        .await
+        .unwrap();
+    assert!(!claim.open());
+}

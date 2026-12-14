@@ -57,9 +57,6 @@ struct Facts {
 }
 
 impl Original {
-    pub(crate) fn close(&self) {
-        self.0.closed.store(true, Ordering::Release);
-    }
     pub(crate) fn capture(
         input: AcceptIntent<'_>,
         source: Option<&OperationSource>,
@@ -149,5 +146,78 @@ impl OfferDispatch<'_> {
     }
     pub fn issued_by(&self, writer: &Durable) -> bool {
         std::ptr::eq(self.writer, writer)
+    }
+}
+
+/// The writer associates just the current device signal with a weak
+/// reference to its dispatch rights. No retained operation or outcome.
+#[derive(Default)]
+pub(crate) struct Signals(
+    std::collections::HashMap<crate::OpKey, (EffectKey, std::sync::Weak<Facts>)>,
+);
+pub(crate) enum Change {
+    Begin(crate::OpKey, EffectKey, Original),
+    End(crate::OpKey, EffectKey),
+}
+impl Signals {
+    fn closing(
+        &self,
+        changes: &[Change],
+        finished: &[crate::OperationRecord],
+    ) -> Vec<crate::OpKey> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::End(op, key) if self.0.get(op).is_some_and(|e| e.0 == *key) => Some(*op),
+                _ => None,
+            })
+            .chain(
+                finished
+                    .iter()
+                    .filter(|r| r.command == Command::ConnectionOffer)
+                    .map(|r| r.op),
+            )
+            .collect()
+    }
+    /// Existing dispatch rights are fenced before COMMIT. Only a failed
+    /// transaction restores its own fences.
+    pub(crate) fn suspend(
+        &self,
+        changes: &[Change],
+        finished: &[crate::OperationRecord],
+        undo: &mut Vec<Original>,
+    ) {
+        for op in self.closing(changes, finished) {
+            if let Some(facts) = self.0.get(&op).and_then(|(_, weak)| weak.upgrade()) {
+                if !facts.closed.swap(true, Ordering::AcqRel) {
+                    undo.push(Original(facts));
+                }
+            }
+        }
+    }
+    pub(crate) fn rollback(undo: Vec<Original>) {
+        for item in undo {
+            item.0.closed.store(false, Ordering::Release);
+        }
+    }
+    /// Include begin and settlement in the same transaction or group.
+    pub(crate) fn publish(&mut self, changes: &[Change], finished: &[crate::OperationRecord]) {
+        for change in changes {
+            if let Change::Begin(op, key, original) = change {
+                if let Some((_, prior)) = self.0.insert(*op, (*key, Arc::downgrade(&original.0))) {
+                    if let Some(old) = prior.upgrade() {
+                        old.closed.store(true, Ordering::Release);
+                    }
+                }
+            }
+        }
+        for op in self.closing(changes, finished) {
+            if let Some(facts) = self.0.remove(&op).and_then(|(_, weak)| weak.upgrade()) {
+                facts.closed.store(true, Ordering::Release);
+            }
+        }
     }
 }

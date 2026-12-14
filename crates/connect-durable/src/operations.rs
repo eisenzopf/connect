@@ -434,9 +434,6 @@ impl Tx<'_> {
         self.bytes += 24;
         self.store_outcome(accepted.op, payload)?;
         finished.outcome = payload.map(<[u8]>::to_vec);
-        if let Some(original) = &accepted.offer {
-            self.closed_offers.push(original.clone());
-        }
         self.finished.push(finished.clone());
         Ok(finished)
     }
