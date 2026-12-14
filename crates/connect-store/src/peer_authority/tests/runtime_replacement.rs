@@ -35,6 +35,7 @@ fn setup() -> (Fixture, RuntimeReplacement) {
         retained_owner: peer,
         target: None,
     };
+    f.store.load_runtime_memberships().unwrap();
     (f, original)
 }
 
@@ -219,3 +220,5 @@ fn current_action_and_owner_retirement_apply_to_both_transports() {
 
 #[path = "runtime_replacement_target.rs"]
 mod target;
+
+mod membership;

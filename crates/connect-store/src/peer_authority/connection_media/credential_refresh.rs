@@ -333,6 +333,7 @@ impl Store {
         };
         Ok((
             PeerAuthorityGuard {
+                membership: None,
                 _owner: owner,
                 _scopes: held,
                 metadata,

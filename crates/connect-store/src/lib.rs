@@ -177,6 +177,7 @@ mod provider_message_endpoints;
 mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod provisioning;
+mod runtime_membership;
 mod endpoint_directory;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 #[cfg(feature = "test-support")]

@@ -372,6 +372,7 @@ impl Runtime {
         // Start-up recovery of runtime-owned operations, before any owner.
         let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
             .map_err(|_| Error::storage())?;
+        store.load_runtime_memberships()?;
         Ok(Arc::new(Self {
             model,
             endpoints: store.endpoint_directory()?,

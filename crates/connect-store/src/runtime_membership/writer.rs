@@ -1,0 +1,122 @@
+//! No SQL inside a commit hook. The committing Unit suspends before visibility
+//! and resolves its own ticket after SQLite has either committed or rolled back.
+use super::*;
+use connect_protocol::Limits;
+use rusqlite::Connection;
+
+impl Session {
+    fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
+        std::iter::once(Key::new("conversation", &self.conversation, None))
+            .chain(
+                self.original
+                    .keys()
+                    .map(|pid| Key::new("participant", pid, None)),
+            )
+            .chain(
+                self.identities
+                    .iter()
+                    .chain(self.source.iter())
+                    .chain(std::iter::once(&self.initiator))
+                    .map(|identity| Key::new("identity", identity, None)),
+            )
+    }
+}
+
+impl Directory {
+    pub(super) fn install(&mut self, session: Session, limits: &Limits) -> Result<()> {
+        if self.sessions.len() as u64 >= limits.sessions
+            || session.original.len() > limits.participants
+        {
+            return Err(load::capacity());
+        }
+        for key in session.dependencies() {
+            self.dependents
+                .entry(key)
+                .or_default()
+                .insert(session.id.clone());
+        }
+        self.sessions.insert(session.id.clone(), session);
+        Ok(())
+    }
+    fn remove(&mut self, id: &str) {
+        let Some(previous) = self.sessions.remove(id) else {
+            return;
+        };
+        previous.generation.invalidate();
+        for key in previous.dependencies() {
+            if let Some(sessions) = self.dependents.get_mut(&key) {
+                sessions.remove(id);
+                if sessions.is_empty() {
+                    self.dependents.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+impl Index {
+    pub(crate) fn suspend(&self, changes: &BTreeSet<Key>, pending: &mut Suspended) -> Result<()> {
+        let Some(index) = self.0.get() else {
+            return Ok(());
+        };
+        let mut touched = BTreeSet::new();
+        {
+            let entries = index.read().map_err(|_| Error::storage())?;
+            for key in changes {
+                if let Some(sid) = key.membership_session() {
+                    touched.insert(sid.to_owned());
+                }
+                if let Some(ids) = entries.dependents.get(key) {
+                    touched.extend(ids.iter().cloned());
+                }
+            }
+        }
+        if touched.is_empty() {
+            return Ok(());
+        }
+        let mut entries = index.write().map_err(|_| Error::storage())?;
+        for sid in touched {
+            if let Some(current) = entries.sessions.get(&sid) {
+                current.generation.invalidate();
+            }
+            let ticket = Arc::new(());
+            entries.suspended.insert(sid.clone(), ticket.clone());
+            pending.insert(sid, ticket);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, limits: &Limits, clean: bool) {
+        let Some(index) = self.0.get() else {
+            return;
+        };
+        for (id, ticket) in pending {
+            let next = if clean {
+                load::one(c, &id, limits)
+            } else {
+                Err(Error::storage())
+            };
+            let Ok(mut entries) = index.write() else {
+                return;
+            };
+            if !entries
+                .suspended
+                .get(&id)
+                .is_some_and(|active| Arc::ptr_eq(active, &ticket))
+            {
+                continue;
+            }
+            entries.remove(&id);
+            entries.suspended.remove(&id);
+            // Missing active entries fail closed. A failed read can never
+            // install a partial audience or retain the prior generation.
+            let installed = next.and_then(|value| match value {
+                Some(session) => entries.install(session, limits),
+                None => Ok(()),
+            });
+            if installed.is_err() {
+                tracing::error!("Session membership refresh failed, authority withdrawn");
+            }
+        }
+    }
+}
