@@ -21,15 +21,19 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let host = db
+    let (host, guest) = db
         .write(|tx| {
             let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "host")
+            Ok((
+                tx.provision_principal(tenant, "host")?,
+                tx.provision_principal(tenant, "guest")?,
+            ))
         })
         .await
         .unwrap()
         .value;
     let (host, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
+    let (other, _) = role_wake::activate_signed(&f, &db, guest, 1).await;
     let origin = host.origin();
     let read = || f.store.try_native_reconciliation_read(origin);
     let materialize = |read: &crate::NativeReconciliationRead| {
@@ -110,6 +114,12 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
         assert_eq!(current.subscription_record_id(), record);
         assert_eq!(current.stream_revision(), 1);
         assert!(current.current());
+        assert!(current.session_owned());
+        assert!(current.session_sources(&f.store, other.origin()).is_err());
+        let sources = current.session_sources(&f.store, origin).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert!(Arc::ptr_eq(&sources[0].0, other.origin()));
+        assert!(sources[0].1.current() && sources[0].1.permits_subscriptions());
         let (proposal, held) = materialize(&current).unwrap();
         assert_eq!(proposal.subscription_record_id(), Some(record.as_str()));
         assert!(proposal.check_reconciliation(&f.store, &current).is_ok());
@@ -148,6 +158,16 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
             );
         }
     }
+    let pairs = prior
+        .as_ref()
+        .unwrap()
+        .session_sources(&f.store, origin)
+        .unwrap();
+    other.retire();
+    assert!(
+        !pairs[0].1.current(),
+        "a retired publisher remained eligible"
+    );
     host.retire();
     assert!(!prior.unwrap().current());
     assert!(read().is_err());

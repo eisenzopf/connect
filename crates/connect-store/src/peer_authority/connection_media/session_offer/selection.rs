@@ -56,17 +56,64 @@ impl control::PreparedControl {
         };
         check()?;
         let receiver = self.origin();
-        let active = receiver.session_active().ok_or_else(Error::forbidden)?;
-        let (origins, generation) =
-            store.session_roster(receiver.conversation_id(), receiver.session_id())?;
-        if !origins.iter().any(|item| Arc::ptr_eq(item, receiver)) {
-            return Err(Error::forbidden());
-        }
         let target = store.session_media_read(receiver, None, Some(&proof._scopes))?;
         if target.target().connection.state != "ready" {
             return Err(Error::forbidden());
         }
         let target = store.seal_session_selection(receiver, None, target)?;
+        let sources = store.selected_session_sources(receiver)?;
+        check()?;
+        if !target.current() {
+            return Err(changed());
+        }
+        Ok((target, sources))
+    }
+}
+
+fn changed() -> Error {
+    Error::new(
+        "authority-busy",
+        "Session selection changed during admission",
+    )
+}
+
+type Sources = Vec<(Arc<NativeMediaOrigin>, NativeMediaRead)>;
+
+impl NativeReconciliationRead {
+    pub fn session_owned(&self) -> bool {
+        self.selector.is_some()
+    }
+
+    /// Select the same eligible publishers as a foreground command. The
+    /// scene lookup is bounded by one Session rather than every live peer.
+    pub fn session_sources(
+        &self,
+        store: &Store,
+        receiver: &Arc<NativeMediaOrigin>,
+    ) -> Result<Sources> {
+        self.require(store)?;
+        let selector = self.selector.as_ref().ok_or_else(Error::forbidden)?;
+        let active = receiver.session_active().ok_or_else(Error::forbidden)?;
+        {
+            let control = active.control.lock().map_err(|_| Error::storage())?;
+            if !selector.matches(active, control.selector.as_ref()) {
+                return Err(Error::forbidden());
+            }
+        }
+        let sources = store.selected_session_sources(receiver)?;
+        self.require(store)?;
+        Ok(sources)
+    }
+}
+
+impl Store {
+    fn selected_session_sources(&self, receiver: &Arc<NativeMediaOrigin>) -> Result<Sources> {
+        let active = receiver.session_active().ok_or_else(Error::forbidden)?;
+        let (origins, generation) =
+            self.session_roster(receiver.conversation_id(), receiver.session_id())?;
+        if !origins.iter().any(|item| Arc::ptr_eq(item, receiver)) {
+            return Err(Error::forbidden());
+        }
         let mut reads = Vec::with_capacity(origins.len());
         for origin in origins {
             if Arc::ptr_eq(receiver, &origin) {
@@ -78,7 +125,7 @@ impl control::PreparedControl {
             {
                 continue;
             }
-            match store.session_media_read(receiver, Some(&origin), None) {
+            match self.session_media_read(receiver, Some(&origin), None) {
                 Ok(read) => {
                     let source = read.source().ok_or_else(Error::forbidden)?;
                     if source.connection.state == "ready"
@@ -86,7 +133,7 @@ impl control::PreparedControl {
                         && !source.publication_suspended
                         && read.permits_subscriptions()
                     {
-                        let pair = store.seal_session_selection(receiver, Some(&origin), read)?;
+                        let pair = self.seal_session_selection(receiver, Some(&origin), read)?;
                         reads.push((origin, pair));
                     }
                 }
@@ -94,16 +141,9 @@ impl control::PreparedControl {
                 Err(error) => return Err(error),
             }
         }
-        check()?;
-        if !generation.current()
-            || !target.current()
-            || reads.iter().any(|(_, read)| !read.current())
-        {
-            return Err(Error::new(
-                "authority-busy",
-                "Session selection changed during admission",
-            ));
+        if !generation.current() || reads.iter().any(|(_, read)| !read.current()) {
+            return Err(changed());
         }
-        Ok((target, reads))
+        Ok(reads)
     }
 }

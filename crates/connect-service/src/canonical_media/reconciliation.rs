@@ -1,4 +1,6 @@
 //! A server reoffer owns fresh original-source readers for its exact Core plan.
+mod routing;
+mod scene;
 use super::sources::StreamSource;
 use super::*;
 use connect_store::{
@@ -132,7 +134,12 @@ impl Grant {
             .values()
             .map(StreamSource::descriptor)
             .collect::<Vec<_>>();
-        Ok(json!({"streams":streams,"sources":sources,"resources_changed":self.resources}))
+        let mut description =
+            json!({"streams":streams,"sources":sources,"resources_changed":self.resources});
+        if let Some(plan) = self.plan.as_ref() {
+            description["routing"] = routing::descriptor(plan);
+        }
+        Ok(description)
     }
     pub fn authorize_proposal(
         &self,
@@ -313,96 +320,7 @@ impl Policy {
         {
             return Err(DispatchError::Authority);
         }
-        let entries = self
-            .entries
-            .try_lock()
-            .map_err(|error| match error {
-                std::sync::TryLockError::WouldBlock => DispatchError::StorageUnavailable,
-                std::sync::TryLockError::Poisoned(_) => DispatchError::Authority,
-            })?
-            .values()
-            .filter(|e| {
-                e.origin.session_id() == entry.origin.session_id()
-                    && e.origin.conversation_id() == entry.origin.conversation_id()
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut sources = BTreeMap::new();
-        for e in entries {
-            match self
-                .store
-                .try_native_media_read_for_selected_rtp(&entry.origin, Some(&e.origin))
-            {
-                Ok(read) => {
-                    sources.insert(
-                        ConnectionId::from_string(e.origin.runtime_connection_id().to_owned()),
-                        StreamSource::Native(e, Arc::new(read)),
-                    );
-                }
-                Err(e) if e.code == "forbidden" => (),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    return Err(DispatchError::StorageUnavailable)
-                }
-                Err(_) => return Err(DispatchError::Authority),
-            }
-        }
-        for phone in self
-            .telephone_sources(&entry)
-            .map_err(|_| DispatchError::Authority)?
-        {
-            let origin = phone.established_origin().ok_or(DispatchError::Authority)?;
-            let id = ConnectionId::from_string(origin.snapshot().runtime_connection_id.clone());
-            match self
-                .store
-                .try_telephone_native_media_read(origin, entry.origin.clone())
-            {
-                Ok(read) => {
-                    sources.insert(id, StreamSource::Telephone(phone, Arc::new(read)));
-                }
-                Err(error) if error.code == "forbidden" => (),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    return Err(DispatchError::StorageUnavailable)
-                }
-                Err(_) => return Err(DispatchError::Authority),
-            }
-        }
-        for phone in self
-            .initial_sources(&entry)
-            .map_err(|_| DispatchError::Authority)?
-        {
-            let origin = phone.origin().map_err(|_| DispatchError::Authority)?;
-            match self
-                .store
-                .try_initial_telephone_native_read(origin, entry.origin.clone())
-            {
-                Ok(read) => {
-                    sources.insert(
-                        phone.connection(),
-                        StreamSource::Initial(phone, Arc::new(read)),
-                    );
-                }
-                Err(error) if error.code == "forbidden" => (),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) =>
-                {
-                    return Err(DispatchError::StorageUnavailable)
-                }
-                Err(_) => return Err(DispatchError::Authority),
-            }
-        }
+        let sources = self.reconciliation_scene(&entry, &source)?;
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(
                 (source.media().expires_at() - chrono::Utc::now().timestamp()).clamp(0, 30) as u64,
@@ -449,7 +367,7 @@ impl Policy {
             || grant
                 .plan
                 .as_ref()
-                .is_none_or(|p| inv.plan().selection().routing() != p.selection().routing())
+                .is_none_or(|p| !routing::same_plan(inv.plan(), p))
             || grant.source.subscription().is_err()
         {
             return Err(StreamControlError::Authority);
@@ -565,8 +483,14 @@ impl MediaAuthorityLease for Held {
     ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
         self.current()?;
         let grant = &self.grant;
-        super::established_native::stage_command_rtp(&grant.policy, &grant.connection,
-            grant.source.media(), &grant.sources, publishers, edges)
+        super::established_native::stage_command_rtp(
+            &grant.policy,
+            &grant.connection,
+            grant.source.media(),
+            &grant.sources,
+            publishers,
+            edges,
+        )
     }
 
     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
