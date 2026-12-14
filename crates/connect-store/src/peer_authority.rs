@@ -523,6 +523,15 @@ fn checked_for_admission(
                     store,
                 ))?)
             }
+            PeerCommand::NativeConnectionOffer(intent)
+                if connection_projection::Issuer::session_route(store, intent)? =>
+            {
+                let owner = store.require_runtime_owner()?;
+                let (generation, required) =
+                    owner.memberships.signed_offer_scope(&meta.actor, &meta.tenant_id, intent)?;
+                membership = Some(generation);
+                scopes.extend(required);
+            }
             PeerCommand::NativeConnectionOffer(intent) => {
                 scopes.push(AuthorityScope::connection(
                     &intent.connection_id,
@@ -1180,6 +1189,16 @@ impl Store {
                     ),
                     _ => None,
                 };
+                if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
+                    // Unswitched adapters still own their public preparations.
+                    // Test that namespace once, under the final Connection fence.
+                    if replacement.is_none()
+                        && connection_projection::Issuer::session_route(self, intent)?
+                        && crate::connection_control::ledger_name_taken(tx, &intent.connection_id)?
+                    {
+                        return Err(Error::new("conflict", "Connection name is already reserved"));
+                    }
+                }
                 let native_cid = match &request.command {
                     PeerCommand::NativeConnectionOffer(intent) => Some(&intent.conversation_id),
                     PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
