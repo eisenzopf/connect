@@ -230,6 +230,7 @@ async fn a_volatile_journal_joins_only_its_private_store_and_releases_its_exclus
                 connect_store::append_runtime_journal_in(c, entries)
                     .map_err(|_| durable::Error::Storage)
             },
+            connect_store::RuntimeJournalEntry::bound_bytes,
         )),
         ..Default::default()
     };

@@ -209,6 +209,7 @@ fn transition_journal() -> durable::TransitionJournal {
                 }
             })
         },
+        connect_store::RuntimeJournalEntry::bound_bytes,
     )
 }
 

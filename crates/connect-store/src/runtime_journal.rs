@@ -42,6 +42,19 @@ pub struct RuntimeJournalEntry {
     pub membership: Option<(String, u64)>,
 }
 
+impl RuntimeJournalEntry {
+    /// Payload bound for the durable group's byte cap. Includes fixed
+    /// column bindings and the operation marker inserted by the writer.
+    pub fn bound_bytes(&self) -> usize {
+        96 + self.id.len()
+            + self.recipient.len()
+            + self.conversation_id.len()
+            + self.kind.len()
+            + self.data_json.len()
+            + self.membership.as_ref().map_or(0, |m| m.0.len())
+    }
+}
+
 /// Refuse anything but operation entries that name their operation.
 fn marked_data(entries: &[RuntimeJournalEntry]) -> Result<Vec<String>> {
     let mut marked = Vec::with_capacity(entries.len());
