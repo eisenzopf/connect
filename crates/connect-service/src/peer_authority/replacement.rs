@@ -154,20 +154,23 @@ pub(super) fn admit(
         StoreCredentialBinding::from_metadata(&meta, credential)
     };
     let source = match (&request.command, replacer) {
-        (PeerCommand::SessionControl(command), Some(replacer))
+        (PeerCommand::SessionControl(command), Some(_))
             if matches!(command.action, connect_protocol::session_control::Action::End { .. }) =>
         {
+            use crate::session_runtime::ending::{admit, Input};
             let binding = binding()?;
             let caller = Caller::of(binding.credential_id(), &binding);
             let key = caller.key(&command.operation_id)?;
-            match replacer.classify_operation(&key)? {
-                Some(RuntimeObservation::SessionEnd(end)) => {
+            let runtime = runtime.ok_or_else(Error::forbidden)?;
+            match admit(runtime, &key, &command.session_id, || {
+                store.admit_peer_authority(request, wait)
+            })? {
+                Input::Replay(end) => {
                     let proof = store.admit_runtime_end_peer(request, wait, &end.scope)?;
                     let original = RuntimeObservation::SessionEnd(end);
                     return Ok((proof, Some(Box::new(CommandSource::Status(original)))));
                 }
-                Some(_) => return Err(Error::forbidden()),
-                None => None,
+                Input::Fresh(proof) => return Ok((proof, None)),
             }
         }
         (PeerCommand::NativeStream(intent), Some(replacer))

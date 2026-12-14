@@ -1,15 +1,12 @@
 //! One Session-end dispatch across the canonical signed and HTTP adapters.
 //! The reply always holds current rights for the same logical operation.
-use super::{dispatch::Dispatch, Observation, Request};
+use super::{dispatch::Dispatch, Input, Observation, Request};
 use crate::{
-    canonical::reply,
-    canonical_runtime::Runtime,
-    peer_authority::Grant,
-    session_runtime::{replace::observation::RuntimeObservation, replace_submit::Caller},
-    CanonicalHandler, StoreInvocationAuthority,
+    canonical::reply, canonical_runtime::Runtime, peer_authority::Grant,
+    session_runtime::replace_submit::Caller, CanonicalHandler, StoreInvocationAuthority,
 };
 use connect_protocol::{transitions::OperationRecord, Error, Result};
-use connect_store::{AuthorityWait, RuntimeOperationGuard, RuntimeSessionEnd};
+use connect_store::{AuthorityWait, RuntimeOperationGuard};
 use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, Envelope};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -32,11 +29,12 @@ fn end_reply(original: &Envelope, record: OperationRecord) -> Result<Envelope> {
 
 fn cutoff(caller: &Caller) -> Result<Instant> {
     let end = caller.expires_at.ok_or_else(Error::forbidden)?;
-    let seconds = end
-        .checked_sub(chrono::Utc::now().timestamp())
-        .filter(|n| *n > 0)
+    let start = Instant::now();
+    let remaining = chrono::DateTime::from_timestamp(end, 0)
+        .and_then(|until| (until - chrono::Utc::now()).to_std().ok())
+        .filter(|time| !time.is_zero())
         .ok_or_else(Error::forbidden)?;
-    Ok(Instant::now() + Duration::from_secs(seconds.min(30) as u64))
+    Ok(start + remaining.min(Duration::from_secs(30)))
 }
 
 impl Runtime {
@@ -67,11 +65,6 @@ impl Runtime {
     }
 }
 
-enum Input {
-    Replay(Box<Observation>),
-    Fresh(RuntimeSessionEnd),
-}
-
 impl CanonicalHandler {
     pub(crate) async fn http_session_end(
         &self,
@@ -86,23 +79,20 @@ impl CanonicalHandler {
             .get()
             .ok_or_else(Error::storage)?;
         runtime.ensure_session_owner();
-        let owner = runtime.replacer.get().cloned().ok_or_else(Error::storage)?;
+        let owner = runtime.clone();
         let key = caller.key(&request.operation_id)?;
         let saved_key = key.clone();
         let store = self.service.store.clone();
         let credential = caller.credential.clone();
         let command = request.clone();
         let until = cutoff(caller)?;
-        let input =
-            tokio::task::spawn_blocking(move || match owner.classify_operation(&saved_key)? {
-                Some(RuntimeObservation::SessionEnd(old)) => Ok(Input::Replay(old)),
-                Some(_) => Err(Error::forbidden()),
-                None => store
-                    .session_end_projection(&credential, command, None)
-                    .map(Input::Fresh),
+        let input = tokio::task::spawn_blocking(move || {
+            super::admit(&owner, &saved_key, &command.session_id, || {
+                store.session_end_projection(&credential, command.clone(), None)
             })
-            .await
-            .map_err(|_| Error::storage())??;
+        })
+        .await
+        .map_err(|_| Error::storage())??;
         let received = match input {
             Input::Replay(end) => end,
             Input::Fresh(grant) => {

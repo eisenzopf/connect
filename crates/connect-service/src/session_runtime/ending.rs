@@ -10,6 +10,8 @@ mod entry;
 mod journal;
 mod observation;
 mod physical;
+mod routing;
+pub(crate) use routing::{admit, Input};
 pub(super) use journal::terminal;
 pub(crate) use observation::Observation;
 
