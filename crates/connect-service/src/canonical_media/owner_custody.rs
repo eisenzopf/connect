@@ -5,6 +5,7 @@ use crate::canonical_runtime::{Physical, Runtime};
 use connect_protocol::{Error, Result};
 use rvoip_core::adapter::EndReason;
 use std::sync::atomic::Ordering;
+mod end;
 
 impl NativeMove {
     pub(super) fn follow_native_successor(&self, entry: Arc<Connection>) -> Result<()> {
@@ -17,8 +18,7 @@ impl NativeMove {
         let id = self.candidate.clone();
         let host = runtime.clone();
         runtime.spawn_native_control(async move {
-            host.follow_installed_successor(&id, &entry, &physical)
-                .await;
+            let explicit = host.await_successor_end(&id, &entry, &physical).await;
             // A replacement connection has a fresh physical id. Neither
             // delayed cleanup nor a failed observation may end another Arc.
             if !host
@@ -29,6 +29,10 @@ impl NativeMove {
                 return;
             }
             entry.physical_retirement.before_detach(&host.stop).await;
+            if let Some(positive) = explicit {
+                positive.release(&host, &id, &entry);
+                return;
+            }
             if host.native_connection_live(&id)
                 && host
                     .core
