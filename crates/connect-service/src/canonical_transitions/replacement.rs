@@ -212,7 +212,8 @@ pub(super) async fn capture(
         credential.clone(),
         native.as_ref().map(|(membership, _)| membership.clone()),
         admission,
-    )?;
+    )
+    .await?;
     match (pair, admission.submit.scope.source_pair()) {
         (Some(pair), Some(plan))
             if Arc::ptr_eq(&pair.source, &plan.source.origin)

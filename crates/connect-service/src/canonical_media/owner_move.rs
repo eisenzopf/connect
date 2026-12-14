@@ -2,6 +2,8 @@
 //! to Core. Only the executor can promote a still-current preparation.
 #[path = "owner_candidate.rs"]
 mod candidate;
+#[path = "owner_admission.rs"]
+mod admission;
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::replace_submit::Admission;
@@ -57,7 +59,7 @@ impl std::fmt::Debug for NativeMove {
 impl NativeMove {
     /// Resolve the caller, both media owners and the provisioned endpoint
     /// before the durable acceptance. The request cannot supply principals.
-    pub(crate) fn capture(
+    pub(crate) async fn capture(
         runtime: &Arc<Runtime>,
         credential: &crate::StoreCredentialBinding,
         controller: connect_store::RuntimeCredentialWitness,
@@ -169,7 +171,7 @@ impl NativeMove {
             started: OnceLock::new(),
             audio: OnceLock::new(),
         });
-        plan.current()?;
+        plan.admit_current_pair().await?;
         if let Some(destination) = telephone {
             submit.scope.telephone = Some(destination.attach(plan)?);
         } else {
