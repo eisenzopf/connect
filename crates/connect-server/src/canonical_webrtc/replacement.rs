@@ -9,6 +9,7 @@ use rvoip_uctp::v2::payloads::ConnectionAnswer;
 pub(super) fn start(
     p: ReplacementPreparation,
     config: WebRtcConfig,
+    #[cfg(feature = "test-support")] replacement_join: Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<Arc<dyn ReplacementAttempt>> {
     if p.deadline <= Instant::now()
         || p.deadline > Instant::now() + Duration::from_secs(30)
@@ -43,9 +44,13 @@ pub(super) fn start(
         completion,
         av,
         reserved_video,
+        #[cfg(feature = "test-support")]
+        replacement_join,
     }))
 }
 struct Owned {
+    #[cfg(feature = "test-support")]
+    replacement_join: Arc<std::sync::atomic::AtomicU8>,
     source: Arc<dyn ReplacementSource>,
     stop: CancellationToken,
     state: watch::Receiver<State>,
@@ -87,7 +92,22 @@ impl ReplacementAttempt for Owned {
     async fn shutdown(&self) -> Result<()> {
         self.source.release_invocation();
         self.stop.cancel();
-        self.completion.clone().await
+        self.completion.clone().await?;
+        #[cfg(feature = "test-support")]
+        {
+            use std::sync::atomic::Ordering;
+            if self
+                .replacement_join
+                .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Err(Error::new(
+                    "cleanup-unconfirmed",
+                    "RTC replacement join receipt lost",
+                ));
+            }
+        }
+        Ok(())
     }
     async fn closed(&self) -> Result<()> {
         self.completion.clone().await
