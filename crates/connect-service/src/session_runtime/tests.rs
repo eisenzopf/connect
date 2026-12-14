@@ -46,7 +46,7 @@ struct Fake {
     held: Mutex<bool>,
     writer_entered: tokio::sync::Notify,
     release: Condvar,
-    record_intent: Mutex<Option<DurableOutcome>>,
+    record_intent: Mutex<std::collections::VecDeque<DurableOutcome>>,
 }
 
 impl Fake {
@@ -91,6 +91,7 @@ impl Carriers for Fake {
                 .record_intent
                 .lock()
                 .unwrap()
+                .pop_front()
                 .unwrap_or(DurableOutcome::Committed),
             _ => DurableOutcome::Committed,
         }
@@ -291,13 +292,22 @@ async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
 async fn an_unrecorded_reservation_never_prepares() {
     for outcome in [DurableOutcome::Refused, DurableOutcome::Unknown] {
         let fake = Arc::new(Fake::default());
-        *fake.record_intent.lock().unwrap() = Some(outcome);
+        {
+            let mut replies = fake.record_intent.lock().unwrap();
+            if outcome == DurableOutcome::Unknown {
+                replies.extend(std::iter::repeat_n(
+                    outcome,
+                    DURABLE_UNKNOWN_RETRIES as usize,
+                ));
+            }
+            replies.push_back(DurableOutcome::Refused);
+        }
         let stop = CancellationToken::new();
         let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
         let slot = two_party(&owner);
         owner.admit(slot, replace("m3", true)).unwrap().unwrap();
         eventually("reservation abandoned", || {
-            state(&owner, slot, "m3") == Some(ReceiptState::Cancelled)
+            state(&owner, slot, "m3") == Some(ReceiptState::Refused("reservation"))
         })
         .await;
         let attempts = fake

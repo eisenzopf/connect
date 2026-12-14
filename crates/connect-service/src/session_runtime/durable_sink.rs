@@ -4,7 +4,7 @@
 //! a restart is written through [`DurableSink`], behind the owner turn, by the
 //! service's ordered durable worker:
 //!
-//! 1. one accepted record at admission ([`DurableSink::accept`]);
+//! 1. one accepted record at admission ([`DurableSink::reserve`]);
 //! 2. for each external attempt (a signed takeover or drain sent to devices,
 //!    a SIP re-INVITE or BYE, a provider call) the operation moves to
 //!    Committing and the attempt is recorded *before* it is sent
@@ -218,10 +218,20 @@ pub(crate) enum DurableError {
     NotOpen,
 }
 
+pub(crate) use super::durable_binding::Reservation;
+
 /// The narrow durable boundary. Every method runs on the ordered durable
 /// worker's blocking thread, never inside an owner turn or on a media path.
 pub(crate) trait DurableSink: Send + Sync + 'static {
-    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError>;
+    #[cfg(test)]
+    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+        self.reserve(record, &Reservation::default())
+    }
+    fn reserve(
+        &self,
+        record: &AcceptRecord,
+        reservation: &Reservation,
+    ) -> Result<Accept, DurableError>;
     /// Committing plus the attempt, in one transaction, before sending.
     /// Re-recording the same attempt ID is idempotent.
     fn begin_external(
@@ -322,7 +332,7 @@ impl DurableSink for MemorySink {
         Ok(self.record(key))
     }
 
-    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+    fn reserve(&self, record: &AcceptRecord, _: &Reservation) -> Result<Accept, DurableError> {
         let mut inner = self.lock();
         inner.injected()?;
         if let Some(existing) = inner.records.get(&record.key) {

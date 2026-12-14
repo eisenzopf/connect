@@ -79,13 +79,18 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         self.runtime.spawn_blocking(send);
     }
 
-    fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
+    fn durable(&self, slot: SlotRef, effect: &Effect) -> DurableOutcome {
         match effect {
-            Effect::RecordIntent { original, .. } => {
-                let Some(record) = self.lock().get(original).map(|l| l.record.clone()) else {
+            Effect::RecordIntent { original, digest } => {
+                let Some((record, reservation)) = self.lock().get(original).and_then(|entry| {
+                    if entry.slot != slot || entry.record.digest != *digest {
+                        return None;
+                    }
+                    Some((entry.record.clone(), entry.reservation.clone()?))
+                }) else {
                     return DurableOutcome::Refused;
                 };
-                match self.sink.accept(&record) {
+                match self.sink.reserve(&record, &reservation) {
                     Ok(Accept::New(accepted)) => self.lock().accept(original, accepted),
                     Ok(Accept::Replay(existing)) => {
                         self.capacity().release(original);
@@ -123,7 +128,11 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 let result = self
                     .lock()
                     .get(original)
-                    .and_then(|l| l.result_json.get().cloned());
+                    .filter(|l| l.slot == slot)
+                    .map(|l| l.result_json.get().cloned());
+                let Some(result) = result else {
+                    return DurableOutcome::Refused;
+                };
                 self.finish(original, finish_for(state, result))
             }
             Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),

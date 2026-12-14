@@ -210,6 +210,9 @@ impl DurableBinding {
     }
 }
 
+#[path = "durable_admission.rs"]
+mod admission;
+pub(crate) use admission::Reservation;
 #[path = "durable_journal.rs"]
 mod journal;
 #[path = "durable_mapping.rs"]
@@ -227,74 +230,12 @@ impl DurableSink for DurableBinding {
             .map_err(error)
     }
 
-    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
-        let command = command_of(record.command_type).ok_or(DurableError::Refused)?;
-        // No later membership lookup can reconstruct an earlier epoch.
-        if record.authority.is_none() {
-            return Err(DurableError::Refused);
-        }
-        let owner = owner_key(&record.key);
-        let operation = record.key.operation.clone();
-        let digest = digest_bytes(&record.digest);
-        let reserve = record.terminal_reserve;
-        let expires_at = record.expires_at;
-        // The conversation's integer key comes from the Session owner with
-        // the record: the accept INSERT stores it, no lookup and no
-        // interning.
-        let conversation = record.conversation_k;
-        let source = durable::OperationSource {
-            conversation_id: record.conversation.clone(),
-            session_id: record.session.clone(),
-            connection_id: record.connection.clone(),
-            expected_revision: record.expected_revision,
-            authority: record.authority.clone(),
-        };
-        let accepted = self.write(move |tx| {
-            tx.accept_with_source(
-                durable::AcceptIntent {
-                    owner,
-                    operation_id: operation.as_bytes(),
-                    command,
-                    digest: &digest,
-                    session: None,
-                    terminal_reserve: Some(reserve),
-                    expires_at,
-                    journal: Some(conversation),
-                },
-                Some(&source),
-            )
-        });
-        match accepted {
-            Ok(durable::Accept::New(handle)) => {
-                let op = handle.op();
-                let accepted = AcceptedRef {
-                    key: record.key.clone(),
-                    record_id: self.record_id(op),
-                    created_at: handle.accepted_at() / 1000,
-                    accepted_revision: handle.revision(),
-                };
-                self.lock().insert(
-                    record.key.clone(),
-                    Open {
-                        attempt: Arc::new(Mutex::new(Attempt {
-                            handle: Arc::new(handle),
-                            effects: Vec::new(),
-                        })),
-                        op,
-                        accepted_revision: accepted.accepted_revision,
-                        conversation: record.conversation.clone(),
-                    },
-                );
-                Ok(Accept::New(accepted))
-            }
-            Ok(durable::Accept::Replay(existing)) => {
-                record_of(&existing, &record.key, &self.record_id(existing.op))
-                    .map(Accept::Replay)
-                    .map_err(error)
-            }
-            Err(durable::Error::Conflict(_)) => Ok(Accept::Conflict),
-            Err(other) => Err(error(other)),
-        }
+    fn reserve(
+        &self,
+        record: &AcceptRecord,
+        reservation: &Reservation,
+    ) -> Result<Accept, DurableError> {
+        self.reserve_original(record, reservation)
     }
 
     fn begin_external(

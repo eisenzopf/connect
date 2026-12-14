@@ -36,6 +36,7 @@ struct Sink {
     /// Begin records wait like finishes while held.
     hold_begins: AtomicBool,
     hold_accept: AtomicBool,
+    pending: reservation::PendingAck,
 }
 impl Sink {
     fn wait_released(&self) {
@@ -60,11 +61,15 @@ impl DurableSink for Sink {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.memory.stored(key)
     }
-    fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+    fn reserve(
+        &self,
+        record: &AcceptRecord,
+        reservation: &Reservation,
+    ) -> Result<Accept, DurableError> {
         if self.hold_accept.load(Ordering::Acquire) {
             self.wait_released();
         }
-        self.memory.accept(record)
+        self.pending.write(&self.memory, record, reservation)
     }
     fn begin_external(
         &self,
@@ -433,3 +438,6 @@ mod telephone;
 
 #[path = "replace/tests/admission.rs"]
 mod admission;
+
+#[path = "replace/tests/reservation.rs"]
+mod reservation;

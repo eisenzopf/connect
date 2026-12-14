@@ -636,3 +636,6 @@ mod results;
 
 #[path = "durable_journal_payload_tests.rs"]
 mod payload;
+
+#[path = "durable_admission_tests.rs"]
+mod admission;
