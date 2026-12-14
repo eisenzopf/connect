@@ -41,6 +41,9 @@ impl control::PreparedControl {
         }
         let mut reads = Vec::with_capacity(origins.len());
         for origin in origins {
+            if Arc::ptr_eq(receiver, &origin) {
+                continue;
+            }
             let peer = origin.session_active().ok_or_else(Error::forbidden)?;
             if !active.audience.addressed_to(&peer.view.session.actor)
                 || !peer.audience.addressed_to(&active.view.session.actor)
@@ -48,13 +51,24 @@ impl control::PreparedControl {
                 continue;
             }
             match store.session_media_read(receiver, Some(&origin), None) {
-                Ok(read) => reads.push((origin, read)),
+                Ok(read) => {
+                    let source = read.source().ok_or_else(Error::forbidden)?;
+                    if source.connection.state == "ready"
+                        && source.presence_role != "observer"
+                        && !source.publication_suspended
+                    {
+                        reads.push((origin, read));
+                    }
+                }
                 Err(error) if error.code == "forbidden" => (),
                 Err(error) => return Err(error),
             }
         }
         check()?;
-        if !generation.current() || !target.current() {
+        if !generation.current()
+            || !target.current()
+            || reads.iter().any(|(_, read)| !read.current())
+        {
             return Err(Error::new(
                 "authority-busy",
                 "Session selection changed during admission",

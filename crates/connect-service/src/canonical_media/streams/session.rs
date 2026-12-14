@@ -1,0 +1,88 @@
+//! One signed Session selection. Resolve only the exact issued origins
+//! attached to this Session. Never scan the process-wide media directory.
+use super::*;
+use connect_protocol::{Error, Result};
+use connect_store::{PreparedControl, RuntimeOffer};
+use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
+
+impl StreamInvocation {
+    pub(crate) fn selection_current(&self) -> Result<()> {
+        self.current().map_err(|_| Error::forbidden())?;
+        if self
+            .sources
+            .values()
+            .all(|s| matches!(s,StreamSource::Native(_,read) if read.current()))
+        {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        }
+    }
+}
+
+impl Policy {
+    pub(crate) fn selection_invocation(
+        self: &Arc<Self>,
+        core: &rvoip_core::Orchestrator,
+        authorized: Arc<AuthorizedEnvelope>,
+        plan: NativeSubscriptionPlan,
+        control: &PreparedControl,
+        deadline: tokio::time::Instant,
+        resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
+    ) -> Result<Arc<StreamInvocation>> {
+        let authority = match resumed.as_ref() {
+            None => authorized.authority::<StoreInvocationAuthority>(),
+            Some((grant, _)) if grant.current() => grant.authority::<StoreInvocationAuthority>(),
+            Some(_) => None,
+        };
+        let proof = authority
+            .and_then(|grant| grant.peer_guard())
+            .ok_or_else(Error::forbidden)?;
+        let (target, reads) = control.selection_reads(
+            &self.store,
+            proof,
+            resumed.as_ref().map(|(_, receipt)| *receipt),
+        )?;
+        let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+        let installed = self.entries.snapshot().map_err(|_| Error::storage())?;
+        let connection = installed
+            .get(&id)
+            .filter(|item| Arc::ptr_eq(&item.origin, control.origin()))
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        let mut sources = BTreeMap::new();
+        for (origin, read) in reads {
+            let source = ConnectionId::from_string(origin.runtime_connection_id());
+            let Some(item) = installed
+                .get(&source)
+                .filter(|item| Arc::ptr_eq(&item.origin, &origin))
+            else {
+                // Omission refuses selection of this particular source. No
+                // replacement with the same public name may inherit the grant.
+                continue;
+            };
+            if sources
+                .insert(source, StreamSource::Native(item.clone(), Arc::new(read)))
+                .is_some()
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        drop(installed);
+        let invocation = Arc::new(StreamInvocation {
+            policy: self.clone(),
+            connection,
+            authorized,
+            resumed: resumed.map(|(grant, _)| grant),
+            plan: Plan::Subscriptions(plan),
+            revision: control.stream_revision(),
+            subscription_observation: Some(Arc::new(std::sync::OnceLock::new())),
+            target: Arc::new(target),
+            sources,
+            deadline,
+        });
+        invocation.current().map_err(|_| Error::forbidden())?;
+        self.validate_session_selection(core, &id, &invocation)?;
+        Ok(invocation)
+    }
+}
