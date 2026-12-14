@@ -9,6 +9,14 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
     for (case, mutation) in [
         ("orphan", "DROP TABLE durable_schema"),
         ("missing-table", "DROP TABLE durable_operation_outcomes"),
+        (
+            "unrenamed-reservation",
+            "ALTER TABLE durable_operations RENAME COLUMN media_reservation TO video_reservation",
+        ),
+        (
+            "missing-media-version",
+            "DELETE FROM durable_schema WHERE version=12",
+        ),
         ("missing-invitees", "DROP TABLE durable_session_invitees"),
         (
             "extra-invitees",
@@ -148,7 +156,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                11
+                12
             );
         }
     }

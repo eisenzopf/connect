@@ -80,6 +80,7 @@ impl Tx<'_> {
             || !matches!(
                 record.command,
                 Command::StreamSubscribe
+                    | Command::StreamReconcile
                     | Command::StreamUnsubscribe
                     | Command::ConnectionUpdate
                     | Command::CapabilityAdvertise
@@ -96,6 +97,17 @@ impl Tx<'_> {
             .device_signal
             .ok_or(Error::Conflict("missing control signal"))?;
         self.take_confirmed_device(handle, record)?;
+        // A provisional proof can leave an aborted closure, but an unclaimed
+        // dispatch never satisfies the writer's commit condition.
+        if handle
+            .control()
+            .is_some_and(|a| a.is_selection() && a.dispatched())
+        {
+            self.pending_selection_publications = self
+                .pending_selection_publications
+                .checked_sub(1)
+                .ok_or(Error::Conflict("unexpected selection publication"))?;
+        }
         Ok(ControlPublication {
             job: self.issue(),
             issued: handle.issuance.clone(),
