@@ -195,3 +195,7 @@ async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
         previous = Some((frame, now));
     }
 }
+
+#[cfg(feature = "test-support")]
+#[path = "session_muted_ingress.rs"]
+mod muted_ingress;
