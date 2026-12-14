@@ -13374,11 +13374,106 @@
             "local_evidence_sha256": {
               "root/moves-b809f8c1c.log": "a0475ea990709bda3f7533600edfc71f5ab1721617719f231a343b9da3160a36"
             }
+          },
+          {
+            "commit": "fbae7c012b150fa4c9e9b40a9d2c4bd15516025e",
+            "scope": "Earlier signed prequalification across eleven suites",
+            "observed": "50 passed, seven failed. Two replacement behavior checks and replacement cost missed required audio. The cost sample recorded 68 statements, six packets heard and 39.84 ms maximum gap. A held acknowledgement, changed end retry, SDK catalog and withdrawn resource reply also failed. No threshold changed.",
+            "local_evidence_sha256": {
+              "root/moves-fbae7c012.log": "8ce28455e39915b58a8efe8cc08747407f74cf4d8d45fa78c3edf045d2f54548"
+            }
+          },
+          {
+            "commit": "53a8e2601676afcd4ad062de90877d5296c1384e",
+            "scope": "Earlier roster and camera investigation",
+            "observed": "The roster probes passed 153 checks over three filtered invocations. An isolated 13bebaa61 plus 445ea6fdd signed diagnostic ran 12 passes and five failures across four invocations. These are investigation results, not acceptance.",
+            "local_evidence_sha256": {
+              "owner/roster-53a8e2601.log": "b7aa23b5e86027e6fc753981964384630667a2ab150719892984019a282cab2c",
+              "owner/empty-13bebaa61-plus-445ea6fdd.log": "108cfff68ff4c73debcd1d66e5bf4e8fea798c8a678a0ec7be7c3d3602990364",
+              "owner/empty-13bebaa61-plus-445ea6fdd-facts.log": "723e34081a23304d6b9bd0aaec21a3c82d101d2cf51799fef4964b6793b84742"
+            }
+          },
+          {
+            "commit": "334634a687b603e9d08e1e3475362ee03a4bb51b",
+            "scope": "Integrated direct receipt comparison",
+            "observed": "Independent integration run of the direct signed and HTTP result controls and SDK. 239 passed, 148 filtered. This did not compile the server CLI.",
+            "local_evidence_sha256": {
+              "root/sdk-check-334634a68.log": "7163f06756bd3c342b9313d92664647b5d4669d07c2cce3a00d9e89ee5e60447"
+            }
+          },
+          {
+            "commit": "e2fefee39e9658eb4c125eea367907ce17be91fa",
+            "scope": "Handoff regression baseline",
+            "observed": "The original true_conversation_and_identity_writers_still_fence_original_av_epochs_without_restore test passed in isolation before grouped departure publication.",
+            "local_evidence_sha256": {
+              "root/verify-e2fefee39-unit.log": "3379cf7020e7b6351b59eb1e09a5ee38d30c663c481f2096c46188bf9dbe927c"
+            }
+          },
+          {
+            "commit": "2cb24d4fac3da126132ce8b78c93e2aac62ff2c9",
+            "scope": "Diagnostic departure failure",
+            "observed": "A scratch build with storage error backtraces reproduced the failure at participant journal append. The provenance check requires each intermediate Session revision. The batch writer had advanced the resource to the last revision too early.",
+            "local_evidence_sha256": {
+              "root/diag-store-2cb24d4fa-unit.log": "a163be181ac1dc0101975b58fcbd678eeab35449265c75f561bf5b6759f8b5d1"
+            }
+          },
+          {
+            "commit": "37c72e59e17f3e9b5308c5d0c61289e617442a0f",
+            "scope": "Signed catalog authority on real first flow",
+            "observed": "Author evidence on b344aaa3c failed one of two controls. On b7e4cf332, 28 targeted checks passed, and a broader run passed 137 with four ignored. The integrated run passed 29 and still failed the separate grouped departure control. Access withdrawal and the physical owner are checked separately.",
+            "local_evidence_sha256": {
+              "owner/admission-b344aaa3c.log": "b1829149422e25c2f5a6f5112abbd3f020687a209577b379bc43c1595823f048",
+              "owner/admission-b7e4cf332.log": "c14b2dc2b40016676676106891cff6886e5fb1421f6b99e68f87d87c1e51c39f",
+              "owner/admission-b7e4cf332-broad.log": "7f1964b5a87030606da88f8a17f6344de69defbb766c945de17f6a23038778bb",
+              "root/verify-37c72e59e-unit.log": "53e8987924672a9e35bfbf9af367fd2358f97b998bcf9bfd8b4a662e6c51dcf8"
+            }
+          },
+          {
+            "commit": "95b7331c105040b706f820d5556fe2b896f219db",
+            "scope": "Four-party departure revisions",
+            "observed": "39 passed, 2241 filtered. Each departure now advances exactly its own revision before append. Both the original failing handoff and a new four-party test with rollback on the second departure passed. The journal provenance guard remains in force.",
+            "local_evidence_sha256": {
+              "root/verify-95b7331c1-unit.log": "e9d19d5333f8a10e5186a091744fbb64458cdc42566380546c396207eab20a4c"
+            }
+          },
+          {
+            "commit": "74a795c4f935341cdf358d295dcccd5d634ed4cc",
+            "scope": "Original signed lease wakeups",
+            "observed": "The client author reproduced four failures on the old idle timer. The independent integrated run passed 247 checks, 148 filtered. Idle subscriptions use actual lease and capacity deadlines. Local cancellation, failure and drop wake the original owner.",
+            "local_evidence_sha256": {
+              "proof/session-end-2af790955/event-lease/events-red.log": "da359860ce09b4141173f0cd30190e2fb5c68355ec7420604eb326efbff46af0",
+              "proof/session-end-2af790955/event-lease/events-green.log": "109884506a990622d3b19bd4dc949b617436ead1c96bba7c1e3b33237160ab98",
+              "root/sdk-check-74a795c4f.log": "e1f681795fb186b3222b473e110f3597bae857917a3df121bde4f030a33b9637"
+            }
+          },
+          {
+            "commit": "487238285c755a78ec15433ed57fd80f20562245",
+            "scope": "Lifecycle hint projection first attempt",
+            "observed": "150 passed and one failed. The projection eliminated duplicate hint inserts, but the plan showed a temporary sort of all remaining facts. The original query plan test remains required.",
+            "local_evidence_sha256": {
+              "root/verify-487238285-unit.log": "d67c9de68dae21b20ac8d112672af3e4fde18bf83fd30436f6c6a9fb0bdae490"
+            }
+          },
+          {
+            "commit": "98f9a52f6ee2d4276922e42dd50770f98ace2aeb",
+            "scope": "Terminal append and record-ready order",
+            "observed": "151 passed, two failed. The malformed terminal and mixed record-ready reopen controls passed. The earlier sort remained. A queued uncertain data outcome also missed its invalidation assertion, now under separate investigation.",
+            "local_evidence_sha256": {
+              "root/verify-98f9a52f6-unit.log": "f1fba5e833b0059458853313f0c615a1b593605b10f314415088473b4c0a3782"
+            }
+          },
+          {
+            "commit": "cc4423e516ce1aa4f6ac99ac8acf117d91d7c080",
+            "scope": "Indexed lifecycle projection on fresh schema 151",
+            "observed": "153 passed and 2130 were filtered. Matching SQLite column affinities allowed a merge of four integer-key range reads without a temporary sort. Tests include participant rejoin, rollback, attribution, first flow, malformed terminal refusal, mixed record readiness across reopen and the exact handoff. The queued data check passed here, but one pass cannot resolve a possible race. Signed and Service checks are separate.",
+            "local_evidence_sha256": {
+              "root/verify-cc4423e51-unit.log": "f474f8f9595f7dff0e38cb9d753ae7f95a432f9b9e29679ffb0ce9a232d07b3e"
+            }
           }
         ],
         "open": [
-          "Resolve signed sibling end, changed input, a real conversation close, receiver-only adoption and the runtime drop panic. Recheck the latest integrated client, CLI, Store, Service, restart, authorization and physical teardown before accepting any switch.",
-          "Remove redundant lifecycle writes and avoid polling or re-reading unchanged projections. Keep original events and exact epochs for replay and recheck authorization on delivery.",
+          "Verify changed end and original signed retry, sibling teardown, receiver-only adoption, broad movement and subscription checks. Recheck the shutdown panic and intermittent data invalidation in their original scopes.",
+          "Finish the ordinary invitation response and membership switches under current authorization. Keep cold receipt recovery distinct from the live owner. Recheck command coverage in the latest service and compiled CLI.",
           "Legacy library SessionEnd is separate. Complete its service binding and remove replaced Store writers with their tests once the affected behavior is verified.",
           "Resolve signed audio, quality, ACK ordering, codec and stale selection failures. Keep existing decoder thresholds, exact test IDs and the runtime drop panic visible.",
           "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
