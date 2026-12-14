@@ -7,6 +7,7 @@ mod offer;
 mod selection;
 pub(crate) use offer::{ConnectionScope, NativeMember};
 mod presence;
+pub use presence::RuntimeTelephoneRole;
 mod writer;
 pub(crate) use presence::Presence;
 
