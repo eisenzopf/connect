@@ -76,7 +76,16 @@ impl NativeMove {
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         let candidate = connect_session_runtime::ConnectionId::new(self.candidate.as_str())
             .map_err(|_| Error::forbidden())?;
-        let generation = owner
+        let binding = self
+            .prepared
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .prepared_binding();
+        let generation = binding.binding().generation();
+        if source.connection.generation.checked_add(1) != Some(generation) {
+            return Err(Error::forbidden());
+        }
+        owner
             .read(self.slot, |s| {
                 if !matches!(
                     s.phase(&self.original),
@@ -88,7 +97,7 @@ impl NativeMove {
                 let permit = s.permit_of(&a.participant)?;
                 (a.participant.as_str() == session.actor.participant_id
                     && permit.epoch == session.actor.membership_epoch)
-                    .then_some(a.generation)
+                    .then_some(())
             })
             .ok()
             .flatten()

@@ -26,6 +26,7 @@ pub(crate) mod reconciliation;
 pub(crate) mod replacement;
 pub(crate) mod owner_move;
 mod owner_allocation;
+mod owner_projection;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;

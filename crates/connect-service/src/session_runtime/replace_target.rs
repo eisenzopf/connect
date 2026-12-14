@@ -174,6 +174,7 @@ fn projection(
 /// owner; device and address fields the owner does not hold stay empty
 /// (C3 reads only the context, the actor, the target's transport and the
 /// expiries).
+#[cfg(test)]
 fn owned(
     session: &SessionProjection,
     scope: &OwnerScope,
@@ -252,6 +253,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         original: &OriginalId,
         endpoint: &TargetEndpoint,
         view: &TargetView,
+        intent: &OfferIntent,
         deadline: i64,
     ) -> Result<(), Refusal> {
         if self.targets().contains_key(original) {
@@ -284,13 +286,40 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             present: membership.present,
         };
         let context = ReplaceContext::of(&scope, endpoint);
-        let source = owned(&session, &scope, &scope.source, endpoint, deadline);
-        let retained = owned(&session, &scope, &scope.retained, endpoint, deadline);
+        let (source, retained, target_generation) = match &held.scope.native {
+            Some(plan) => {
+                plan.current().map_err(|_| Refusal::forbidden())?;
+                (
+                    plan.source
+                        .project_for_replacement(&scope.source, deadline)?,
+                    plan.retained
+                        .project_for_replacement(&scope.retained, deadline)?,
+                    view.connection.generation,
+                )
+            }
+            #[cfg(test)]
+            None => (
+                owned(&session, &scope, &scope.source, endpoint, deadline),
+                owned(&session, &scope, &scope.retained, endpoint, deadline),
+                scope
+                    .source
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(Refusal::forbidden)?,
+            ),
+            #[cfg(not(test))]
+            None => return Err(Refusal::forbidden()),
+        };
+        let source_generation = source.target.connection.generation;
+        if source_generation.checked_add(1) != Some(target_generation) {
+            return Err(Refusal::forbidden());
+        }
+        let source_session = source.target.session.clone();
         let preparation = Arc::new(Preparation {
             context,
             caller: session.clone(),
             source: SourceMedia::Native(Box::new(source)),
-            source_session: session.clone(),
+            source_session,
             accepted_capabilities: view.accepted_capabilities.clone(),
             retained,
             expires_at: deadline,
@@ -298,19 +327,20 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let allocation = Arc::new(Allocation {
             source: preparation.clone(),
             target: session.clone(),
-            target_intent: None,
+            target_intent: Some(intent.offer.clone()),
         });
-        let target = projection(
+        let mut target = projection(
             &session,
             &view.connection,
             successor.as_str(),
             endpoint,
             &view.accepted_capabilities,
         );
+        target.offer = intent.offer.clone();
         let ready = ReadyInputs {
-            source_generation: scope.source.generation,
-            target_generation: scope.source.generation.saturating_add(1),
-            offer: serde_json::Value::Null,
+            source_generation,
+            target_generation,
+            offer: intent.offer.clone(),
         };
         self.targets()
             .entry(original.clone())
@@ -407,7 +437,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 "Replacement target belongs to another endpoint",
             ));
         }
-        carriers.prepare_target(original, &endpoint, view, deadline)?;
+        carriers.prepare_target(original, &endpoint, view, &arrival.intent, deadline)?;
         let live = carriers.snapshot(Some(original));
         // The participant's identity and membership are the owner's; the
         // core refuses a signing principal that is not that identity.
