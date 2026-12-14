@@ -52,7 +52,11 @@ impl EndHolds {
 
     /// Serialize slot creation with issue. Neither path runs a carrier,
     /// awaits an effect or reads the Store while holding this lock.
-    pub(crate) fn open(&self, runtime: &Runtime, key: SessionKey) -> Result<SlotRef, RuntimeError> {
+    pub(crate) fn open(
+        &self,
+        runtime: &Runtime,
+        key: SessionKey,
+    ) -> std::result::Result<SlotRef, RuntimeError> {
         let live = self
             .shard(&key.session)
             .lock()
