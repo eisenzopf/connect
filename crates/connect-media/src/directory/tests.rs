@@ -33,6 +33,7 @@ fn compare(map: &Directory<u32, u32>, control: &BTreeMap<u32, u32>) {
     depth(&map.root, true);
     assert_eq!(map.len(), control.len());
     assert_eq!(map.is_empty(), control.is_empty());
+    assert!(map.keys().eq(control.keys()));
     assert!(map.values().eq(control.values()));
     for (key, value) in control {
         assert_eq!(map.get(key), Some(value));
@@ -167,5 +168,6 @@ fn name_hints_never_replace_exact_identity_or_key_order() {
         assert!(directory.get(key).is_none());
     }
     assert!(directory.is_empty());
+    assert!(frozen.keys().eq(reference.keys()));
     assert!(frozen.values().eq(reference.values()));
 }

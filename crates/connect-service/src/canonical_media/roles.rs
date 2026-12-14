@@ -218,7 +218,7 @@ impl Policy {
                 .entries
                 .lock()
                 .map_err(|_| connect_protocol::Error::storage())?;
-            for n in entries.values().filter(|n| {
+            for n in entries.session(&facts.session).filter(|n| {
                 n.origin.conversation_id() == facts.conversation
                     && n.origin.session_id() == facts.session
                     && n.origin.participant_id() == facts.participant

@@ -1048,7 +1048,7 @@ impl Policy {
             .snapshot()
             .map_err(|_| connect_protocol::Error::storage())?;
         let mut matching = entries
-            .values()
+            .public(connection)
             .filter(|entry| entry.origin.connection_id() == connection);
         let entry = matching
             .next()

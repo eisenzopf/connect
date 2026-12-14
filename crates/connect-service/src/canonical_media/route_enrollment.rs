@@ -62,7 +62,7 @@ impl Policy {
     ) -> ControlResult<()> {
         let intent = leg.signal.origin().source();
         let entries = self.entries.snapshot().map_err(denied)?;
-        for native in entries.values().filter(|native| {
+        for native in entries.session(&intent.session_id).filter(|native| {
             native.origin.conversation_id() == intent.conversation_id
                 && native.origin.session_id() == intent.session_id
                 && native.origin.participant_id() == participant

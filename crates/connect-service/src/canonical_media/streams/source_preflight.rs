@@ -86,7 +86,7 @@ impl Policy {
             .entries
             .lock()
             .map_err(|_| Error::storage())?
-            .values()
+            .session(connection.origin.session_id())
             .filter(|s| {
                 s.origin.conversation_id() == connection.origin.conversation_id()
                     && s.origin.session_id() == connection.origin.session_id()
