@@ -376,6 +376,7 @@ impl Runtime {
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         store.load_runtime_memberships()?;
+        store.bind_session_writer(&durable)?;
         let runtime = Arc::new(Self {
             model,
             endpoints: store.endpoint_directory()?,

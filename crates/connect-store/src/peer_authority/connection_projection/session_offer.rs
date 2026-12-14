@@ -5,7 +5,7 @@ use crate::{Actor, VerifiedEndpoint};
 use connect_protocol::connection_control::OfferIntent;
 
 pub(in crate::peer_authority) struct Issuer {
-    actor: Actor,
+    pub(in crate::peer_authority) actor: Actor,
     tenant: String,
     keys: Option<(i64, i64)>,
     public_key: Vec<u8>,
@@ -146,6 +146,7 @@ impl Store {
             &member.accepted,
         )?;
         let view = PeerConnectionProjection {
+            session_lifetime: Default::default(),
             connection: PreparedConnection {
                 connection_id: intent.connection_id.clone(),
                 conversation_id: intent.conversation_id.clone(),

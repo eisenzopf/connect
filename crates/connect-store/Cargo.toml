@@ -16,7 +16,7 @@ arc-swap.workspace = true
 event-listener.workspace = true
 ring.workspace = true
 connect-connector-api.workspace = true
-# Only the typed cold receipt visitor, within the authorized snapshot.
+# Typed committed offer dispatch and the authorized snapshot receipt visitor.
 connect-durable = { path = "../connect-durable" }
 connect-orchestration = { path = "../connect-orchestration" }
 connect-protocol.workspace = true

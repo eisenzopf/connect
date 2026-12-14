@@ -6,6 +6,7 @@ mod recovery;
 pub(super) enum NativeMediaAdmission {
     Offer(crate::transitions::NativeOfferMediaBinding),
     Runtime(Arc<runtime_successor::ActiveSuccessor>),
+    Session(Arc<session_offer::Active>),
     Replacement {
         record: String,
         attempt: String,
@@ -21,6 +22,7 @@ impl NativeMediaAdmission {
         match self {
             Self::Offer(a) => a.record_id(),
             Self::Runtime(live) => &live.record,
+            Self::Session(live) => &live.record,
             Self::Replacement { record, .. } => record,
         }
     }
@@ -28,7 +30,7 @@ impl NativeMediaAdmission {
         match self {
             Self::Offer(a) => a.historical(c, store),
             // A runtime-owned activation has no legacy lifetime rows.
-            Self::Runtime(_) => Err(Error::forbidden()),
+            Self::Runtime(_) | Self::Session(_) => Err(Error::forbidden()),
             Self::Replacement { runtime, .. } => {
                 if runtime != store.runtime_epoch() {
                     return Err(Error::forbidden());

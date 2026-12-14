@@ -6,9 +6,9 @@ use crate::{NativeOfferLease, RuntimeController, VerifiedEndpoint};
 use connect_protocol::provisioning::EndpointTransport;
 
 pub struct RuntimeCandidate {
-    origin: Arc<NativeMediaOrigin>,
-    credentials: RuntimeCredentialWitness,
-    endpoint: Arc<VerifiedEndpoint>,
+    pub(super) origin: Arc<NativeMediaOrigin>,
+    pub(super) credentials: RuntimeCredentialWitness,
+    pub(super) endpoint: Arc<VerifiedEndpoint>,
 }
 
 impl RuntimeCandidate {
@@ -19,7 +19,9 @@ impl RuntimeCandidate {
         &self.endpoint
     }
     pub fn current(&self) -> bool {
-        self.credentials.current() && !self.endpoint.withdrawn()
+        self.origin.session_offer_current()
+            && self.credentials.current()
+            && !self.endpoint.withdrawn()
     }
 
     pub(in crate::peer_authority) fn matches(

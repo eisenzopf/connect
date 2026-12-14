@@ -158,7 +158,7 @@ pub use peer_authority::{
     PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,
 };
-pub use peer_authority::{NativeSessionOwner, NativeSessionReservation, RuntimeCandidate};
+pub use peer_authority::{NativeSessionOwner, NativeSessionReservation, RuntimeCandidate, SessionOfferLease};
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
     RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,

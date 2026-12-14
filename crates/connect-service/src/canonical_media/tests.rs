@@ -297,6 +297,7 @@ fn actor() -> AuthenticatedPrincipal {
 }
 fn view() -> PeerConnectionProjection {
     PeerConnectionProjection {
+        session_lifetime: Default::default(),
         endpoint_transport: connect_protocol::provisioning::EndpointTransport::Quic,
         private_consultation: None,
         handoff_preparation: false,

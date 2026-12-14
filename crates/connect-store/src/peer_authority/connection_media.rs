@@ -47,7 +47,9 @@ mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
 mod replacement_activation;
 mod runtime_successor;
+mod session_offer;
 pub(super) use runtime_successor::SignedSuccessor;
+pub use session_offer::{SessionLifetime, SessionOfferLease};
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
 pub use replacement_activation::{
@@ -140,7 +142,8 @@ impl NativeMediaOrigin {
         checked: &crate::installation_ownership::CheckedRuntimeOwner<'_>,
     ) -> Result<()> {
         let owner = checked.owner(store)?;
-        if self.runtime_successor_current() == Some(false)
+        if !self.session_offer_current()
+            || self.runtime_successor_current() == Some(false)
             || !self
                 .owner
                 .upgrade()
@@ -305,7 +308,12 @@ impl NativeMediaRead {
         self.source.as_ref()
     }
     pub fn current(&self) -> bool {
-        self.owner.current()
+        self.target.session_lifetime.current()
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|view| view.session_lifetime.current())
+            && self.owner.current()
             && crate::now() < self.expires_at
             && self
                 ._live
@@ -404,10 +412,7 @@ impl NativeMediaSnapshot {
 impl crate::media_authorization::SnapshotFacts for NativeMediaRead {
     fn current(&self) -> bool {
         // Refresh factories may not recursively retain an older live publication.
-        self._live.is_none()
-            && self._source_live.is_none()
-            && self.owner.current()
-            && crate::now() < self.expires_at
+        self._live.is_none() && self._source_live.is_none() && NativeMediaRead::current(self)
     }
 
     fn diagnostic_route(&self) -> Option<(&str, Option<&str>)> {
@@ -591,7 +596,8 @@ fn check_original_runtime(
     origin: &NativeMediaOrigin,
     owner: &Arc<InstallationOwnership>,
 ) -> Result<()> {
-    if origin.runtime_successor_current() == Some(false)
+    if !origin.session_offer_current()
+        || origin.runtime_successor_current() == Some(false)
         || !origin
             .owner
             .upgrade()
@@ -683,6 +689,13 @@ fn facts_for_without_connection_dependency_in(
         None => current_owner(store, origin).map(|_| ()),
     }
     .map_err(|e| native_view_error("owner", e))?;
+    if let NativeMediaAdmission::Session(active) = &origin.attempt {
+        crate::authority_facts::used_process_state();
+        if origin.credential_epoch != 0 || own_unpublished_handoff.is_some() {
+            return Err(Error::forbidden());
+        }
+        return active.facts();
+    }
     let resolve = || resolve_facts(store, c, origin, purpose, own_unpublished_handoff);
     // A refresh seal is process state, which no remembered row can stand for.
     if origin.rtp_credential_projection.is_some() {
@@ -1191,6 +1204,9 @@ impl Store {
     /// operation permission. All readers are released before the caller idles.
     pub fn try_native_connection_current(&self, origin: &NativeMediaOrigin) -> Result<bool> {
         current_owner(self, origin)?;
+        if let Some(active) = origin.session_active() {
+            return Ok(active.current());
+        }
         // A positive unchanged observation only keeps the original custodian
         // alive. It grants no IO. A miss, clock edge or mutation takes the
         // existing fully fenced path before making a retirement decision.
@@ -1354,6 +1370,10 @@ impl Store {
         if let Some(source) = source {
             current_owner(self, source)?;
         }
+        if target.session_active().is_some() && source.is_none_or(|s| s.session_active().is_some())
+        {
+            return self.session_media_read(target, source, held);
+        }
         let metadata = snapshot::metadata(target)?;
         let memo = if source.is_some() {
             &metadata.paired
@@ -1411,6 +1431,12 @@ impl Store {
         source: Option<&NativeMediaOrigin>,
         proof: &PeerAuthorityGuard,
     ) -> Result<NativeMediaRead> {
+        if let Some(active) = target.session_active() {
+            active.require_peer(self, target, proof)?;
+            let mut read = self.session_media_read(target, source, Some(&proof._scopes))?;
+            read.expires_at = read.expires_at.min(proof.expires_at);
+            return Ok(read);
+        }
         snapshot::current_under(self, &proof._scopes, |c| {
             let credential = target
                 .binding

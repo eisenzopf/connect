@@ -13,6 +13,7 @@ pub(crate) enum PreparedSource {
 /// Core preparation/retention. This value cannot authorize future media reads.
 #[derive(Clone)]
 pub struct PeerConnectionProjection {
+    pub session_lifetime: super::connection_media::SessionLifetime,
     pub session: PeerSessionProjection,
     pub connection: PreparedConnection,
     pub runtime_connection_id: String,
@@ -282,6 +283,7 @@ pub(crate) fn current_projection(
         endpoint_capabilities.retain(|v| v == "audio");
     }
     Ok(PeerConnectionProjection {
+        session_lifetime: Default::default(),
         private_consultation: private.map(|p| p.record),
         handoff_preparation,
         publication_suspended,

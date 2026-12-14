@@ -87,6 +87,7 @@ impl Start {
             .ok_or_else(Error::forbidden)?
             .prepared_binding();
         let target = PeerConnectionProjection {
+            session_lifetime: Default::default(),
             presence_role: session.actor.role.clone(),
             session,
             connection: view.connection,

@@ -1,0 +1,269 @@
+//! Only a signed fresh preparation AND a committed device signal can
+//! create this lease. Neither history nor a caller-supplied record can.
+use super::*;
+use crate::peer_authority::connection_projection::PreparedSource;
+use crate::{Actor, PreparedOffer, VerifiedEndpoint};
+use connect_durable::{OfferDispatch, OperationRecord, OperationState};
+use connect_protocol::provisioning::EndpointTransport;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const PENDING: u8 = 0;
+const READY: u8 = 1;
+const RETIRED: u8 = 2;
+
+pub(super) struct Active {
+    pub(super) record: String,
+    actor: Actor,
+    view: PeerConnectionProjection,
+    endpoint: Arc<VerifiedEndpoint>,
+    credentials: RuntimeCredentialWitness,
+    generation: crate::runtime_membership::Generation,
+    scopes: Arc<[AuthorityScope]>,
+    until: i64,
+    phase: AtomicU8,
+}
+
+impl Active {
+    pub(super) fn current(&self) -> bool {
+        self.credentials.current()
+            && self.generation.current()
+            && !self.endpoint.withdrawn()
+            && match self.phase.load(Ordering::Acquire) {
+                PENDING => crate::now() < self.until,
+                READY => true,
+                _ => false,
+            }
+    }
+
+    fn view(self: &Arc<Self>) -> Result<PeerConnectionProjection> {
+        if !self.current() {
+            return Err(Error::forbidden());
+        }
+        let mut view = self.view.clone();
+        view.session_lifetime = SessionLifetime(Some(self.clone()));
+        if self.phase.load(Ordering::Acquire) == READY {
+            view.connection.state = "ready".into();
+            view.connection.revision = 1;
+        }
+        Ok(view)
+    }
+
+    pub(super) fn facts(
+        self: &Arc<Self>,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        let view = self.view()?;
+        let expires = self.credentials.deadline();
+        let deadline = if view.connection.state == "preparing" {
+            expires.min(self.until)
+        } else {
+            expires
+        };
+        Ok((view, self.scopes.to_vec(), deadline))
+    }
+}
+
+/// Physical custody. The operation's journal result remains available after
+/// release. Keeping an old origin cannot prolong an abandoned negotiation.
+pub struct SessionOfferLease {
+    active: Arc<Active>,
+    origin: Arc<NativeMediaOrigin>,
+    op: connect_durable::OpKey,
+    digest: [u8; 32],
+    principal: connect_durable::PrincipalKey,
+}
+impl Drop for SessionOfferLease {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+impl SessionOfferLease {
+    pub fn origin(&self) -> &Arc<NativeMediaOrigin> {
+        &self.origin
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.active.until
+    }
+    pub fn credentials(&self) -> &RuntimeCredentialWitness {
+        &self.active.credentials
+    }
+    pub fn retire(&self) {
+        self.active.phase.store(RETIRED, Ordering::Release);
+    }
+    pub fn current(&self) -> bool {
+        self.active.current()
+            && self
+                .origin
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.current())
+    }
+
+    pub fn candidate(&self) -> Result<Arc<RuntimeCandidate>> {
+        if !self.current()
+            || self.active.phase.load(Ordering::Acquire) != PENDING
+            || !matches!(
+                self.active.endpoint.transport,
+                EndpointTransport::Quic | EndpointTransport::Webtransport
+            )
+        {
+            return Err(Error::forbidden());
+        }
+        let mut credentials = self.active.credentials.clone();
+        credentials.limit_expiry(self.active.until);
+        Ok(Arc::new(RuntimeCandidate {
+            origin: self.origin.clone(),
+            endpoint: self.active.endpoint.clone(),
+            credentials,
+        }))
+    }
+
+    /// Caller has observed actual Core readiness and joined the exact
+    /// successful writer job. No public command may set a physical phase.
+    pub fn publish_ready(&self, record: &OperationRecord) -> Result<()> {
+        if !self.current()
+            || record.op != self.op
+            || record.owner != self.principal
+            || record.operation_id != self.origin.intent.operation_id.as_bytes()
+            || record.digest != self.digest
+            || record.state != OperationState::Succeeded
+            || record.command != connect_durable::Command::ConnectionOffer
+            || record.source.as_deref().is_none_or(|source| {
+                source.connection_id.as_deref() != Some(self.origin.connection_id())
+            })
+            || record.outcome.is_none()
+        {
+            return Err(Error::forbidden());
+        }
+        self.active
+            .phase
+            .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| Error::forbidden())
+    }
+}
+
+fn require_signal(
+    store: &Store,
+    prepared: &PreparedOffer,
+    proof: &PeerAuthorityGuard,
+    signal: &OfferDispatch<'_>,
+) -> Result<()> {
+    let source = signal.source();
+    let original = source.offer().ok_or_else(Error::forbidden)?;
+    let view = prepared.view();
+    let signed = prepared.intent();
+    let actor = &view.session.actor;
+    let until = signal.expires_at();
+    let mut request = [0u8; 32];
+    hex::decode_to_slice(prepared.digest()?, &mut request).map_err(|_| Error::storage())?;
+    let matched = proof
+        ._owner
+        .session_writer
+        .get()
+        .and_then(Weak::upgrade)
+        .is_some_and(|w| signal.issued_by(&w));
+    if !matched
+        || !signal.open()
+        || signal.operation_id() != signed.operation_id.as_bytes()
+        || signal.journal() != view.session.conversation_k
+        || prepared.keys() != Some((signal.owner().tenant().get(), signal.owner().get()))
+        || source.conversation_id != signed.conversation_id
+        || source.session_id != signed.session_id
+        || source.expected_revision != signed.expected_revision
+        || source.connection_id.as_deref() != Some(&signed.connection_id)
+        || original.actor_participant_id != actor.participant_id
+        || original.actor_epoch != actor.membership_epoch
+        || original.initiator_identity != actor.identity_id
+        || *signal.digest()
+            != connect_durable::offer_audience_digest(&request, prepared.recipients())
+        || until % 1000 != 0
+        || until / 1000 > proof.expires_at()
+        || until / 1000 <= crate::now()
+    {
+        return Err(Error::forbidden());
+    }
+    prepared.check_session_admission(store, proof)
+}
+
+impl Store {
+    pub fn session_offer_lease(
+        &self,
+        prepared: &PreparedOffer,
+        proof: &PeerAuthorityGuard,
+        signal: OfferDispatch<'_>,
+    ) -> Result<SessionOfferLease> {
+        require_signal(self, prepared, proof, &signal)?;
+        let PreparedSource::Session(plan) = &prepared.preparation else {
+            return Err(Error::forbidden());
+        };
+        let actor = proof
+            .offer_issuer
+            .as_deref()
+            .ok_or_else(Error::forbidden)?
+            .actor
+            .clone();
+        let view = prepared.view();
+        let scopes = proof._scopes.read_scopes();
+        let active = Arc::new(Active {
+            record: signal.record_id(),
+            actor,
+            view: view.clone(),
+            endpoint: plan.endpoint.clone(),
+            credentials: plan.credentials.clone(),
+            generation: plan.generation.clone(),
+            scopes: scopes.into(),
+            until: signal.expires_at() / 1000,
+            phase: AtomicU8::new(PENDING),
+        });
+        let binding = PeerAuthorityRequest {
+            credentials: vec![active.actor.credential_id.clone()],
+            device: proof.request.device.clone(),
+            key_id: proof.request.key_id.clone(),
+            algorithm: proof.request.algorithm.clone(),
+            command: PeerCommand::Binding,
+        };
+        let origin = Arc::new(NativeMediaOrigin {
+            attempt: NativeMediaAdmission::Session(active.clone()),
+            owner: Arc::downgrade(&proof._owner),
+            binding,
+            intent: prepared.intent().clone(),
+            endpoint_id: view.connection.endpoint_id.clone(),
+            participant_id: view.connection.participant_id.clone(),
+            membership_epoch: view.connection.membership_epoch,
+            generation: view.connection.generation,
+            runtime_connection_id: view.runtime_connection_id.clone(),
+            public_key: plan.public_key.clone(),
+            expires_at: prepared.expires_at(),
+            credential_epoch: 0,
+            rtp_credential_projection: None,
+            metadata: snapshot::new_metadata(),
+            snapshot_hints: native_snapshot_hints(
+                &view.connection.conversation_id,
+                &active.actor.identity_id,
+                &view.connection.connection_id,
+            )?,
+        });
+        if !signal.open() || !active.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(SessionOfferLease {
+            active,
+            origin,
+            op: signal.op(),
+            principal: signal.owner(),
+            digest: *signal.digest(),
+        })
+    }
+}
+
+mod read;
+pub use read::SessionLifetime;
+impl NativeMediaOrigin {
+    pub(super) fn session_offer_current(&self) -> bool {
+        match &self.attempt {
+            NativeMediaAdmission::Session(active) => active.current(),
+            _ => true,
+        }
+    }
+}
