@@ -371,6 +371,7 @@ fn actual_wal_handles_close_only_after_original_query_lease_and_custodian() {
 }
 
 mod slot_reservation;
+mod retirement;
 
 /// Release measurement: a cold pool generation (admission after idle) and its
 /// first observer read, against a held warm generation. `--ignored --nocapture`.

@@ -56,6 +56,8 @@ struct Ownership {
     /// Notified after a scope, observation, slot or phase change, for
     /// admissions waiting on `retain_packet_observers_until`.
     changed: Arc<crate::wake::Signal>,
+    // The service only needs the final release, never a per-packet wake.
+    retirement: event_listener::Event,
     state: Mutex<State>,
     failed: AtomicBool,
     // Resource-free claims only. A transaction may release SQL while retaining
@@ -345,6 +347,7 @@ impl Observers {
                 failed: AtomicBool::new(false),
                 claims: std::array::from_fn(|_| AtomicU64::new(0)),
                 changed: crate::wake::Signal::new(),
+                retirement: event_listener::Event::new(),
                 claim_clock: std::time::Instant::now(),
                 claim_diagnostics: ClaimDiagnostics::default(),
             }),
@@ -676,6 +679,21 @@ impl Observers {
                 "Projection Ok is metadata admission, never media delivery or decoder readiness; untimed claims are not observed durations"]
         })
     }
+    /// Arm before checking the level so the last lease can leave before,
+    /// during or after registration. Busy ownership warrants one recheck
+    /// by the blocking custodian. A wake never authorizes closing a batch.
+    pub(crate) async fn retiring(&self) {
+        let owner = &self.0.ownership;
+        loop {
+            let listener = owner.retirement.listen();
+            match owner.try_state() {
+                Ok(s) if !matches!(s.phase, Phase::Retiring { closing: false, .. }) => {}
+                _ => return,
+            }
+            listener.await;
+        }
+    }
+
     /// Only an existing owned blocking custodian or trusted physical admission
     /// may call this. Scope/query Drop only marks retirement, never closes SQLite.
     pub(crate) fn reap(&self) -> Result<bool> {
@@ -797,6 +815,8 @@ impl Ownership {
             generation,
             closing: false,
         };
+        drop(s);
+        self.retirement.notify(usize::MAX);
     }
 }
 // Test fixtures retain an explicit physical scope while controlling slots.
