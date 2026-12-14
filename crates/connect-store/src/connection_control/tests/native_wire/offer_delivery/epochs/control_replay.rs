@@ -233,6 +233,15 @@ fn cold_selection_reads_and_events_require_all_original_epoch_pairs() {
     readmit(&f, 1);
     assert_eq!(member(&f, 0).membership_epoch, owner.membership_epoch);
     assert!(get(&current).is_err());
-    assert!(replay(&request, &current).is_err());
+    assert!(matches!(replay(&request,&current),Err(error) if error.code=="forbidden"));
+    let mut changed = request.clone();
+    changed.command = crate::PeerCommand::NativeStream(Intent {
+        expected_revision: Some(2),
+        ..wire.clone()
+    });
+    assert!(
+        matches!(replay(&changed,&current),Err(error) if error.code=="forbidden"),
+        "an intervening role cannot learn whether an earlier digest matched"
+    );
     assert!(visible().is_empty());
 }
