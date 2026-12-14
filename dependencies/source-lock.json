@@ -4010,6 +4010,12 @@
       "path": "patches/rvoip/connect-subscription-observation-wakes.patch",
       "sha256": "8ec3238f08065b7d57fcc538ea4c8439e025581327c75335c87ade4623beb972",
       "source": "Park stable native subscription catalogs on their existing generation signals and deadline. Hand off the original observation even at expiry and await the journal without reentering Core."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-traits-cargo-lock.patch",
+      "sha256": "30c3342e5df2ac481d973a169b4da4440f636f033c2f41a0d299892a653118ed",
+      "source": "Include the existing dashmap dependency of rvoip-core-traits in the upstream workspace lock and restore Cargo ordering for arc-swap. All package versions stay pinned."
     }
   ]
 }
