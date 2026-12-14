@@ -1,6 +1,7 @@
 //! The existing Session, record capture and event readers still share one
 //! projection. The durable writer borrows the guarded Store connection for
 //! this one job. The permission and the projection never cross a media wait.
+pub(crate) mod budget;
 use super::*;
 use crate::{AuthorityGuardSet, InstallationOwnership, PeerAuthorityGuard};
 use connect_durable as durable;
@@ -160,6 +161,7 @@ impl RuntimeSessionEnd {
                 "Session end changed before settlement",
             ));
         }
+        let _spending = self.owner.facts().session_budget().spend(c, handle.op())?;
         c.execute(
             "INSERT INTO journal_context VALUES(1,?1,?2)",
             params![self.actor.identity_id, request.operation_id],

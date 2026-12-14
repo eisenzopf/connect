@@ -46,6 +46,18 @@ fn fits(c: &Connection, limit: u64, consumed: u64, additional: u64, journal: boo
         .is_some_and(|n| n <= limit))
 }
 pub(crate) fn journal(c: &Connection, limit: u64, consumed: u64, additional: u64) -> Result<bool> {
+    let (held, _) = crate::session_control::ending::budget::pending(c);
+    match additional.checked_add(held) {
+        Some(needed) => journal_total(c, limit, consumed, needed),
+        None => Ok(false),
+    }
+}
+pub(crate) fn journal_total(
+    c: &Connection,
+    limit: u64,
+    consumed: u64,
+    additional: u64,
+) -> Result<bool> {
     fits(c, limit, consumed, additional, true)
 }
 pub(crate) fn receipts(c: &Connection, limit: u64, consumed: u64, additional: u64) -> Result<bool> {

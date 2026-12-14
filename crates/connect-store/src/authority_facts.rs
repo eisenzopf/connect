@@ -29,7 +29,7 @@ mod journal_size;
 mod outside;
 mod pending;
 mod statements;
-pub(crate) use journal_size::{changed as rows_changed, fits as journal_fits};
+pub(crate) use journal_size::{active_owner, changed as rows_changed, fits as journal_fits};
 pub(crate) use outside::{version, Version};
 pub(crate) use pending::settle;
 pub(crate) use statements::{all, one, row};
@@ -160,6 +160,7 @@ pub(crate) struct Facts(
     pub(super) journal_size::Size,
     /// The installation's id and cursor key, written once at creation.
     std::sync::OnceLock<(String, String)>,
+    Arc<crate::session_control::ending::budget::Book>,
 );
 #[derive(Default)]
 struct Inner {
@@ -218,6 +219,9 @@ impl Inner {
     }
 }
 impl Facts {
+    pub(crate) fn session_budget(&self) -> &Arc<crate::session_control::ending::budget::Book> {
+        &self.4
+    }
     pub(crate) fn known(&self) -> &footprint::Known {
         &self.1
     }

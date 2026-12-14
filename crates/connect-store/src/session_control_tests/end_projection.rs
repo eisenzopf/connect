@@ -19,7 +19,11 @@ fn open(store: &Store) -> Arc<d::Durable> {
                 installation_id: [4; 16],
                 id_secret: [3; 32],
                 owner_epoch: 1,
-                transition_journal: Some(crate::register_session_end(journal)),
+                transition_journal: Some(
+                    store
+                        .session_capacity(crate::register_session_end(journal))
+                        .unwrap(),
+                ),
                 ..Default::default()
             },
         )
@@ -30,6 +34,7 @@ fn open(store: &Store) -> Arc<d::Durable> {
 }
 
 async fn reserve(
+    store: &Store,
     writer: &Arc<d::Durable>,
     input: &crate::RuntimeSessionEnd,
 ) -> (Arc<d::Accepted>, d::EffectKey) {
@@ -42,6 +47,10 @@ async fn reserve(
         authority: Some(d::OperationAuthority::SessionEnd(input.issuer())),
     };
     let owner = input.principal();
+    let issuer = input.issuer();
+    let subjects = input.subjects().to_vec();
+    let ids = writer.ids().clone();
+    let mut pending = store.runtime_journal_unit(1).unwrap();
     let journal = input.conversation_key();
     let until = input.expires_at() * 1000;
     let (handle, effect) = writer
@@ -60,23 +69,32 @@ async fn reserve(
             let d::Accept::New(original) = tx.accept_with_source(intent, Some(&source))? else {
                 panic!("new end")
             };
-            tx.begin_effect_kept(
+            let record=ids.encode(original.op());
+            let accepted=RuntimeJournalEntry::operation(
+                format!("rt-{record}-1-0"), issuer.initiator_identity,request.conversation_id,"operation_accepted".into(),
+                json!({"operation_id":request.operation_id,"record_id":record,"session_id":request.session_id,"command_type":"session.end",
+                       "accepted_revision":1,"state":"accepted","session_subjects":subjects}).to_string(),
+                1,Some((issuer.actor_participant_id,issuer.actor_epoch)));
+            tx.append_transition_journal(&[accepted])?;
+            pending.appended(1);
+            let result = tx.begin_effect_kept(
                 &original,
                 d::EffectIntent {
                     provider: d::Provider::DeviceSignal,
                     provider_ref: None,
                 },
-            )
+            )?;
+            Ok((result, pending))
         })
         .await
         .unwrap()
-        .value;
+        .value.0;
     (Arc::new(handle), effect)
 }
 
 #[tokio::test]
 async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_retry() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     f.apply(0, f.invite());
     f.accept(1, 0);
     let request = f.request(
@@ -87,6 +105,17 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
             reason: "busy".into(),
         },
     );
+    let used = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
+            [],
+            |row| row.get::<_, u64>(0),
+        )
+        .unwrap();
+    f.store.limits.journal_events = used + 6;
     let store = Arc::new(f.store);
     let writer = open(&store);
     let actor = f.ids[1].clone();
@@ -109,7 +138,29 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
             .unwrap(),
     );
     assert_eq!(grant.subjects().len(), 4);
-    let (handle, effect) = reserve(&writer, &grant).await;
+    let (handle, effect) = reserve(&store, &writer, &grant).await;
+    let promised = || {
+        let c = store.connection().unwrap();
+        crate::session_control::ending::budget::pending(&c)
+    };
+    assert_eq!(promised(), (5, 0));
+    let c = store.connection().unwrap();
+    assert!(!crate::conversations::capacity(&c, 1, 0, &store).unwrap());
+    drop(c);
+    let other = writer
+        .write(|tx| {
+            tx.append_transition_journal(&[RuntimeJournalEntry::operation(
+                "unrelated".into(),
+                "unrelated".into(),
+                "unrelated".into(),
+                "operation_updated".into(),
+                "{}".into(),
+                1,
+                None,
+            )])
+        })
+        .await;
+    assert!(matches!(other, Err(d::Error::Busy)));
     let signal = writer.control_signal(&handle, effect).unwrap();
     let observe = || {
         let c = store.connection().unwrap();
@@ -128,6 +179,7 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
         .await;
     assert!(matches!(failed, Err(d::Error::Invalid("refused event"))));
     assert_eq!(observe(), initial);
+    assert_eq!(promised(), (5, 0));
     assert!(grant.current());
     let issuer = grant.issuer();
     let cid = f.cid;
@@ -140,6 +192,7 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
             row.revision,Some((issuer.actor_participant_id,issuer.actor_epoch))))
     }).await.unwrap();
     proof.consume(&signal, &row).unwrap();
+    assert_eq!(promised(), (0, 0));
     assert_eq!(observe(), ("ended".into(), 2, 1, 0, 0));
     assert!(!grant.current());
     let Outcome::SessionControl(control) =

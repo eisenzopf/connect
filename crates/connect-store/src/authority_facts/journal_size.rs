@@ -75,6 +75,10 @@ fn owner(connection: &Connection) -> Option<Arc<InstallationOwnership>> {
     if !footprint::in_unit() {
         return None;
     }
+    active_owner(connection)
+}
+
+pub(crate) fn active_owner(connection: &Connection) -> Option<Arc<InstallationOwnership>> {
     let tag = connection as *const Connection as usize;
     ACTIVE
         .try_with(|active| {
