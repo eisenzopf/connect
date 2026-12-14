@@ -168,6 +168,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     assert!(matches!(prepared.reserve(&f.store,&current),Err(e) if e.code=="conflict"));
     drop(held);
     let mut original = RuntimeOffer {
+        observed_generation: None,
         command: RuntimeConnectionCommand::End(prepared.audience().request_digest()),
         tenant: prepared.tenant().into(),
         owner: actor.clone(),
@@ -217,6 +218,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         assert!(grant(&f, &request, Some(&original)).is_err());
         let hash = control.audience().request_digest();
         let subscription = RuntimeOffer {
+            observed_generation: None,
             command: if command == Command::Subscribe {
                 RuntimeConnectionCommand::Subscribe(hash)
             } else {

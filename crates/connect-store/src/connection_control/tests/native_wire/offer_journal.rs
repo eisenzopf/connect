@@ -194,6 +194,7 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
     let actor = &metadata.actor;
     let mut signed = f.native_request(600);
     let mut offer = crate::RuntimeOffer {
+        observed_generation: None,
         command: crate::RuntimeConnectionCommand::Offer,
         tenant: metadata.tenant_id.clone(),
         owner: actor.identity_id.clone(),
@@ -283,6 +284,7 @@ fn live_scope(f: &Fixture, prepared: &crate::PreparedOffer) {
     let metadata = f.store.credential_metadata(&f.keys[1]).unwrap();
     let view = prepared.view();
     let mut scope = crate::RuntimeOffer {
+        observed_generation: None,
         command: crate::RuntimeConnectionCommand::Offer,
         owner: metadata.actor.identity_id.clone(),
         tenant: metadata.tenant_id.clone(),
