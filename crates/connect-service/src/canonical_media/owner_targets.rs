@@ -1,11 +1,55 @@
 //! Core compares the policy Arc for all members of a scene, including
 //! muted participants. Keep one policy and dispatch private media by the
 //! reserved runtime connection. A registry entry alone grants no authority.
-use super::{owner_start::Start, *};
+use super::{owner_start::Start, owner_telephone::audio::Audio, *};
+use rvoip_core::staged_streams::local_audio::LocalAudioPurpose;
 use std::hash::{BuildHasher, RandomState};
 
 const SHARDS: usize = 64;
-type Bucket = Published<BTreeMap<ConnectionId, Weak<Start>>>;
+type Bucket = Published<BTreeMap<ConnectionId, Registration>>;
+
+#[derive(Clone)]
+enum Registration {
+    Native(Weak<Start>),
+    Telephone(Weak<Audio>),
+}
+impl Registration {
+    fn live(&self) -> bool {
+        match self {
+            Self::Native(w) => w.strong_count() != 0,
+            Self::Telephone(w) => w.strong_count() != 0,
+        }
+    }
+    fn upgrade(&self) -> Option<Active> {
+        match self {
+            Self::Native(w) => w.upgrade().map(Active::Native),
+            Self::Telephone(w) => w.upgrade().map(Active::Telephone),
+        }
+    }
+}
+pub(super) enum Active {
+    Native(Arc<Start>),
+    Telephone(Arc<Audio>),
+}
+impl Active {
+    pub(super) fn routes(&self) -> &owner_program::Routes {
+        match self {
+            Self::Native(n) => &n.routes,
+            Self::Telephone(t) => &t.routes,
+        }
+    }
+    pub(super) fn lease(
+        &self,
+        scope: &MediaScope<'_>,
+        purpose: Option<&LocalAudioPurpose>,
+        output: bool,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        match self {
+            Self::Native(n) => n.lease(scope, purpose, output),
+            Self::Telephone(t) => t.lease(scope, purpose, output),
+        }
+    }
+}
 
 pub(super) struct Targets {
     hash: RandomState,
@@ -27,64 +71,80 @@ impl Targets {
     }
 
     pub(super) fn get(&self, id: &ConnectionId) -> ControlResult<Option<Arc<Start>>> {
+        match self.active(id)? {
+            Some(Active::Telephone(_)) => Err(StreamControlError::Authority),
+            Some(Active::Native(n)) => Ok(Some(n)),
+            None => Ok(None),
+        }
+    }
+    pub(super) fn active(&self, id: &ConnectionId) -> ControlResult<Option<Active>> {
         Ok(self
             .bucket(id)
             .snapshot()
             .map_err(denied)?
             .get(id)
-            .and_then(Weak::upgrade))
+            .and_then(Registration::upgrade))
     }
-
-    fn remove(&self, id: &ConnectionId, target: &Start) {
+    fn remove(&self, id: &ConnectionId, belongs: impl FnOnce(&Registration) -> bool) {
         let mut bucket = self.bucket(id).lock().unwrap_or_else(|p| p.into_inner());
-        if bucket
-            .get(id)
-            .is_some_and(|weak| std::ptr::eq(weak.as_ptr(), target))
-        {
+        if bucket.get(id).is_some_and(belongs) {
             bucket.remove(id);
         }
     }
 }
-
-impl Start {
-    pub(super) fn register(self: &Arc<Self>) -> ControlResult<()> {
-        let id = self.pending.binding().connection();
-        if self
-            .policy
-            .entries
-            .snapshot()
-            .map_err(denied)?
-            .contains_key(id)
-            || self.policy.replacement_target(id)?.is_some()
-            || self.policy.initial_target(id)?.is_some()
-            || self.policy.telephone_target(id)?.is_some()
+impl Policy {
+    fn register_owner_target(&self, id: &ConnectionId, leg: Registration) -> ControlResult<()> {
+        if self.entries.snapshot().map_err(denied)?.contains_key(id)
+            || self.replacement_target(id)?.is_some()
+            || self.initial_target(id)?.is_some()
+            || self.telephone_target(id)?.is_some()
         {
             return Err(StreamControlError::Authority);
         }
-        // Reservation and installation capacity are held before entering
-        // this shard. Do not upgrade or drop a strong Start under its lock.
-        let mut bucket = self
-            .policy
-            .staged_targets
-            .bucket(id)
-            .lock()
-            .map_err(denied)?;
-        if bucket.get(id).is_some_and(|weak| weak.strong_count() != 0) {
+        // Both adapters share Core's policy and reservation. Never upgrade a
+        // weak reference under the writer. The last drop also unregisters.
+        let mut bucket = self.staged_targets.bucket(id).lock().map_err(denied)?;
+        if bucket.get(id).is_some_and(Registration::live) {
             return Err(StreamControlError::Authority);
         }
-        bucket.insert(id.clone(), Arc::downgrade(self));
+        bucket.insert(id.clone(), leg);
         Ok(())
     }
-
+}
+impl Start {
+    pub(super) fn register(self: &Arc<Self>) -> ControlResult<()> {
+        self.policy.register_owner_target(
+            self.pending.binding().connection(),
+            Registration::Native(Arc::downgrade(self)),
+        )
+    }
     pub(super) fn unregister(&self) {
-        self.policy
-            .staged_targets
-            .remove(self.pending.binding().connection(), self);
+        self.policy.staged_targets.remove(
+            self.pending.binding().connection(),
+            |entry| matches!(entry,Registration::Native(w) if std::ptr::eq(w.as_ptr(),self)),
+        );
     }
 }
-
 impl Drop for Start {
     fn drop(&mut self) {
         self.unregister();
+    }
+}
+impl Audio {
+    pub(super) fn register(self: &Arc<Self>, policy: &Policy) -> ControlResult<()> {
+        policy.register_owner_target(
+            self.pending.binding().connection(),
+            Registration::Telephone(Arc::downgrade(self)),
+        )
+    }
+}
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if let Some(policy) = self.policy.upgrade() {
+            policy.staged_targets.remove(
+                self.pending.binding().connection(),
+                |entry| matches!(entry,Registration::Telephone(w) if std::ptr::eq(w.as_ptr(),self)),
+            );
+        }
     }
 }

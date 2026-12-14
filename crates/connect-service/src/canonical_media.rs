@@ -1507,8 +1507,8 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        match self.staged_targets.get(scope.connection) {
-            Ok(Some(staged)) => return staged.routes.admit(scope, transport, binding),
+        match self.staged_targets.active(scope.connection) {
+            Ok(Some(staged)) => return staged.routes().admit(scope, transport, binding),
             Err(error) => return Some(Err(error)),
             Ok(None) => {}
         }
@@ -1621,6 +1621,9 @@ impl MediaPolicy for Policy {
         scope: &rvoip_core::orchestrator::participant_control::DeviceReplacementSignalScope<'_>,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(i) = held.and_then(|h| h.downcast_ref::<owner_telephone::scene::Scene>()) {
+            return i.signal(self, scope);
+        }
         if let Some(i) = held.and_then(|h| h.downcast_ref::<owner_continuation::Invocation>()) {
             return i.signal(self, scope);
         }
@@ -1648,7 +1651,7 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         purpose: &rvoip_core::staged_streams::local_audio::LocalAudioPurpose,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+        if let Some(staged) = self.staged_targets.active(scope.connection)? {
             return staged.lease(scope, Some(purpose), false);
         }
         if let Some(target) = self.telephone_target(scope.connection)? {
@@ -1664,7 +1667,7 @@ impl MediaPolicy for Policy {
         scope: &MediaScope<'_>,
         purpose: &rvoip_core::staged_streams::local_audio::LocalAudioPurpose,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+        if let Some(staged) = self.staged_targets.active(scope.connection)? {
             return staged.lease(scope, Some(purpose), true);
         }
         if let Some(target) = self.telephone_target(scope.connection)? {
@@ -1744,6 +1747,12 @@ impl MediaPolicy for Policy {
     ) -> ControlResult<MediaControl> {
         if let Some(i) = held.downcast_ref::<owner_continuation::Invocation>() {
             return i.media_control(self, scope, intent);
+        }
+        if let Some(scene) = held.downcast_ref::<owner_telephone::scene::Scene>() {
+            return scene.media(self, scope, intent);
+        }
+        if let Some(audio) = held.downcast_ref::<Arc<owner_telephone::audio::Audio>>() {
+            return audio.resources(self, scope, intent);
         }
         if let Some(start) = held.downcast_ref::<owner_start_control::Invocation>() {
             return start.control(self, scope, intent);
