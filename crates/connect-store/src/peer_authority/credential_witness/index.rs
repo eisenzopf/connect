@@ -1,24 +1,45 @@
 //! Each live dependency has a generation. Removing a key permanently
 //! invalidates that generation. A later grant receives a distinct one.
 use super::*;
+use event_listener::Event;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
+struct Epoch {
+    live: AtomicBool,
+    invalidated: Event,
+}
+
+impl Epoch {
+    fn new() -> Self {
+        Self {
+            live: AtomicBool::new(true),
+            invalidated: Event::new(),
+        }
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct Index(Mutex<HashMap<Key, Weak<AtomicBool>>>);
+pub(crate) struct Index(Mutex<HashMap<Key, Weak<Epoch>>>);
 
 pub(super) struct Pins {
     pub(super) owner: Weak<InstallationOwnership>,
-    keys: Vec<(Key, Arc<AtomicBool>)>,
+    keys: Vec<(Key, Arc<Epoch>)>,
 }
 
 impl Index {
     pub(crate) fn invalidate(&self, changes: &BTreeSet<Key>) -> Result<()> {
         let mut index = self.0.lock().map_err(|_| Error::storage())?;
+        let mut revoked = Vec::new();
         for key in changes {
             if let Some(epoch) = index.remove(key).and_then(|old| old.upgrade()) {
-                epoch.store(false, Ordering::Release);
+                epoch.live.store(false, Ordering::Release);
+                revoked.push(epoch);
             }
+        }
+        drop(index);
+        for epoch in revoked {
+            epoch.invalidated.notify(usize::MAX);
         }
         Ok(())
     }
@@ -32,7 +53,7 @@ impl Index {
         let mut pins = Vec::with_capacity(keys.len());
         for key in keys {
             let epoch = index.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
-                let generation = Arc::new(AtomicBool::new(true));
+                let generation = Arc::new(Epoch::new());
                 index.insert(key.clone(), Arc::downgrade(&generation));
                 generation
             });
@@ -46,6 +67,33 @@ impl Index {
 }
 
 impl Pins {
+    pub(super) async fn invalidated(&self) {
+        use std::future::{poll_fn, Future};
+        use std::pin::Pin;
+        use std::task::Poll;
+        let mut listeners: Vec<_> = self
+            .keys
+            .iter()
+            .map(|(_, epoch)| epoch.invalidated.listen())
+            .collect();
+        // Register before checking the latched state. A commit that raced
+        // watcher installation cannot leave us asleep on a retired key.
+        if !self.current() {
+            return;
+        }
+        poll_fn(|cx| {
+            if listeners
+                .iter_mut()
+                .any(|event| Pin::new(event).poll(cx).is_ready())
+            {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
     pub(super) fn dependencies(&self) -> impl Iterator<Item = &Key> {
         self.keys.iter().map(|(key, _)| key)
     }
@@ -55,7 +103,7 @@ impl Pins {
             && self
                 .keys
                 .iter()
-                .all(|(_, live)| live.load(Ordering::Acquire))
+                .all(|(_, epoch)| epoch.live.load(Ordering::Acquire))
     }
 }
 

@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 arc-swap.workspace = true
+event-listener.workspace = true
 ring.workspace = true
 connect-connector-api.workspace = true
 connect-orchestration = { path = "../connect-orchestration" }

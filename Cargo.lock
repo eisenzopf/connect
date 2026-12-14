@@ -1054,6 +1054,7 @@ dependencies = [
  "connect-session-runtime",
  "connect-store",
  "ed25519-dalek",
+ "event-listener",
  "fs2",
  "hex",
  "hmac",

@@ -142,6 +142,47 @@ impl Scene {
 }
 
 #[test]
+fn revocation_wakes_only_the_matching_installation_and_is_latched() {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake, Waker};
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let counter = Arc::new(Count::default());
+    let waker = Waker::from(counter.clone());
+    let mut cx = Context::from_waker(&waker);
+    let scene = Scene::new();
+    let unrelated = Scene::new();
+    let grant = scene
+        .f
+        .store
+        .runtime_target_witness(&scene.admit())
+        .unwrap();
+    let mut waiting = Box::pin(grant.invalidated());
+    assert!(waiting.as_mut().poll(&mut cx).is_pending());
+    unrelated.revoke(&unrelated.original.target.as_ref().unwrap().controller);
+    assert!(grant.current());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+    scene.revoke(&scene.original.target.as_ref().unwrap().controller);
+    assert!(
+        counter.0.load(Ordering::SeqCst) > 0,
+        "exact waiter was not woken"
+    );
+    assert!(!grant.current());
+    assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    let mut late = Box::pin(grant.invalidated());
+    assert!(
+        late.as_mut().poll(&mut cx).is_ready(),
+        "missed the earlier revocation"
+    );
+}
+
+#[test]
 fn only_the_exact_signed_admission_can_project_the_owner_successor_without_sql() {
     let scene = Scene::new();
     let store = &scene.f.store;

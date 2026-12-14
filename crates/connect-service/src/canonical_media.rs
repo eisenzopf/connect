@@ -25,6 +25,7 @@ mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
 pub(crate) mod owner_move;
+mod owner_revocation;
 mod owner_allocation;
 mod owner_projection;
 mod owner_start;

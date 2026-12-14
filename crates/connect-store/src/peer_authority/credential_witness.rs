@@ -27,8 +27,15 @@ impl RuntimeCredentialWitness {
         self.until = self.until.min(expires_at);
     }
 
-    pub(super) fn deadline(&self) -> i64 {
+    /// Unix seconds. Consumers arm their own expiry deadline separately.
+    pub fn deadline(&self) -> i64 {
         self.until
+    }
+
+    /// Wake only for a change to this admission's exact dependencies.
+    /// A wake cannot authorize any action. Shutdown and expiry are separate.
+    pub async fn invalidated(&self) {
+        self.pins.invalidated().await;
     }
 
     pub fn current(&self) -> bool {

@@ -131,6 +131,15 @@ impl Session {
         Ok(effects)
     }
 
+    /// The exact private move lost a credential. A publication that has
+    /// left the owner still requires its original physical outcome.
+    pub fn revoke_preparation(&mut self, original: &OriginalId) -> Vec<Effect> {
+        if !matches!(self.phase(original), Some(MovePhase::Preparing)) {
+            return Vec::new();
+        }
+        self.revoke_move(original)
+    }
+
     pub(super) fn revoke_move(&mut self, original: &OriginalId) -> Vec<Effect> {
         let event = if self.moves[original].flow.awaiting_reservation() {
             Event::MoveReservationWithdrawn
