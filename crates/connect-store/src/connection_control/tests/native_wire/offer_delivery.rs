@@ -48,10 +48,11 @@ fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
 async fn original(
     f: &Fixture,
 ) -> (
-    d::Durable,
+    Arc<d::Durable>,
     Arc<OfferAudience>,
     Arc<d::Accepted>,
     d::EffectKey,
+    crate::SessionOfferLease,
 ) {
     let config = d::Config {
         installation_id: [9; 16],
@@ -67,7 +68,8 @@ async fn original(
         )),
         ..Default::default()
     };
-    let db = d::Durable::open(f.store.path(), config).unwrap();
+    let db = Arc::new(d::Durable::open(f.store.path(), config).unwrap());
+    f.store.bind_session_writer(&db).unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     let identity = guest.clone();
     let owner = db
@@ -108,6 +110,7 @@ async fn original(
     };
     let operation = wire.operation_id.clone();
     let journal = plan.view().session.conversation_k;
+    let until = proof.expires_at() * 1000;
     let (handle, effect) = db
         .write(move |tx| {
             let d::Accept::New(handle) = tx.accept_with_source(
@@ -118,7 +121,7 @@ async fn original(
                     digest: &digest,
                     session: None,
                     terminal_reserve: Some(5),
-                    expires_at: None,
+                    expires_at: Some(until),
                     journal: Some(journal),
                 },
                 Some(&source),
@@ -137,14 +140,18 @@ async fn original(
         .await
         .unwrap()
         .value;
-    db.claim_offer(&handle, effect).unwrap();
-    (db, audience, Arc::new(handle), effect)
+    let dispatch = db.claim_offer(&handle, effect).unwrap();
+    let lease = f
+        .store
+        .session_offer_lease(&plan, &proof, dispatch)
+        .unwrap();
+    (db, audience, Arc::new(handle), effect, lease)
 }
 
 #[tokio::test]
 async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_current_grants() {
     let f = Fixture::new();
-    let (db, audience, handle, effect) = original(&f).await;
+    let (db, audience, handle, effect, lease) = original(&f).await;
     let before = f.count("journal");
     let cursors: Vec<_> = f.keys.iter().map(|key| cursor(&f, key)).collect();
     let issuer = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
@@ -194,6 +201,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
     let done = write(false).await.unwrap();
     let (row, guard) = done.value;
     drop(guard);
+    lease.publish_ready(&row).unwrap();
     assert_eq!(f.count("journal"), before + 4);
     assert_eq!(f.count("connections"), 0);
     let record_id = db.ids().encode(row.op);
@@ -221,6 +229,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
     let retired = audience
         .connection_events(db.ids(), &row, Some((2, 2)))
         .unwrap();
+    lease.retire();
     let guard = f.store.runtime_journal_unit(4).unwrap();
     db.write(move |tx| tx.append_transition_journal(&retired))
         .await
@@ -270,5 +279,5 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .unwrap()
         .is_none());
     drop(c);
-    db.close();
+    Arc::try_unwrap(db).ok().unwrap().close();
 }
