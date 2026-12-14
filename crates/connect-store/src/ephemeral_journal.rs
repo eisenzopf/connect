@@ -13,7 +13,10 @@ use std::sync::{
 pub(crate) struct SessionWriter {
     pub(crate) durable: std::sync::Weak<connect_durable::Durable>,
     pub(crate) previous: i64,
+    admission: std::sync::OnceLock<Box<SessionAdmission>>,
 }
+
+type SessionAdmission = dyn Fn(&str) -> Result<()> + Send + Sync;
 
 pub(crate) struct Claim {
     uri: Arc<str>,
@@ -94,11 +97,44 @@ impl Store {
                 owner.session_writer.get_or_init(|| SessionWriter {
                     durable: Arc::downgrade(writer),
                     previous,
+                    admission: Default::default(),
                 })
             }
         };
         if !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
             return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    /// Bind the original runtime's read-only admission check before serving.
+    /// Only the installed transition writer may register it, exactly once.
+    pub fn bind_session_admission(
+        &self,
+        writer: &Arc<connect_durable::Durable>,
+        check: impl Fn(&str) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let bound = owner
+            .session_writer
+            .get()
+            .filter(|b| b.durable.ptr_eq(&Arc::downgrade(writer)))
+            .ok_or_else(Error::forbidden)?;
+        bound
+            .admission
+            .set(Box::new(check))
+            .map_err(|_| Error::forbidden())
+    }
+
+    /// Called under the original conversation authority after receipt
+    /// resolution. End publishes its fence before releasing that authority.
+    pub(crate) fn require_open_session_turn(&self, sid: &str) -> Result<()> {
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        if let Some(check) = owner
+            .as_ref()
+            .and_then(|o| o.session_writer.get()?.admission.get())
+        {
+            check(sid)?;
         }
         Ok(())
     }

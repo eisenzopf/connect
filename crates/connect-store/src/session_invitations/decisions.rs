@@ -184,6 +184,7 @@ impl Store {
         let metadata = authorized.metadata;
         let cid = &metadata.conversation_id;
         let sid = &metadata.session_id;
+        self.require_open_session_turn(sid)?;
         let current = crate::session_control::view(&tx, cid, sid)?;
         if current.topology_revision >= 9_007_199_254_740_991 {
             return Err(Error::new("conflict", "Session revision exhausted"));

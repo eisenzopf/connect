@@ -433,6 +433,12 @@ impl Runtime {
             consultation_audiences: Mutex::new(Default::default()),
         });
         crate::session_runtime::publications::install(&runtime, &store)?;
+        let live = crate::back_reference::BackRef::from(Arc::downgrade(&runtime));
+        store.bind_session_admission(&runtime.durable, move |sid| {
+            live.upgrade()
+                .ok_or_else(Error::forbidden)?
+                .require_open_session_turn(sid)
+        })?;
         Ok(runtime)
     }
 }

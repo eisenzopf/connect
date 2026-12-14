@@ -115,8 +115,16 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn require_open_session_turn(&self, sid: &str) -> Result<()> {
+        if self.stop.is_cancelled() || self.session_fenced(sid)? {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
     pub(super) fn end_turn(&self, grant: &RuntimeSessionEnd) -> Result<EndTurn> {
         let view = grant.session();
+        self.require_open_session_turn(&view.id)?;
         let from = match view.state.as_str() {
             "invited" => EndFrom::Inviting,
             "accepted" | "ready" => EndFrom::Negotiating,
