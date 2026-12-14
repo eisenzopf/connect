@@ -142,3 +142,47 @@ fn a_dial_needs_teardown_to_distinguish_expiry_from_uncertainty() {
         }
     }
 }
+
+#[test]
+fn an_ambiguous_sip_begin_cannot_grant_a_dial_or_a_different_provider() {
+    for cut in [false, true] {
+        let f = fixture();
+        let accepted = accept(&f.sink, "fenced-call");
+        let attempt = if cut {
+            f.sink.begin_external(&accepted, &dial()).unwrap();
+            ExternalAttempt {
+                id: "local:cut:7:9:1".into(),
+                provider: "telephone-cut",
+                idempotency_key: "local:7:9:1".into(),
+            }
+        } else {
+            dial()
+        };
+        LOSE.with(|lose| lose.set(true));
+        assert_eq!(
+            f.sink.begin_external(&accepted, &attempt),
+            Err(DurableError::Unknown)
+        );
+        let before = pending(&f);
+        assert_eq!(before.len(), if cut { 2 } else { 1 });
+        let mut conflict = attempt.clone();
+        conflict.idempotency_key.push('x');
+        for denied in [takeover("fenced-call"), dial(), attempt, conflict] {
+            assert_eq!(
+                f.sink.begin_external(&accepted, &denied),
+                Err(DurableError::Refused)
+            );
+        }
+        assert_eq!(pending(&f), before);
+        let closed = f
+            .sink
+            .finish(&accepted, &Finish::Unknown, &[note(&owner())])
+            .unwrap();
+        assert_eq!(closed.state, DurableState::Unknown);
+        assert_eq!(pending(&f).len(), before.len());
+        assert!(pending(&f)
+            .iter()
+            .all(|e| e.state == durable::EffectState::Unknown));
+        assert_eq!(f.entries().len(), 1);
+    }
+}
