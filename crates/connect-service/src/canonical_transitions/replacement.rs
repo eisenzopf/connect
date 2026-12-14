@@ -23,7 +23,7 @@ pub(crate) enum CommandSource {
     Controller(RuntimeController),
 }
 
-/// Only this transport family has a managed native pair. Both projected
+/// The destination may be native or an installed SIP route. Both projected
 /// public IDs and actual Core incumbents are checked again during capture.
 pub(crate) fn controller(
     runtime: &Runtime,
@@ -36,7 +36,10 @@ pub(crate) fn controller(
     let candidate = destination.provisional.map(|pending| pending.offer.clone());
     if !matches!(
         target.transport,
-        EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+        EndpointTransport::Quic
+            | EndpointTransport::Webtransport
+            | EndpointTransport::Webrtc
+            | EndpointTransport::Telephone
     ) {
         return Ok(None);
     }
@@ -149,12 +152,14 @@ pub(super) async fn replay(
 
 pub(super) struct AdmissionGuard {
     credential: RuntimeCredentialWitness,
-    native: Option<(RuntimeControllerMembership, Arc<VerifiedEndpoint>)>,
+    native: Option<(Arc<RuntimeControllerMembership>, Arc<VerifiedEndpoint>)>,
+    route: Option<RuntimeCredentialWitness>,
 }
 
 impl AdmissionGuard {
     pub(super) fn check(&self, peer: Option<&Grant>) -> Result<()> {
         if !self.credential.current()
+            || self.route.as_ref().is_some_and(|pin| !pin.current())
             || peer.is_some_and(|g| !g.proof.current())
             || self
                 .native
@@ -198,16 +203,17 @@ pub(super) async fn capture(
         .map(|p| {
             store
                 .runtime_controller_membership(&binding.actor, command, p)
-                .map(|generation| (generation, p.target.clone()))
+                .map(|generation| (Arc::new(generation), p.target.clone()))
         })
         .transpose()?;
     crate::canonical_media::owner_move::NativeMove::capture(
         runtime,
         binding,
         credential.clone(),
+        native.as_ref().map(|(membership, _)| membership.clone()),
         admission,
     )?;
-    match (pair, admission.submit.scope.native.as_ref()) {
+    match (pair, admission.submit.scope.source_pair()) {
         (Some(pair), Some(plan))
             if Arc::ptr_eq(&pair.source, &plan.source.origin)
                 && Arc::ptr_eq(&pair.retained, &plan.retained.origin)
@@ -220,7 +226,17 @@ pub(super) async fn capture(
         (None, None) => {}
         _ => return Err(Error::forbidden()),
     }
-    let guard = AdmissionGuard { credential, native };
+    let route = admission
+        .submit
+        .scope
+        .telephone
+        .as_ref()
+        .map(|leg| leg.account.witness.clone());
+    let guard = AdmissionGuard {
+        credential,
+        native,
+        route,
+    };
     guard.check(peer)?;
     Ok(guard)
 }

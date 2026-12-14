@@ -61,6 +61,7 @@ impl NativeMove {
         runtime: &Arc<Runtime>,
         credential: &crate::StoreCredentialBinding,
         controller: connect_store::RuntimeCredentialWitness,
+        membership: Option<Arc<connect_store::RuntimeControllerMembership>>,
         admission: &mut Admission,
     ) -> Result<()> {
         use connect_protocol::provisioning::EndpointTransport;
@@ -84,7 +85,10 @@ impl NativeMove {
         }
         if !matches!(
             endpoint.transport,
-            EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+            EndpointTransport::Quic
+                | EndpointTransport::Webtransport
+                | EndpointTransport::Webrtc
+                | EndpointTransport::Telephone
         ) {
             return Ok(());
         }
@@ -119,8 +123,18 @@ impl NativeMove {
             }
         }
         let original = submit.key.replacement_id().ok_or_else(Error::forbidden)?;
-        // Preserve the existing native preparation window across all waits.
-        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let telephone = super::owner_telephone::Destination::resolve(
+            runtime,
+            &endpoint,
+            &request.intent,
+            &authority.retained_identity,
+            membership,
+        )?;
+        // The installed route supplies its own policy deadline.
+        let window = telephone
+            .as_ref()
+            .map_or(30, |t| t.account.route.policy.timeout_seconds);
+        let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(window));
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime),
             retiring: AtomicBool::new(false),
@@ -156,7 +170,11 @@ impl NativeMove {
             audio: OnceLock::new(),
         });
         plan.current()?;
-        submit.scope.native = Some(plan);
+        if let Some(destination) = telephone {
+            submit.scope.telephone = Some(destination.attach(plan)?);
+        } else {
+            submit.scope.native = Some(plan);
+        }
         Ok(())
     }
 

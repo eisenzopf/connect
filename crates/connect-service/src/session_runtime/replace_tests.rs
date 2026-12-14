@@ -386,6 +386,7 @@ fn scoped(operation: &str) -> ReplaceSubmit {
     let mut submit = submit(operation, 60_000);
     submit.scope = ReplaceScope {
         native: None,
+        telephone: None,
         request: Some(TransitionRequest {
             operation_id: operation.into(),
             conversation_id: "cnv".into(),

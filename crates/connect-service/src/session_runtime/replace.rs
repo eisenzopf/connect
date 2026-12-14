@@ -114,9 +114,22 @@ pub(crate) struct ReplaceGrant {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReplaceScope {
     pub(crate) native: Option<Arc<crate::canonical_media::owner_move::NativeMove>>,
+    pub(crate) telephone: Option<Arc<crate::canonical_media::owner_telephone::TelephoneMove>>,
     pub(crate) request: Option<connect_protocol::transitions::TransitionRequest>,
     pub(crate) retained: Option<ConnectionId>,
     pub(crate) candidate: Option<String>,
+}
+
+impl ReplaceScope {
+    /// Shared source and retained native owners only. Native target offers
+    /// must use the native branch and cannot claim the telephone target.
+    pub(crate) fn source_pair(
+        &self,
+    ) -> Option<&Arc<crate::canonical_media::owner_move::NativeMove>> {
+        self.native
+            .as_ref()
+            .or_else(|| self.telephone.as_ref().map(|leg| &leg.pair))
+    }
 }
 
 #[derive(Clone, Debug)]
