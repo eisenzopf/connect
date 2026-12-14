@@ -348,9 +348,11 @@ impl RecoveryPlan {
     }
 }
 
-/// The input breaks the durable store's own uniqueness rules.
+/// Recovery refused inconsistent durable records or an unsupported model outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecoveryError {
+    /// No matching recovery rule or insufficient custody for this record.
+    RejectedRecord(Box<str>),
     DuplicateOperation(Box<str>),
     DuplicateEffect(Box<str>),
     /// An effect carries this process's epoch but its operation carries a dead
@@ -364,6 +366,7 @@ pub enum RecoveryError {
 impl std::fmt::Display for RecoveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RejectedRecord(r) => write!(f, "cannot recover record {r} under the live model"),
             Self::DuplicateOperation(r) => write!(f, "operation record {r} appears twice"),
             Self::DuplicateEffect(e) => write!(f, "effect {e} appears twice"),
             Self::EpochMismatch { effect, record } => write!(
@@ -447,12 +450,9 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             });
             continue;
         }
-        let decision = close_operation(op, outside.get(&*op.record), input.now);
-        let ends_unknown = match decision {
-            Some((to, _)) => to == OperationClose::Unknown,
-            None => op.phase == OperationPhase::Unknown,
-        };
-        if let (true, Some(reservation)) = (ends_unknown, &op.reservation) {
+        let chart::Close { decision, rehold } =
+            chart::operation(op, outside.get(&*op.record), input.now)?;
+        if let (true, Some(reservation)) = (rehold, &op.reservation) {
             plan.rehold.push(Rehold {
                 record: op.record.clone(),
                 original: op.original.clone(),
@@ -480,11 +480,10 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             });
             continue;
         }
-        let to = match (e.phase, e.reach) {
-            (EffectPhase::Submitting, Reach::External) => EffectClose::Unknown,
-            (EffectPhase::Submitting, Reach::InProcess) => EffectClose::LostWithProcess,
-            _ => continue,
-        };
+        if e.phase != EffectPhase::Submitting {
+            continue;
+        }
+        let to = chart::attempt(e)?;
         plan.effects.push(EffectDecision {
             effect: e.effect.clone(),
             attempt: e.attempt.clone(),
@@ -496,26 +495,7 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
     Ok(plan)
 }
 
-/// `None` leaves the operation as it is.
-fn close_operation(
-    op: &OperationRecord,
-    outside: Option<&Outside>,
-    now: u64,
-) -> Option<(OperationClose, CloseReason)> {
-    if op.phase == OperationPhase::Unknown {
-        return None;
-    }
-    if let Some(reason) = outside.and_then(|o| o.reason()) {
-        return Some((OperationClose::Unknown, reason));
-    }
-    if op.phase == OperationPhase::Committing {
-        return Some((OperationClose::Unknown, CloseReason::CommitInFlight));
-    }
-    if op.expires_at.is_some_and(|at| at <= now) {
-        return Some((OperationClose::Expired, CloseReason::DeadlinePassed));
-    }
-    Some((OperationClose::Interrupted, CloseReason::InProcessWorkLost))
-}
+mod chart;
 
 #[cfg(test)]
 mod tests;
