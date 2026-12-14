@@ -5,33 +5,10 @@ use super::super::*;
 use crate::session_runtime::terminal::Ticket;
 use tokio_util::sync::CancellationToken;
 
-/// The owner's candidate generation and record are frozen before Core may
-/// allocate anything. Callback code must return this exact registration.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::session_runtime::replace) struct Registration {
-    pub(in crate::session_runtime::replace) slot: SlotRef,
-    pub(in crate::session_runtime::replace) original: OriginalId,
-    pub(in crate::session_runtime::replace) accepted: AcceptedRef,
-    pub(in crate::session_runtime::replace) candidate: ConnectionId,
-    pub(in crate::session_runtime::replace) generation: u64,
-}
-
-impl Registration {
-    fn matches(&self, slot: SlotRef, original: &OriginalId, entry: &Live) -> bool {
-        self.slot == slot
-            && entry.slot == slot
-            && &self.original == original
-            && entry.record.key.replacement_id().as_ref() == Some(original)
-            && entry.accepted.as_ref() == Some(&self.accepted)
-            && entry.new == self.candidate
-            && !entry.closed
-            && entry.finished.is_none()
-            && entry.replayed.is_none()
-    }
-}
+use super::registration::Registration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::session_runtime::replace) enum Physical {
+pub(crate) enum Physical {
     /// No transaction began, or the adapter confirmed teardown.
     Gone,
     /// The adapter could not establish the result.
@@ -46,41 +23,22 @@ struct Waiting {
 }
 
 #[derive(Default)]
-pub(in crate::session_runtime::replace) struct Settlement {
-    stop: CancellationToken,
-    running: Option<Registration>,
+pub(crate) struct Settlement {
+    pub(super) stop: CancellationToken,
+    pub(super) running: Option<Registration>,
     physical: Option<Physical>,
     waiting: Option<Waiting>,
     writing: Option<Finish>,
 }
 
 impl Settlement {
-    pub(in crate::session_runtime::replace) fn permits_finish(&self, finish: &Finish) -> bool {
+    pub(crate) fn permits_finish(&self, finish: &Finish) -> bool {
         self.writing.as_ref() == Some(finish)
     }
 }
 
 impl Live {
-    pub(in crate::session_runtime::replace) fn start_telephone(
-        &mut self,
-        stamp: &Registration,
-    ) -> Option<CancellationToken> {
-        if !stamp.matches(self.slot, &stamp.original, self) || self.cancel_requested {
-            return None;
-        }
-        let call = self.telephone.as_mut()?;
-        if call.running.is_some() || call.waiting.is_some() || call.stop.is_cancelled() {
-            return None;
-        }
-        call.running = Some(stamp.clone());
-        Some(call.stop.clone())
-    }
-
-    pub(in crate::session_runtime::replace) fn request_discard(
-        &self,
-        slot: SlotRef,
-        candidate: &ConnectionId,
-    ) {
+    pub(crate) fn request_discard(&self, slot: SlotRef, candidate: &ConnectionId) {
         if self.slot == slot && &self.new == candidate {
             if let Some(call) = &self.telephone {
                 call.stop.cancel();
@@ -90,7 +48,7 @@ impl Live {
 
     /// No registration means the terminal decision won before allocation.
     /// Sealing the entry under the index prevents a late Prepare from starting.
-    pub(in crate::session_runtime::replace) fn decide(
+    pub(crate) fn decide(
         &mut self,
         slot: SlotRef,
         original: &OriginalId,
@@ -156,17 +114,13 @@ impl Live {
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     /// The owner can already have retired its Session slot. Only the matching
     /// accepted record and candidate can resume a parked settlement.
-    pub(in crate::session_runtime::replace) fn telephone_done(
-        &self,
-        stamp: &Registration,
-        proof: Physical,
-    ) -> bool {
+    pub(crate) fn telephone_done(&self, stamp: &Registration, proof: Physical) -> bool {
         let effect = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(&stamp.original) else {
                 return false;
             };
-            if !stamp.matches(stamp.slot, &stamp.original, entry) {
+            if !stamp.matches(entry) {
                 return false;
             }
             let Some(call) = entry.telephone.as_mut() else {
