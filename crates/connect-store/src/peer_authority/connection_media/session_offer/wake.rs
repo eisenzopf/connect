@@ -25,6 +25,7 @@ impl Active {
         } else {
             self.generation.clone()
         };
+        let role = self.presence.role_generation();
         let credential = self.credentials.clone();
         let endpoint = self.endpoint.clone();
         let wake = async move {
@@ -33,11 +34,13 @@ impl Active {
             }
             let mut phase = pin!(changed);
             let mut member = pin!(membership.invalidated());
+            let mut grants = pin!(role.invalidated());
             let mut admission = pin!(credential.invalidated());
             let mut device = pin!(endpoint.invalidated());
             poll_fn(|cx| {
                 if phase.as_mut().poll(cx).is_ready()
                     || member.as_mut().poll(cx).is_ready()
+                    || grants.as_mut().poll(cx).is_ready()
                     || admission.as_mut().poll(cx).is_ready()
                     || device.as_mut().poll(cx).is_ready()
                 {

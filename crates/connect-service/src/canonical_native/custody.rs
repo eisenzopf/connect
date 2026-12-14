@@ -145,7 +145,9 @@ impl Runtime {
                 _=physical.lifetime.cancelled()=>return,
                 _=wait_for(cancel.map(CancellationToken::cancelled))=>return,
                 _=&mut replaced=>{},
-                _=wait_for(lifetime)=>{},
+                // A role-only change withdraws packet permissions while
+                // leaving the physical lifetime publication unchanged.
+                _=wait_for(lifetime)=>reconciled=None,
                 _=wait_for(changed)=>{},
                 _=refused.released(),if !settled=>{},
                 _=tokio::time::sleep(delay)=>{},
