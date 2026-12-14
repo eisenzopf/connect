@@ -167,6 +167,9 @@ impl Store {
         else {
             return Ok(None);
         };
+        if let Some(proof) = origin.direct_control(self, request, wait)? {
+            return Ok(Some(proof));
+        }
         self.admit_peer_scoped(
             request,
             wait,

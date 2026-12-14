@@ -55,10 +55,21 @@ async fn signed_controls_keep_their_origin_after_unrelated_credential_reads_and_
     pilot.reset_after_calibration();
     let check = |case: &str| {
         let before = thread_snapshot();
+        let wait = AuthorityWait::new(Duration::from_secs(3));
+        let metadata = store
+            .session_control_metadata(&f.keys[1], &signed, &wait)
+            .unwrap();
+        assert_eq!(metadata.actor.identity_id, actor);
         let proof = store
-            .admit_session_control_peer(&signed, &AuthorityWait::new(Duration::from_secs(3)), None)
+            .admit_session_control_peer(&signed, &wait, None)
             .unwrap()
             .unwrap();
+        assert_eq!(
+            metadata.actor.credential_id,
+            proof.metadata.actor.credential_id
+        );
+        assert_eq!(metadata.issued_at, proof.metadata.issued_at);
+        assert_eq!(metadata.durable_keys, proof.metadata.durable_keys);
         let plan = store.prepare_session_control(&proof).unwrap();
         assert!(Arc::ptr_eq(plan.origin(), origin));
         assert_eq!(proof.offer_record(), Some(origin.offer_record_id()));
@@ -67,7 +78,7 @@ async fn signed_controls_keep_their_origin_after_unrelated_credential_reads_and_
         assert_eq!(cost.dml, 0);
         cost.statements
     };
-    check("initial");
+    assert_eq!(check("initial"), 0);
     assert_eq!(check("warm"), 0);
     let before = thread_snapshot();
     for credential in &credentials {
@@ -86,11 +97,15 @@ async fn signed_controls_keep_their_origin_after_unrelated_credential_reads_and_
         credentials.len()
     );
     assert!(pressure.select >= 8192);
-    check("after displacement");
+    assert_eq!(check("after displacement"), 0);
     assert_eq!(check("again warm"), 0);
     store
         .issue(&other, Scope::operator(), crate::now() + 600)
         .unwrap();
-    check("after unrelated issuance");
+    assert_eq!(check("after unrelated issuance"), 0);
+    {
+        let _held = store.connection().unwrap();
+        assert_eq!(check("with the Store connection held"), 0);
+    }
     assert!(lease.current());
 }

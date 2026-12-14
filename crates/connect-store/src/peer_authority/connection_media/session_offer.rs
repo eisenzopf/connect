@@ -12,6 +12,7 @@ mod audience;
 use audience::Audience;
 mod wake;
 mod control;
+mod signed;
 mod catalog;
 mod control_origin;
 mod selection;
@@ -27,6 +28,7 @@ const RETIRED: u8 = 2;
 pub(super) struct Active {
     pub(super) record: String,
     actor: Actor,
+    signed: Option<Box<signed::Live>>,
     view: PeerConnectionProjection,
     endpoint: Arc<VerifiedEndpoint>,
     credentials: RuntimeCredentialWitness,
@@ -270,17 +272,16 @@ impl Store {
         let PreparedSource::Session(plan) = &prepared.preparation else {
             return Err(Error::forbidden());
         };
-        let actor = proof
+        let issuer = proof
             .offer_issuer
             .as_deref()
-            .ok_or_else(Error::forbidden)?
-            .actor
-            .clone();
+            .ok_or_else(Error::forbidden)?;
         let view = prepared.view();
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
             record: signal.record_id(),
-            actor,
+            actor: issuer.actor.clone(),
+            signed: signed::Live::capture(issuer, proof)?,
             view: view.clone(),
             endpoint: plan.endpoint.clone(),
             credentials: plan.credentials.clone(),
