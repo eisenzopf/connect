@@ -61,17 +61,11 @@ pub struct GateStream {
     pub source_muted: bool,
     pub held_direction: Option<String>,
 }
+mod receipt;
+pub use receipt::GateObservation;
+
 pub fn validate_observation(payload: &Value, streams: &[GateStream]) -> Result<()> {
     validate(payload)?;
-    crate::native_streams::validate_codec_bindings(
-        &streams
-            .iter()
-            .map(|s| s.binding.clone())
-            .collect::<Vec<_>>(),
-    )?;
-    if serde_json::to_vec(streams).map_err(|_| invalid())?.len() > 32 * 1024 {
-        return Err(invalid());
-    }
     let observed = streams
         .iter()
         .map(|s| s.binding.stream_id.as_str())
@@ -86,6 +80,27 @@ pub fn validate_observation(payload: &Value, streams: &[GateStream]) -> Result<(
             return Err(invalid());
         }
     }
+    validate_states(
+        payload["action"].as_str(),
+        payload["details"]["direction"].as_str(),
+        streams,
+    )
+}
+
+fn validate_states(
+    action: Option<&str>,
+    direction: Option<&str>,
+    streams: &[GateStream],
+) -> Result<()> {
+    crate::native_streams::validate_codec_bindings(
+        &streams
+            .iter()
+            .map(|s| s.binding.clone())
+            .collect::<Vec<_>>(),
+    )?;
+    if serde_json::to_vec(streams).map_err(|_| invalid())?.len() > 32 * 1024 {
+        return Err(invalid());
+    }
     for stream in streams {
         if !matches!(stream.state.as_str(), "active" | "paused")
             || stream
@@ -95,11 +110,11 @@ pub fn validate_observation(payload: &Value, streams: &[GateStream]) -> Result<(
         {
             return Err(invalid());
         }
-        let matches = match payload["action"].as_str() {
+        let matches = match action {
             Some("mute") => stream.source_muted,
             Some("unmute") => !stream.source_muted,
             Some("resume") => stream.state == "active" && stream.held_direction.is_none(),
-            Some("hold") => match payload["details"]["direction"].as_str() {
+            Some("hold") => match direction {
                 Some("inactive") => stream.state == "paused",
                 Some("sendonly") => {
                     stream.state == "active" && stream.held_direction.as_deref() == Some("recvonly")
