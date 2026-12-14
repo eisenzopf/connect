@@ -5,12 +5,14 @@ use super::durable_binding::JournalWriter;
 use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
+mod attempt;
 mod finish;
 mod live;
 mod observation;
 pub(crate) use live::{Operations, Registered};
 pub(crate) use observation::Observation;
 mod pending;
+mod ready;
 mod signed;
 pub(crate) use pending::Pending;
 #[cfg(test)]
@@ -28,6 +30,7 @@ pub(crate) struct Open {
     writer: std::sync::Weak<durable::Durable>,
     handle: Arc<durable::Accepted>,
     request: Arc<Admission>,
+    attempt: Arc<attempt::Attempt>,
     committed: Arc<std::sync::OnceLock<durable::OperationRecord>>,
 }
 
@@ -38,6 +41,7 @@ pub(crate) struct Admission {
     operation: String,
     digest: [u8; 32],
     source: durable::OperationSource,
+    ready: ready::Scope,
     subjects: Vec<String>,
     audience: Option<Arc<connect_store::OfferAudience>>,
     conversation: i64,
@@ -117,7 +121,7 @@ pub(super) fn terminal(
         durable::Status::Expired => ("failed", Some("expired")),
         durable::Status::Cancelled => ("cancelled", None),
         durable::Status::Succeeded => ("completed", None),
-        durable::Status::Failed(_) => ("failed", None),
+        durable::Status::Failed(code) => ("failed", Some(observation::failure(code))),
         _ => return Err(durable::Error::Invalid("unfinished offer")),
     };
     Fact {
@@ -138,20 +142,7 @@ pub(super) fn terminal(
     .entry(owner, &scope.conversation_id, authority, record.revision)
 }
 
-/// Bind an interrupted retry to exactly the identities frozen at its original
-/// acceptance. The request digest already covers the signed command. Lengths
-/// keep differently segmented identity lists distinct. No extra SQL on accept.
-pub(super) fn audience_digest(request: &[u8; 32], subjects: &[String]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"connect:connection.offer:audience:v1\0");
-    digest.update(request);
-    for identity in subjects {
-        digest.update((identity.len() as u64).to_be_bytes());
-        digest.update(identity.as_bytes());
-    }
-    digest.finalize().into()
-}
+pub(super) use durable::offer_audience_digest as audience_digest;
 
 impl Admission {
     async fn reserve(
@@ -231,6 +222,7 @@ impl Admission {
                         writer: issuing_writer,
                         handle: Arc::new(handle),
                         request: Arc::new(self),
+                        attempt: Arc::default(),
                         committed: Arc::default(),
                     }),
                     durable::Accept::Replay(existing) => Reservation::Replay(existing),

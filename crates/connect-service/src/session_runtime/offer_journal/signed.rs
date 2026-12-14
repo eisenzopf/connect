@@ -34,6 +34,7 @@ impl Admission {
             identity: actor.identity_id.clone(),
             operation: wire.operation_id.clone(),
             digest,
+            ready: super::ready::Scope::capture(view)?,
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),
