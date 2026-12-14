@@ -1,5 +1,6 @@
 //! Latest native descriptor hints retain metadata while awaiting a writer.
 //! Current source/recipient readers exist only during actual bounded IO.
+use crate::canonical_delivery_wait::Delivery;
 use crate::{
     canonical_media::Connection,
     canonical_runtime::{Physical, Runtime},
@@ -15,18 +16,28 @@ use rvoip_uctp::v2::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Listener {
+    host: crate::back_reference::BackRef<Runtime>,
     registration: Arc<NativeCapabilityRegistration>,
     entry: Arc<Connection>,
     physical: CancellationToken,
     queue: crate::back_reference::BackRef<Queue>,
 }
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.upgrade() {
+            let origin = &self.entry.origin;
+            host.capability_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+        }
+    }
+}
+
 struct Source {
     declaration: Arc<NativeCapabilityDeclaration>,
     entry: Arc<Connection>,
@@ -125,7 +136,7 @@ impl Queue {
     fn next_ready(
         self: &Arc<Self>,
         runtime: &Arc<Runtime>,
-    ) -> std::result::Result<Option<HandlerDelivery>, DispatchError> {
+    ) -> std::result::Result<Delivery<HandlerDelivery>, DispatchError> {
         let mut state = self
             .state
             .lock()
@@ -166,7 +177,7 @@ impl Queue {
                 if !queued.source.declaration.ready() || !queued.target.registration.ready() {
                     state.order.push_back(key.clone());
                     state.items.insert(key, queued);
-                    break;
+                    return Ok(Delivery::Recheck(Duration::from_millis(5)));
                 }
                 let policy = Arc::new(Policy {
                     runtime: Arc::downgrade(runtime).into(),
@@ -200,24 +211,20 @@ impl Queue {
                     result,
                     watch,
                 });
-                return Ok(Some(delivery));
+                return Ok(Delivery::Ready(delivery));
             }
         }
-        Ok(None)
+        Ok(Delivery::Wait)
     }
     pub(crate) async fn next(
         self: &Arc<Self>,
         runtime: &Arc<Runtime>,
     ) -> std::result::Result<HandlerDelivery, DispatchError> {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if let Some(delivery) = self.next_ready(runtime)? {
-                return Ok(delivery);
-            }
-            tokio::select! {_=&mut changed=>{},_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
-        }
+        crate::canonical_delivery_wait::next(&self.changed, &runtime.stop, || {
+            self.next_ready(runtime)
+        })
+        .await?
+        .ok_or(DispatchError::Closed)
     }
 }
 
@@ -266,7 +273,11 @@ impl Runtime {
         registration: Arc<NativeCapabilityRegistration>,
         physical: &Physical,
     ) -> Result<()> {
+        if id.as_str() != entry.origin.runtime_connection_id() {
+            return Err(Error::forbidden());
+        }
         let listener = Arc::new(Listener {
+            host: Arc::downgrade(self).into(),
             registration,
             entry,
             physical: physical.lifetime.clone(),
@@ -285,13 +296,9 @@ impl Runtime {
         }
         state.listeners.insert(id.as_str().into(), listener.clone());
         drop(state);
-        let mut registry = self
-            .capability_listeners
-            .lock()
-            .map_err(|_| Error::storage())?;
-        registry.retain(|_, l| l.strong_count() > 0);
-        registry.insert(id.as_str().into(), Arc::downgrade(&listener));
-        Ok(())
+        self.capability_listeners
+            .install(listener.entry.origin.session_id(), id.as_str(), &listener)
+            .map_err(|_| Error::storage())
     }
     pub(crate) async fn publish_capability(
         self: &Arc<Self>,
@@ -305,13 +312,10 @@ impl Runtime {
             record,
         });
         let mut targets = {
-            let Ok(mut registry) = self.capability_listeners.lock() else {
+            let Ok(listeners) = self.capability_listeners.candidates(source.entry.origin.session_id()) else {
                 return;
             };
-            registry.retain(|_, l| l.strong_count() > 0);
-            registry
-                .values()
-                .filter_map(Weak::upgrade)
+            listeners.into_iter()
                 .filter(|l| {
                     let a = source.declaration.scope();
                     let b = l.registration.scope();

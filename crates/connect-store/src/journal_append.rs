@@ -14,6 +14,7 @@ use crate::events::JOURNAL_WRITE_BATCH;
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;
 use serde::Serialize;
+mod bound;
 
 /// What the writer knows. Omitted values are derived exactly as the former
 /// triggers derived them; a supplied membership, time or revision is kept
@@ -125,11 +126,14 @@ pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> 
 /// [`append_all`] that skips rows whose ID is already in the journal, in
 /// the same statement (no read first). Returns how many were written.
 pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
+    if rows.iter().all(bound::complete) {
+        return bound::append(c, rows);
+    }
     write(c, rows, true)
 }
 
-fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
-    let sql = if skip_present {
+fn statement(skip_present: bool) -> String {
+    if skip_present {
         format!(
             "{}{SKIP_PRESENT}{RETURNING}",
             APPEND_SQL.replace(
@@ -139,43 +143,57 @@ fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<
         )
     } else {
         format!("{APPEND_SQL}{RETURNING}")
-    };
+    }
+}
+
+fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
+    let sql = statement(skip_present);
     let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
     let mut written = 0;
     for batch in rows.chunks(JOURNAL_WRITE_BATCH) {
         let envelope = serde_json::to_string(batch).map_err(|_| Error::storage())?;
-        let inserted = {
-            let _appending = Appending::enter();
-            insert
-                .query_map([envelope], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        [r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?],
-                    ))
-                })
-                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-                .map_err(|_| Error::storage())?
-        };
-        // AUTOINCREMENT gave each row a sequence above every earlier one; the
-        // statement named none. One distinct sequence for each row.
-        let mut sequences: Vec<_> = inserted.iter().map(|row| row.0).collect();
-        sequences.sort_unstable();
-        sequences.dedup();
-        let expected = if skip_present {
-            inserted.len() <= batch.len()
-        } else {
-            inserted.len() == batch.len()
-        };
-        if !expected || sequences.len() != inserted.len() {
+        written += insert_batch(&mut insert, [envelope], batch.len(), skip_present)?;
+    }
+    Ok(written)
+}
+
+fn insert_batch(
+    insert: &mut rusqlite::Statement<'_>,
+    params: impl rusqlite::Params,
+    count: usize,
+    skip_present: bool,
+) -> Result<usize> {
+    let inserted = {
+        let _appending = Appending::enter();
+        insert
+            .query_map(params, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    [r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?],
+                ))
+            })
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| Error::storage())?
+    };
+    // AUTOINCREMENT gave each row a sequence above every earlier one; the
+    // statement named none. One distinct sequence for each row.
+    let mut sequences: Vec<_> = inserted.iter().map(|row| row.0).collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    let expected = if skip_present {
+        inserted.len() <= count
+    } else {
+        inserted.len() == count
+    };
+    if !expected || sequences.len() != inserted.len() {
+        return Err(Error::storage());
+    }
+    let written = inserted.len();
+    // What the operation-name trigger reported for every other table.
+    for (_, names) in inserted {
+        let names = names.into_iter().flatten().map(String::into_boxed_str);
+        if !crate::authority_facts::footprint::operation_row_written(names) {
             return Err(Error::storage());
-        }
-        written += inserted.len();
-        // What the operation-name trigger reported for every other table.
-        for (_, names) in inserted {
-            let names = names.into_iter().flatten().map(String::into_boxed_str);
-            if !crate::authority_facts::footprint::operation_row_written(names) {
-                return Err(Error::storage());
-            }
         }
     }
     Ok(written)

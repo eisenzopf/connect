@@ -28,6 +28,7 @@ pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
 mod canonical;
 mod canonical_assurance;
 mod canonical_capability_delivery;
+mod canonical_delivery_wait;
 mod canonical_conversations;
 mod canonical_enrollment;
 mod canonical_http;

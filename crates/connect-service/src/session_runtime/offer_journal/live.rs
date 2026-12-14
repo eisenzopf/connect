@@ -29,8 +29,7 @@ impl Default for Operations {
 }
 
 pub(super) struct Active {
-    attempt: Arc<super::attempt::Attempt>,
-    committed: Arc<std::sync::OnceLock<super::durable::OperationRecord>>,
+    open: Open,
     released: std::sync::atomic::AtomicBool,
     scope: RuntimeOffer,
     state: Mutex<OperationRecord>,
@@ -60,7 +59,7 @@ impl Active {
         // Unknown is deliberately nonterminal to reconciliation. It is still
         // an immutable committed observation after this exact worker exits.
         let settled = current.state.terminal()
-            || (current.state == OperationState::Unknown && self.committed.get().is_some());
+            || (current.state == OperationState::Unknown && self.open.committed.get().is_some());
         if self.released.load(std::sync::atomic::Ordering::Acquire) && !settled {
             return Err(Error::forbidden());
         }
@@ -129,7 +128,7 @@ impl Registered {
     pub(crate) fn committing(&self) -> Result<()> {
         let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
         if state.cancel_requested
-            || !self.inner.attempt.acknowledged()
+            || !self.inner.open.attempt.acknowledged()
             || self.inner.stop.is_cancelled()
             || state.state != OperationState::Preparing
             || state
@@ -142,89 +141,9 @@ impl Registered {
         state.state = OperationState::Committing;
         Ok(())
     }
-
-    pub(crate) fn publish(&self, committed: super::durable::OperationRecord) -> Result<()> {
-        self.publish_inner(committed, None)
-    }
-
-    pub(crate) fn publish_control(
-        &self,
-        committed: super::durable::OperationRecord,
-        plan: &connect_store::PreparedControl,
-        slot: &mut connect_store::ControlSlot,
-    ) -> Result<()> {
-        self.publish_inner(committed, Some((plan, slot)))
-    }
-
-    fn publish_inner(
-        &self,
-        committed: super::durable::OperationRecord,
-        control: Option<(
-            &connect_store::PreparedControl,
-            &mut connect_store::ControlSlot,
-        )>,
-    ) -> Result<()> {
-        let expected = self.inner.committed.get().ok_or_else(Error::forbidden)?;
-        if expected != &committed {
-            return Err(Error::forbidden());
-        }
-        let observation = Observation::projected(
-            &self.key,
-            self.inner.scope.record.clone(),
-            committed,
-            self.inner.scope.observed_generation,
-        )?;
-        let Status::Stored(done) = observation.status else {
-            return Err(Error::storage());
-        };
-        if (!done.state.terminal() && done.state != OperationState::Unknown)
-            || observation.scope.accepted_revision != self.inner.scope.accepted_revision
-        {
-            return Err(Error::forbidden());
-        }
-        let mut current = self.inner.state.lock().map_err(|_| Error::storage())?;
-        if current.state.terminal()
-            || current.state == OperationState::Unknown
-            || (done.state == OperationState::Completed
-                && ((current.cancel_requested
-                    && self.inner.scope.command == connect_store::RuntimeConnectionCommand::Offer)
-                    || current.state != OperationState::Committing))
-        {
-            return Err(Error::forbidden());
-        }
-        if done.state == OperationState::Completed
-            && matches!(
-                expected.command,
-                super::durable::Command::ConnectionUpdate
-                    | super::durable::Command::StreamSubscribe
-                    | super::durable::Command::StreamUnsubscribe
-            )
-        {
-            let (plan, slot) = control.ok_or_else(Error::forbidden)?;
-            if self
-                .inner
-                .scope
-                .audience
-                .as_ref()
-                .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
-            {
-                return Err(Error::forbidden());
-            }
-            // Keep operations.get and late cancel behind the revision CAS.
-            // An absent proof or wrong physical leaves the original pending.
-            let mut proof = self
-                .inner
-                .attempt
-                .control
-                .lock()
-                .map_err(|_| Error::storage())?;
-            slot.publish(plan, proof.as_mut().ok_or_else(Error::forbidden)?, expected)?;
-            proof.take();
-        }
-        *current = *done;
-        Ok(())
-    }
 }
+
+mod publication;
 
 impl Operations {
     fn slot(&self, key: &OperationKey) -> &Slot {
@@ -242,6 +161,35 @@ impl Operations {
             scope: active.scope.clone(),
             status: Status::Live(active),
         }))
+    }
+
+    /// The initial check may have missed a registration that arrived before
+    /// the cold read. A newly committed row must not overtake its worker's
+    /// physical publication. Never send a stale read to a fresh attempt.
+    pub(crate) fn after_read(
+        &self,
+        key: &OperationKey,
+        id: String,
+        row: super::durable::OperationRecord,
+    ) -> Result<Observation> {
+        let Some(live) = self.observe(key)? else {
+            return Observation::stored(key, id, row);
+        };
+        let Status::Live(active) = &live.status else {
+            return Err(Error::forbidden());
+        };
+        if live.scope.record != id
+            || !active.open.owns(&row)
+            || row.expires_at != Some(active.open.request.until)
+            || active
+                .open
+                .writer
+                .upgrade()
+                .is_none_or(|writer| writer.owner_epoch() != row.owner_epoch)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(live)
     }
 
     pub(crate) fn register(
@@ -310,8 +258,7 @@ impl Operations {
             events_omitted: 0,
         };
         let active = Arc::new(Active {
-            attempt: open.attempt.clone(),
-            committed: open.committed.clone(),
+            open: open.clone(),
             released: false.into(),
             scope,
             state: Mutex::new(state),

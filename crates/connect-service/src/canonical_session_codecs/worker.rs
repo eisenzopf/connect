@@ -1,7 +1,9 @@
 //! Owned Session codec work, original stream expiry and observer retirement.
 //! Only unswitched codec batches and native attempts need the legacy scan.
 use super::*;
+mod schedule;
 use crate::runtime_retention::{spawn_blocking, Kind};
+use schedule::{Schedule, Work};
 use std::collections::HashMap;
 
 async fn retirement_hint(store: &Store, retry: bool) {
@@ -25,6 +27,7 @@ pub(super) async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: Cancell
     let mut interval = tokio::time::interval(Duration::from_millis(100));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut retirement = std::pin::pin!(retirement_hint(&store, false));
+    let mut schedule = Schedule::listen(&store);
     let mut recovery = tokio::time::Instant::now();
     let Some(mut commits) = runtime.upgrade().map(|host| host.media.commits()) else {
         return;
@@ -64,15 +67,22 @@ pub(super) async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: Cancell
                 if recover { recovery = tokio::time::Instant::now(); }
                 // Finishing the last idle control is bounded housekeeping.
                 // It must never start a SQL reader or enqueue a blocking job.
-                if !commits.due() && !again && !recover { continue; }
+                let Some(work) = schedule.next(again, commits.due(), recover) else { continue };
                 let db = store.clone();
                 again = true;
                 let scan = spawn_blocking(Kind::CodecScan, move || {
+                    if work == Work::CheckIdle && !db.native_media_work_pending()? {
+                        return connect_protocol::Result::Ok((Vec::new(), false));
+                    }
                     if recover { db.recover_native_streams(64)?; }
-                    db.reconcile_session_codec_jobs(db.limits().connections.min(64))?;
-                    db.pending_session_codec_targets(db.limits().connections.min(32))
+                    let limit = db.limits().connections.min(64);
+                    let processed = db.reconcile_session_codec_jobs(limit)?;
+                    let targets = db.pending_session_codec_targets(db.limits().connections.min(32))?;
+                    let busy = !targets.is_empty() || processed >= limit || db.native_media_work_pending()?;
+                    Ok((targets, busy))
                 }).await;
-                let Ok(Ok(targets)) = scan else { continue };
+                let Ok(Ok((targets, busy))) = scan else { continue };
+                schedule.observed(busy || !active.is_empty());
                 // Running jobs own their individual probes. Fresh commits,
                 // available capacity after join and expiry drive further reads.
                 again = false;

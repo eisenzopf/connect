@@ -2,6 +2,7 @@
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
+mod runtime;
 
 struct Fixture {
     _dir: tempfile::TempDir,

@@ -120,7 +120,10 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
-        self.armed.committing()?;
+        self.armed.committing(
+            self.runtime,
+            connect_session_runtime::connection::ControlEffect::ReplaceProgram,
+        )?;
         self.attempted = true;
         Ok(())
     }

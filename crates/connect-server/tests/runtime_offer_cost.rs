@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Isolated, process-wide trace of a public signed offer and retirement.
 //! Count HTTP observation and background work on the same installation too.
 #![allow(dead_code)]

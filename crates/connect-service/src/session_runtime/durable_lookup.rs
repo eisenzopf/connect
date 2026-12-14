@@ -1,9 +1,8 @@
 //! One cold operation lookup for both owners. A present record belonging
 //! to any other command must not become permission for a new replacement.
 use super::{durable, owner_key, record_of, DurableBinding, OperationKey};
-use crate::session_runtime::{
-    offer_journal,
-    replace::observation::{Lookup, ReplacementObservation, RuntimeObservation},
+use crate::session_runtime::replace::observation::{
+    Lookup, ReplacementObservation, RuntimeObservation,
 };
 use connect_protocol::{Error, Result};
 
@@ -29,7 +28,7 @@ impl Lookup for DurableBinding {
             | durable::Command::ConnectionUpdate
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe => {
-                RuntimeObservation::Offer(offer_journal::Observation::stored(key, id, row)?)
+                RuntimeObservation::Offer(self.offers.after_read(key, id, row)?)
             }
             _ => return Err(Error::forbidden()),
         }))

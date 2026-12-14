@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Run as a separate test binary. The probes are process-wide so background
 //! work on the same installation is included, even on another thread.
 #![allow(clippy::unwrap_used)]

@@ -27,6 +27,9 @@ pub struct OperationStateChange {
 pub enum StoreChange {
     /// A terminal record or its retention deadline may need attention.
     RecordWork,
+    /// A native stream attempt or codec batch was inserted. The coordinator
+    /// must still read the committed original before doing any work.
+    NativeStreamWork,
     /// Recheck the indicated original under the normal close authority.
     IdleDeadline {
         conversation: String,
@@ -62,6 +65,7 @@ pub trait StoreChangeSignal: Send + Sync {
 #[derive(Default)]
 pub(super) struct Pending {
     records: bool,
+    native_streams: bool,
     idle: Vec<(String, i64)>,
     recover_idle: bool,
     lifecycle: bool,
@@ -82,6 +86,7 @@ impl Pending {
 
     pub(super) fn clear(&mut self) {
         self.records = false;
+        self.native_streams = false;
         self.idle.clear();
         self.recover_idle = false;
         self.lifecycle = false;
@@ -101,6 +106,9 @@ impl Pending {
                     second,
                 }
             }));
+        }
+        if std::mem::take(&mut self.native_streams) {
+            push(committed, StoreChange::NativeStreamWork);
         }
         if std::mem::take(&mut self.records) {
             push(committed, StoreChange::RecordWork);
@@ -150,15 +158,20 @@ impl State {
         // by a Session trigger. Do not issue SQL from SQLite's callback.
         let state = self.clone();
         db.update_hook(Some(
-            move |_: rusqlite::hooks::Action, schema: &str, table: &str, _: i64| {
-                if schema == "main"
-                    && matches!(
-                        table,
-                        "session_record_intents" | "session_records" | "record_retention_jobs"
-                    )
-                {
+            move |action: rusqlite::hooks::Action, schema: &str, table: &str, _: i64| {
+                if schema != "main" {
+                    return;
+                }
+                let records = matches!(
+                    table,
+                    "session_record_intents" | "session_records" | "record_retention_jobs"
+                );
+                let native = action == rusqlite::hooks::Action::SQLITE_INSERT
+                    && matches!(table, "native_stream_operations" | "session_codec_batches");
+                if records || native {
                     if let Ok(mut slot) = state.slot.lock() {
-                        slot.pending_changes.records = true;
+                        slot.pending_changes.records |= records;
+                        slot.pending_changes.native_streams |= native;
                     }
                 }
             },
@@ -264,6 +277,41 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_coordinator_only_wakes_on_committed_work_not_own_progress_or_unrelated_rows() {
+        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
+        let state = State::new(&registry);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE native_stream_operations(id);
+                          CREATE TABLE session_codec_batches(id);
+                          CREATE TABLE unrelated(id);",
+        )
+        .unwrap();
+        state.register(&db).unwrap();
+        let taken = || std::mem::take(&mut state.slot.lock().unwrap().committed_changes);
+        db.execute_batch("BEGIN; INSERT INTO session_codec_batches VALUES(1);")
+            .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("ROLLBACK; INSERT INTO unrelated VALUES(1);")
+            .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch(
+            "BEGIN; INSERT INTO native_stream_operations VALUES(1),(2);
+                          INSERT INTO session_codec_batches VALUES(2); COMMIT;",
+        )
+        .unwrap();
+        assert_eq!(taken(), vec![StoreChange::NativeStreamWork]);
+        db.execute_batch(
+            "UPDATE native_stream_operations SET id=3; DELETE FROM session_codec_batches;",
+        )
+        .unwrap();
+        assert!(taken().is_empty());
+        db.execute_batch("INSERT INTO session_codec_batches VALUES(4);")
+            .unwrap();
+        assert_eq!(taken(), vec![StoreChange::NativeStreamWork]);
+    }
 
     #[test]
     fn terminal_record_trigger_is_coalesced_on_commit_and_discarded_on_rollback() {

@@ -41,9 +41,11 @@
 //! durable store, which must keep `Accepted` keyed by original and refuse a
 //! second acceptance of it.
 mod commands;
+mod control;
 mod flow;
 mod observations;
 mod types;
+pub use control::{ControlEffect, ControlFacts, ControlIntent, ControlTurn};
 pub use flow::OfferAuthority;
 
 #[cfg(test)]
