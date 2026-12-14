@@ -393,7 +393,12 @@ impl Store {
                 &guard,
             )?;
             let proof = PeerAuthorityGuard {
-                offer_issuer: connection_projection::Issuer::capture(request, &metadata, &key),
+                offer_issuer: connection_projection::Issuer::capture(
+                    request,
+                    &metadata,
+                    &key,
+                    matches!(mode, PeerAdmissionMode::SessionOffer),
+                ),
                 successor,
                 credential_witness,
                 membership,
