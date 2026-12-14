@@ -18,7 +18,7 @@ impl Live {
             return Ok(None);
         };
         let mut sources = credential_witness::Sources::default();
-        sources.exact_metadata(&issuer.actor, proof.key_id());
+        sources.exact_metadata(&issuer.actor);
         let metadata = sources
             .pin(&proof._owner, proof.expires_at())?
             .ok_or_else(Error::forbidden)?;
