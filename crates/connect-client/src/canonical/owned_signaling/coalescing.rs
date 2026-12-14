@@ -35,3 +35,36 @@ fn different_logical_streams_on_one_connection_preserve_each_latest_opening() {
     assert!(inbox.next().unwrap().is_none());
     assert_eq!(inbox.bytes, 0);
 }
+
+#[test]
+fn closures_remain_distinct_from_openings_and_from_other_streams() {
+    let closed = |stream: &str| {
+        let mut value = envelope(
+            "stream.closed",
+            json!({
+                "strm_id":stream, "reason_code":200, "reason":"stopped",
+                "closed_at":chrono::Utc::now()
+            }),
+        );
+        value["cid"] = json!("conv_one");
+        value["sid"] = json!("session_one");
+        value["connid"] = json!("source_one");
+        Envelope::from_value(value).unwrap()
+    };
+    let mut inbox = Inbox::default();
+    let first = opened("microphone", 1);
+    let auxiliary = closed("auxiliary");
+    let latest = closed("microphone");
+    inbox.push(first.clone()).unwrap();
+    inbox.push(closed("microphone")).unwrap();
+    inbox.push(auxiliary.clone()).unwrap();
+    inbox.push(latest.clone()).unwrap();
+    for expected in [first, auxiliary, latest] {
+        assert_eq!(
+            inbox.next().unwrap().unwrap().original(),
+            expected.original()
+        );
+    }
+    assert!(inbox.next().unwrap().is_none());
+    assert_eq!(inbox.bytes, 0);
+}
