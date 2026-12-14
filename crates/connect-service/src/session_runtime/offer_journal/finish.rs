@@ -22,7 +22,7 @@ impl Open {
         let done = writer
             .write_retained(move |tx| {
                 let record = tx.finish_kept(&open.handle, outcome)?;
-                let event = terminal(&record, &id, &open.identity)?;
+                let event = terminal(&record, &id, &open.request.identity)?;
                 journal.append_in(tx, &[event])?;
                 if let Some(unit) = guard.as_mut() {
                     unit.appended(1);

@@ -1,0 +1,212 @@
+//! Only in-flight offers are indexed. Every entry belongs to one worker
+//! and is removed on release. A lookup never installs a durable row.
+use super::{observation::Status, Arc, Observation, Open};
+use crate::session_runtime::durable_sink::OperationKey;
+use connect_protocol::{
+    transitions::{OperationAction, OperationRecord, OperationState},
+    Error, Result,
+};
+use connect_store::{PeerOperationClaim, RuntimeOffer};
+use std::{
+    collections::{hash_map::RandomState, HashMap},
+    hash::BuildHasher,
+    sync::{Mutex, Weak},
+};
+use tokio_util::sync::CancellationToken;
+
+type Slot = Arc<Mutex<HashMap<OperationKey, Weak<Active>>>>;
+pub(crate) struct Operations {
+    hash: RandomState,
+    lanes: [Slot; 64],
+}
+impl Default for Operations {
+    fn default() -> Self {
+        Self {
+            hash: RandomState::new(),
+            lanes: std::array::from_fn(|_| Slot::default()),
+        }
+    }
+}
+
+pub(super) struct Active {
+    op: super::durable::OpKey,
+    scope: RuntimeOffer,
+    state: Mutex<OperationRecord>,
+    stop: CancellationToken,
+}
+impl Active {
+    pub(super) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
+        let mut current = self.state.lock().map_err(|_| Error::storage())?;
+        let cancel = matches!(claim.action, OperationAction::Cancel { .. })
+            && matches!(
+                current.state,
+                OperationState::Accepted | OperationState::Preparing
+            )
+            && !current.cancel_requested;
+        if cancel {
+            current.cancel_requested = true;
+        }
+        let reply = current.clone();
+        drop(current);
+        if cancel {
+            self.stop.cancel();
+        }
+        Ok(reply)
+    }
+}
+
+pub(crate) struct Registered {
+    slot: Slot,
+    key: OperationKey,
+    inner: Arc<Active>,
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let mut lane = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if lane
+            .get(&self.key)
+            .is_some_and(|prior| prior.ptr_eq(&Arc::downgrade(&self.inner)))
+        {
+            lane.remove(&self.key);
+        }
+    }
+}
+
+impl Registered {
+    /// Fences an arriving cancellation against the decision to activate.
+    /// Only the durable reply may publish the final state.
+    pub(crate) fn committing(&self) -> Result<()> {
+        let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
+        if state.cancel_requested
+            || state.state != OperationState::Preparing
+            || state
+                .expires_at
+                .is_none_or(|until| until <= chrono::Utc::now().timestamp())
+        {
+            return Err(Error::forbidden());
+        }
+        state.state = OperationState::Committing;
+        Ok(())
+    }
+
+    pub(crate) fn publish(&self, committed: super::durable::OperationRecord) -> Result<()> {
+        if committed.op != self.inner.op {
+            return Err(Error::forbidden());
+        }
+        let observation =
+            Observation::stored(&self.key, self.inner.scope.record.clone(), committed)?;
+        let Status::Stored(done) = observation.status else {
+            return Err(Error::storage());
+        };
+        if !done.state.terminal()
+            || observation.scope.accepted_revision != self.inner.scope.accepted_revision
+        {
+            return Err(Error::forbidden());
+        }
+        let mut current = self.inner.state.lock().map_err(|_| Error::storage())?;
+        if current.state.terminal()
+            || (done.state == OperationState::Completed
+                && (current.cancel_requested || current.state != OperationState::Committing))
+        {
+            return Err(Error::forbidden());
+        }
+        *current = *done;
+        Ok(())
+    }
+}
+
+impl Operations {
+    fn slot(&self, key: &OperationKey) -> &Slot {
+        &self.lanes[self.hash.hash_one(key) as usize % self.lanes.len()]
+    }
+
+    pub(crate) fn observe(&self, key: &OperationKey) -> Result<Option<Observation>> {
+        let active = self
+            .slot(key)
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(key)
+            .and_then(Weak::upgrade);
+        Ok(active.map(|active| Observation {
+            scope: active.scope.clone(),
+            status: Status::Live(active),
+        }))
+    }
+
+    pub(crate) fn register(
+        &self,
+        key: OperationKey,
+        open: &Open,
+        stop: CancellationToken,
+    ) -> Result<Registered> {
+        let request = &open.request;
+        let actor = request.source.offer().ok_or_else(Error::forbidden)?;
+        if key.keys.tenant != request.owner.tenant().get()
+            || key.keys.principal != request.owner.get()
+            || key.owner != request.identity
+            || key.operation != request.operation
+            || open.handle.link().operation_id() != request.operation.as_bytes()
+        {
+            return Err(Error::forbidden());
+        }
+        let writer = open.writer.upgrade().ok_or_else(Error::storage)?;
+        let scope = RuntimeOffer {
+            tenant: key.tenant.clone(),
+            owner: key.owner.clone(),
+            operation: key.operation.clone(),
+            durable_keys: (key.keys.tenant, key.keys.principal),
+            record: writer.ids().encode(open.op()),
+            conversation: request.source.conversation_id.clone(),
+            session: request.source.session_id.clone(),
+            source: request
+                .source
+                .connection_id
+                .clone()
+                .ok_or_else(Error::storage)?,
+            participant: actor.actor_participant_id.clone(),
+            epoch: actor.actor_epoch,
+            accepted_revision: open.handle.revision(),
+        };
+        let state = OperationRecord {
+            operation_id: key.operation.clone(),
+            record_id: scope.record.clone(),
+            command_type: "connection.offer".into(),
+            conversation_id: Some(scope.conversation.clone()),
+            session_id: Some(scope.session.clone()),
+            connection_id: Some(scope.source.clone()),
+            expected_revision: request.source.expected_revision,
+            subscription_record_id: None,
+            state: OperationState::Preparing,
+            revision: scope.accepted_revision,
+            created_at: open.handle.accepted_at() / 1000,
+            updated_at: open.handle.accepted_at() / 1000,
+            expires_at: Some(request.until / 1000),
+            cancel_requested: false,
+            result: None,
+            problem: None,
+            effects: Vec::new(),
+            causal_event_ids: vec![format!("rt-{}-{}-0", scope.record, scope.accepted_revision)],
+            events_omitted: 0,
+        };
+        let active = Arc::new(Active {
+            op: open.op(),
+            scope,
+            state: Mutex::new(state),
+            stop,
+        });
+        let slot = self.slot(&key).clone();
+        {
+            let mut lane = slot.lock().map_err(|_| Error::storage())?;
+            if lane.contains_key(&key) {
+                return Err(Error::new("conflict", "Offer is already registered"));
+            }
+            lane.insert(key.clone(), Arc::downgrade(&active));
+        }
+        Ok(Registered {
+            slot,
+            key,
+            inner: active,
+        })
+    }
+}

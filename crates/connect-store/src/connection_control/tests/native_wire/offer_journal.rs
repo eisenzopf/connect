@@ -232,11 +232,14 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
         target_operation_id: offer.operation.clone(),
         reason: None,
     };
-    assert!(http(&f.keys[0], &request, &offer).unwrap().current());
+    // The collaboration credential grants operation.get but not cancel.
+    // The operator credential is for the same conversation member.
+    refused(&request, &offer);
+    assert!(http(&f.admin, &request, &offer).unwrap().current());
     request.action = OperationAction::Cancel {
         operation_id: offer.operation.clone(),
         target_operation_id: offer.operation.clone(),
         reason: None,
     };
-    refused(&request, &offer);
+    assert!(http(&f.admin, &request, &offer).is_err());
 }

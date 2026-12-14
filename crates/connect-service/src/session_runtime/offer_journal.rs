@@ -6,6 +6,10 @@ use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
 mod finish;
+mod live;
+mod observation;
+pub(crate) use live::{Operations, Registered};
+pub(crate) use observation::Observation;
 mod pending;
 mod signed;
 pub(crate) use pending::Pending;
@@ -23,7 +27,7 @@ pub(crate) enum Reservation {
 pub(crate) struct Open {
     writer: std::sync::Weak<durable::Durable>,
     handle: Arc<durable::Accepted>,
-    identity: String,
+    request: Arc<Admission>,
 }
 
 #[derive(Clone)]
@@ -224,7 +228,7 @@ impl Admission {
                     durable::Accept::New(handle) => Reservation::New(Open {
                         writer: issuing_writer,
                         handle: Arc::new(handle),
-                        identity: self.identity,
+                        request: Arc::new(self),
                     }),
                     durable::Accept::Replay(existing) => Reservation::Replay(existing),
                 };
