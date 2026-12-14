@@ -18,15 +18,13 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn capture(offer: &PreparedOffer) -> Result<Option<Self>> {
+    pub(super) fn capture(offer: &PreparedOffer, request: [u8; 32]) -> Result<Option<Self>> {
         let PreparedSource::Session(plan) = &offer.preparation else {
             return Ok(None);
         };
         if offer.recipients.len() != plan.memberships.len() {
             return Err(Error::forbidden());
         }
-        let mut request = [0; 32];
-        hex::decode_to_slice(offer.digest()?, &mut request).map_err(|_| Error::storage())?;
         Ok(Some(Self {
             memberships: plan.memberships.clone(),
             endpoint: offer.view.connection.endpoint_id.clone(),

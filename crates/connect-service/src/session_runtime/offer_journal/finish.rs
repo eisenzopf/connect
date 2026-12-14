@@ -140,12 +140,19 @@ impl Open {
                 let event = terminal(&record, &id, &open.request.identity)?;
                 let mut entries = Vec::with_capacity(1 + open.request.subjects.len());
                 entries.push(event);
-                if let Some(audience) = &open.request.audience {
+                if open.attempt.registered.get().is_some() {
+                    let audience = open
+                        .request
+                        .audience
+                        .as_ref()
+                        .ok_or(durable::Error::Invalid("no registered offer audience"))?;
                     entries.extend(
                         audience
                             .connection_events(&ids, &record, None)
                             .map_err(|_| durable::Error::Invalid("offer delivery"))?,
                     );
+                } else if open.request.audience.is_some() && matches!(selected, Answer::Ready(_)) {
+                    return Err(durable::Error::Forbidden("offer has no public reservation"));
                 }
                 journal.append_in(tx, &entries)?;
                 if let Some(unit) = guard.as_mut() {

@@ -60,10 +60,15 @@ pub struct OfferAudience {
     epoch: u64,
     keys: (i64, i64),
     recipients: Arc<[String]>,
+    request_digest: [u8; 32],
     delivery: Option<delivery::Delivery>,
 }
 
 impl OfferAudience {
+    pub fn request_digest(&self) -> [u8; 32] {
+        self.request_digest
+    }
+
     pub(crate) fn installed(
         &self,
         owner: &Arc<InstallationOwnership>,
@@ -99,6 +104,8 @@ impl PreparedOffer {
         {
             return Err(Error::forbidden());
         }
+        let mut request_digest = [0; 32];
+        hex::decode_to_slice(self.digest()?, &mut request_digest).map_err(|_| Error::storage())?;
         Ok(Arc::new(OfferAudience {
             installation: self.installation.clone(),
             owner: self.view.session.actor.identity_id.clone(),
@@ -110,7 +117,8 @@ impl PreparedOffer {
             epoch: self.view.connection.membership_epoch,
             keys: self.keys.ok_or_else(Error::forbidden)?,
             recipients: Arc::from(self.recipients.as_slice()),
-            delivery: delivery::Delivery::capture(self)?,
+            request_digest,
+            delivery: delivery::Delivery::capture(self, request_digest)?,
         }))
     }
 

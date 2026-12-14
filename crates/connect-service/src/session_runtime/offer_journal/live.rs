@@ -105,6 +105,7 @@ impl Drop for Registered {
 
 impl Registered {
     pub(crate) fn status(&self, query: &PeerOperationClaim) -> Result<OperationRecord> {
+        self.inner.scope.operation(query)?;
         if !matches!(&query.action,OperationAction::Get{operation_id} if *operation_id==self.key.operation)
         {
             return Err(Error::forbidden());
