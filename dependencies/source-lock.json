@@ -4010,6 +4010,12 @@
       "path": "patches/rvoip/connect-subscription-observation-wakes.patch",
       "sha256": "8ec3238f08065b7d57fcc538ea4c8439e025581327c75335c87ade4623beb972",
       "source": "Park stable native subscription catalogs on their existing generation signals and deadline. Hand off the original observation even at expiry and await the journal without reentering Core."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-cancel-origin.patch",
+      "sha256": "9deb35b0e0ac571380e7f537cb2f7ce1d2c3738dbb9c432d6d90070630bfc2b5",
+      "source": "Expose the original invocation cancellation child to its host policy before admission. Pending cancellation wakes the existing Core and UCTP exchange without retiring its connection or changing verified answer handling."
     }
   ]
 }

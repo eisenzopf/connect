@@ -85,7 +85,10 @@ impl Policy {
                 let report = tokio::select! {
                     biased;
                     observed = outcome => observed.ok(),
-                    _ = host.stop.cancelled() => None,
+                    _ = host.stop.cancelled() => {
+                        armed.stop.cancel();
+                        None
+                    },
                 };
                 if let Err(error) = record(&host, armed, &listener, report).await {
                     host.retirement_failed.store(true, Ordering::Release);

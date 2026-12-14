@@ -131,6 +131,7 @@ impl Policy {
         scope: &'a NativeRequestScope,
         plan: &'a NativeSubscriptionPlan,
         pending: Option<&'a str>,
+        stop: CancellationToken,
     ) -> crate::back_reference::Work<'a, Result<NativeSubscriptionAuthority, DispatchError>> {
         Box::pin(async move {
             tracing::debug!(target:"connect_service::canonical_native_streams", revision=scope.stream_revision, "Native reconciliation requested");
@@ -168,13 +169,13 @@ impl Policy {
                 return Err(DispatchError::Authority);
             }
             let operation = format!("reconcile_{}", uuid::Uuid::new_v4().simple());
-            let stop = runtime.stop.child_token();
             let grant = runtime.media.reconciliation_grant(
                 self.domain.clone(),
                 self.entry.clone(),
                 scope,
                 plan.clone(),
                 operation.clone(),
+                runtime.stop.clone(),
                 stop.clone(),
             )?;
             let source = grant.source.subscription()?;
@@ -290,8 +291,10 @@ impl NativeSubscriptionPolicy for Policy {
         scope: &NativeRequestScope,
         plan: &NativeSubscriptionPlan,
         pending: Option<&str>,
+        cancellation: CancellationToken,
     ) -> Result<NativeSubscriptionAuthority, DispatchError> {
-        self.reconcile_body(scope, plan, pending).await
+        self.reconcile_body(scope, plan, pending, cancellation)
+            .await
     }
     fn observation_pending(&self, operation: &str) -> Option<Arc<tokio::sync::Notify>> {
         let state = self.attempt.lock().ok()?;

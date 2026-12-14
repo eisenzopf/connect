@@ -89,6 +89,7 @@ pub(crate) struct Grant {
     pub scope: NativeRequestScope,
     pub deadline: tokio::time::Instant,
     cancel: tokio_util::sync::CancellationToken,
+    invocation: Option<tokio_util::sync::CancellationToken>,
     sources: BTreeMap<ConnectionId, StreamSource>,
     pub proposal: Mutex<Option<Envelope>>,
 }
@@ -99,6 +100,10 @@ impl Grant {
     pub fn current(&self) -> bool {
         self.source.current()
             && !self.cancel.is_cancelled()
+            && self
+                .invocation
+                .as_ref()
+                .is_none_or(|attempt| !attempt.is_cancelled())
             && tokio::time::Instant::now() < self.deadline
     }
     pub fn matches(&self, scope: &NativeRequestScope) -> bool {
@@ -236,6 +241,7 @@ impl Policy {
         plan: NativeSubscriptionPlan,
         operation: String,
         cancel: tokio_util::sync::CancellationToken,
+        invocation: tokio_util::sync::CancellationToken,
     ) -> Result<Arc<Grant>, DispatchError> {
         let source = Arc::new(
             self.store
@@ -254,6 +260,7 @@ impl Policy {
             resources,
             operation,
             cancel,
+            Some(invocation),
         )
     }
     pub(crate) fn codec_grant(
@@ -279,6 +286,7 @@ impl Policy {
             plan.changes_resources(),
             operation,
             cancel,
+            None,
         )
     }
     fn server_grant(
@@ -292,6 +300,7 @@ impl Policy {
         resources: bool,
         operation: String,
         cancel: tokio_util::sync::CancellationToken,
+        invocation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<Arc<Grant>, DispatchError> {
         let view = source.media().target();
         let s = &scope.origin;
@@ -343,6 +352,7 @@ impl Policy {
             },
             deadline,
             cancel,
+            invocation,
             sources,
             proposal: Mutex::new(None),
         });
