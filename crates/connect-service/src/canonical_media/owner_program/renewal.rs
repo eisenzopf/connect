@@ -172,7 +172,7 @@ impl Sender {
             expires: old.expires,
         });
         let current = || role.observed() && self.installed(line) && next.authorized();
-        let grant = owner
+        owner
             .turn(slot, |s| {
                 let source = &self.source().owner.member;
                 let receiver = &self.receiver().owner.member;
@@ -190,6 +190,7 @@ impl Sender {
                         epoch: receiver.epoch(),
                     },
                 ];
+                let mut busy = false;
                 let grant = gate::issue(
                     s,
                     ends,
@@ -197,33 +198,28 @@ impl Sender {
                     role.topology(),
                     &observed,
                     role.role(),
-                    || current() && selection == generation(),
+                    |grant| {
+                        // Last external checks *inside* the Session turn.
+                        // A veto rolls back only our tentative subscription.
+                        let eligible = current() && next.publication.is_published();
+                        busy = selection != generation();
+                        eligible && !busy && next.granted.set(grant.clone()).is_ok()
+                    },
                 );
-                let grant = grant.ok_or_else(|| {
-                    if selection != generation() && s.direction_unchanged(&observed, &edge) {
-                        rvoip_core::staged_streams::StreamControlError::MetadataBusy.into()
-                    } else {
-                        Authority
+                let result = match grant {
+                    Some(_) => {
+                        // The packet path requires both this witness and
+                        // the route published at turn exit.
+                        renewed.store(Some(next.clone()));
+                        Ok(())
                     }
-                });
-                (grant, Vec::new())
+                    None if busy => {
+                        Err(rvoip_core::staged_streams::StreamControlError::MetadataBusy.into())
+                    }
+                    None => Err(Authority),
+                };
+                (result, Vec::new())
             })
-            .map_err(|_| Authority)??;
-        next.granted.set(grant).map_err(|_| Authority)?;
-        // A global scene change may be unrelated. Re-read the same two
-        // selected ports while the directed witness still fences withdrawal.
-        let latest = if selection == generation() {
-            selection
-        } else {
-            selection::read(generation, selected)?
-        };
-        if !current() || !next.current() {
-            return Err(Authority);
-        }
-        if latest != generation() {
-            return Err(rvoip_core::staged_streams::StreamControlError::MetadataBusy.into());
-        }
-        renewed.store(Some(next));
-        Ok(())
+            .map_err(|_| Authority)?
     }
 }

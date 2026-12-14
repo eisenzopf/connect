@@ -31,7 +31,7 @@ pub(super) fn issue(
     topology: u64,
     observed: &DirectionObservation,
     role: &str,
-    selected: impl FnOnce() -> bool,
+    selected: impl FnOnce(&DirectedEdgeWitness) -> bool,
 ) -> Option<DirectedEdgeWitness> {
     let edge = Edge {
         source: source.id.clone(),
@@ -44,12 +44,10 @@ pub(super) fn issue(
         || !session.direction_unchanged(observed, &edge)
         || !source.exact(session)
         || !receiver.exact(session)
-        || !selected()
     {
         return None;
     }
-    session.subscribe(edge).ok()?;
-    session.directed_witness(source.id, receiver.id, track)
+    session.confirm_direction(observed, selected)
 }
 
 #[cfg(test)]
@@ -98,13 +96,13 @@ mod tests {
         };
         session.project_topology("conversation", 10).unwrap();
         let routes = observe(&mut session, a, b);
-        let old = issue(&mut session, [a, b], &track, 10, &routes, "speaker", || {
+        let old = issue(&mut session, [a, b], &track, 10, &routes, "speaker", |_| {
             true
         })
         .unwrap();
         drop(routes);
         let routes = observe(&mut session, b, a);
-        let receive = issue(&mut session, [b, a], &track, 10, &routes, "speaker", || {
+        let receive = issue(&mut session, [b, a], &track, 10, &routes, "speaker", |_| {
             true
         })
         .unwrap();
@@ -130,17 +128,17 @@ mod tests {
             11,
             &routes,
             "observer",
-            || { true }
+            |_| { true }
         )
         .is_none());
         assert!(
-            issue(&mut session, [a, b], &track, 10, &routes, "speaker", || {
+            issue(&mut session, [a, b], &track, 10, &routes, "speaker", |_| {
                 true
             })
             .is_none()
         );
         assert!(
-            issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+            issue(&mut session, [a, b], &track, 11, &routes, "speaker", |_| {
                 false
             })
             .is_none()
@@ -154,12 +152,12 @@ mod tests {
                     _ => ends[index].epoch += 1,
                 }
                 assert!(
-                    issue(&mut session, ends, &track, 11, &routes, "speaker", || true).is_none()
+                    issue(&mut session, ends, &track, 11, &routes, "speaker", |_| true).is_none()
                 );
             }
         }
         assert!(session.directed_audio_witness(&phone, &retained).is_none());
-        let fresh = issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+        let fresh = issue(&mut session, [a, b], &track, 11, &routes, "speaker", |_| {
             true
         })
         .unwrap();
@@ -174,7 +172,7 @@ mod tests {
         session.set_programme(&phone, &[]).unwrap();
         assert!(!receive.current());
         assert!(
-            issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+            issue(&mut session, [b, a], &track, 11, &routes, "speaker", |_| {
                 true
             })
             .is_none()
@@ -182,7 +180,7 @@ mod tests {
         assert!(session.directed_audio_witness(&retained, &phone).is_none());
         drop(routes);
         let routes = observe(&mut session, b, a);
-        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", |_| {
             true
         })
         .unwrap();
@@ -194,7 +192,7 @@ mod tests {
         let scene = session.route_generation();
         session.set_programme(&phone, &[]).unwrap();
         assert_ne!(scene, session.route_generation());
-        let promoted = issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+        let promoted = issue(&mut session, [a, b], &track, 11, &routes, "speaker", |_| {
             true
         })
         .unwrap();
@@ -207,7 +205,7 @@ mod tests {
         assert!(!late.load_full().unwrap().current());
         drop(routes);
         let routes = observe(&mut session, b, a);
-        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", |_| {
             true
         })
         .unwrap();
@@ -216,7 +214,7 @@ mod tests {
         drop(routes);
         let routes = observe(&mut session, a, b);
         assert!(
-            issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+            issue(&mut session, [a, b], &track, 11, &routes, "speaker", |_| {
                 true
             })
             .is_none()
