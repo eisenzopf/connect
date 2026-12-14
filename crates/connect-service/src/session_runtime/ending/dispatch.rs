@@ -89,6 +89,7 @@ impl Dispatch {
         grant: RuntimeSessionEnd,
     ) -> Result<d::OperationRecord> {
         let writer = &runtime.durable;
+        runtime.require_open_session_turn(&grant.session().id)?;
         runtime.end_turn(&grant)?;
         if self.cutoff <= Instant::now() || runtime.stop.is_cancelled() {
             return Err(Error::forbidden());
@@ -117,10 +118,13 @@ impl Dispatch {
             Reservation::New(original) => original,
         };
         let handle = Arc::new(handle);
+        // The receipt contains the original authority until this hold is
+        // installed. A refused or rolled-back writer has no issued hold.
+        let issued = runtime.end_holds.issue(&grant.session().id, handle.op())?;
         let signal = writer.control_signal(&handle, effect).map_err(rejected)?;
         let joined = tokio::time::timeout_at(
             self.cutoff,
-            runtime.join_session_end(grant, &handle, &signal),
+            runtime.join_session_end(grant, &handle, &signal, issued),
         )
         .await;
         let Ok(Ok(joined)) = joined else {

@@ -257,7 +257,7 @@ impl Runtime {
                 self.media.store.clone(),
                 self.durable.clone(),
                 &rehold,
-                self.unresolved_ends.clone(),
+                self.end_holds.clone(),
                 self.stop.child_token(),
             );
             let _ = self.replacer.set(replacer);

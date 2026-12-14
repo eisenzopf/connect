@@ -78,9 +78,13 @@ async fn interrupt(world: &TestStore) -> (Saved, u64) {
         panic!("new end")
     };
     let record = writer.ids().encode(handle.op());
+    let issued = runtime
+        .end_holds
+        .issue(&grant.session().id, handle.op())
+        .unwrap();
     let signal = writer.control_signal(&handle, effect).unwrap();
     let joined = runtime
-        .join_session_end(grant, &handle, &signal)
+        .join_session_end(grant, &handle, &signal, issued)
         .await
         .unwrap();
     assert!(runtime.session_fenced("solo").unwrap());

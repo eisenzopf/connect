@@ -73,6 +73,7 @@ impl Fence {
 
 pub(super) struct Joined {
     fence: Fence,
+    issued: super::holds::Issued,
     original: d::OpKey,
 }
 
@@ -90,7 +91,8 @@ impl Joined {
             return Err(stale());
         }
         proof.consume(signal, record).map_err(|_| stale())?;
-        self.fence.commit()
+        self.fence.commit()?;
+        self.issued.release(record.op)
     }
 }
 
@@ -104,7 +106,7 @@ impl Runtime {
 
     pub(crate) fn session_fenced(&self, sid: &str) -> Result<bool> {
         let key = self.end_key(sid)?;
-        if self.unresolved_ends.contains(&key.session) {
+        if self.end_holds.blocks(&key.session)? {
             return Ok(true);
         }
         let Some(owner) = self.session_owner.get() else {
@@ -128,7 +130,6 @@ impl Runtime {
 
     pub(super) fn end_turn(&self, grant: &RuntimeSessionEnd) -> Result<EndTurn> {
         let view = grant.session();
-        self.require_open_session_turn(&view.id)?;
         let from = match view.state.as_str() {
             "invited" => EndFrom::Inviting,
             "accepted" | "ready" => EndFrom::Negotiating,
@@ -153,6 +154,7 @@ impl Runtime {
         grant: RuntimeSessionEnd,
         handle: &d::Accepted,
         signal: &d::ControlSignal,
+        issued: super::holds::Issued,
     ) -> Result<Joined> {
         if !signal.permits_session_end(handle) || self.stop.is_cancelled() {
             return Err(stale());
@@ -163,6 +165,9 @@ impl Runtime {
         let conversation = view.conversation_id.clone();
         let sid = SessionId::from_string(view.id.clone());
         let owner = self.session_owner.get().ok_or_else(Error::storage)?;
+        if !issued.matches(&owner.end_holds, &view.id, handle.op()) {
+            return Err(stale());
+        }
         let key = self.end_key(&view.id)?;
         let core = self.core.session(&sid);
         let vacant = match &core {
@@ -185,7 +190,9 @@ impl Runtime {
             Err(RuntimeError::UnknownSession) if vacant && grant.vacant()? => {
                 // Even a checked empty Session must prevent an attachment
                 // before its terminal facts reach the client journal.
-                owner.open(key.clone()).map_err(|_| stale())?
+                // This exact issued hold is the only right to open a
+                // vacant slot while regular commands remain fenced.
+                owner.runtime.open(key.clone()).map_err(|_| stale())?
             }
             _ => return Err(stale()),
         };
@@ -221,6 +228,7 @@ impl Runtime {
             .map_err(|_| stale())?;
         Ok(Joined {
             fence,
+            issued,
             original: handle.op(),
         })
     }

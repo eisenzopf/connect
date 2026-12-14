@@ -158,5 +158,6 @@ async fn end_dispatch_replay_checks_the_current_command_and_frozen_audience() {
     service.canonical_runtime.get().unwrap().stop.cancel();
 }
 
+mod core_busy;
 mod queued;
 mod same_id;

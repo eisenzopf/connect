@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 mod dispatch;
 mod entry;
+mod holds;
+pub(crate) use holds::EndHolds;
 mod journal;
 mod observation;
 mod physical;
