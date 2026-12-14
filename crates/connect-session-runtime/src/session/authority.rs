@@ -209,7 +209,7 @@ impl Session {
                 _ => {}
             }
         }
-        let removed: Vec<Edge> = self.edges.iter().cloned().collect();
+        let removed: Vec<Edge> = self.edges.keys().cloned().collect();
         for edge in &removed {
             self.remove_edge(edge);
         }

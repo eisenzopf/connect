@@ -116,7 +116,7 @@ impl Session {
                         receiver: successor.clone(),
                         track: edge.track.clone(),
                     };
-                    if !self.edges.contains(&added) {
+                    if !self.edges.contains_key(&added) {
                         plan.add_receivers.push(added);
                     }
                 }

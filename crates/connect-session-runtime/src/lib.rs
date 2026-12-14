@@ -40,6 +40,8 @@ pub use moves::{
 };
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};
+#[cfg(any(test, feature = "store-projection"))]
+pub use session::ProjectedEdge;
 pub use session::{
     AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, Floor, MoveError, Permit,
     Session, SessionWork, TrackKey, Withdrawal,

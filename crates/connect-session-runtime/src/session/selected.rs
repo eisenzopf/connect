@@ -1,0 +1,171 @@
+//! Project only directed pairs with an installed publisher and receiver.
+//! Identity is weak. Session state never keeps a packet route alive.
+use super::*;
+#[cfg(any(test, feature = "store-projection"))]
+use std::sync::Arc;
+use std::sync::Weak;
+
+type Pair = [Weak<dyn Send + Sync>; 2];
+
+pub(super) struct EdgeVersion {
+    number: u64,
+    physical: Option<Pair>,
+}
+
+impl EdgeVersion {
+    pub(super) fn new(number: u64) -> Self {
+        Self {
+            number,
+            physical: None,
+        }
+    }
+
+    fn current(&self) -> bool {
+        self.physical
+            .as_ref()
+            .is_none_or(|pair| pair.iter().all(|p| p.strong_count() != 0))
+    }
+}
+
+/// An exact pair observed by the service after selected media enrollment.
+/// There are no Store or Core objects in the Session owner's interface.
+#[cfg(any(test, feature = "store-projection"))]
+pub struct ProjectedEdge {
+    edge: Edge,
+    source_generation: u64,
+    receiver_generation: u64,
+    physical: Pair,
+}
+
+#[cfg(any(test, feature = "store-projection"))]
+impl ProjectedEdge {
+    pub fn new<T: Send + Sync + 'static>(
+        edge: Edge,
+        source_generation: u64,
+        receiver_generation: u64,
+        publisher: &Arc<T>,
+        receiver: &Arc<T>,
+    ) -> Self {
+        Self {
+            edge,
+            source_generation,
+            receiver_generation,
+            physical: [
+                Arc::downgrade(publisher) as Weak<dyn Send + Sync>,
+                Arc::downgrade(receiver) as Weak<dyn Send + Sync>,
+            ],
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn current_edge(&self, edge: &Edge) -> bool {
+        self.edges.get(edge).is_some_and(EdgeVersion::current)
+    }
+
+    /// Exact pair used for a private receive reservation. Re-subscribing
+    /// with the same public names never revives a former generation.
+    pub fn directed_audio_generation(
+        &self,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+    ) -> Option<u64> {
+        if self.ended
+            || !self.route_permitted(source, receiver)
+            || !self.floor_admits(source, receiver)
+        {
+            return None;
+        }
+        let edge = Edge {
+            source: source.clone(),
+            receiver: receiver.clone(),
+            track: TrackId::new("audio").ok()?,
+        };
+        self.edges
+            .get(&edge)
+            .filter(|v| v.current())
+            .map(|v| v.number)
+    }
+}
+
+#[cfg(any(test, feature = "store-projection"))]
+impl Session {
+    /// Reconcile the complete set of physically selected native routes
+    /// touching one endpoint. Missing directions are withdrawn, including
+    /// an empty selection. Other endpoints' programmes are independent.
+    pub fn project_selected(
+        &mut self,
+        anchor: &ConnectionId,
+        generation: u64,
+        selected: Vec<ProjectedEdge>,
+    ) -> Result<Vec<Effect>, MoveError> {
+        let exact = |id: &ConnectionId, generation: u64| {
+            self.attachment(id)
+                .is_some_and(|a| a.generation == generation && a.state == AttachmentState::Active)
+        };
+        if self.ended || !exact(anchor, generation) {
+            return Err(MoveError::UnknownAttachment);
+        }
+        if self.cut_in_flight(anchor) {
+            return Err(MoveError::Busy);
+        }
+        let mut next = BTreeMap::new();
+        for item in selected {
+            let edge = item.edge;
+            if (&edge.source != anchor && &edge.receiver != anchor)
+                || edge.source == edge.receiver
+                || !exact(&edge.source, item.source_generation)
+                || !exact(&edge.receiver, item.receiver_generation)
+                || !self.route_permitted(&edge.source, &edge.receiver)
+                || !self.floor_admits(&edge.source, &edge.receiver)
+                || item.physical.iter().any(|p| p.strong_count() == 0)
+            {
+                return Err(MoveError::NotPermitted);
+            }
+            if self.cut_in_flight(&edge.source) || self.cut_in_flight(&edge.receiver) {
+                return Err(MoveError::Busy);
+            }
+            if next.insert(edge, item.physical).is_some() {
+                return Err(MoveError::Conflict);
+            }
+        }
+        let current = self
+            .edges_of(anchor)
+            .into_iter()
+            .filter(|edge| self.edges[edge].physical.is_some() || next.contains_key(edge))
+            .collect();
+        let effects = self.replace_edges(current, next.keys().cloned().collect())?;
+        for (edge, physical) in next {
+            let version = self.edges.get_mut(&edge).expect("selection installed");
+            if version
+                .physical
+                .as_ref()
+                .is_none_or(|old| old.iter().zip(&physical).any(|(a, b)| !a.ptr_eq(b)))
+            {
+                self.last_edge_version += 1;
+                version.number = self.last_edge_version;
+                version.physical = Some(physical);
+            }
+        }
+        Ok(effects)
+    }
+
+    /// Role demotion removes the participant's outgoing RTP immediately.
+    /// Restoring the role alone never manufactures another grant.
+    pub fn restrict_observer(
+        &mut self,
+        participant: &ParticipantId,
+    ) -> Result<Vec<Effect>, MoveError> {
+        let removed = self
+            .attachments
+            .iter()
+            .filter(|(_, a)| &a.participant == participant)
+            .flat_map(|(id, _)| {
+                self.edges_of(id).into_iter().filter(move |e| {
+                    &e.source == id && matches!(e.track.as_str(), "audio" | "video" | "screen")
+                })
+            })
+            .collect();
+        self.replace_edges(removed, BTreeSet::new())
+    }
+}

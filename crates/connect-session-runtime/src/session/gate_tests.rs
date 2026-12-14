@@ -467,3 +467,5 @@ fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
     s.withdraw(&p("agent"), Withdrawal::Receive, 2);
     assert!(!allowed(&s, "r", "phone"));
 }
+
+mod selected;

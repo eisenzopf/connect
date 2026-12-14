@@ -41,7 +41,7 @@ impl Session {
             && self.floor_admits(from, to)
             && self.route_permitted(from, to)
             && (receiver != new || m.request.successor_may_receive.contains(source))
-            && self.edges.contains(&Edge {
+            && self.current_edge(&Edge {
                 source: from.clone(),
                 receiver: to.clone(),
                 track: track.clone(),

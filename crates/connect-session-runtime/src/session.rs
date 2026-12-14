@@ -12,7 +12,11 @@ mod cut;
 mod gate_tests;
 mod publication;
 mod retirement;
+mod selected;
 mod topology;
+use selected::EdgeVersion;
+#[cfg(any(test, feature = "store-projection"))]
+pub use selected::ProjectedEdge;
 
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::selection::Witness;
@@ -31,7 +35,7 @@ use connect_orchestration::{
     },
     Effect as Command,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Exact queue edits produced by one turn. A cut suspends the preparation
 /// timer until the adapter reports a definite non-publication.
@@ -234,7 +238,8 @@ pub struct Session {
     model: crate::RuntimeModel,
     attachments: HashMap<ConnectionId, Attachment>,
     appearances: appearance::Appearances,
-    edges: BTreeSet<Edge>,
+    edges: BTreeMap<Edge, EdgeVersion>,
+    last_edge_version: u64,
     by_connection: HashMap<ConnectionId, BTreeSet<Edge>>,
     epochs: HashMap<ParticipantId, u64>,
     route_generation: u64,
@@ -293,7 +298,8 @@ impl Session {
             model,
             attachments: HashMap::new(),
             appearances: Default::default(),
-            edges: BTreeSet::new(),
+            edges: BTreeMap::new(),
+            last_edge_version: 0,
             by_connection: HashMap::new(),
             epochs: HashMap::new(),
             route_generation: 0,
@@ -363,7 +369,7 @@ impl Session {
     fn projected(&self, m: &Move, plan: &CutPlan) -> crate::routes::RouteTable {
         let incumbent = m.request.variant.incumbent();
         let successor = m.request.variant.successor();
-        let mut edges = self.edges.clone();
+        let mut edges: BTreeSet<_> = self.edges.keys().cloned().collect();
         for edge in &plan.switch_sources {
             if !edges.remove(edge) {
                 continue;
@@ -417,7 +423,7 @@ impl Session {
     pub(crate) fn publish_routes(&self) -> bool {
         let current = crate::routes::RouteTable::new(
             self.route_generation,
-            self.edges.clone(),
+            self.edges.keys().cloned().collect(),
             self.senders(),
             self.known(),
             self.receivers(),
@@ -789,7 +795,7 @@ impl Session {
     }
 
     pub fn edges(&self) -> impl Iterator<Item = &Edge> {
-        self.edges.iter()
+        self.edges.keys()
     }
 
     pub fn route_generation(&self) -> u64 {

@@ -5,7 +5,7 @@ impl Session {
     // A plan is immutable. A departing or revoked counterparty can still
     // withdraw its edge while the external adapter owns that plan.
     pub(super) fn retains_source(&self, incumbent: &ConnectionId, added: &Edge) -> bool {
-        self.edges.contains(&Edge {
+        self.edges.contains_key(&Edge {
             source: added.source.clone(),
             receiver: incumbent.clone(),
             track: added.track.clone(),

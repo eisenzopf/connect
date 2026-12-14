@@ -170,6 +170,16 @@ impl Session {
             .into_iter()
             .filter(|e| &e.receiver == receiver)
             .collect();
+        self.replace_edges(current, wanted)
+    }
+
+    /// Apply a complete selection delta in one turn. Both forms of
+    /// projection must honor exactly the same private floors and cuts.
+    pub(super) fn replace_edges(
+        &mut self,
+        current: BTreeSet<Edge>,
+        wanted: BTreeSet<Edge>,
+    ) -> Result<Vec<Effect>, MoveError> {
         let removed: Vec<Edge> = current.difference(&wanted).cloned().collect();
         let added: Vec<Edge> = wanted.difference(&current).cloned().collect();
         if !added
@@ -179,19 +189,25 @@ impl Session {
             return Err(MoveError::Busy);
         }
         // A route that a cut in flight may switch stays until its outcome.
-        if removed.iter().any(|e| self.cut_in_flight(&e.source)) {
+        if removed
+            .iter()
+            .chain(&added)
+            .any(|e| self.cut_in_flight(&e.source) || self.cut_in_flight(&e.receiver))
+        {
             return Err(MoveError::Busy);
         }
         if removed.is_empty() && added.is_empty() {
             return Ok(Vec::new());
         }
-        let mut touched = BTreeSet::from([receiver.clone()]);
+        let mut touched = BTreeSet::new();
         for edge in &removed {
             self.remove_edge(edge);
             touched.insert(edge.source.clone());
+            touched.insert(edge.receiver.clone());
         }
         for edge in added {
             touched.insert(edge.source.clone());
+            touched.insert(edge.receiver.clone());
             self.insert_edge(edge);
         }
         self.route_generation += 1;
@@ -295,9 +311,12 @@ impl Session {
     }
 
     pub(super) fn insert_edge(&mut self, edge: Edge) -> bool {
-        if !self.edges.insert(edge.clone()) {
+        let std::collections::btree_map::Entry::Vacant(slot) = self.edges.entry(edge.clone())
+        else {
             return false;
-        }
+        };
+        self.last_edge_version += 1;
+        slot.insert(EdgeVersion::new(self.last_edge_version));
         self.by_connection
             .entry(edge.source.clone())
             .or_default()
@@ -311,7 +330,7 @@ impl Session {
     }
 
     pub(super) fn remove_edge(&mut self, edge: &Edge) -> bool {
-        if !self.edges.remove(edge) {
+        if self.edges.remove(edge).is_none() {
             return false;
         }
         for end in [&edge.source, &edge.receiver] {
