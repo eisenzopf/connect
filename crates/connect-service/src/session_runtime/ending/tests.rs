@@ -14,6 +14,8 @@ fn open(path: &std::path::Path, epoch: u64) -> durable::Durable {
 }
 
 mod physical;
+#[cfg(feature = "test-support")]
+mod receipt;
 mod restart_fence;
 mod rollback;
 

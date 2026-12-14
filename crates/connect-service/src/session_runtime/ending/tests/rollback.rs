@@ -32,47 +32,78 @@ async fn refused_signal_rolls_back_end_acceptance_and_allows_the_same_id() {
         ..invite
     };
     let cursor = world.cursor();
-    let grant = world
-        .store
-        .session_end_projection(&world.key, command.clone(), None)
-        .unwrap();
-    let principal = grant.principal();
-    let plan = Admission::from_grant(&grant).unwrap();
     let live = writer.counters().live_operations;
-    let refused = plan
-        .accept_with(writer, world.store.clone(), move |tx, handle| {
-            grant.verify_original(&handle)?;
-            tx.begin_effect_kept(
-                &handle,
-                durable::EffectIntent {
-                    provider: durable::Provider::DeviceSignal,
-                    provider_ref: None,
-                },
-            )?;
-            Err::<(), _>(durable::Error::Forbidden("refused before dispatch"))
-        })
-        .await;
-    assert!(matches!(
-        refused,
-        Err(durable::Error::Forbidden("refused before dispatch"))
-    ));
-    assert!(writer
-        .read(move |r| r.operation(principal, b"rollback"))
-        .await
-        .unwrap()
-        .value
-        .is_none());
-    assert_eq!(writer.counters().live_operations, live);
-    assert!(world.operation_events(&cursor).is_empty());
-    assert!(!runtime.session_fenced(&before.id).unwrap());
-    assert_eq!(
-        before,
-        world
+    for poison in [false, true] {
+        let grant = world
             .store
-            .session_view(&world.key, &world.conversation, &before.id)
+            .session_end_projection(&world.key, command.clone(), None)
+            .unwrap();
+        let principal = grant.principal();
+        let plan = Admission::from_grant(&grant).unwrap();
+        let holds = runtime.end_holds.clone();
+        let refused = plan
+            .accept_with(writer, world.store.clone(), move |tx, handle| {
+                grant.verify_original(&handle)?;
+                let (attempt, _) = tx.begin_effect_kept(
+                    &handle,
+                    durable::EffectIntent {
+                        provider: durable::Provider::DeviceSignal,
+                        provider_ref: None,
+                    },
+                )?;
+                let (ticket, issued) = holds.prepare(&grant, attempt)?;
+                let sid = connect_session_runtime::SessionId::new(&grant.session().id).unwrap();
+                assert!(holds.blocks(&sid).unwrap());
+                assert!(!ticket.session_end_committed());
+                if !poison {
+                    return Err(durable::Error::Forbidden("refused before dispatch"));
+                }
+                // Model a failed statement after preparation. Even an otherwise
+                // successful job must lose its result and its staged hold when
+                // the writer rolls the poisoned savepoint back.
+                assert!(matches!(
+                    tx.append_transition_journal(&[()]),
+                    Err(durable::Error::Invalid(_))
+                ));
+                Ok((ticket, issued, grant))
+            })
+            .await;
+        if poison {
+            assert!(matches!(
+                refused,
+                Err(durable::Error::Invalid(
+                    "journal writer not registered for this entry"
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                refused,
+                Err(durable::Error::Forbidden("refused before dispatch"))
+            ));
+        }
+        assert!(writer
+            .read(move |r| r.operation(principal, b"rollback"))
+            .await
             .unwrap()
-    );
-
+            .value
+            .is_none());
+        assert_eq!(writer.counters().live_operations, live);
+        assert!(world.operation_events(&cursor).is_empty());
+        assert!(writer
+            .read(|r| r.unfinished_effects())
+            .await
+            .unwrap()
+            .value
+            .is_empty());
+        assert!(!runtime.session_fenced(&before.id).unwrap());
+        assert_eq!(
+            before,
+            world
+                .store
+                .session_view(&world.key, &world.conversation, &before.id)
+                .unwrap()
+        );
+    }
     let retry = world
         .store
         .session_end_projection(&world.key, command.clone(), None)
