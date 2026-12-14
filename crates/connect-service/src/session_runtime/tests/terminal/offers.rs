@@ -1,6 +1,7 @@
 //! Terminal commands and process shutdown fence general owner turns.
 //! Only the matching offer ticket can complete a late physical release.
 use super::*;
+mod settlement;
 use connect_session_runtime::{connection::*, Negotiation};
 
 fn admit(owner: &SessionRuntime, slot: SlotRef, ready: bool) -> Negotiation {

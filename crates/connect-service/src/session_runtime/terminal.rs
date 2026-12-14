@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 
 mod joins;
 pub(super) use joins::{Joins, Release};
+pub(crate) use joins::Retirement;
 
 type Named = (SlotRef, OriginalId);
 

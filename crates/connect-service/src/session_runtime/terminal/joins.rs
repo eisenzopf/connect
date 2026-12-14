@@ -7,6 +7,9 @@ use connect_session_runtime::Negotiation;
 struct Pending {
     offers: HashMap<OriginalId, CancellationToken>,
     finished: Option<oneshot::Sender<()>>,
+    writes: usize,
+    failed: bool,
+    joined: bool,
 }
 
 type Entries = HashMap<SlotRef, Pending>;
@@ -35,7 +38,7 @@ impl Joins {
         let mut all = self.lock(slot);
         if let Some(pending) = all.get_mut(&slot) {
             pending.offers.remove(ticket.original());
-            if pending.offers.is_empty() && pending.finished.is_none() {
+            if pending.empty() {
                 all.remove(&slot);
             }
         }
@@ -52,16 +55,76 @@ impl Joins {
         }
     }
 
+    pub(in crate::session_runtime) fn physical_joined(&self, slot: SlotRef) {
+        let mut entries = self.lock(slot);
+        if let Some(pending) = entries.get_mut(&slot) {
+            pending.joined = true;
+            pending.notify();
+            if pending.empty() {
+                entries.remove(&slot);
+            }
+        }
+    }
+
+    fn settle(&self, slot: SlotRef, committed: bool) {
+        let mut entries = self.lock(slot);
+        if let Some(pending) = entries.get_mut(&slot) {
+            pending.writes -= 1;
+            pending.failed |= !committed;
+            pending.notify();
+            if pending.empty() {
+                entries.remove(&slot);
+            }
+        }
+    }
+
     pub(in crate::session_runtime) fn retired(&self, slot: SlotRef, observed: bool) {
         let pending = self.lock(slot).remove(&slot);
         if let Some(pending) = pending {
             for stop in pending.offers.into_values() {
                 stop.cancel();
             }
-            if let Some(sender) = pending.finished.filter(|_| observed) {
+            if let Some(sender) = pending
+                .finished
+                .filter(|_| observed && !pending.failed && pending.writes == 0)
+            {
                 let _ = sender.send(());
             }
         }
+    }
+}
+
+impl Pending {
+    fn empty(&self) -> bool {
+        self.offers.is_empty() && self.finished.is_none() && self.writes == 0 && !self.failed
+    }
+
+    fn notify(&mut self) {
+        if self.joined && self.writes == 0 {
+            if let Some(sender) = self.finished.take().filter(|_| !self.failed) {
+                let _ = sender.send(());
+            }
+        }
+    }
+}
+
+/// Move the original offer's custody from the physical attempt to the
+/// outstanding journal write inside the same owner turn. Losing the task
+/// after release may yield Unknown, never a successful Session end.
+#[must_use]
+pub(crate) struct Retirement {
+    owner: Arc<SessionRuntime>,
+    slot: SlotRef,
+    committed: bool,
+}
+impl Retirement {
+    pub(crate) fn committed(mut self) {
+        self.committed = true;
+    }
+}
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        self.owner.joins.settle(self.slot, self.committed);
     }
 }
 
@@ -90,6 +153,39 @@ impl Drop for Release {
 }
 
 impl SessionRuntime {
+    pub(crate) fn release_for_record(
+        self: &Arc<Self>,
+        slot: SlotRef,
+        ticket: &Negotiation,
+    ) -> Result<
+        (
+            connect_session_runtime::connection::Observed,
+            Option<Retirement>,
+        ),
+        RuntimeError,
+    > {
+        self.apply_turn(slot, |session| {
+            let observed = session.release_offer(ticket);
+            let hold = if matches!(
+                observed,
+                connect_session_runtime::connection::Observed::Applied(_)
+            ) {
+                let mut entries = self.joins.lock(slot);
+                let pending = entries.entry(slot).or_default();
+                pending.offers.remove(ticket.original());
+                pending.writes += 1;
+                Some(Retirement {
+                    owner: self.clone(),
+                    slot,
+                    committed: false,
+                })
+            } else {
+                None
+            };
+            ((observed, hold), Vec::new())
+        })
+    }
+
     /// The admission turn also owns the cancellation registration. A
     /// simultaneous fence cannot land between acceptance and registration.
     pub(crate) fn accept_transport(

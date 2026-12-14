@@ -17,14 +17,14 @@ fn stale() -> Error {
     )
 }
 
-struct Fence {
+pub(in crate::session_runtime) struct Fence {
     owner: Arc<SessionRuntime>,
     slot: SlotRef,
     token: TerminalFence,
 }
 
 impl SessionRuntime {
-    fn fence_for_record(
+    pub(in crate::session_runtime) fn fence_for_record(
         self: &Arc<Self>,
         slot: SlotRef,
         conversation: &str,
@@ -63,7 +63,7 @@ impl Fence {
             .unwrap_or(false)
     }
 
-    fn commit(self) -> Result<()> {
+    pub(in crate::session_runtime) fn commit(self) -> Result<()> {
         self.owner
             .turn(self.slot, |s| (self.token.committed(s), Vec::new()))
             .map_err(|_| stale())?

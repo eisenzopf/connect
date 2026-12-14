@@ -190,6 +190,7 @@ mod attachments;
 mod projections;
 pub(crate) mod publications;
 mod terminal;
+pub(crate) use terminal::Retirement as OfferRetirement;
 use projections::Projections;
 
 impl SessionRuntime {
@@ -400,7 +401,7 @@ impl SessionRuntime {
         route(&self.lanes, slot, effects);
         if joined {
             // Physical absence permits the terminal write, not slot reuse.
-            self.joins.retired(slot, true);
+            self.joins.physical_joined(slot);
         }
         if release {
             // A simultaneous terminal command can close the slot first.

@@ -219,12 +219,18 @@ impl Transport {
         }
     }
 
-    pub(crate) fn released(self, runtime: &Runtime) -> Result<Option<model::ConnectionFact>> {
+    pub(crate) fn released(
+        self,
+        runtime: &Runtime,
+    ) -> Result<(
+        Option<model::ConnectionFact>,
+        Option<crate::session_runtime::OfferRetirement>,
+    )> {
         let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         // The exact original ticket survives attachment removal. Never
         // synthesize a retirement from the current owner of its public ID.
-        let observed = sessions
-            .release_offer(self.slot, &self.negotiation)
+        let (observed, settlement) = sessions
+            .release_for_record(self.slot, &self.negotiation)
             .map_err(denied)?;
         match observed {
             model::Observed::Applied(effects) => {
@@ -239,9 +245,9 @@ impl Transport {
                         }
                     }
                 }
-                Ok(release)
+                Ok((release, settlement))
             }
-            model::Observed::Stale | model::Observed::Duplicate => Ok(None),
+            model::Observed::Stale | model::Observed::Duplicate => Ok((None, None)),
             model::Observed::Invalid => Err(Error::forbidden()),
         }
     }
