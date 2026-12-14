@@ -1022,3 +1022,22 @@ fn errors_display_their_name() {
     assert_eq!(ConnectionError::WrongState.to_string(), "WrongState");
     assert_eq!(ConnectionError::Conflict.to_string(), "Conflict");
 }
+
+#[test]
+fn readiness_cannot_overtake_the_original_deadline() {
+    for now in [100, 101, u64::MAX] {
+        let mut book = ConnectionBook::new(4);
+        book.prepare(spec("1")).unwrap();
+        let a = negotiating(&mut book, "1");
+        let core = rid("core-1");
+        applied(book.answered(&core, a, answer(1)));
+        let effects = applied(book.ready(&core, a, READY, now));
+        assert!(matches!(effects.as_slice(), [ConnectionEffect::Abort {attempt,..}] if *attempt==a));
+        assert!(book.expire(&oid("op-1"), now).is_empty());
+        assert_eq!(book.ready(&core, a, READY, now), Observed::Stale);
+        let end = applied(book.released(&core,a));
+        assert!(matches!(durables(&end).as_slice(), [Durable::Finished {outcome:OfferOutcome::Expired,readiness:None,..}]));
+        assert_eq!(book.released(&core,a), Observed::Stale);
+        assert_eq!(book.stats().bound_attempts,0);
+    }
+}
