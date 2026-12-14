@@ -54,6 +54,8 @@ fn quality_scope(cid: &str, operation: &str) -> CommandScope {
 
 #[path = "behaviour/session_control_probes.rs"]
 mod probes;
+#[path = "behaviour/session_catalog.rs"]
+mod catalog;
 use probes::{Audio, Probes};
 
 fn completed<'a>(receipt: &'a OperationUpdated, operation: &str, revision: u64) -> &'a str {

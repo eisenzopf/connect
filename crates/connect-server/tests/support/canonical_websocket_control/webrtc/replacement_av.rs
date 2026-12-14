@@ -21,7 +21,7 @@ use connect_protocol::{
     transitions::{EffectState, TransitionCommand, TransitionIntent},
 };
 
-async fn target_av(f: &Fixture) -> (CanonicalClientConfig, String) {
+async fn target_av(f: &Fixture, may_end: bool) -> (CanonicalClientConfig, String) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     // A separate signed device retains the same ordinary movement/read scope
@@ -29,6 +29,9 @@ async fn target_av(f: &Fixture) -> (CanonicalClientConfig, String) {
     scope
         .operations
         .extend(["connection.replace".into(), "stream.subscribe".into()]);
+    if may_end {
+        scope.operations.push("connection.end".into());
+    }
     let issued = f
         .server
         .store
@@ -600,7 +603,7 @@ async fn full_replacement_case(
     }
     let old_runtime = runtime_id(&f, "rtc-connection-0");
     let retained_runtime = runtime_id(&f, "rtc-connection-1");
-    let (target_config, endpoint) = target_av(&f).await;
+    let (target_config, endpoint) = target_av(&f, false).await;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("connection.replace".into());
     let key = f

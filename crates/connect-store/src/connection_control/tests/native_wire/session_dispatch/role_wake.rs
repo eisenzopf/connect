@@ -19,13 +19,32 @@ pub(super) async fn activate_signed(
     principal: durable::PrincipalKey,
     idx: usize,
 ) -> (crate::SessionOfferLease, crate::PeerAuthorityRequest) {
-    let identity = f.store.revalidate(&f.keys[idx]).unwrap().identity_id;
-    f.store
-        .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
-        .unwrap();
+    f.bind_principal(principal, idx);
     let request = f.native_request_for(idx, 600, &format!("active-{idx}"));
     let lease = activate_request(f, writer, principal, idx, &request).await;
     (lease, request)
+}
+
+impl Fixture {
+    fn bind_principal(&self, principal: durable::PrincipalKey, idx: usize) {
+        let identity = self.store.revalidate(&self.keys[idx]).unwrap().identity_id;
+        self.store
+            .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
+            .unwrap();
+    }
+
+    /// A publisher may already have an enrolled peer key after a prior offer.
+    pub(in crate::connection_control::tests) async fn activate_enrolled(
+        &self,
+        writer: &durable::Durable,
+        principal: durable::PrincipalKey,
+        idx: usize,
+        slot: &str,
+    ) -> crate::SessionOfferLease {
+        self.bind_principal(principal, idx);
+        let request = self.enrolled_request(idx, slot);
+        activate_request(self, writer, principal, idx, &request).await
+    }
 }
 
 async fn activate_request(

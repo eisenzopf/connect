@@ -2,6 +2,7 @@
 //! Before a cut the signed target and controller must still be current.
 //! After adoption only the installed successor owns this physical source.
 use super::*;
+use crate::canonical_media::owner_custody::End;
 use crate::{
     canonical_media::owner_move::NativeMove,
     canonical_native_lifecycle::PreparedReplacementLifecycle,
@@ -120,6 +121,16 @@ pub(in crate::canonical_media) struct Custody {
     deadline: Instant,
 }
 
+impl Drop for Custody {
+    fn drop(&mut self) {
+        // Seal even a cancelled pre-adoption worker. A late activation
+        // cannot publish an inbox with no physical owner left to receive it.
+        if let Some(entry) = self.source.installed.get_or_init(Weak::new).upgrade() {
+            entry.physical_retirement.end.close();
+        }
+    }
+}
+
 impl Custody {
     pub(in crate::canonical_media) fn new(
         root: &Arc<NativeMove>,
@@ -156,43 +167,42 @@ impl Custody {
             deadline,
         }
     }
-    async fn lifetime(&self, runtime: &Runtime, driver: &dyn ReplacementAttempt) {
-        let adopted = async {
-            tokio::select! {biased;
-                _=self.source.adopted.cancelled()=>{},
-                _=self.cancel.cancelled()=>return,
-                _=tokio::time::sleep_until(self.deadline)=>return,
+    async fn lifetime(&self, runtime: &Runtime, driver: &dyn ReplacementAttempt) -> Option<End> {
+        let terminal = async {
+            tokio::select! { biased;
+                _=runtime.stop.cancelled()=>{},
+                _=self.physical.cancelled()=>{},
+                _=driver.closed()=>{},
             }
-            // The move's deadline and initiating credential cannot expire
-            // an adopted peer. Its own transport and origin now fence it.
-            let Some(endpoint) = self.endpoint.upgrade() else {
-                return;
-            };
-            let Some(entry) = self.source.installed.get().and_then(Weak::upgrade) else {
-                return;
-            };
-            runtime
-                .follow_installed_successor(&self.source.id, &entry, &endpoint)
-                .await;
         };
-        tokio::select! {biased;
-            _=runtime.stop.cancelled()=>{},
-            _=self.physical.cancelled()=>{},
-            _=driver.closed()=>{},
-            _=adopted=>{},
-        }
+        tokio::pin!(terminal);
+        let entry = tokio::select! {biased;
+            _=&mut terminal=>return None,
+            resolved = super::adoption::resolve(
+                &self.source.installed,
+                &self.source.adopted,
+                &self.cancel,
+                self.deadline,
+            )=>resolved?,
+        };
+        let endpoint = self.endpoint.upgrade()?;
+        runtime
+            .await_successor_end(&self.source.id, &entry, &endpoint, terminal)
+            .await
     }
     pub(in crate::canonical_media) async fn finish(
         self,
         runtime: &Runtime,
         started: bool,
     ) -> Result<()> {
-        if let Some(driver) = &self.driver {
-            if started {
-                self.lifetime(runtime, driver.as_ref()).await
-            }
-        }
-        if started && self.source.installed.get().is_none() {
+        let explicit = match &self.driver {
+            Some(driver) if started => self.lifetime(runtime, driver.as_ref()).await,
+            _ => None,
+        };
+        let installed = self.source.installed.get_or_init(Weak::new);
+        if let Some(entry) = installed.upgrade() {
+            entry.physical_retirement.end.close();
+        } else if started {
             if let Some(root) = self.source.root.upgrade().filter(|plan| {
                 !plan.cancel.is_cancelled()
                     && plan.prepared.get().is_some_and(|p| !p.is_committed())
@@ -222,12 +232,19 @@ impl Custody {
             )
             .await
             .map_err(|_| Error::new("cleanup-unconfirmed", "Original RTC route did not retire"));
-        if let Some(entry) = self.source.installed.get().and_then(Weak::upgrade) {
+        let joined = result.and(route);
+        if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.before_detach(&runtime.stop).await;
-            runtime
-                .media
-                .remove_physical(id, &entry.physical_retirement);
+            if let Some(positive) = explicit.filter(|_| joined.is_ok()) {
+                positive.release(runtime, id, &entry);
+            } else {
+                // Losing either original receipt drops any started claim
+                // as uncertain, even when the adapter route has vanished.
+                runtime
+                    .media
+                    .remove_physical(id, &entry.physical_retirement);
+            }
         }
-        result.and(route)
+        joined
     }
 }

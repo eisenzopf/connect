@@ -11,6 +11,8 @@ mod reserved_video;
 pub struct SignalingHost {
     config: WebRtcConfig,
     slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "test-support")]
+    replacement_join: Arc<std::sync::atomic::AtomicU8>,
     io: std::sync::Mutex<Option<tokio::runtime::Runtime>>,
     io_handle: tokio::runtime::Handle,
     adapter: Arc<rvoip_webrtc::canonical::CanonicalWebRtcAdapter>,
@@ -59,10 +61,30 @@ impl SignalingHost {
             config,
             adapter: rvoip_webrtc::canonical::CanonicalWebRtcAdapter::new(),
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
+            #[cfg(feature = "test-support")]
+            replacement_join: Default::default(),
             io: std::sync::Mutex::new(Some(io)),
             io_handle,
         }))
     }
+    /// One host, one already-joined replacement. Never skip physical cleanup.
+    #[cfg(feature = "test-support")]
+    pub fn lose_next_replacement_join_for_test(&self) {
+        use std::sync::atomic::Ordering;
+        assert_eq!(
+            self.replacement_join
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire),
+            Ok(0)
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn replacement_join_lost_for_test(&self) -> bool {
+        self.replacement_join
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 2
+    }
+
     pub fn available_slots(&self) -> usize {
         self.slots.available_permits()
     }
@@ -132,7 +154,12 @@ impl Host for SignalingHost {
         &self,
         preparation: connect_service::canonical_webrtc::ReplacementPreparation,
     ) -> Result<Arc<dyn connect_service::canonical_webrtc::ReplacementAttempt>> {
-        super::replacement::start(preparation, self.config.clone())
+        super::replacement::start(
+            preparation,
+            self.config.clone(),
+            #[cfg(feature = "test-support")]
+            self.replacement_join.clone(),
+        )
     }
     fn start(&self, p: Preparation) -> Arc<dyn Attempt> {
         Arc::new(Owned(

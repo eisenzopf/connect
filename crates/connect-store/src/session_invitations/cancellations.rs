@@ -16,6 +16,20 @@ impl std::fmt::Debug for SessionInvitationCancellation {
         f.write_str("SessionInvitationCancellation(redacted)")
     }
 }
+impl SessionInvitationSource {
+    /// Listen without holding a Store reader. None means the Session may
+    /// already be terminal or its projection is unavailable. In either case
+    /// the caller must consult the original cancellation journal. This hint
+    /// cannot authorize a reply, change its scope or carry the reason.
+    pub fn cancellation_hint(
+        &self,
+        session_id: &str,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let generation = self.owner.memberships.invitation_generation(session_id)?;
+        Some(async move { generation.invalidated().await })
+    }
+}
+
 pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()> {
     let connect_protocol::session_control::Action::Cancel {
         reason_code,
