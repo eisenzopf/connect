@@ -16,7 +16,13 @@ fn active(tail: &str) -> String {
        (SELECT COUNT(*) FROM connections n
           WHERE n.session_id=s.id AND n.observed_runtime_id=?1
             AND n.state IN ('ready','active','held')
-            AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch)
+            AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch),
+       CASE WHEN sp.state='invited' THEN
+         (SELECT t.source_id FROM session_invitation_targets t
+          WHERE t.session_id=sp.session_id AND t.participant_id=sp.participant_id
+            AND t.membership_epoch=sp.membership_epoch
+          ORDER BY t.invitation_k DESC LIMIT 1)
+       END
 FROM sessions s
 LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
 JOIN conversations room ON room.id=s.conversation_id
@@ -64,6 +70,7 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
     };
     let member = Member {
         presence: OnceLock::new(),
+        pending: row.get::<_, Option<String>>(29)?.map(invitations::Pending::new),
         identity: identity.clone(),
         epoch: row.get(21)?,
         enrolled: row.get(28)?,

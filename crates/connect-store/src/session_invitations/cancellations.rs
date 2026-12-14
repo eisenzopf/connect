@@ -17,15 +17,17 @@ impl std::fmt::Debug for SessionInvitationCancellation {
     }
 }
 impl SessionInvitationSource {
-    /// Listen without holding a Store reader. None means the Session may
-    /// already be terminal or its projection is unavailable. In either case
-    /// the caller must consult the original cancellation journal. This hint
-    /// cannot authorize a reply, change its scope or carry the reason.
+    /// Register before sending. None means the target is no longer pending
+    /// or its owner is unavailable. If a request was already sent, only
+    /// the original journal may confirm cancellation and supply its reason.
     pub fn cancellation_hint(
         &self,
         session_id: &str,
     ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
-        let generation = self.owner.memberships.invitation_generation(session_id)?;
+        if !self.owner.current() {
+            return None;
+        }
+        let generation = self.owner.memberships.invitation_generation(session_id, self)?;
         Some(async move { generation.invalidated().await })
     }
 }
