@@ -9,9 +9,21 @@ use rvoip_core::orchestrator::participant_control::{
 use rvoip_core::staged_streams::{MediaParticipantSource, StreamController};
 use tokio_util::sync::CancellationToken;
 
+use super::owner_telephone::commit::Commit;
+use rvoip_sip::adapter::SipCurrentMediaRoute;
+
+enum Adapter<'a> {
+    Native {
+        invocation: &'a Invocation,
+        start: &'a Start,
+    },
+    Telephone {
+        invocation: &'a Commit,
+        route: &'a SipCurrentMediaRoute<'a>,
+    },
+}
 pub(super) struct Current<'a> {
-    invocation: &'a Invocation,
-    start: &'a Start,
+    adapter: Adapter<'a>,
     attempt: ManagedAttemptBinding<'a>,
     resources: &'a FinalResourceBank,
     publication: &'a PeerCutPublication,
@@ -52,8 +64,7 @@ impl<'a> Current<'a> {
             .ok_or(StreamControlError::Authority)?
             .cancellation();
         Ok(Self {
-            invocation,
-            start,
+            adapter: Adapter::Native { invocation, start },
             attempt,
             resources,
             publication,
@@ -63,8 +74,62 @@ impl<'a> Current<'a> {
         })
     }
 
+    pub(super) fn telephone(
+        invocation: &'a Commit,
+        route: &'a SipCurrentMediaRoute<'a>,
+        attempt: ManagedAttemptBinding<'a>,
+        resources: &'a FinalResourceBank,
+        publication: &'a PeerCutPublication,
+    ) -> ControlResult<Self> {
+        let bound = &invocation.bound;
+        if route.scope().attempt_binding()
+            != (attempt.record, attempt.attempt_id, attempt.effect_id)
+            || !route.is_current()
+            || !invocation.current()
+            || publication.is_published()
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let mut owners = BTreeMap::new();
+        let mut principals = BTreeMap::new();
+        for id in resources.connections() {
+            owners.insert(id.clone(), bound.owner(id)?);
+            principals.insert(id.clone(), bound.principal(id)?.clone());
+        }
+        Ok(Self {
+            adapter: Adapter::Telephone { invocation, route },
+            attempt,
+            resources,
+            publication,
+            cancelled: bound
+                .root
+                .prepared
+                .get()
+                .ok_or(StreamControlError::Authority)?
+                .cancellation(),
+            owners,
+            principals,
+        })
+    }
+    fn sip(&self) -> Option<&'a SipCurrentMediaRoute<'a>> {
+        match self.adapter {
+            Adapter::Telephone { route, .. } => Some(route),
+            _ => None,
+        }
+    }
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        let root = &self.invocation.root;
+        let root = match self.adapter {
+            Adapter::Native { invocation, .. } => &invocation.root,
+            Adapter::Telephone { invocation, route } => {
+                return attempt.record == self.attempt.record
+                    && attempt.attempt_id == self.attempt.attempt_id
+                    && attempt.effect_id == self.attempt.effect_id
+                    && !self.publication.is_published()
+                    && !self.cancelled.is_cancelled()
+                    && route.is_current()
+                    && invocation.current()
+            }
+        };
         let now = chrono::Utc::now();
         attempt.record == self.attempt.record
             && attempt.attempt_id == self.attempt.attempt_id
@@ -96,7 +161,11 @@ impl<'a> Current<'a> {
     }
 
     fn intent(&self, intent: &MediaControlIntent<'_>) -> bool {
-        matches!((&self.invocation.phase, intent),
+        let invocation = match self.adapter {
+            Adapter::Native { invocation, .. } => invocation,
+            Adapter::Telephone { invocation, .. } => return invocation.intent(intent),
+        };
+        matches!((&invocation.phase, intent),
             (HeldPhase::Commit(expected), MediaControlIntent::DeviceReplacement {plan})
                 if expected.media().audience().same_intent(plan))
     }
@@ -125,7 +194,11 @@ impl ReplacementFinalCurrent for Current<'_> {
         scope: &ParticipantReplacementScope<'_>,
         attempt: ManagedAttemptBinding<'_>,
     ) -> bool {
-        self.current(attempt) && self.invocation.matches_role(scope, self.start)
+        self.current(attempt)
+            && match self.adapter {
+                Adapter::Native { invocation, start } => invocation.matches_role(scope, start),
+                Adapter::Telephone { invocation, .. } => invocation.matches_role(scope),
+            }
     }
 
     fn media_is_current(
@@ -153,7 +226,7 @@ impl ReplacementFinalCurrent for Current<'_> {
                 })
             && self
                 .resources
-                .control_current(scope.connection, controller, None)
+                .control_current(scope.connection, controller, self.sip())
     }
     fn source_is_current(
         &self,
@@ -165,7 +238,9 @@ impl ReplacementFinalCurrent for Current<'_> {
         self.current(attempt)
             && self.intent(intent)
             && self.owner_matches(source)
-            && self.resources.source_current(controller, source, None)
+            && self
+                .resources
+                .source_current(controller, source, self.sip())
     }
     fn participant_source_is_current(
         &self,
@@ -178,11 +253,11 @@ impl ReplacementFinalCurrent for Current<'_> {
             && self.intent(intent)
             && (source.medium == Medium::Audio
                 || (source.medium == Medium::Video
-                    && if source.connection == self.invocation.root.candidate {
-                        self.invocation.root.publishes_video()
+                    && matches!(self.adapter,Adapter::Native{invocation,..} if if source.connection == invocation.root.candidate {
+                        invocation.root.publishes_video()
                     } else {
-                        self.invocation.root.receives_video()
-                    }))
+                        invocation.root.receives_video()
+                    })))
             && self.owners.get(&source.connection).is_some_and(|owner| {
                 owner.member.conversation() == &source.conversation
                     && owner.presence.session() == &source.session
@@ -190,11 +265,29 @@ impl ReplacementFinalCurrent for Current<'_> {
                     && owner.member.identity() == &source.identity
                     && owner.member.epoch() == source.membership_epoch
                     && owner.connection.connection() == &source.connection
-                    && owner
-                        .member
-                        .revalidate_principal(&source.principal, chrono::Utc::now())
-                        .is_ok()
+                    && match self.adapter {
+                        // The installed SIP route principal and logical
+                        // participant are deliberately distinct.
+                        Adapter::Telephone { invocation, .. }
+                            if source.connection == invocation.bound.root.candidate =>
+                        {
+                            self.principals
+                                .get(&source.connection)
+                                .is_some_and(|route| {
+                                    rvoip_core::staged_streams::reliable_data::same_credential(
+                                        route,
+                                        &source.principal,
+                                    )
+                                })
+                        }
+                        _ => owner
+                            .member
+                            .revalidate_principal(&source.principal, chrono::Utc::now())
+                            .is_ok(),
+                    }
             })
-            && self.resources.participant_current(controller, source, None)
+            && self
+                .resources
+                .participant_current(controller, source, self.sip())
     }
 }

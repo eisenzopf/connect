@@ -1748,6 +1748,9 @@ impl MediaPolicy for Policy {
         if let Some(i) = held.downcast_ref::<owner_continuation::Invocation>() {
             return i.media_control(self, scope, intent);
         }
+        if let Some(cut) = held.downcast_ref::<owner_telephone::commit::Commit>() {
+            return cut.media(self, scope, intent);
+        }
         if let Some(scene) = held.downcast_ref::<owner_telephone::scene::Scene>() {
             return scene.media(self, scope, intent);
         }

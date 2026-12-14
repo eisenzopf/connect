@@ -155,6 +155,16 @@ impl Dialog {
     }
 }
 impl Audio {
+    pub(in crate::canonical_media) fn programme_current(&self) -> bool {
+        let leg = &self.control.permit.leg;
+        leg.membership.current()
+            && leg.account.witness.current()
+            && !leg.pair.endpoint.withdrawn()
+            && !self.control.target.principal.is_expired()
+            && self
+                .context
+                .route_attached(&leg.pair.candidate, self.pending.generation())
+    }
     fn format(&self) -> MediaFormat {
         MediaFormat::Encoded {
             name: codec(&self.codec.name),
@@ -174,9 +184,15 @@ impl Audio {
         Ok(())
     }
     pub(super) fn owners(&self) -> ControlResult<(MediaOwner, MediaOwner)> {
+        self.owners_at(None)
+    }
+    pub(super) fn owners_at(
+        &self,
+        attempt: Option<&connect_session_runtime::CutAttempt>,
+    ) -> ControlResult<(MediaOwner, MediaOwner)> {
         self.control
             .permit
-            .current()
+            .current_at(attempt)
             .map_err(|_| StreamControlError::Authority)?;
         let leg = &self.control.permit.leg;
         let target = &self.control.target;
