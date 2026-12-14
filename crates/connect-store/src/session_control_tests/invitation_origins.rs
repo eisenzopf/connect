@@ -179,3 +179,62 @@ fn pending_point_and_session_queries_seek_the_latest_target_without_sorting_hist
             .all(|step| !step.starts_with("SCAN ") && !step.contains("TEMP B-TREE")));
     }
 }
+
+#[test]
+fn reusing_a_presence_clears_only_that_targets_prior_answer_after_commit() {
+    let f = Fixture::new();
+    f.apply(0, f.invite());
+    f.accept(1, 0);
+    f.accept(2, 1);
+    f.accept(3, 2);
+    for index in [1, 2] {
+        f.apply(
+            index,
+            f.request(
+                &format!("absent-{index}"),
+                Some(2 + index as u64),
+                Action::Leave {
+                    participant_id: f.pids[index].clone(),
+                },
+            ),
+        );
+    }
+    let answers = || {
+        let conn = f.store.connection().unwrap();
+        let mut query = conn
+            .prepare(
+                "SELECT participant_id,capabilities_json FROM session_presence_capabilities
+             WHERE session_id='main-session' AND membership_epoch=1",
+            )
+            .unwrap();
+        query
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()
+            .unwrap()
+    };
+    let mut kept = answers();
+    assert_eq!(kept.len(), 4);
+    let mut request = f.request("repeat-after-leave", Some(5), f.invite().action);
+    let Action::Invite { participants, .. } = &mut request.action else {
+        unreachable!()
+    };
+    *participants = vec![f.pids[1].clone(), f.pids[2].clone()];
+    rollback(
+        &f,
+        &request,
+        "session_invitation_targets",
+        "source_id=NEW.source_id",
+    );
+    assert_eq!(answers(), kept);
+    let done = f.apply(0, request.clone());
+    assert!(kept.remove(&f.pids[1]).is_some());
+    assert!(kept.remove(&f.pids[2]).is_some());
+    assert_eq!(answers(), kept);
+    let repeated = invitation_sources(&f, "repeat-after-leave");
+    for index in [1, 2] {
+        visible(&f, &repeated, index, true);
+    }
+    assert_eq!(f.apply(0, request), done);
+    assert_eq!(answers(), kept);
+}
