@@ -5,13 +5,102 @@ use crate::{append_runtime_journal_in, register_runtime_journal_writer, RuntimeJ
 use rusqlite::{types::Value, StatementStatus};
 use serde_json::json;
 
+thread_local! {
+    static INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn count_inserts(sql: &str) {
+    if sql.trim_start().starts_with("INSERT INTO journal(") {
+        INSERTS.set(INSERTS.get() + 1);
+    }
+}
+
+fn large_room() -> (Fixture, Vec<(String, u64)>) {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(
+        &dir.path().join("members.sqlite3"),
+        Limits {
+            participants: 256,
+            journal_events: 100_000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ids: Vec<_> = (0..256)
+        .map(|i| {
+            store
+                .create_identity(&format!("participant{i}"))
+                .unwrap()
+                .id
+        })
+        .collect();
+    let key = store
+        .issue(&ids[0], Scope::operator(), crate::now() + 3600)
+        .unwrap()
+        .id;
+    let Outcome::Conversation(conversation) = store
+        .execute(
+            &key,
+            &Operation::Create {
+                request_id: "room".into(),
+                request: connect_protocol::conversations::CreateRequest::persistent(
+                    ids[..128].to_vec(),
+                ),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("room")
+    };
+    let cid = conversation.id;
+    for (i, id) in ids[128..].iter().enumerate() {
+        let rev = store.membership_snapshot(&key, &cid).unwrap().revision;
+        store
+            .execute_membership(
+                &key,
+                MembershipRequest {
+                    operation_id: format!("add-{i}"),
+                    conversation_id: cid.clone(),
+                    expected_revision: rev,
+                    change: MembershipAction::Add {
+                        identity_id: id.clone(),
+                        kind: connect_protocol::provisioning::IdentityKind::Human,
+                        role: "participant".into(),
+                    },
+                },
+            )
+            .unwrap();
+    }
+    let roster = store.membership_snapshot(&key, &cid).unwrap();
+    let members = ids
+        .iter()
+        .map(|id| {
+            let member = roster
+                .participants
+                .iter()
+                .find(|p| p.identity_id == *id)
+                .unwrap();
+            (member.participant_id.clone(), member.membership_epoch)
+        })
+        .collect();
+    (
+        Fixture {
+            _dir: dir,
+            store,
+            ids,
+            cid,
+        },
+        members,
+    )
+}
+
 struct Event<'a> {
     earlier: JournalRow<'a>,
     runtime: RuntimeJournalEntry,
 }
 
 fn event<'a>(f: &'a Fixture, member: &'a (String, u64), position: usize) -> Event<'a> {
-    let recipient = &f.ids[0];
+    let recipient = &f.ids[position.saturating_sub(1)];
     let id = format!("bound-{position}");
     let revision = 3;
     let (kind, mut data, source) = if position == 0 {
@@ -91,38 +180,53 @@ fn costs(c: &Connection, sql: &str) -> (i32, i32) {
 
 #[test]
 fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
-    let f = Fixture::new();
+    let (f, members) = large_room();
     let mut c = Connection::open(f.store.path()).unwrap();
     assert!(register_runtime_journal_writer(&c));
-    let member:(String,u64)=c.query_row(
-        "SELECT participant_id,membership_epoch FROM participants WHERE identity_id=?1 AND conversation_id=?2 AND active=1",
-        [&f.ids[0],&f.cid],|r|Ok((r.get(0)?,r.get(1)?))
-    ).unwrap();
+    c.trace(Some(count_inserts));
+    let address = |i: usize| &members[i.saturating_sub(1)];
     let before = crate::now();
     let _unit = f.store.runtime_journal_unit(0).unwrap();
-    for n in [1, 2, 8, 128, 256] {
+    for n in [1, 2, 8, 128, 256, 257] {
         let (baseline, runtime): (Vec<_>, Vec<_>) = (0..n)
             .map(|i| {
-                let item = event(&f, &member, i);
+                let item = event(&f, address(i), i);
                 (item.earlier, item.runtime)
             })
             .unzip();
         let derived = statement(true);
-        let bound = bound::statement(n.min(JOURNAL_WRITE_BATCH)).unwrap();
+        let shapes: std::collections::BTreeSet<_> = runtime
+            .chunks(JOURNAL_WRITE_BATCH)
+            .map(|batch| bound::statement(batch.len()).unwrap())
+            .collect();
+        let sampled = |c: &Connection| {
+            shapes
+                .iter()
+                .map(|sql| costs(c, sql))
+                .fold((0, 0), |(a, b), (r, s)| (a + r, b + s))
+        };
         let _ = costs(&c, &derived);
-        let _ = costs(&c, &bound);
+        let _ = sampled(&c);
         let tx = c.transaction().unwrap();
+        INSERTS.set(0);
         assert_eq!(write(&tx, &baseline, true).unwrap(), n);
+        assert_eq!(INSERTS.get(), n.div_ceil(JOURNAL_WRITE_BATCH));
         let old = costs(&tx, &derived);
         let original = read(&tx, before);
         assert_eq!(original.len(), n);
         tx.rollback().unwrap();
         let tx = c.transaction().unwrap();
+        INSERTS.set(0);
         assert_eq!(append_runtime_journal_in(&tx, &runtime).unwrap(), n);
-        let new = costs(&tx, &bound);
-        eprintln!("runtime journal rows={n} derived={old:?} bound={new:?}");
+        let new = sampled(&tx);
+        eprintln!(
+            "runtime journal rows={n} inserts={} derived={old:?} bound={new:?}",
+            INSERTS.get()
+        );
+        // SQLITE_STMTSTATUS_RUN also includes trigger programs. Measure
+        // top-level INSERTs by trace and check the full run count separately.
         assert_eq!(old.0, new.0);
-        assert_eq!(new.0 as usize, n.div_ceil(JOURNAL_WRITE_BATCH));
+        assert_eq!(INSERTS.get(), n.div_ceil(JOURNAL_WRITE_BATCH));
         assert!(new.1 > 0 && new.1 < old.1);
         assert_eq!(read(&tx, before), original);
         assert_eq!(append_runtime_journal_in(&tx, &runtime).unwrap(), 0);
@@ -130,9 +234,10 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
         tx.rollback().unwrap();
         assert!(read(&c, before).is_empty());
     }
+    let member = address(JOURNAL_WRITE_BATCH);
     let future = (member.0.clone(), member.1 + 1);
     let mut batch: Vec<_> = (0..JOURNAL_WRITE_BATCH)
-        .map(|i| event(&f, &member, i).runtime)
+        .map(|i| event(&f, address(i), i).runtime)
         .collect();
     batch.push(event(&f, &future, JOURNAL_WRITE_BATCH).runtime);
     let tx = c.transaction().unwrap();
