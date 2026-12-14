@@ -1,4 +1,5 @@
 //! Bounded per-binding reliable queues never hold up the single control reader.
+mod receive;
 use super::super::data as api;
 use super::*;
 use crate::canonical::{Envelope, Scope};
@@ -119,10 +120,49 @@ pub(super) fn check_send(
         Err(Error::local(ErrorKind::Unsupported))
     }
 }
+/// One interval of uninterrupted receive permission on this Stream. A gate
+/// loss is permanent for old readers even when its next turn restores exactly
+/// the same physical binding. Codec and generation checks remain independent.
+#[derive(Default)]
+pub(super) struct Signal {
+    changed: Arc<Notify>,
+    withdrawn: AtomicBool,
+}
+impl Signal {
+    pub(super) fn reconfigured(&self, continuous: bool) {
+        if !continuous {
+            self.withdrawn.store(true, Ordering::Release);
+        }
+        self.changed.notify_waiters();
+    }
+    fn current(&self) -> bool {
+        !self.withdrawn.load(Ordering::Acquire)
+    }
+    fn capture(
+        routes: &media_routes::Routes,
+        key: &streams::StreamKey,
+        binding: &Binding,
+    ) -> Result<Arc<Self>> {
+        let route = routes.get(key)?;
+        route
+            .data
+            .as_ref()
+            .filter(|signal| {
+                signal.current()
+                    && route.generation.map(|(generation, _)| generation)
+                        == Some(binding.generation)
+                    && route.binding.stream.codec == binding.codec
+            })
+            .cloned()
+            .ok_or_else(|| Error::request(ErrorKind::Unsupported, None, false))
+    }
+}
+
 struct Queue {
     binding: Binding,
     items: VecDeque<(ReceivedData, usize)>,
     failed: bool,
+    signal: Arc<Signal>,
 }
 #[derive(Default)]
 struct State {
@@ -135,7 +175,6 @@ struct State {
 #[derive(Default)]
 pub(super) struct Inbox {
     state: std::sync::Mutex<State>,
-    changed: Notify,
 }
 fn prune(state: &mut State, cache: &NativeCache) {
     retain(state, |key, queue| {
@@ -156,11 +195,11 @@ fn prune(state: &mut State, cache: &NativeCache) {
         {
             return true;
         }
-        binding(cache, key, false).is_ok_and(|b| b == queue.binding)
+        queue.signal.current() && binding(cache, key, false).is_ok_and(|b| b == queue.binding)
     });
 }
 
-fn retain(state: &mut State, keep: impl Fn(&streams::StreamKey, &Queue) -> bool) {
+fn retain(state: &mut State, mut keep: impl FnMut(&streams::StreamKey, &Queue) -> bool) {
     state.queues.retain(|key, queue| {
         if keep(key, queue) {
             return true;
@@ -180,14 +219,16 @@ impl Inbox {
     pub(super) fn frame(
         &self,
         cache: &std::sync::Mutex<NativeCache>,
+        routes: &media_routes::Routes,
         frame: &Envelope,
     ) -> Result<bool> {
-        self.frame_with_body(cache, frame, api::body)
+        self.frame_with_body(cache, routes, frame, api::body)
     }
 
     fn frame_with_body(
         &self,
         cache: &std::sync::Mutex<NativeCache>,
+        routes: &media_routes::Routes,
         frame: &Envelope,
         body: impl FnOnce(&Value, &str) -> Result<(api::DataPayload, usize)>,
     ) -> Result<bool> {
@@ -197,7 +238,7 @@ impl Inbox {
         {
             return Ok(false);
         }
-        let decode = || -> Result<(streams::StreamKey, Binding, ParticipantId, ReceivedData, usize)> {
+        let decode = || -> Result<(streams::StreamKey, Binding, Arc<Signal>, ParticipantId, ReceivedData, usize)> {
             let bad = || Error::local(ErrorKind::Validation);
             if frame.scope(Scope::Reply).is_some() || frame.expected_revision().is_some() {
                 return Err(bad());
@@ -211,13 +252,14 @@ impl Inbox {
                     .ok_or_else(bad)?
                     .parse()?,
             };
-            let (binding, local) = {
+            let (binding, signal, local) = {
                 let cache = cache
                     .lock()
                     .map_err(|_| Error::local(ErrorKind::Protocol))?;
                 let selected = binding(&cache, &key, false)?;
                 let local = cache.get(&key.connection_id).ok_or_else(bad)?.participant.clone();
-                (selected, local)
+                let signal = Signal::capture(routes, &key, &selected)?;
+                (selected, signal, local)
             };
             let p = &frame.original()["payload"];
             if p.get("attachments")
@@ -242,7 +284,7 @@ impl Inbox {
                 from: p["from"].as_str().ok_or_else(bad)?.parse()?,
                 payload,
             };
-            Ok((key, binding, local, data, size))
+            Ok((key, binding, signal, local, data, size))
         };
         // Reliable body decoding can allocate, parse JSON or verify base64.
         // Receive and send RTP owners share the cache and must be able to use
@@ -260,7 +302,7 @@ impl Inbox {
             return Ok(true);
         }
         prune(&mut state, &cache);
-        let (key, original, participant, data, size) = match decoded {
+        let (key, original, signal, participant, data, size) = match decoded {
             Ok(value) => value,
             Err(error) => {
                 if error.kind == ErrorKind::Unsupported {
@@ -271,7 +313,8 @@ impl Inbox {
                 return Ok(true);
             }
         };
-        if !binding(&cache, &key, false).is_ok_and(|current| current == original)
+        if !signal.current()
+            || !binding(&cache, &key, false).is_ok_and(|current| current == original)
             || !cache
                 .get(&key.connection_id)
                 .is_some_and(|entry| entry.participant == participant)
@@ -285,11 +328,10 @@ impl Inbox {
         }
         let full =
             state.messages >= TOTAL_MESSAGES || state.bytes.saturating_add(size) > TOTAL_BYTES;
-        let queue = state.queues.entry(key).or_insert_with(|| Queue {
-            binding: original,
-            items: VecDeque::new(),
-            failed: false,
-        });
+        let queue = state
+            .queues
+            .entry(key)
+            .or_insert_with(|| Queue::new(original, signal.clone()));
         if queue.failed || queue.items.len() >= PER_STREAM || full {
             queue.failed = true;
             let count = queue.items.len();
@@ -307,86 +349,8 @@ impl Inbox {
         }
         drop(state);
         drop(cache);
-        self.changed.notify_waiters();
+        signal.changed.notify_waiters();
         Ok(true)
-    }
-    pub(super) fn session_ended(&self, cid: &ConversationId, sid: &SessionId) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        let before = state.queues.len();
-        retain(&mut state, |key, _| {
-            &key.conversation_id != cid || &key.session_id != sid
-        });
-        if before != state.queues.len() {
-            drop(state);
-            self.changed.notify_waiters();
-        }
-        Ok(())
-    }
-
-    pub(super) fn end(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.ended = true;
-        state.queues.clear();
-        state.messages = 0;
-        state.bytes = 0;
-        drop(state);
-        self.changed.notify_waiters();
-    }
-    async fn receive(
-        &self,
-        cache: &std::sync::Mutex<NativeCache>,
-        key: &streams::StreamKey,
-        options: RequestOptions,
-    ) -> Result<ReceivedData> {
-        options.validate()?;
-        let until = tokio::time::Instant::now() + options.timeout;
-        loop {
-            if tokio::time::Instant::now() >= until {
-                return Err(Error::request(ErrorKind::Deadline, None, false));
-            }
-            if options.signal.is_cancelled() {
-                return Err(Error::request(ErrorKind::Cancelled, None, false));
-            }
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let cache = cache
-                    .lock()
-                    .map_err(|_| Error::local(ErrorKind::Protocol))?;
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| Error::local(ErrorKind::Protocol))?;
-                if state.ended {
-                    return Err(Error::request(ErrorKind::Cancelled, None, false));
-                }
-                prune(&mut state, &cache);
-                let binding =
-                    binding(&cache, key, false).map_err(|e| Error::request(e.kind, None, false))?;
-                let queue = state.queues.entry(key.clone()).or_insert_with(|| Queue {
-                    binding,
-                    items: VecDeque::new(),
-                    failed: false,
-                });
-                if queue.failed {
-                    return Err(Error::request(ErrorKind::ResyncRequired, None, false));
-                }
-                if let Some((data, size)) = queue.items.pop_front() {
-                    state.messages = state.messages.saturating_sub(1);
-                    state.bytes = state.bytes.saturating_sub(size);
-                    return Ok(data);
-                }
-            }
-            tokio::select! {biased;
-                _=options.signal.cancelled()=>return Err(Error::request(ErrorKind::Cancelled,None,false)),
-                _=tokio::time::sleep_until(until)=>return Err(Error::request(ErrorKind::Deadline,None,false)),
-                _=&mut notified=>(),_=tokio::time::sleep(Duration::from_millis(100))=>(),
-            }
-        }
     }
 }
 impl Shared {
@@ -395,7 +359,9 @@ impl Shared {
         key: &streams::StreamKey,
         options: RequestOptions,
     ) -> Result<ReceivedData> {
-        self.data.receive(&self.native, key, options).await
+        self.data
+            .receive(&self.native, &self.media.routes, key, options)
+            .await
     }
     pub(in crate::sdk) fn data_stats(&self) -> Result<DataStats> {
         let cache = self
@@ -417,203 +383,4 @@ impl Shared {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use serde_json::json;
-
-    fn fixture(codec: Value) -> (streams::StreamKey, std::sync::Mutex<NativeCache>, Inbox) {
-        let key = streams::StreamKey {
-            conversation_id: "room".parse().unwrap(),
-            session_id: "session".parse().unwrap(),
-            connection_id: "connection".parse().unwrap(),
-            stream_id: "data".parse().unwrap(),
-        };
-        let revision = StreamRevision::try_from(1).unwrap();
-        let entry = NativeConnection {
-            session: key.session_id.clone(),
-            conversation: key.conversation_id.clone(),
-            selected: NativeNegotiation {
-                video_feedback: Default::default(),
-                source_clock: false,
-                stream_revision: revision,
-                streams: vec![NegotiatedStream {
-                    id: key.stream_id.clone(),
-                    medium: Medium::Data,
-                    direction: Direction::Recvonly,
-                    codec,
-                    stream_local_id: None,
-                }],
-            },
-            ended: false,
-            known_revision: revision,
-            participant: "local".parse().unwrap(),
-            wire_handles: BTreeMap::from([(key.stream_id.clone(), 9)]),
-            local_capabilities: json!({}),
-            server_capabilities: json!({}),
-            reserved_handles: [9].into(),
-            generations: BTreeMap::from([(key.stream_id.clone(), 1)]),
-            prepared: None,
-            gates: BTreeMap::new(),
-            selectors: VecDeque::new(),
-            reconciliation: None,
-        };
-        let cache = std::sync::Mutex::new(NativeCache::from([(key.connection_id.clone(), entry)]));
-        (key, cache, Inbox::default())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn session_terminal_signals_an_armed_data_reader_without_a_timer_poll() {
-        use std::future::Future;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::task::{Context, Wake, Waker};
-
-        #[derive(Default)]
-        struct WakeFlag(AtomicBool);
-        impl Wake for WakeFlag {
-            fn wake(self: Arc<Self>) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-
-        let (key, cache, inbox) =
-            fixture(json!({"name":"json","params":{"reliability":"reliable_ordered"}}));
-        let flag = Arc::new(WakeFlag::default());
-        let waker = Waker::from(flag.clone());
-        let mut cx = Context::from_waker(&waker);
-        let options = RequestOptions::new(Duration::from_secs(1)).unwrap();
-        let receive = inbox.receive(&cache, &key, options);
-        tokio::pin!(receive);
-        let started = tokio::time::Instant::now();
-        assert!(receive.as_mut().poll(&mut cx).is_pending());
-        inbox
-            .session_ended(&key.conversation_id, &"sibling".parse().unwrap())
-            .unwrap();
-        inbox
-            .session_ended(&"elsewhere".parse().unwrap(), &key.session_id)
-            .unwrap();
-        assert!(!flag.0.load(Ordering::SeqCst));
-        cache
-            .lock()
-            .unwrap()
-            .get_mut(&key.connection_id)
-            .unwrap()
-            .ended = true;
-        inbox
-            .session_ended(&key.conversation_id, &key.session_id)
-            .unwrap();
-        assert!(flag.0.swap(false, Ordering::SeqCst));
-        assert_eq!(receive.await.unwrap_err().kind, ErrorKind::Unsupported);
-        assert_eq!(started, tokio::time::Instant::now());
-    }
-
-    #[tokio::test]
-    async fn temporary_direction_changes_cannot_clear_a_reliable_gap_but_a_new_generation_can() {
-        let (key, cache, inbox) =
-            fixture(json!({"name":"json","params":{"reliability":"reliable_ordered"}}));
-        let frame = |i| {
-            Envelope::from_value(json!({"v":2,"type":"message.send","id":format!("frame-{i}"),"ts":chrono::Utc::now(),"cid":"room","sid":"session","connid":"connection","operation_id":format!("original-{i}"),"payload":{"msg_id":format!("message-{i}"),"from":"remote","to":["local"],"label":"data","content_type":"application/json","body":"{}","body_encoding":"utf8","reliability":{"mode":"reliable_ordered"}}})).unwrap()
-        };
-        for i in 0..33 {
-            assert!(inbox.frame(&cache, &frame(i)).unwrap());
-        }
-        let wait = || RequestOptions::new(Duration::from_secs(1)).unwrap();
-        assert_eq!(
-            inbox.receive(&cache, &key, wait()).await.unwrap_err().kind,
-            ErrorKind::ResyncRequired
-        );
-        cache
-            .lock()
-            .unwrap()
-            .get_mut(&key.connection_id)
-            .unwrap()
-            .selected
-            .streams[0]
-            .direction = Direction::Inactive;
-        assert_eq!(
-            inbox.receive(&cache, &key, wait()).await.unwrap_err().kind,
-            ErrorKind::Unsupported
-        );
-        cache
-            .lock()
-            .unwrap()
-            .get_mut(&key.connection_id)
-            .unwrap()
-            .selected
-            .streams[0]
-            .direction = Direction::Recvonly;
-        assert_eq!(
-            inbox.receive(&cache, &key, wait()).await.unwrap_err().kind,
-            ErrorKind::ResyncRequired
-        );
-        cache
-            .lock()
-            .unwrap()
-            .get_mut(&key.connection_id)
-            .unwrap()
-            .generations
-            .insert(key.stream_id.clone(), 2);
-        assert!(inbox.frame(&cache, &frame(34)).unwrap());
-        assert_eq!(
-            inbox
-                .receive(&cache, &key, wait())
-                .await
-                .unwrap()
-                .message_id
-                .as_str(),
-            "message-34"
-        );
-    }
-
-    #[tokio::test]
-    async fn reliable_body_decode_leaves_shared_media_cache_available_and_fences_the_generation() {
-        let (key, cache, inbox) =
-            fixture(json!({"name":"binary","params":{"reliability":"reliable_ordered"}}));
-        let bytes = vec![0xa5; api::MAX_BYTES];
-        let encoded = STANDARD.encode(&bytes);
-        let frame = |operation: &str| {
-            Envelope::from_value(json!({
-                "v": 2, "type": "message.send", "id": operation, "ts": chrono::Utc::now(),
-                "cid": "room", "sid": "session", "connid": "connection", "operation_id": operation,
-                "payload": {
-                    "msg_id": operation, "from": "remote", "to": ["local"], "label": "data",
-                    "content_type": "application/octet-stream", "body": encoded,
-                    "body_encoding": "base64", "reliability": {"mode": "reliable_ordered"}
-                }
-            }))
-            .unwrap()
-        };
-
-        let stale = frame("original");
-        assert!(inbox
-            .frame_with_body(&cache, &stale, |payload, codec| {
-                let mut current = cache
-                    .try_lock()
-                    .expect("body decode must leave RTP cache free");
-                current
-                    .get_mut(&key.connection_id)
-                    .unwrap()
-                    .generations
-                    .insert(key.stream_id.clone(), 2);
-                drop(current);
-                api::body(payload, codec)
-            })
-            .unwrap());
-        {
-            let state = inbox.state.lock().unwrap();
-            assert_eq!(state.stats.unowned_frames, 1);
-            assert_eq!(state.messages, 0);
-        }
-        assert!(inbox.frame(&cache, &frame("successor")).unwrap());
-        let result = inbox
-            .receive(
-                &cache,
-                &key,
-                RequestOptions::new(Duration::from_secs(1)).unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.operation_id.as_str(), "successor");
-        assert_eq!(result.payload, api::DataPayload::Binary(bytes));
-    }
-}
+mod tests;

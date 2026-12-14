@@ -261,7 +261,7 @@ impl Shared {
                         if owned_invitations.frame(&frame) {continue;}
                         if owned_operations.frame(&frame) {continue;}
                         match events.frame(&mut peer,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
-                        match owned_data.frame(&owned_native,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
+                        match owned_data.frame(&owned_native,&owned_media.routes,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         let reconciliation=tokio::select! {biased;_=stopping.cancelled()=>break ErrorKind::Cancelled,result=reconciliations.frame(&mut peer,&owned_native,&owned_media,&frame)=>result};
                         match reconciliation {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         match reconciliations.hint(&owned_native,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}

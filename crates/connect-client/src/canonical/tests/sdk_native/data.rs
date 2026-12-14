@@ -447,3 +447,5 @@ async fn native_data_preflight_and_lifecycle_refuse_without_fabricating_custody_
     client.recover(reference).status(options()).await.unwrap();
     close(client, host).await;
 }
+
+mod idle;

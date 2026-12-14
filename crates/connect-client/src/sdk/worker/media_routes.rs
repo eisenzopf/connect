@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub(in crate::sdk) struct Route {
     pub(super) binding: media::Binding,
+    // Data has no packet handle. Its readers wait on this exact route instead.
+    pub(super) data: Option<Arc<data::Signal>>,
     pub(super) generation: Option<(u64, Option<u64>)>,
     active: parking_lot::RwLock<bool>,
     /// Set before `active` clears when the whole connection ended, so a send
@@ -112,14 +114,21 @@ impl Routes {
                     stream,
                     clock: entry.selected.source_clock,
                 };
-                let same = previous
-                    .and_then(|p| p.streams.get(&original.id))
-                    .filter(|route| {
-                        route.generation == generation
-                            && media_admission::same_binding(&route.binding, &binding)
-                    });
+                let old = previous
+                    .filter(|p| p.conversation == entry.conversation && p.session == entry.session)
+                    .and_then(|p| p.streams.get(&original.id));
+                let same = old.filter(|route| {
+                    route.generation == generation
+                        && media_admission::same_binding(&route.binding, &binding)
+                });
                 let route = same.cloned().unwrap_or_else(|| {
                     Arc::new(Route {
+                        data: (original.medium == Medium::Data
+                            && matches!(
+                                binding.stream.direction,
+                                Direction::Recvonly | Direction::Sendrecv
+                            ))
+                        .then(|| old.and_then(|r| r.data.clone()).unwrap_or_default()),
                         binding,
                         generation,
                         active: parking_lot::RwLock::new(true),
@@ -141,6 +150,13 @@ impl Routes {
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
                     *route.active.write() = false;
+                    if let Some(signal) = &route.data {
+                        let continuous = streams
+                            .get(stream)
+                            .and_then(|new| new.data.as_ref())
+                            .is_some_and(|next| Arc::ptr_eq(signal, next));
+                        signal.reconfigured(continuous);
+                    }
                 }
             }
         }
@@ -175,6 +191,7 @@ mod tests {
                 },
                 clock: false,
             },
+            data: None,
             generation: None,
             active: parking_lot::RwLock::new(true),
             ended: std::sync::atomic::AtomicBool::new(false),
