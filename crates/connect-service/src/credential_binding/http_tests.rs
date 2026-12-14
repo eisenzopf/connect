@@ -115,30 +115,45 @@ async fn each_http_check_costs_one_current_metadata_lookup() {
         .check_native_handoff_pilot_sql_tracing_for_test()
         .unwrap();
     pilot.reset_after_calibration();
-    scope("http-prior", || {
-        f.store.revalidate(id).unwrap();
-        f.store.credential_metadata(id).unwrap();
-        f.store.installation_id().unwrap();
-    });
-    scope("http-current", || f.store.credential_metadata(id).unwrap());
-    for _ in 0..2 {
-        scope("http-binding", || {
-            assert_eq!(
-                f.binding
-                    .revalidate_http(&f.store, f.binding.principal())
-                    .unwrap(),
-                id
-            );
+    let admin_reader =
+        Store::open_administration(&f._dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+    // A live owner may serve the credential and installation entirely from
+    // memory. The separate reader has no authority-fact cache, so the SQL
+    // control cannot pass merely because every access hit the same cache.
+    let compare = |store: &Store, names: [&'static str; 3]| {
+        scope(names[0], || {
+            store.revalidate(id).unwrap();
+            store.credential_metadata(id).unwrap();
+            store.installation_id().unwrap();
         });
-    }
-    let report = pilot.report();
-    assert!(report.calibrated);
-    let statements = |name: &str| report.scopes[name].inclusive_sql.statements;
-    let prior = statements("http-prior");
-    let current = statements("http-current");
-    let two = statements("http-binding");
-    println!("prior HTTP lookup {prior}, current metadata {current}, two checks {two}");
+        scope(names[1], || store.credential_metadata(id).unwrap());
+        for _ in 0..2 {
+            scope(names[2], || {
+                assert_eq!(
+                    f.binding
+                        .revalidate_http(store, f.binding.principal())
+                        .unwrap(),
+                    id
+                );
+            });
+        }
+        let report = pilot.report();
+        assert!(report.calibrated);
+        let [prior, current, two] = names.map(|n| report.scopes[n].inclusive_sql.statements);
+        println!(
+            "prior HTTP lookup {} {prior}, current metadata {current}, two checks {two}",
+            names[0]
+        );
+        assert_eq!(report.scopes[names[2]].calls, 2);
+        assert_eq!(two, 2 * current);
+        (prior, current)
+    };
+    let (prior, current) = compare(&f.store, ["live-prior", "live-current", "live-binding"]);
+    assert!(current <= prior);
+    let (prior, current) = compare(
+        &admin_reader,
+        ["uncached-prior", "uncached-current", "uncached-binding"],
+    );
     assert!(current > 0 && current < prior);
-    assert_eq!(report.scopes["http-binding"].calls, 2);
-    assert_eq!(two, 2 * current);
 }
