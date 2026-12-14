@@ -16,17 +16,60 @@ enum Update {
     Created(String, i64),
     Activity(String),
     Recover,
+    CheckBlockers,
 }
 
 struct Updates {
     sender: mpsc::Sender<Update>,
     overflow: AtomicBool,
     blocked: AtomicBool,
+    watches: std::sync::RwLock<std::collections::HashSet<Arc<str>>>,
+    missed_activity: AtomicBool,
 }
 
 impl Updates {
+    fn new(sender: mpsc::Sender<Update>) -> Self {
+        Self {
+            sender,
+            overflow: AtomicBool::new(false),
+            blocked: AtomicBool::new(false),
+            watches: Default::default(),
+            missed_activity: AtomicBool::new(false),
+        }
+    }
+
+    fn retry_blockers(&self) {
+        if !self.missed_activity.swap(true, Ordering::AcqRel) {
+            let _ = self.sender.try_send(Update::CheckBlockers);
+        }
+    }
+
+    fn watch(&self, due: &[Arc<str>]) {
+        let mut watched = self.watches.write().unwrap_or_else(|e| e.into_inner());
+        watched.extend(due.iter().cloned());
+        self.blocked.store(true, Ordering::Release);
+    }
+
+    fn resume_blockers(&self, schedule: &mut Schedule, now: i64) {
+        if self.missed_activity.swap(false, Ordering::AcqRel) {
+            for id in self
+                .watches
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+            {
+                schedule.timers.activity(id, now);
+            }
+        }
+    }
+
     fn send(&self, update: Update) {
+        let activity = matches!(update, Update::Activity(_) | Update::CheckBlockers);
         if self.sender.try_send(update).is_err() {
+            if activity {
+                self.retry_blockers();
+                return;
+            }
             // A full channel is already a wake. If the reader drained it
             // before this flag was set, put a marker in the freed space.
             if !self.overflow.swap(true, Ordering::AcqRel) {
@@ -56,7 +99,13 @@ impl StoreChangeSignal for Updates {
         self.blocked.load(Ordering::Acquire)
     }
     fn conversation_changed(&self, id: &str) {
-        self.send(Update::Activity(id.to_owned()));
+        // A busy tenant must never force a full installation scan for
+        // another tenant's blocked timer. Writer callbacks cannot wait.
+        match self.watches.try_read() {
+            Ok(ids) if ids.contains(id) => self.send(Update::Activity(id.to_owned())),
+            Ok(_) => {}
+            Err(_) => self.retry_blockers(),
+        }
     }
 }
 
@@ -73,6 +122,7 @@ impl Schedule {
             Update::Activity(id) => self.timers.activity(&id, now),
             Update::Created(id, at) => self.timers.seed(id, at),
             Update::Recover => self.again = true,
+            Update::CheckBlockers => {}
         }
     }
     fn absorb(&mut self, page: Vec<(i64, String, i64)>) {
@@ -89,11 +139,7 @@ impl Service {
     /// the Store. The owner retains one timer for each live idle policy.
     pub async fn run_idle_policy(&self, stop: CancellationToken) -> Result<()> {
         let (sender, mut receiver) = mpsc::channel(1024);
-        let updates = Arc::new(Updates {
-            sender,
-            overflow: AtomicBool::new(false),
-            blocked: AtomicBool::new(false),
-        });
+        let updates = Arc::new(Updates::new(sender));
         let signal: Arc<dyn StoreChangeSignal> = updates.clone();
         self.store.register_store_changes(&signal)?;
         let mut schedule = Schedule {
@@ -108,6 +154,7 @@ impl Service {
                 };
                 schedule.apply(message, now);
             }
+            updates.resume_blockers(&mut schedule, now);
             schedule.again |= updates.overflow.swap(false, Ordering::AcqRel);
             if schedule.cursor.is_none() && std::mem::take(&mut schedule.again) {
                 schedule.cursor = Some(0);
@@ -129,7 +176,7 @@ impl Service {
             if !due.is_empty() {
                 // Subscribe before checking blockers. A release between
                 // the read and rearming the timer must not be lost.
-                updates.blocked.store(true, Ordering::Release);
+                updates.watch(&due);
                 let store = self.store.clone();
                 let batch = tokio::task::spawn_blocking(move || {
                     due.into_iter()
@@ -141,7 +188,11 @@ impl Service {
                 })
                 .await
                 .map_err(|_| Error::storage())?;
+                let mut watched = updates.watches.write().unwrap_or_else(|e| e.into_inner());
                 for (id, result) in batch {
+                    if !matches!(result, Ok(IdleDecision::Blocked)) {
+                        watched.remove(&id);
+                    }
                     match result {
                         Ok(IdleDecision::Closed) => self.notify_changed(),
                         Ok(IdleDecision::Inactive) => {}
@@ -155,6 +206,7 @@ impl Service {
                         Err(e) => return Err(e),
                     }
                 }
+                drop(watched);
                 updates
                     .blocked
                     .store(schedule.timers.waiting_on_activity(), Ordering::Release);
@@ -187,13 +239,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn busy_unrelated_tenants_do_not_fill_the_wake_queue_or_trigger_a_database_scan() {
+        let (sender, mut rx) = mpsc::channel(1);
+        let signal = Updates::new(sender);
+        signal.watch(&[Arc::from("blocked")]);
+        let mut schedule = Schedule::default();
+        schedule.timers.arm(Arc::from("blocked"), 600, true);
+        for _ in 0..100_000 {
+            signal.conversation_changed("unrelated");
+        }
+        assert!(rx.try_recv().is_err());
+        signal.conversation_changed("blocked");
+        signal.conversation_changed("blocked");
+        assert!(!signal.overflow.load(Ordering::Acquire));
+        assert!(signal.missed_activity.load(Ordering::Acquire));
+        signal.resume_blockers(&mut schedule, 15);
+        assert_eq!(schedule.timers.pop_due(15).as_deref(), Some("blocked"));
+        assert!(schedule.cursor.is_none() && !schedule.again);
+    }
+
+    #[test]
     fn unrelated_commits_never_schedule_work_and_overflow_requests_recovery() {
         let (sender, mut rx) = mpsc::channel(1);
-        let signal = Updates {
-            sender,
-            overflow: AtomicBool::new(false),
-            blocked: AtomicBool::new(false),
-        };
+        let signal = Updates::new(sender);
         signal.committed();
         signal.changed(&StoreChange::RecordWork);
         assert!(rx.try_recv().is_err());
