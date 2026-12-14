@@ -190,10 +190,11 @@ impl Peer {
             permit,
             ConnectionId::from_string(origin.runtime_connection_id().to_owned()),
         );
+        let witness = OfferWitness::for_test(&origin, &binding, &attempt).unwrap();
         Self::start_scoped(
             store,
             origin,
-            attempt,
+            witness,
             config,
             physical,
             binding,
@@ -295,6 +296,40 @@ async fn original_binding_cleanup_survives_retired_core_lookup_race() {
     assert_eq!(reservation.adapter.total_allocations(), 1);
     assert_eq!(slots.available_permits(), 1);
     original_fixture_joined(&reservation).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rtc_offer_witness_names_only_the_issued_origin_and_physical_reservation() {
+    let first = Fixture::new("v=0\r\ns=local-attribution\r\n".into());
+    let other = Fixture::new("v=0\r\ns=local-attribution\r\n".into());
+    let lease = first.attempt.as_ref().unwrap();
+    let foreign = other.attempt.as_ref().unwrap();
+    assert_eq!(lease.operation_id(), foreign.operation_id());
+    assert_eq!(lease.connection_id(), foreign.connection_id());
+    assert_eq!(lease.generation(), foreign.generation());
+    let id = ConnectionId::from_string(first.origin.runtime_connection_id().to_owned());
+    let physical = CancellationToken::new();
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let (old, original) = Reservation::new(
+        &physical,
+        slots.clone().acquire_owned().await.unwrap(),
+        id.clone(),
+    );
+    let (new, replacement) =
+        Reservation::new(&physical, slots.clone().acquire_owned().await.unwrap(), id);
+    let witness = OfferWitness::for_test(&first.origin, &original, lease).unwrap();
+    assert_eq!(witness.operation_id(), lease.operation_id());
+    assert_eq!(witness.expires_at(), lease.expires_at());
+    assert!(witness.matches(&first.origin, &original));
+    assert!(!witness.matches(&other.origin, &original));
+    assert!(!witness.matches(&first.origin, &replacement));
+    assert!(OfferWitness::for_test(&first.origin, &original, foreign).is_err());
+    assert_eq!(slots.available_permits(), 0);
+    old.close().await.unwrap();
+    assert_eq!(slots.available_permits(), 1);
+    new.close().await.unwrap();
+    assert_eq!(slots.available_permits(), 2);
+    assert_eq!(witness.operation_id(), "original-offer");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

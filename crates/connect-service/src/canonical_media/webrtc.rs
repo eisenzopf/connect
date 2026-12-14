@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct RtcInvocation {
     pub policy: Arc<Policy>,
     pub connection: Arc<Connection>,
-    pub proof: Arc<connect_store::PeerAuthorityGuard>,
+    pub proof: Option<Arc<connect_store::PeerAuthorityGuard>>,
     pub peer: Arc<rvoip_core::peer_admission::PeerAdmission>,
     pub read: Arc<NativeMediaRead>,
     pub operation: String,
@@ -46,7 +46,10 @@ impl RtcInvocation {
                 .peer
                 .validate_principal(&self.connection.principal)
                 .is_err()
-            || !self.proof.current()
+            || !match &self.proof {
+                Some(held) => held.current(),
+                None => self.read.session_activation_for(&self.connection.origin),
+            }
             || !self.read.current()
             || self.cancel.is_cancelled()
             || Instant::now() >= self.deadline

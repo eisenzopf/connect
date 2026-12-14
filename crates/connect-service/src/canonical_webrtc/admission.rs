@@ -1,5 +1,6 @@
 //! Actual original RTC resource admission after the signed SDP handler exits.
 use super::*;
+mod commit;
 use crate::canonical_media::webrtc::RtcInvocation;
 use connect_store::NativeReadyObservation;
 use rvoip_core::{
@@ -126,6 +127,7 @@ impl Runtime {
         owned: &mut Owned,
         physical: Arc<Physical>,
         credential: &str,
+        operation_stop: &CancellationToken,
     ) -> Result<Ready> {
         let id = owned.id.as_ref().ok_or_else(Error::forbidden)?;
         let deadline = owned.deadline.ok_or_else(Error::forbidden)?;
@@ -139,11 +141,17 @@ impl Runtime {
             .clone();
         let attempt = owned.attempt.as_ref().ok_or_else(Error::forbidden)?.clone();
         let peer = owned.peer.as_ref().ok_or_else(Error::forbidden)?.clone();
+        let binding = owned.binding.as_ref().ok_or_else(Error::forbidden)?;
+        if !attempt.original_attempt().matches(&entry.origin, binding) {
+            return Err(Error::forbidden());
+        }
         // There is no original AuthorizedEnvelope, Store read or Core proposal
         // fence across the actual ICE/DTLS/primary-RTP wait. Dropping this wait
         // cannot discard the Backend's original SourceJob or its cleanup join.
         tokio::select! { biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
+            _=operation_stop.cancelled()=>return Err(Error::forbidden()),
+            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=attempt.closed()=>return Err(Error::new("closed","Original RTC owner retired during resource preparation")),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","RTC resource deadline")),
@@ -158,7 +166,8 @@ impl Runtime {
             .map_err(denied)?;
         let store = self.media.store.clone();
         let origin = entry.origin.clone();
-        let owner = attempt.clone();
+        let lease = owned.lease.clone().ok_or_else(Error::forbidden)?;
+        let owner = lease.clone();
         let credential_for_read = credential.to_owned();
         let remaining = deadline
             .saturating_duration_since(Instant::now())
@@ -177,18 +186,13 @@ impl Runtime {
                             "RTC original observation metadata is busy",
                         ));
                     }
-                    let observed = (|| {
-                        let proof = store.resume_native_offer_activation_authority(
-                            &credential_for_read,
-                            &origin,
-                            owner.original_attempt(),
-                            &wait,
-                        )?;
-                        let read = store.native_media_read_with_peer(&origin, None, &proof)?;
-                        Ok::<_, Error>((Arc::new(proof), Arc::new(read)))
-                    })();
+                    let observed = owner.resume(&store, &credential_for_read, &origin, &wait);
                     match observed {
-                        Err(error) if error.code == "authority-busy" && Instant::now() < until => {
+                        Err(error)
+                            if matches!(&owner, OfferAttempt::Private(_))
+                                && error.code == "authority-busy"
+                                && Instant::now() < until =>
+                        {
                             // No control effect has started. Every failed proof/read
                             // is already dropped before waiting, so a queued writer
                             // can enter. Reuse the original wait, never renew it or
@@ -207,7 +211,10 @@ impl Runtime {
                 tracing::debug!(code=%error.code, "RTC initial authority observation refused");
                 error
             })?;
-        if self.stop.is_cancelled() || physical.lifetime.is_cancelled() {
+        if self.stop.is_cancelled()
+            || operation_stop.is_cancelled()
+            || physical.lifetime.is_cancelled()
+        {
             return Err(Error::forbidden());
         }
         let current_plan = crate::canonical_media::offer_plan(
@@ -227,7 +234,8 @@ impl Runtime {
         }
         let source_remaining = Duration::from_millis(
             proof
-                .expires_at()
+                .as_ref()
+                .map_or_else(|| lease.expires_at(), |held| held.expires_at())
                 .saturating_mul(1000)
                 .saturating_sub(chrono::Utc::now().timestamp_millis())
                 .max(0) as u64,
@@ -246,7 +254,7 @@ impl Runtime {
             operation: if handoff_preparation {
                 entry.origin.offer_record_id().into()
             } else {
-                attempt.original_attempt().operation_id().into()
+                lease.operation_id().into()
             },
             correlation: owned.correlation.clone().ok_or_else(Error::forbidden)?,
             participant_revision: self
@@ -256,6 +264,12 @@ impl Runtime {
             deadline,
         };
         invocation.check(&self.media).map_err(denied)?;
+        if let OfferAttempt::Session(operation) = &lease {
+            if handoff_preparation || owned.transport.is_none() {
+                return Err(Error::forbidden());
+            }
+            operation.committing()?;
+        }
         if handoff_preparation {
             prepared
                 .activate_muted_with_held(Arc::new(invocation.clone()))
@@ -266,6 +280,11 @@ impl Runtime {
                 .activate_with_held(Arc::new(invocation.clone()))
                 .await
                 .map_err(denied)?;
+        }
+        if let Some(offer) = &owned.transport {
+            // The host wrote a validated SDP answer on the original socket.
+            // Bind the actual activated ports, before participant admission.
+            offer.answered(self, &controller.active_bindings())?;
         }
         let mut admitted = None;
         for _ in 0..8 {
@@ -366,29 +385,9 @@ impl Runtime {
             },
             bindings,
         };
-        loop {
-            invocation.check(&self.media).map_err(denied)?;
-            // Retry only the same sealed observation and original effect; no
-            // media preparation, participant mutation or SDP is repeated here.
-            match self.media.store.complete_native_offer_with_peer(
-                credential,
-                attempt.original_attempt(),
-                &invocation.proof,
-                &ready,
-            ) {
-                Ok(_) => break,
-                Err(e)
-                    if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                        && Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(5)).await
-                }
-                Err(e) => {
-                    tracing::debug!(code=%e.code, "RTC initial receipt persistence refused");
-                    return Err(e);
-                }
-            }
-        }
+        ready
+            .commit(credential, &invocation, &lease, owned.transport.as_ref())
+            .await?;
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
         let has_rtp = ready.bindings.iter().any(|binding| {
@@ -428,11 +427,11 @@ impl Runtime {
         }
         self.enroll_selected_media_routes(&sid, id, &entry.enrollment);
         if !handoff_preparation {
-            // Original sealed Store completion succeeded; metadata only.
+            // Original completion succeeded. Emit only binding metadata.
             crate::canonical_media::source_binding_witness::emit(
                 &entry.origin,
                 &ready.bindings,
-                attempt.original_attempt().operation_id(),
+                lease.operation_id(),
                 crate::canonical_media::source_binding_witness::Phase::InitialReady,
             );
         }

@@ -190,30 +190,29 @@ impl Running {
         Ok(record)
     }
 
-    pub(super) fn registered(&self) -> Result<()> {
+    pub(crate) fn registered(&self) -> Result<()> {
         self.open.registered(&self.lease)
     }
 
-    pub(super) fn committing(&self) -> Result<()> {
+    pub(crate) fn committing(&self) -> Result<()> {
         if !self.lease.current() {
             return Err(Error::forbidden());
         }
         self.registered.committing()
     }
 
-    pub(super) async fn ready(
+    pub(crate) async fn ready(
         &self,
         runtime: &Runtime,
-        evidence: &Ready,
+        expected: &NativeReadyObservation,
+        bindings: &[connect_protocol::native_streams::CodecBinding],
     ) -> Result<OperationRecord> {
         if !self.lease.current() {
             return Err(Error::forbidden());
         }
-        let pending = self.open.ready(
-            runtime.media.store.clone(),
-            &evidence.expected,
-            &evidence.bindings,
-        )?;
+        let pending = self
+            .open
+            .ready(runtime.media.store.clone(), expected, bindings)?;
         let done = settlement::finish(runtime, &self.open, pending).await?;
         self.done.store(true, Ordering::Release);
         self.lease.publish_ready(&done)?;
@@ -228,7 +227,7 @@ impl Running {
 
     /// Called only after positive evidence that this exact engine route
     /// has ended. A failed or cancelled negotiation must not stay open.
-    pub(super) async fn released(
+    pub(crate) async fn released(
         &self,
         runtime: &Runtime,
         fact: Option<&connect_session_runtime::connection::ConnectionFact>,
@@ -271,7 +270,7 @@ impl Running {
         let grant = proof(a)?;
         let store = &runtime.media.store;
         let prepared = store.plan_session_offer(credential, grant)?;
-        let transport = crate::canonical_runtime::endpoint_transport(physical.binding.transport())?;
+        let transport = attempt::offer_transport(physical, grant)?;
         if prepared.view().endpoint_transport != transport {
             return Err(Error::forbidden());
         }

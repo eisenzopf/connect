@@ -6,6 +6,7 @@ use connect_protocol::connection_control::OfferIntent;
 
 pub(in crate::peer_authority) struct Issuer {
     pub(in crate::peer_authority) actor: Actor,
+    session: bool,
     tenant: String,
     keys: Option<(i64, i64)>,
     public_key: Vec<u8>,
@@ -33,6 +34,17 @@ fn ordinary(intent: &OfferIntent) -> bool {
     .all(|name| intent.offer.get(*name).is_none())
 }
 
+impl PeerAuthorityGuard {
+    /// Whether the signed dispatcher chose the ordinary Session offer path.
+    /// This is classification only. The exact command and current grant
+    /// remain mandatory for planning, dispatch and replay.
+    pub fn admitted_session_offer(&self) -> bool {
+        self.offer_issuer
+            .as_ref()
+            .is_some_and(|issuer| issuer.session)
+    }
+}
+
 impl Issuer {
     pub(in crate::peer_authority) fn session_route(
         store: &Store,
@@ -52,12 +64,14 @@ impl Issuer {
         request: &PeerAuthorityRequest,
         metadata: &CredentialMetadata,
         key: &PeerSigningKey,
+        session: bool,
     ) -> Option<Box<Self>> {
         let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
             return None;
         };
         ordinary(intent).then(|| {
             Box::new(Self {
+                session,
                 actor: metadata.actor.clone(),
                 tenant: metadata.tenant_id.clone(),
                 keys: metadata.durable_keys,
