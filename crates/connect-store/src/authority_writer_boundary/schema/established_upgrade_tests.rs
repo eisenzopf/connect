@@ -89,6 +89,7 @@ fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
         ("sip", WriterPrograms::SelectedSip),
         ("private", WriterPrograms::PrivateRtp),
         ("prior-credential", WriterPrograms::PriorCredentialEpochs),
+        ("prior-sip-scope", WriterPrograms::PriorSipScope),
     ] {
         let path = dir.path().join(format!("{name}.sqlite3"));
         let store = Store::initialize(&path, Limits::default()).unwrap();
@@ -208,4 +209,39 @@ fn combined_program_upgrade_rolls_back_earlier_replacements_when_later_ddl_fails
     assert!(validate_programs(&c, &current).is_err());
     validate_or_upgrade(&c, || Ok(owner.clone())).unwrap();
     validate_programs(&c, &current).unwrap();
+}
+
+#[test]
+fn only_the_exact_pre_scope_writer_can_upgrade_with_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sip-credential.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    let current = definitions(&c, WriterPrograms::Current).unwrap();
+    let previous = definitions(&c, WriterPrograms::PriorSipScope).unwrap();
+    let differences: Vec<_> = previous
+        .iter()
+        .filter(|row| !current.contains(row))
+        .collect();
+    assert_eq!(differences.len(), 1);
+    let (name, _, sql) = differences[0];
+    assert_eq!(name, "connect_writer_credentials_update");
+    replace_changed(&c, &current, &previous).unwrap();
+    assert!(validate_or_upgrade(&c, || Err(Error::forbidden())).is_err());
+    validate_programs(&c, &previous).unwrap();
+    let altered = sql.replacen("BEGIN", "BEGIN SELECT 1;", 1);
+    assert_ne!(&altered, sql);
+    c.execute_batch(&format!(
+        "DROP TRIGGER {}; {}",
+        identifier(name).unwrap(),
+        altered
+    ))
+    .unwrap();
+    assert!(validate_or_upgrade(&c, || panic!("unrecognized writer requested ownership")).is_err());
+    let saved: String = c
+        .query_row("SELECT sql FROM sqlite_schema WHERE name=?1", [name], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(saved, altered);
 }

@@ -1,0 +1,160 @@
+//! Pending work depends on the entire Session admission. A published
+//! telephone line loses its transport only with one of its two physical
+//! presences. Each sending direction has its own original role epoch.
+use super::*;
+use connect_protocol::provisioning::EndpointTransport;
+use std::{
+    future::{poll_fn, Future},
+    pin::pin,
+    task::Poll,
+};
+
+pub struct RuntimeControllerMembership {
+    pub(crate) generation: Generation,
+    telephone: Option<[Endpoint; 2]>,
+}
+
+struct Endpoint {
+    physical: Arc<Presence>,
+    role: Generation,
+    sender: bool,
+}
+
+impl Member {
+    fn line_endpoint(&self, session: &Session, role: &str) -> Endpoint {
+        let physical = self.presence(session, role);
+        Endpoint {
+            role: physical.role_generation(),
+            physical,
+            sender: connect_protocol::session_control::role_permits_rtp_source(role),
+        }
+    }
+}
+
+impl Index {
+    /// A new move needs two distinct, present original members. Capture
+    /// their physical witnesses under the very same Session generation.
+    pub(crate) fn controller(
+        &self,
+        actor: &Actor,
+        pair: &crate::RuntimeController,
+    ) -> Result<RuntimeControllerMembership> {
+        self.inspect(pair.source.session_id(), |session| {
+            if session.tenant != pair.tenant
+                || session.view.session.conversation_id != pair.source.conversation_id()
+                || session.view.initiator_identity != pair.initiator
+                || !session
+                    .source
+                    .as_deref()
+                    .is_some_and(|id| actor.permits_recipient(id))
+            {
+                return Err(Error::forbidden());
+            }
+            let present = |origin: &crate::NativeMediaOrigin, identity: &str| {
+                let member = session
+                    .original
+                    .get(origin.participant_id())
+                    .filter(|m| {
+                        m.active && m.identity == identity && m.epoch == origin.membership_epoch()
+                    })
+                    .ok_or_else(Error::forbidden)?;
+                let role = member
+                    .present_role
+                    .as_deref()
+                    .ok_or_else(Error::forbidden)?;
+                Ok::<_, Error>((member, role))
+            };
+            let (source, local_role) = present(&pair.source, &actor.identity_id)?;
+            let (retained, remote_role) = present(&pair.retained, &pair.retained_owner)?;
+            let telephone = (pair.target.transport == EndpointTransport::Telephone).then(|| {
+                [
+                    source.line_endpoint(session, local_role),
+                    retained.line_endpoint(session, remote_role),
+                ]
+            });
+            Ok(RuntimeControllerMembership {
+                generation: session.generation.clone(),
+                telephone,
+            })
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+}
+
+impl RuntimeControllerMembership {
+    /// Any membership change invalidates the original pending move.
+    pub fn current(&self) -> bool {
+        self.generation.current()
+    }
+
+    pub async fn invalidated(&self) {
+        self.generation.invalidated().await;
+    }
+
+    /// A physical observation can veto a line. It grants no packet rights.
+    pub fn telephone_present(&self) -> bool {
+        self.telephone
+            .as_ref()
+            .is_some_and(|ends| ends.iter().all(|e| e.physical.active()))
+    }
+
+    /// A re-INVITE requires both directions of the original grant.
+    pub fn telephone_duplex_current(&self) -> bool {
+        self.telephone.as_ref().is_some_and(|ends| {
+            ends.iter()
+                .all(|e| e.physical.active() && e.sender && e.role.current())
+        })
+    }
+
+    /// Preserving the dialog cannot revive either sender's old permission.
+    pub fn telephone_sender_current(&self, from_target: bool) -> bool {
+        self.telephone.as_ref().is_some_and(|ends| {
+            let source = &ends[usize::from(!from_target)];
+            self.telephone_present() && source.sender && source.role.current()
+        })
+    }
+
+    /// Observe one current role under the originally admitted physical pair.
+    /// A later role can only be used in a new Core projection, never to
+    /// change the result of the original sender or pending-move checks.
+    pub fn telephone_role(&self, from_target: bool) -> Option<RuntimeTelephoneRole> {
+        let source = &self.telephone.as_ref()?[usize::from(!from_target)];
+        let role = source.physical.observe_telephone_role();
+        self.telephone_role_current(from_target, &role)
+            .then_some(role)
+    }
+
+    pub fn telephone_role_current(&self, from_target: bool, role: &RuntimeTelephoneRole) -> bool {
+        self.telephone.as_ref().is_some_and(|ends| {
+            self.telephone_present() && role.exact(&ends[usize::from(!from_target)].physical)
+        })
+    }
+
+    /// A role change does not retire a compatible dialog. Removal or a
+    /// change of epoch or accepted media always retires the original line.
+    pub async fn telephone_retired(&self) {
+        if let Some([a, b]) = &self.telephone {
+            either(&a.physical.life, &b.physical.life).await;
+        }
+    }
+
+    /// A pending in-dialog change also needs the original two roles.
+    pub async fn telephone_role_changed(&self) {
+        if let Some([a, b]) = &self.telephone {
+            either(&a.role, &b.role).await;
+        }
+    }
+}
+
+async fn either(a: &Generation, b: &Generation) {
+    let mut first = pin!(a.invalidated());
+    let mut second = pin!(b.invalidated());
+    poll_fn(|cx| {
+        if first.as_mut().poll(cx).is_ready() || second.as_mut().poll(cx).is_ready() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}

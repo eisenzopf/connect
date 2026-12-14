@@ -186,6 +186,7 @@ mod endpoint_directory;
 mod provisioning;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
+pub use runtime_membership::RuntimeTelephoneRole;
 #[cfg(feature = "test-support")]
 pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};

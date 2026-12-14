@@ -33,6 +33,14 @@ use connection_offer_support::*;
 
 use connect_client::ClientError;
 
+fn update_scope() -> Scope {
+    let mut scope = guest_scope();
+    if !scope.operations.iter().any(|op| op == "connection.update") {
+        scope.operations.push("connection.update".to_string());
+    }
+    scope
+}
+
 fn quality_scope(cid: &str, operation: &str) -> CommandScope {
     CommandScope {
         expected_revision: Some(2),
@@ -80,11 +88,7 @@ async fn quality_sample(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quality_replay_cannot_restore_old_cadence_or_change_the_physical_owner() {
-    let mut scope = guest_scope();
-    if !scope.operations.iter().any(|op| op == "connection.update") {
-        scope.operations.push("connection.update".to_string());
-    }
-    let mut r = room(scope, vec![]).await;
+    let mut r = room(update_scope(), vec![]).await;
     let call = establish_call(&mut r).await;
     let fast = quality_scope(&r.cid, "quality-fast");
     let first = r
@@ -135,6 +139,85 @@ async fn quality_replay_cannot_restore_old_cadence_or_change_the_physical_owner(
     let heard = baseline(&r.guest, call.guest_handle, &mut r.host, 2_000).await;
     assert!(heard.packets > 20);
     foreign.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+async fn gate(r: &mut Room, operation: &str, revision: u64, payload: Value) -> Value {
+    let receipt = run_control(
+        &mut r.guest,
+        &r.cid,
+        "guest-conn",
+        operation,
+        Some(revision),
+        "connection.update",
+        payload.clone(),
+    )
+    .await;
+    let observed: connect_protocol::native_gates::GateObservation =
+        serde_json::from_value(receipt["result"].clone()).unwrap();
+    observed.validate(&payload).unwrap();
+    assert_eq!(observed.stream_revision, revision + 1);
+    assert_eq!(observed.connection_generation, 1);
+    assert_eq!(observed.connection_id, "guest-conn");
+    receipt
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_and_mute_control_actual_pcmu_and_replay_cannot_regate_a_live_sender() {
+    let mut r = room(update_scope(), vec![]).await;
+    let call = establish_call(&mut r).await;
+    let live = baseline(&r.guest, call.guest_handle, &mut r.host, 1000).await;
+    assert!(live.after > 20, "no initial guest audio: {live:?}");
+
+    let mute = json!({"action":"mute","streams":["guest-voice"]});
+    let muted = gate(&mut r, "guest-mute", 2, mute.clone()).await;
+    let hidden = baseline(&r.guest, call.guest_handle, &mut r.host, 2000).await;
+    assert_eq!(hidden.after, 0, "muted audio was still audible: {hidden:?}");
+    let inbound = baseline(&r.host, call.host_handle, &mut r.guest, 3000).await;
+    assert!(
+        inbound.after > 20,
+        "mute also silenced the other speaker: {inbound:?}"
+    );
+
+    gate(
+        &mut r,
+        "guest-hold",
+        3,
+        json!({"action":"hold","details":{"direction":"inactive"}}),
+    )
+    .await;
+    let held = baseline(&r.host, call.host_handle, &mut r.guest, 4000).await;
+    assert_eq!(
+        held.after, 0,
+        "inactive hold still delivered audio: {held:?}"
+    );
+    let resumed = gate(&mut r, "guest-resume", 4, json!({"action":"resume"})).await;
+    assert_eq!(resumed["result"]["gate_streams"][0]["source_muted"], true);
+    let inbound = baseline(&r.host, call.host_handle, &mut r.guest, 5000).await;
+    assert!(inbound.after > 20, "resume lost inbound audio: {inbound:?}");
+    let hidden = baseline(&r.guest, call.guest_handle, &mut r.host, 6000).await;
+    assert_eq!(
+        hidden.after, 0,
+        "resume bypassed the original mute: {hidden:?}"
+    );
+
+    gate(
+        &mut r,
+        "guest-unmute",
+        5,
+        json!({"action":"unmute","streams":["guest-voice"]}),
+    )
+    .await;
+    let replay = gate(&mut r, "guest-mute", 2, mute).await;
+    assert_eq!(muted["record_id"], replay["record_id"]);
+    assert_eq!(muted["result"], replay["result"]);
+    let restored = baseline(&r.guest, call.guest_handle, &mut r.host, 7000).await;
+    assert!(
+        restored.after > 20,
+        "retry reapplied the original mute: {restored:?}"
+    );
     r.host.close();
     r.guest.close();
     r.f.server.shutdown().await.unwrap();

@@ -49,17 +49,39 @@ impl Line {
             && self.endpoint.device == target.device_id
             && self.record == record
             && !record.is_empty()
-            && self.current()
+            && self.published_present()
     }
-    pub(crate) fn current(&self) -> bool {
+    /// A role change can fence transmission while the same connection
+    /// remains present. Public connection snapshots carry no send grant.
+    pub(crate) fn published_present(&self) -> bool {
+        self.active.get().is_some() && self.route_current() && self.membership.telephone_present()
+    }
+    fn route_current(&self) -> bool {
         !self.stop.is_cancelled()
-            && self.membership.current()
+            && (self.active.get().is_some() || self.membership.current())
             && self.credential.current()
             && !self.endpoint.withdrawn()
             && self
                 .context
                 .route_attached(&self.connection, self.generation)
     }
+    pub(crate) fn current(&self) -> bool {
+        self.route_current() && self.membership.telephone_duplex_current()
+    }
+
+    /// A demoted sender loses only its original packet epoch. The
+    /// directed edge and both physical owners are still checked separately.
+    pub(in crate::canonical_media) fn permits_direction(
+        &self,
+        from: &AttachmentId,
+        to: &AttachmentId,
+    ) -> bool {
+        let from_target = from == &self.attachment;
+        from_target != (to == &self.attachment)
+            && self.route_current()
+            && self.membership.telephone_sender_current(from_target)
+    }
+
     pub(super) fn adopt(
         &self,
         s: &connect_session_runtime::Session,
@@ -89,15 +111,21 @@ impl Line {
     }
     pub(super) async fn withdrawn(&self) {
         tokio::select! {
+            _=self.retired()=>{},
+            _=self.membership.telephone_role_changed()=>{},
+        }
+    }
+    async fn retired(&self) {
+        tokio::select! {
             _=self.stop.cancelled()=>{},
-            _=self.membership.invalidated()=>{},
+            _=self.membership.telephone_retired()=>{},
             _=self.endpoint.invalidated()=>{},
             _=withdrawn(&self.credential)=>{},
             _=self.context.route_retired(&self.connection,self.generation)=>{},
         }
     }
     pub(crate) async fn watch(self: Arc<Self>) {
-        self.withdrawn().await;
+        self.retired().await;
         Box::pin(self.end()).await;
     }
     pub(crate) async fn end(&self) {

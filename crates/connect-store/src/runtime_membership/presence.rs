@@ -38,6 +38,13 @@ impl Member {
 }
 
 impl Presence {
+    pub(super) fn observe_telephone_role(self: &Arc<Self>) -> RuntimeTelephoneRole {
+        RuntimeTelephoneRole {
+            physical: self.clone(),
+            roles: self.roles.load_full(),
+        }
+    }
+
     /// A scheduling witness only. Projection still rechecks the exact
     /// member, role and publication while the control grant is held.
     pub(crate) fn role_generation(&self) -> Generation {
@@ -136,5 +143,47 @@ impl Session {
             }));
             shared.suspended.store(false, Ordering::Release);
         }
+    }
+}
+
+/// A role belongs to a single physical presence and one immutable role
+/// generation. It cannot by itself authorize sending, receiving or redial.
+#[derive(Clone)]
+pub struct RuntimeTelephoneRole {
+    physical: Arc<Presence>,
+    roles: Arc<Roles>,
+}
+
+impl RuntimeTelephoneRole {
+    pub(super) fn exact(&self, expected: &Arc<Presence>) -> bool {
+        Arc::ptr_eq(expected, &self.physical)
+            && self.physical.active()
+            && self.roles.grant.current()
+    }
+
+    /// Recheck the exact Session observation immediately around a role turn.
+    /// A later compatible, unrelated change need not interrupt packet flow.
+    pub fn observed(&self) -> bool {
+        self.exact(&self.physical) && Arc::ptr_eq(&self.roles, &self.physical.roles.load())
+    }
+
+    pub fn role(&self) -> &str {
+        &self.roles.presence
+    }
+
+    pub fn session(&self) -> &str {
+        &self.roles.session.session.id
+    }
+
+    pub fn conversation(&self) -> &str {
+        &self.roles.session.session.conversation_id
+    }
+
+    pub fn topology(&self) -> u64 {
+        self.roles.session.session.topology_revision
+    }
+
+    pub async fn changed(&self) {
+        self.roles.grant.invalidated().await;
     }
 }

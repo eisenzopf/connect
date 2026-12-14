@@ -82,7 +82,7 @@ enum Successor {
     Telephone(Weak<owner_telephone::line::Line>),
 }
 impl Successor {
-    fn current(&self) -> bool {
+    fn current(&self, from: &AttachmentId, to: &AttachmentId) -> bool {
         match self {
             Self::Native { physical, origin } => {
                 origin.runtime_successor_current() == Some(true)
@@ -90,7 +90,9 @@ impl Successor {
                         .upgrade()
                         .is_some_and(|p| !p.lifetime.is_cancelled())
             }
-            Self::Telephone(audio) => audio.upgrade().is_some_and(|a| a.current()),
+            Self::Telephone(line) => line
+                .upgrade()
+                .is_some_and(|a| a.permits_direction(from, to)),
         }
     }
 }
@@ -102,7 +104,7 @@ impl Direction {
                 .source_role
                 .as_ref()
                 .is_none_or(|g| g.publication_direction_current())
-            && self.successor.current()
+            && self.successor.current(&self.from, &self.to)
             && self.retained.upgrade().is_some_and(|remote| {
                 !remote.physical_retirement.peer_ended()
                     && remote

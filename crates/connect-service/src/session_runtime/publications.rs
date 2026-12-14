@@ -28,7 +28,7 @@ impl Origin {
                 target.stream_revision = Some(revision);
                 true
             }
-            Self::Telephone(line) => line.upgrade().is_some_and(|l| l.current()),
+            Self::Telephone(line) => line.upgrade().is_some_and(|l| l.published_present()),
         }
     }
 }

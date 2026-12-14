@@ -62,8 +62,17 @@ pub(super) struct Sources(BTreeSet<Key>);
 
 impl Sources {
     pub(super) fn include(&mut self, meta: &CredentialMetadata) {
+        self.include_with(
+            meta,
+            Key::new("credential", &meta.actor.credential_id, None),
+        );
+    }
+    pub(super) fn include_telephone_route(&mut self, meta: &CredentialMetadata) {
+        self.include_with(meta, Key::telephone_credential(&meta.actor.credential_id));
+    }
+    fn include_with(&mut self, meta: &CredentialMetadata, direct: Key) {
         self.add("identity", &meta.actor.identity_id);
-        self.add("credential", &meta.actor.credential_id);
+        self.0.insert(direct);
         if let Some(delegation) = &meta.user_authorization {
             self.add("identity", &delegation.user_id);
             self.add("credential", &delegation.issuer_credential_id);

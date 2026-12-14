@@ -41,6 +41,32 @@ impl Key {
         ))
     }
 
+    pub(crate) fn telephone_credential(id: &str) -> Self {
+        Self::new("sip-route-credential", id, None)
+    }
+
+    pub(crate) fn affected_telephone_credential(&self) -> Option<Self> {
+        (self.relation == "credential").then(|| Self::telephone_credential(&self.id))
+    }
+
+    /// Only the direct SIP route pin distinguishes DTMF-only reductions.
+    /// Restore plain credential keys for every other existing consumer.
+    /// An additional full loss in the same transaction always wins.
+    pub(crate) fn normalize_dtmf(changes: &mut BTreeSet<Self>) -> BTreeSet<Self> {
+        let markers = changes
+            .extract_if(.., |k| {
+                k.relation == "credential" && k.subject.as_deref() == Some("dtmf-only")
+            })
+            .collect::<Vec<_>>();
+        markers
+            .into_iter()
+            .filter_map(|mut key| {
+                key.subject = None;
+                changes.insert(key.clone()).then_some(key)
+            })
+            .collect()
+    }
+
     /// Facts a signed peer's credential binding is derived from.
     pub(crate) fn peer_binding(&self) -> bool {
         matches!(

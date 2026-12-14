@@ -1,5 +1,6 @@
 //! Persist only the exact output of the authorized local adapter setter.
 use super::*;
+use connect_protocol::native_streams::CodecObservation;
 use connect_protocol::{native_gates::GateObservation, native_streams::QualityObservation};
 
 #[derive(serde::Deserialize)]
@@ -7,6 +8,7 @@ use connect_protocol::{native_gates::GateObservation, native_streams::QualityObs
 enum Observed {
     Quality(QualityObservation),
     Gates(GateObservation),
+    Codecs(CodecObservation),
 }
 
 pub(super) fn details(
@@ -17,6 +19,16 @@ pub(super) fn details(
 ) -> Result<Value> {
     let captured: Observed = serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
     let observed = match captured {
+        Observed::Codecs(codecs) => {
+            codecs
+                .validate(
+                    connection,
+                    generation,
+                    expected_revision.ok_or_else(Error::storage)?,
+                )
+                .map_err(|_| Error::storage())?;
+            return serde_json::to_value(codecs).map_err(|_| Error::storage());
+        }
         Observed::Gates(gates) => {
             gates.validate_receipt().map_err(|_| Error::storage())?;
             if gates.connection_id != connection
@@ -40,6 +52,25 @@ pub(super) fn details(
 }
 
 impl Open {
+    pub(crate) fn codecs(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        observed: &CodecObservation,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        if !plan.intent().codec_update()
+            || plan.intent().expected_revision != Some(plan.stream_revision())
+        {
+            return Err(Error::forbidden());
+        }
+        observed.validate(
+            plan.origin().connection_id(),
+            Some(plan.origin().generation()),
+            plan.stream_revision(),
+        )?;
+        self.control_result(journal, plan, observed)
+    }
+
     pub(crate) fn gates(
         &self,
         journal: Arc<dyn JournalWriter>,

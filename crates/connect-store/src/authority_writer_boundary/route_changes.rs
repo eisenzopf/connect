@@ -1,5 +1,6 @@
 //! Exact candidate stop notifications on coordinated Store writes.
 use super::*;
+mod credential;
 mod private;
 
 pub(super) const CHANGE: &str = "connect_store_established_route_change_v1";
@@ -37,6 +38,7 @@ impl State {
         self: &Arc<Self>,
         connection: &Connection,
     ) -> Result<()> {
+        credential::register(connection)?;
         for (function, arity, pending) in [
             (CHANGE, 3, false),
             (CHANGE_RTP, 5, false),
@@ -169,18 +171,25 @@ impl State {
             ));
         }
         slot.pending_changes.commit(&mut slot.committed_changes);
-        let changes = std::mem::take(&mut slot.established_changes);
+        let mut changes = std::mem::take(&mut slot.established_changes);
         if changes.is_empty() {
             return false;
         }
-        if changes.iter().any(established::Key::peer_binding) {
+        let dtmf_only = if changes.iter().any(established::Key::peer_binding) {
             store_changes::push(&mut slot.committed_changes, StoreChange::PeerAuthority);
-        }
+            established::Key::normalize_dtmf(&mut changes)
+        } else {
+            BTreeSet::new()
+        };
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
         if let Some(owner) = &slot.owner {
-            if owner.credential_generations.invalidate(&changes).is_err() {
+            if owner
+                .credential_generations
+                .invalidate(&changes, &dtmf_only)
+                .is_err()
+            {
                 return true;
             }
             if owner
@@ -657,6 +666,7 @@ pub(super) fn sql(
     action: &str,
     collision_rows: Option<&str>,
     media_ceiling: MediaCeiling,
+    sip_scope: bool,
 ) -> String {
     if media_ceiling == MediaCeiling::CredentialRtp && table == "native_media_credential_bindings" {
         return credential_epoch_sql(action, collision_rows);
@@ -673,7 +683,11 @@ pub(super) fn sql(
         return scoped;
     };
     let record = |row: &str, notify: &str| {
-        let subject = subject.map_or_else(|| "NULL".into(), |field| format!("{row}.{field}"));
+        let subject = if sip_scope && table == "credentials" && action == "update" {
+            credential::subject(fields)
+        } else {
+            subject.map_or_else(|| "NULL".into(), |field| format!("{row}.{field}"))
+        };
         format!("{notify}('{relation}',{row}.{id},{subject})")
     };
     let changes = update_changes(table, fields, media_ceiling);

@@ -28,13 +28,25 @@ pub(super) struct Pins {
 }
 
 impl Index {
-    pub(crate) fn invalidate(&self, changes: &BTreeSet<Key>) -> Result<()> {
+    pub(crate) fn invalidate(
+        &self,
+        changes: &BTreeSet<Key>,
+        dtmf_only: &BTreeSet<Key>,
+    ) -> Result<()> {
         let mut index = self.0.lock().map_err(|_| Error::storage())?;
         let mut revoked = Vec::new();
-        for key in changes {
+        let mut invalidate = |key: &Key| {
             if let Some(epoch) = index.remove(key).and_then(|old| old.upgrade()) {
                 epoch.live.store(false, Ordering::Release);
                 revoked.push(epoch);
+            }
+        };
+        for key in changes {
+            invalidate(key);
+            if let Some(route) = key.affected_telephone_credential() {
+                if !dtmf_only.contains(key) {
+                    invalidate(&route);
+                }
             }
         }
         drop(index);
