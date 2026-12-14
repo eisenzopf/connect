@@ -211,6 +211,33 @@ impl Open {
         )
     }
 
+    pub(crate) fn selection_refused(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        code: &str,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        if !matches!(plan.intent().command, Wire::Subscribe | Wire::Unsubscribe)
+            || self.request.ready.is_some()
+            || self
+                .request
+                .audience
+                .as_ref()
+                .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
+            || self.attempt.activating()
+        {
+            return Err(Error::forbidden());
+        }
+        let failure = match code {
+            "not-found" => durable::FailureCode::SelectionNotFound,
+            "incompatible-capabilities" => durable::FailureCode::SelectionIncompatible,
+            "conflict" => durable::FailureCode::Conflict,
+            "forbidden" => durable::FailureCode::Forbidden,
+            _ => durable::FailureCode::Refused,
+        };
+        Ok(self.completion(journal, Answer::Failed(failure)))
+    }
+
     pub(crate) fn stale_revision(
         &self,
         journal: Arc<dyn JournalWriter>,

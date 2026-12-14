@@ -38,6 +38,26 @@ impl Policy {
         let proof = authority
             .and_then(|grant| grant.peer_guard())
             .ok_or_else(Error::forbidden)?;
+        let kinds = plan
+            .default_media()
+            .iter()
+            .map(|m| {
+                use rvoip_core::stream_lifecycle::Medium;
+                match m {
+                    Medium::Audio => "audio",
+                    Medium::Video => "video",
+                    Medium::Screen => "screen",
+                    Medium::Data => "data",
+                }
+                .to_owned()
+            })
+            .collect::<Vec<_>>();
+        control.validate_selection_sources(
+            &self.store,
+            proof,
+            resumed.as_ref().map(|(_, receipt)| *receipt),
+            &kinds,
+        )?;
         let (target, reads) = control.selection_reads(
             &self.store,
             proof,

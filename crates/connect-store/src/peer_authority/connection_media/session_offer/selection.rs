@@ -4,6 +4,31 @@ use super::*;
 use connect_protocol::native_streams::Command;
 
 impl control::PreparedControl {
+    pub fn validate_selection_sources(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+        resumed: Option<&crate::RuntimeOffer>,
+        defaults: &[String],
+    ) -> Result<()> {
+        let check = || match resumed {
+            Some(receipt) => self.check_resumed(store, proof, receipt),
+            None => self.check(store, proof),
+        };
+        check()?;
+        match self.intent().command {
+            Command::Subscribe => proof._owner.memberships.validate_selectors(
+                &proof.metadata.actor,
+                self.intent(),
+                self.audience(),
+                defaults,
+            )?,
+            Command::Unsubscribe => (),
+            _ => return Err(Error::forbidden()),
+        }
+        check()
+    }
+
     /// A retained receipt never grants a scene. The original subscriber
     /// must be current at both ends of the read, including after any
     /// parameter exchange. Only mutual grants can be offered to Core.

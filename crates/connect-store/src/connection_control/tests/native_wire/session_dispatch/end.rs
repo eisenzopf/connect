@@ -91,6 +91,31 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     assert!(Arc::ptr_eq(prepared.origin(), origin));
     assert!(stale_revision.check(&f.store, &current).is_err());
     assert!(prepared.expires_at() <= crate::now() + 30);
+    for (source, kinds, code) in [
+        (f.pids[0].as_str(), vec!["audio", "video"], None),
+        (
+            f.pids[0].as_str(),
+            vec!["video"],
+            Some("incompatible-capabilities"),
+        ),
+        ("not-in-this-session", vec!["audio"], Some("not-found")),
+    ] {
+        let mut request = signed.clone();
+        request.command = PeerCommand::NativeStream(Intent {
+            command: Command::Subscribe,
+            payload: serde_json::json!({"subscriptions":[{"from_participant":source}]}),
+            ..wire.clone()
+        });
+        let permission = grant(&f, &request, None).unwrap().unwrap();
+        let plan = f.store.prepare_session_control(&permission).unwrap();
+        let kinds: Vec<_> = kinds.into_iter().map(String::from).collect();
+        let _held = f.store.connection().unwrap();
+        let result = plan.validate_selection_sources(&f.store, &permission, None, &kinds);
+        assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), code);
+        assert!(plan
+            .validate_selection_sources(&f.store, &current, None, &kinds)
+            .is_err());
+    }
     let held = prepared.reserve(&f.store, &current).unwrap();
     assert!(matches!(prepared.reserve(&f.store,&current),Err(e) if e.code=="conflict"));
     drop(held);

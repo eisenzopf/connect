@@ -2,6 +2,7 @@
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod load;
 mod offer;
+mod selection;
 pub(crate) use offer::{ConnectionScope, NativeMember};
 mod presence;
 mod writer;

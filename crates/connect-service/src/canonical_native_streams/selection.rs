@@ -82,6 +82,14 @@ impl Runtime {
                 } else {
                     armed.refused()
                 };
+                if matches!(outcome, OfferOutcome::Refused) {
+                    let pending = armed.open.selection_refused(
+                        self.media.store.clone(),
+                        &armed.prepared,
+                        &error.code,
+                    )?;
+                    return armed.finish(self, pending).await;
+                }
                 return armed.fail(self, outcome).await;
             }
         };
