@@ -78,7 +78,12 @@ impl Carriers for Fake {
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
         self.cuts.lock().unwrap().push((slot, plan));
     }
-    fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
+    fn durable(
+        &self,
+        _slot: SlotRef,
+        effect: &Effect,
+        _ticket: &mut Option<super::terminal::Ticket>,
+    ) -> DurableOutcome {
         let mut held = self.held.lock().unwrap();
         self.writer_entered.notify_one();
         while *held {
