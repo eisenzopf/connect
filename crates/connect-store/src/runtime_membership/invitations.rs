@@ -1,11 +1,18 @@
 //! A wait belongs to one original invitation and recipient. Role or
 //! enrollment changes and rolled-back decisions leave that wait intact.
 use super::*;
+use crate::session_invitations::publication::Publication;
+
+#[derive(Default)]
+pub(crate) struct Signal {
+    pub(crate) generation: Generation,
+    pub(crate) terminal: OnceLock<Arc<crate::SessionInvitationResolution>>,
+}
 
 pub(super) struct Pending {
     source: String,
     // Only a live delivery needs a notification. Never an IO grant.
-    resolved: OnceLock<Generation>,
+    resolved: OnceLock<Arc<Signal>>,
 }
 
 impl Pending {
@@ -31,7 +38,7 @@ impl Index {
         &self,
         sid: &str,
         source: &crate::SessionInvitationSource,
-    ) -> Option<Generation> {
+    ) -> Option<Arc<Signal>> {
         let entries = self.0.get()?.directory.read().ok()?;
         let session = entries.sessions.get(sid)?;
         let member = session.original.get(source.target_participant_id())?;
@@ -43,12 +50,17 @@ impl Index {
         {
             return None;
         }
-        Some(pending.resolved.get_or_init(Generation::default).clone())
+        Some(pending.resolved.get_or_init(Default::default).clone())
     }
 }
 
 impl Session {
-    pub(super) fn transfer_invitations(&self, next: Option<&Session>, retired: &mut Withdrawals) {
+    pub(super) fn transfer_invitations(
+        &self,
+        next: Option<&Session>,
+        retired: &mut Withdrawals,
+        committed: Option<&Publication>,
+    ) {
         let next = next.filter(|s| {
             s.tenant == self.tenant
                 && s.view.session.conversation_id == self.view.session.conversation_id
@@ -73,7 +85,20 @@ impl Session {
                     continue;
                 }
             }
-            retired.invalidate(watched);
+            if let Some(result) =
+                committed.and_then(|p| p.result(member.pending_id()?, pid, member.epoch))
+            {
+                let _ = watched.terminal.set(result);
+            }
+            retired.invalidate(&watched.generation);
+        }
+    }
+}
+
+impl Ticket {
+    pub(crate) fn bind_invitation(&self, receipt: Box<Publication>) {
+        if self.membership {
+            let _ = self.invitation.set(receipt);
         }
     }
 }

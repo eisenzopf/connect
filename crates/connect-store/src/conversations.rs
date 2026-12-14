@@ -213,6 +213,9 @@ impl Store {
             self.require_peer_source(&tx, peer, credential_id)?;
         }
         tx.commit().map_err(|_| Error::storage())?;
+        if let Some(receipt) = result.invitation {
+            self.authority_writer_boundary.committed_invitation(receipt);
+        }
         #[cfg(feature = "test-support")]
         if result.new_receipt {
             if let Some(id) = operation.request_id() {

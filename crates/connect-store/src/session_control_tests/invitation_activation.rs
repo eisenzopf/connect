@@ -54,6 +54,7 @@ fn two_waiters_share_the_owner_and_a_failed_refresh_cannot_activate_either() {
         None
     );
     // A later successful owner turn may install a new generation.
+    assert!(in_flight.committed().is_none());
     f.apply(
         0,
         f.request(
@@ -118,7 +119,8 @@ fn only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite()
     let calls = Arc::new(Wakes::default());
     let waker = Waker::from(calls.clone());
     let mut cx = Context::from_waker(&waker);
-    let mut resolved = pin!(first.watch(SID).unwrap().invalidated());
+    let original = first.watch(SID).unwrap();
+    let mut resolved = pin!(original.invalidated());
     let mut unrelated = pin!(other.watch(SID).unwrap().invalidated());
     assert!(resolved.as_mut().poll(&mut cx).is_pending());
     assert!(unrelated.as_mut().poll(&mut cx).is_pending());
@@ -194,7 +196,8 @@ fn only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite()
         first.target_membership_epoch()
     );
     assert!(first.watch(SID).is_none());
-    let mut replacement = pin!(newer.watch(SID).unwrap().invalidated());
+    let held = newer.watch(SID).unwrap();
+    let mut replacement = pin!(held.invalidated());
     assert!(replacement.as_mut().poll(&mut cx).is_pending());
     assert_eq!(calls.0.load(Ordering::Relaxed), 1);
 
@@ -202,6 +205,14 @@ fn only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite()
     assert_eq!(calls.0.load(Ordering::Relaxed), 3);
     assert!(unrelated.as_mut().poll(&mut cx).is_ready());
     assert!(replacement.as_mut().poll(&mut cx).is_ready());
+    assert!(original.committed().is_none());
+    assert_eq!(
+        held.committed(),
+        f.store
+            .session_invitation_resolution(&newer)
+            .unwrap()
+            .as_ref()
+    );
     assert!(f
         .store
         .session_invitation_cancellation_template(first)

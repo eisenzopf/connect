@@ -4,7 +4,7 @@
 use super::decisions::SessionInvitationDecisionOutcome;
 use super::*;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionInvitationResolution {
     Cancelled(SessionInvitationCancellation),
     Decided(Box<SessionInvitationDecisionOutcome>),

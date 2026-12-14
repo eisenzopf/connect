@@ -118,7 +118,7 @@ impl Index {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket { membership });
+            let ticket = Arc::new(Ticket { membership, invitation: OnceLock::new() });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -168,7 +168,11 @@ impl Index {
                 None => Ok(()),
             });
             if let Some(prior) = previous {
-                prior.transfer_invitations(entries.sessions.get(id.as_str()), &mut retired);
+                prior.transfer_invitations(
+                    entries.sessions.get(id.as_str()),
+                    &mut retired,
+                    ticket.invitation.get().map(Box::as_ref),
+                );
                 prior.transfer_presence(entries.sessions.get(id.as_str()), &mut retired);
             }
             if installed.is_err() {

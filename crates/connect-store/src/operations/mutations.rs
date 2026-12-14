@@ -10,6 +10,7 @@ pub(super) fn apply(
     resources: &[String],
     store: &Store,
     create_id: Option<&str>,
+    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
 ) -> Result<Outcome> {
     let credential_id = actor.credential_id.as_str();
     let request_id = operation
@@ -20,7 +21,7 @@ pub(super) fn apply(
             crate::connection_control::apply(c, actor, request, store)
         }
         Operation::SessionControl { request } => {
-            crate::session_control::apply(c, actor, request, store)
+            crate::session_control::apply(c, actor, request, store, publication)
         }
         Operation::SessionDecision { request } => {
             crate::session_decisions::apply(c, actor, request, resources, store)

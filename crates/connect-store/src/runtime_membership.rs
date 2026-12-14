@@ -3,6 +3,7 @@
 mod controller;
 pub use controller::RuntimeControllerMembership;
 mod invitations;
+pub(crate) use invitations::Signal as InvitationSignal;
 mod load;
 mod offer;
 mod selection;
@@ -93,6 +94,7 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     membership: bool,
+    invitation: OnceLock<Box<crate::session_invitations::publication::Publication>>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 

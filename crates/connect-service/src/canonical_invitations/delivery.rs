@@ -185,7 +185,7 @@ impl Service {
                     Reply::Physical((observed, watch)) => {
                         let request_id = observed.request_id().as_str().to_owned();
                         match self
-                            .commit_session_invitation(source.clone(), observed, watch)
+                            .commit_session_invitation(source.clone(), observed, watch.clone())
                             .await
                         {
                             Ok(committed) => {
@@ -195,7 +195,11 @@ impl Service {
                             // A cancellation or another decision can win after
                             // response verification but before this commit.
                             Err(_) => match self
-                                .resolved_invitation(&source, Some((&route, &request_id)))
+                                .resolved_invitation(
+                                    &source,
+                                    Some((&route, &request_id)),
+                                    Some(&watch),
+                                )
                                 .await
                             {
                                 Ok(saved) => *saved,

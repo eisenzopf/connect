@@ -16,6 +16,7 @@ mod capture;
 pub use cancellations::{SessionInvitationCancellation, SessionInvitationWatch};
 pub(crate) use capture::{freeze, insert_presence};
 pub(crate) mod decisions;
+pub(crate) mod publication;
 mod delivery;
 pub use delivery::{SessionInvitationBatch, SessionInvitationOffer};
 pub(crate) mod relays;

@@ -13,7 +13,13 @@ pub(crate) struct Invitation {
 }
 
 impl Invitation {
-    pub(crate) fn apply(self, c: &Connection, actor: &Actor, store: &Store) -> Result<Outcome> {
+    pub(crate) fn apply(
+        self,
+        c: &Connection,
+        actor: &Actor,
+        store: &Store,
+        publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
+    ) -> Result<Outcome> {
         if self.issuer.identity_id != actor.identity_id {
             return Err(Error::forbidden());
         }
@@ -24,6 +30,7 @@ impl Invitation {
             store,
             self.issuer,
             Some(self.targets),
+            publication,
         )
     }
 }
