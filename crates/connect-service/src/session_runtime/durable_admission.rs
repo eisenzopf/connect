@@ -140,10 +140,7 @@ impl DurableBinding {
         open.insert(
             record.key.clone(),
             Open {
-                attempt: Arc::new(Mutex::new(Attempt {
-                    handle,
-                    effects: Vec::new(),
-                })),
+                attempt: Arc::new(Mutex::new(Attempt::new(handle))),
                 op,
                 accepted_revision: accepted.accepted_revision,
                 conversation: record.conversation.clone(),

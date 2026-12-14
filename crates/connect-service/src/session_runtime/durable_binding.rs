@@ -96,10 +96,9 @@ struct Open {
     conversation: String,
 }
 
-struct Attempt {
-    handle: Arc<durable::Accepted>,
-    effects: Vec<(ExternalAttempt, Option<durable::EffectKey>)>,
-}
+#[path = "durable_begin.rs"]
+mod begin;
+use begin::Attempt;
 
 pub(crate) struct DurableBinding {
     durable: Arc<durable::Durable>,
@@ -263,49 +262,7 @@ impl DurableSink for DurableBinding {
         {
             return Err(DurableError::NotOpen);
         }
-        if let Some((old, key)) = open.effects.iter().find(|(a, _)| a.id == attempt.id) {
-            return if old == attempt && key.is_some() {
-                Ok(())
-            } else {
-                Err(DurableError::Refused)
-            };
-        }
-        // Only a correlated Unpublished reopens the device cut. Settle
-        // that attempt in the next begin, before the retry can be sent.
-        // Dial and telephone cut are separate phases, never replacements.
-        let retired = open
-            .effects
-            .iter()
-            .enumerate()
-            .find_map(|(index, (old, key))| {
-                (old.provider == "device-takeover" && attempt.provider == old.provider)
-                    .then_some(*key)
-                    .flatten()
-                    .map(|k| (index, k))
-            });
-        let handle = open.handle.clone();
-        let call_id =
-            (provider == durable::Provider::SipReplace).then(|| attempt.idempotency_key.clone());
-        let (next, effect) = self
-            .write(move |tx| {
-                if let Some((_, prior)) = retired {
-                    tx.settle_effect(prior, durable::Settlement::Failed, None)?;
-                }
-                tx.begin_effect_kept(
-                    &handle,
-                    durable::EffectIntent {
-                        provider,
-                        provider_ref: call_id.as_deref(),
-                    },
-                )
-            })
-            .map_err(error)?;
-        if let Some((index, _)) = retired {
-            open.effects[index].1 = None;
-        }
-        open.handle = Arc::new(next);
-        open.effects.push((attempt.clone(), Some(effect)));
-        Ok(())
+        open.begin(self, accepted, attempt, provider)
     }
 
     fn finish(
@@ -339,9 +296,8 @@ impl DurableSink for DurableBinding {
         );
         let writer = self.journal.clone();
         // Held across the job: the Store sees the append once it settled.
-        let open = current.lock().unwrap_or_else(|p| p.into_inner());
-        let handle = open.handle.clone();
-        let effects: Vec<_> = open.effects.iter().filter_map(|(_, key)| *key).collect();
+        let mut open = current.lock().unwrap_or_else(|p| p.into_inner());
+        let (handle, effects) = open.for_finish(self, accepted)?;
         let mut unit = self.journal.unit(0)?;
         let written = self.write(move |tx| {
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
