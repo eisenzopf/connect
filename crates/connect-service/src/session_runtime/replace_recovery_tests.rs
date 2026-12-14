@@ -590,3 +590,6 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
     assert_eq!(record.state, durable::OperationState::Accepted);
     assert!(world.operation_events(&start).is_empty());
 }
+
+#[path = "replace_recovery_scope_tests.rs"]
+mod owner_scope;

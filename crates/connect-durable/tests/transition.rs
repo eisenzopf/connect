@@ -23,6 +23,7 @@ fn registered() -> Config {
                 }
                 Ok(rows)
             },
+            std::mem::size_of_val,
         )),
         ..metered()
     }
@@ -245,4 +246,57 @@ fn a_file_path_or_extra_uri_parameter_cannot_be_opened_as_an_ephemeral_database(
             Err(Error::Invalid("invalid ephemeral database name"))
         ));
     }
+}
+
+#[tokio::test]
+async fn large_journal_entries_stop_the_group_at_the_actual_binding_size() {
+    let config = Config {
+        transition_journal: Some(TransitionJournal::new(
+            |sql| sql.execute_batch("CREATE TABLE events(body BLOB)").is_ok(),
+            |_, _| Ok(None),
+            |sql, entries: &[Vec<u8>]| {
+                sql.execute("INSERT INTO events VALUES(?1)", [&entries[0]])
+                    .map_err(|_| Error::Storage)
+            },
+            Vec::len,
+        )),
+        group_bytes: 2048,
+        ..metered()
+    };
+    let db_path = db("group-body");
+    let worker = Durable::open(&db_path, config).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = worker
+        .try_write(move |_| {
+            wait.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let jobs: Vec<_> = (0..4)
+        .map(|_| {
+            worker
+                .try_write(|tx| tx.append_transition_journal(&[vec![8u8; 4096]]))
+                .unwrap()
+        })
+        .collect();
+    release.send(()).unwrap();
+    blocker.wait().await.unwrap();
+    for (i, job) in jobs.into_iter().enumerate() {
+        // The first write may share the blocker's zero-byte transaction.
+        let group = job.wait().await.unwrap().group;
+        if i == 0 {
+            assert!(group <= 2)
+        } else {
+            assert_eq!(group, 1)
+        }
+    }
+    assert_eq!(count(&db_path, "events"), 4);
+}
+
+#[test]
+fn immediate_same_process_reopens_get_distinct_default_owner_epochs() {
+    let epochs = (0..64)
+        .map(|_| Config::default().owner_epoch)
+        .collect::<Vec<_>>();
+    assert!(epochs.windows(2).all(|pair| pair[1] > pair[0]));
 }

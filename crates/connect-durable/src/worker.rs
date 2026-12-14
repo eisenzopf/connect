@@ -97,8 +97,17 @@ use crate::transition::TransitionJournal;
 
 impl Default for Config {
     fn default() -> Self {
-        let epoch = u64::try_from(crate::check::now_ms()).unwrap_or(1) << 16
+        // Two opens can occur in one millisecond, including bootstrap
+        // followed by a new owner. Never reuse an epoch in this process.
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let clock = u64::try_from(crate::check::now_ms()).unwrap_or(1) << 16
             | u64::from(std::process::id() as u16);
+        let previous = LAST
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                Some(clock.max(last.saturating_add(1)))
+            })
+            .unwrap_or_default();
+        let epoch = clock.max(previous.saturating_add(1));
         Self {
             queue: 1024,
             busy_timeout: Duration::from_secs(5),

@@ -233,3 +233,70 @@ fn a_finish_cannot_redirect_an_operation_update() {
         .unwrap();
     assert_eq!(f.entries().len(), 1);
 }
+
+#[test]
+fn a_lost_finish_acknowledgment_cannot_duplicate_a_committed_entry() {
+    let f = fixture();
+    let accepted = accept(&f.sink, "op-ack");
+    f.sink
+        .begin_external(&accepted, &takeover("op-ack"))
+        .unwrap();
+    // Keep the exact pre-commit handle to model a caller that never
+    // received the worker's acknowledgment. SQLite commits normally.
+    let stale = {
+        let handles = f.sink.lock();
+        let live = handles.get(&accepted.key).unwrap();
+        Open {
+            attempt: live.attempt.clone(),
+            op: live.op,
+            accepted_revision: live.accepted_revision,
+            conversation: live.conversation.clone(),
+        }
+    };
+    let outcome = Finish::Completed {
+        result_json: r#"{"generation":7}"#.into(),
+    };
+    let written = f
+        .sink
+        .finish(&accepted, &outcome, &[note(&owner())])
+        .unwrap();
+    let before = f.entries();
+    assert_eq!(before.len(), 1);
+    f.sink.lock().insert(accepted.key.clone(), stale);
+    assert_eq!(
+        f.sink
+            .finish(&accepted, &Finish::Cancelled, &[note(&owner())]),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(
+        f.sink
+            .finish(&accepted, &outcome, &[note(&owner())])
+            .unwrap(),
+        written
+    );
+    assert_eq!(f.entries(), before);
+    assert!(!f.sink.lock().contains_key(&accepted.key));
+}
+
+#[test]
+fn an_invalid_journal_payload_rolls_back_the_terminal_fact() {
+    let f = fixture();
+    let accepted = accept(&f.sink, "op-broken");
+    let invalid = JournalNote {
+        body_json: "{".to_owned(),
+        ..note(&owner())
+    };
+    assert_eq!(
+        f.sink.finish(&accepted, &Finish::Cancelled, &[invalid]),
+        Err(DurableError::Refused)
+    );
+    assert_eq!(
+        stored(&f, "op-broken").state,
+        durable::OperationState::Accepted
+    );
+    assert!(f.entries().is_empty());
+    f.sink
+        .finish(&accepted, &Finish::Cancelled, &[note(&owner())])
+        .unwrap();
+    assert_eq!(f.entries().len(), 1);
+}
