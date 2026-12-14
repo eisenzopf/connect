@@ -227,6 +227,7 @@ pub struct PeerAuthorityGuard {
     pub(crate) creation_id: Option<String>,
     replacement_record: Option<String>,
     offer_record: Option<String>,
+    control_audience: Option<std::sync::Weak<OfferAudience>>,
     native_member: Option<(String, u64)>,
 }
 impl PeerAuthorityGuard {
@@ -1229,6 +1230,11 @@ impl Store {
                 Some(runtime_replacement::Subject::Control(origin)) => Some(origin.offer_record_id().to_owned()),
                 _ => None,
             };
+            let control_audience=match replacement {
+                Some(runtime_replacement::Subject::Offer(o)) if matches!(&request.command,PeerCommand::NativeStream(_)) =>
+                    o.audience.as_ref().map(Arc::downgrade),
+                _=>None,
+            };
             let replacement = replacement.and_then(|r| r.original());
             let successor = connection_media::SignedSuccessor::capture(
                 replacement,
@@ -1245,6 +1251,7 @@ impl Store {
                 membership,
                 replacement_record: replacement.map(|r| r.record.clone()),
                 offer_record,
+                control_audience,
                 native_member,
                 _owner: owner,
                 _scopes: guard,

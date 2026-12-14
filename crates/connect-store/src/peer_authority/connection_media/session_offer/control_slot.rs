@@ -15,7 +15,7 @@ impl Active {
 #[must_use]
 pub struct ControlSlot {
     active: Arc<Active>,
-    digest: [u8; 32],
+    audience: Weak<OfferAudience>,
     revision: u64,
     dispatched: bool,
     resolved: bool,
@@ -24,7 +24,17 @@ pub struct ControlSlot {
 impl Drop for ControlSlot {
     fn drop(&mut self) {
         if !self.dispatched || self.resolved {
-            self.active.control_held.store(false, Ordering::Release);
+            let mut held = self
+                .active
+                .control_held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if held
+                .as_ref()
+                .is_some_and(|item| item.ptr_eq(&self.audience))
+            {
+                *held = None;
+            }
         }
     }
 }
@@ -36,13 +46,20 @@ impl PreparedControl {
             .origin()
             .session_active()
             .ok_or_else(Error::forbidden)?;
-        active
-            .control_held
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| Error::new("conflict", "An earlier control still owns this connection"))?;
+        let audience = Arc::downgrade(self.audience());
+        {
+            let mut held = active.control_held.lock().map_err(|_| Error::storage())?;
+            if held.is_some() {
+                return Err(Error::new(
+                    "conflict",
+                    "An earlier control still owns this connection",
+                ));
+            }
+            *held = Some(audience.clone());
+        }
         let slot = ControlSlot {
             active: active.clone(),
-            digest: self.audience().request_digest(),
+            audience,
             revision: self.stream_revision(),
             dispatched: false,
             resolved: false,
@@ -70,7 +87,7 @@ impl PreparedControl {
 
 impl ControlSlot {
     fn original(&self, control: &PreparedControl) -> bool {
-        self.digest == control.audience().request_digest()
+        self.audience.ptr_eq(&Arc::downgrade(control.audience()))
             && self.revision == control.stream_revision()
             && control
                 .origin()

@@ -51,6 +51,7 @@ pub struct PreparedOffer {
 /// immutable set of subjects to recheck, never a token permitting media.
 pub struct OfferAudience {
     command: RuntimeConnectionCommand,
+    control_origin: std::sync::Weak<crate::NativeMediaOrigin>,
     installation: std::sync::Weak<InstallationOwnership>,
     owner: String,
     operation: String,
@@ -67,11 +68,12 @@ pub struct OfferAudience {
 }
 
 impl OfferAudience {
-    pub(super) fn control(&self, operation: &str, digest: [u8; 32], command: RuntimeConnectionCommand) -> Arc<Self> {
+    pub(super) fn control(&self, operation: &str, digest: [u8; 32], command: RuntimeConnectionCommand, origin:&Arc<crate::NativeMediaOrigin>) -> Arc<Self> {
         // A child operation inherits its parent's exact read ceiling.
         // Only the parent may emit a public Connection event.
         Arc::new(Self {
             command,
+            control_origin: Arc::downgrade(origin),
             installation: self.installation.clone(),
             owner: self.owner.clone(),
             operation: operation.to_owned(),
@@ -99,6 +101,9 @@ impl OfferAudience {
     }
     pub fn control_memberships(&self) -> Option<&[(String,u64)]> {
         self.control_memberships.as_deref()
+    }
+    pub(super) fn control_origin(&self) -> Option<Arc<crate::NativeMediaOrigin>> {
+        self.control_origin.upgrade()
     }
     pub(super) fn original_memberships(&self) -> Result<&[(String,u64)]> {
         self.delivery.as_ref().map(|d|d.memberships.as_ref()).ok_or_else(Error::forbidden)
@@ -144,6 +149,7 @@ impl PreparedOffer {
         hex::decode_to_slice(self.digest()?, &mut request_digest).map_err(|_| Error::storage())?;
         Ok(Arc::new(OfferAudience {
             command: RuntimeConnectionCommand::Offer,
+            control_origin: std::sync::Weak::new(),
             installation: self.installation.clone(),
             owner: self.view.session.actor.identity_id.clone(),
             operation: self.intent.operation_id.clone(),

@@ -163,7 +163,23 @@ impl RuntimeOffer {
         if let PeerCommand::NativeStream(intent) = &request.command {
             let generation = self.current(store, c, meta)?;
             self.require_control(intent)?;
-            let scopes = self.scopes_in(AuthorityMode::Read)?;
+            let mut scopes = self.scopes_in(AuthorityMode::Read)?;
+            // A separate resource activation can only resume a live
+            // selection. Retained metadata stays readable after release.
+            if matches!(
+                self.command,
+                RuntimeConnectionCommand::Subscribe(_) | RuntimeConnectionCommand::Unsubscribe(_)
+            ) {
+                if let Some(origin) = self
+                    .audience
+                    .as_deref()
+                    .and_then(OfferAudience::control_origin)
+                {
+                    if let Ok((needed, _, _)) = origin.control_grant(store, meta, request) {
+                        scopes.extend(needed);
+                    }
+                }
+            }
             return Ok((scopes, meta.actor.expires_at, generation));
         }
         let PeerCommand::Operation(claim) = &request.command else {

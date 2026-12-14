@@ -97,6 +97,30 @@ fn physical_owner(
 }
 
 impl Armed {
+    /// The UCTP exchange has released its preparation grant. The fresh
+    /// signed proof may continue only this registered physical attempt.
+    pub(crate) fn check_resumed<'a>(
+        &self,
+        runtime: &Runtime,
+        authority: &'a StoreInvocationAuthority,
+    ) -> Result<&'a connect_store::RuntimeOffer> {
+        if self.stop.is_cancelled() || runtime.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        let grant = authority
+            .guard::<Arc<Grant>>()
+            .ok_or_else(Error::forbidden)?;
+        let prior = grant
+            .session_control_replay(authority.binding().credential_id(), self.prepared.intent())?
+            .ok_or_else(Error::forbidden)?;
+        if prior.scope.record != runtime.durable.ids().encode(self.open.op()) {
+            return Err(Error::forbidden());
+        }
+        self.prepared
+            .check_resumed(&runtime.media.store, &grant.proof, &prior.scope)?;
+        Ok(&prior.scope)
+    }
+
     pub(crate) fn committing(&mut self) -> Result<()> {
         self.slot.dispatch(&self.prepared)?;
         if let Err(error) = self.registered.committing() {

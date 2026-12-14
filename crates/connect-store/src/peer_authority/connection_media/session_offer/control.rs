@@ -189,7 +189,9 @@ impl Store {
             tenant: proof.metadata.tenant_id.clone(),
             owner: active.actor.identity_id.clone(),
             keys: proof.metadata.durable_keys.ok_or_else(Error::forbidden)?,
-            audience: active.audience.control(&wire.operation_id, digest, command),
+            audience: active
+                .audience
+                .control(&wire.operation_id, digest, command, &origin),
             wire: wire.clone(),
             until: proof
                 .expires_at()
@@ -249,13 +251,50 @@ impl PreparedControl {
     }
 
     pub fn check(&self, store: &Store, proof: &PeerAuthorityGuard) -> Result<()> {
+        self.verify(store, proof, self.origin.offer_record_id())
+    }
+
+    /// Reacquire only the existing in-flight selection's media fences.
+    /// Replayed commands cannot use this as a new control admission.
+    pub fn check_resumed(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+        original: &RuntimeOffer,
+    ) -> Result<()> {
+        if !matches!(self.wire.command, Command::Subscribe | Command::Unsubscribe)
+            || original
+                .audience
+                .as_ref()
+                .is_none_or(|held| !Arc::ptr_eq(held, &self.audience))
+            || !self.audience.installed(&proof._owner, original)
+            || original.durable_keys != self.keys
+            || original.tenant != self.tenant
+            || proof
+                .control_audience
+                .as_ref()
+                .is_none_or(|held| !held.ptr_eq(&Arc::downgrade(&self.audience)))
+            || self.origin.session_active().is_none_or(|active| {
+                !active.control_held.lock().is_ok_and(|slot| {
+                    slot.as_ref()
+                        .is_some_and(|held| held.ptr_eq(&Arc::downgrade(&self.audience)))
+                })
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        original.require_control(&self.wire)?;
+        self.verify(store, proof, &original.record)
+    }
+
+    fn verify(&self, store: &Store, proof: &PeerAuthorityGuard, record: &str) -> Result<()> {
         let origin = &self.origin;
         let owner = current_owner(store, origin)?;
         let active = origin.control_source(&proof.metadata, &proof.request)?;
         if !proof.current()
             || !Arc::ptr_eq(&owner, &proof._owner)
             || proof.membership.is_none()
-            || proof.offer_record() != Some(active.record.as_str())
+            || proof.offer_record() != Some(record)
             || proof.native_member() != Some((origin.participant_id(), origin.membership_epoch()))
             || intent(&proof.request)? != &self.wire
             || self.until <= crate::now()
