@@ -193,7 +193,11 @@ impl Session {
     /// A terminal Session retains its fenced slot only until the exact
     /// outstanding physical attempts receive a definite answer.
     pub fn can_release(&self) -> bool {
-        self.ended && self.publishing.is_empty()
+        self.ended
+            && self.publishing.is_empty()
+            // A ready or negotiating device still owns its release ticket.
+            // The book decrements this counter only for the exact attempt.
+            && self.offers.as_ref().is_none_or(|book| book.stats().bound_attempts == 0)
     }
 
     /// End the Session: fence every route at once, then report cleanup work.
