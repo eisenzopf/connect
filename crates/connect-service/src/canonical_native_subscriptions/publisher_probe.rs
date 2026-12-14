@@ -14,6 +14,8 @@ pub(crate) struct State {
     publisher: String,
     offer: String,
     receiver: String,
+    selector: String,
+    revision: u64,
     physical: OnceLock<String>,
     admission_attempted: Mutex<bool>,
     observed: CancellationToken,
@@ -53,6 +55,8 @@ pub(super) fn observing(host: &Runtime, grant: &Grant) -> Option<Arc<State>> {
     let plan = grant.plan.as_ref()?;
     (grant.connection.origin.session_id() == watch.session
         && grant.connection.origin.connection_id() == watch.receiver
+        && grant.scope.stream_revision == watch.revision
+        && grant.source.subscription().ok()?.subscription_record_id() == watch.selector
         && plan.changes_resources()
         && matches!(&plan.selection().routing().direct,
             Some(DirectSubscriptionChange::Subscribe(routes))
@@ -99,6 +103,8 @@ impl crate::Service {
         publisher: &str,
         offer: &str,
         receiver: &str,
+        selector: &str,
+        revision: u64,
     ) -> Result<PendingPublisherProbe> {
         let host = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let watch = Arc::new(State {
@@ -106,6 +112,8 @@ impl crate::Service {
             publisher: publisher.into(),
             offer: offer.into(),
             receiver: receiver.into(),
+            selector: selector.into(),
+            revision,
             ..Default::default()
         });
         host.publisher_probe

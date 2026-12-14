@@ -48,6 +48,8 @@ async fn a_core_visible_camera_must_publish_before_one_automatic_offer() {
             "camera-source",
             "camera-source-offer",
             target.id().as_str(),
+            selector.snapshot.record_id.as_ref().unwrap().as_str(),
+            2,
         )
         .unwrap();
     let publish = room::publish(&sending, &participant);
