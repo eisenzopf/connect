@@ -12,6 +12,7 @@ pub enum RuntimeConnectionCommand {
     Update([u8; 32]),
     Subscribe([u8; 32]),
     Unsubscribe([u8; 32]),
+    Advertise([u8; 32]),
 }
 
 impl RuntimeConnectionCommand {
@@ -22,6 +23,7 @@ impl RuntimeConnectionCommand {
             Self::Update(_) => "connection.update",
             Self::Subscribe(_) => "stream.subscribe",
             Self::Unsubscribe(_) => "stream.unsubscribe",
+            Self::Advertise(_) => "capability.advertise",
         }
     }
 }

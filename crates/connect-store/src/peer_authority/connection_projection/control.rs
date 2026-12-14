@@ -52,7 +52,9 @@ impl ControlAudience<'_> {
             recipients: self.recipients.clone(),
             control_memberships: matches!(
                 command,
-                RuntimeConnectionCommand::Subscribe(_) | RuntimeConnectionCommand::Unsubscribe(_)
+                RuntimeConnectionCommand::Advertise(_)
+                    | RuntimeConnectionCommand::Subscribe(_)
+                    | RuntimeConnectionCommand::Unsubscribe(_)
             )
             .then(|| self.epochs.clone()),
             request_digest: digest,
