@@ -145,6 +145,11 @@ fn version(connection: &Connection) -> Result<i64> {
     if current == 0 || !tables.is_empty() {
         return Err(Error::Invalid("incomplete durable schema"));
     }
+    // Check before migrating or certifying a backup. A current membership
+    // cannot supply the epoch of an earlier replacement.
+    if current == 5 && crate::operations::has_replacements(connection)? {
+        return Err(Error::Invalid("missing original replacement authority"));
+    }
     Ok(current)
 }
 

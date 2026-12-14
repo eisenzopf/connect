@@ -59,6 +59,18 @@ use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashMap;
 
+/// Preflight for the last schema without original membership epochs.
+/// Current files never scan historical operations for this check.
+pub(crate) fn has_replacements(connection: &Connection) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM durable_operations WHERE command=?1)",
+            [Command::ConnectionReplace],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+}
+
 /// The accepted original command.
 #[derive(Clone, Copy, Debug)]
 pub struct AcceptIntent<'a> {
