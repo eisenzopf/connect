@@ -658,9 +658,14 @@ pub(crate) fn install_triggers(connection: &Connection) -> Result<()> {
             ("update", format!("UPDATE{columns}")),
             ("delete", "DELETE".to_owned()),
         ] {
+            let signed = if name == "update" {
+                crate::authority_writer_boundary::signed_metadata_change(table)
+            } else {
+                String::new()
+            };
             sql.push_str(&format!(
                 "CREATE TEMP TRIGGER IF NOT EXISTS connect_fact_{table}_{name}
-                 AFTER {event} ON main.{table} BEGIN SELECT {CHANGE}(); END;\n"
+                 AFTER {event} ON main.{table} BEGIN SELECT {CHANGE}(){signed}; END;\n"
             ));
         }
     }

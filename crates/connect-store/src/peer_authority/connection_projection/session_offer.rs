@@ -9,6 +9,18 @@ pub(in crate::peer_authority) struct Issuer {
     tenant: String,
     keys: Option<(i64, i64)>,
     public_key: Vec<u8>,
+    pub(in crate::peer_authority) direct: Option<DirectSignature>,
+}
+
+/// Values not already sealed into the origin, endpoint and active actor.
+/// Capture before any caller receives the publicly readable grant fields.
+#[derive(Clone)]
+pub(in crate::peer_authority) struct DirectSignature {
+    pub installation: String,
+    pub issued: i64,
+    pub algorithm: connect_protocol::provisioning::SigningAlgorithm,
+    pub not_before: i64,
+    pub expires: i64,
 }
 
 fn ordinary(intent: &OfferIntent) -> bool {
@@ -50,6 +62,16 @@ impl Issuer {
                 tenant: metadata.tenant_id.clone(),
                 keys: metadata.durable_keys,
                 public_key: key.public_key.clone(),
+                direct: (request.credentials.len() == 1
+                    && metadata.enrollment.is_none()
+                    && metadata.user_authorization.is_none())
+                .then(|| DirectSignature {
+                    installation: metadata.installation_id.clone(),
+                    issued: metadata.issued_at,
+                    algorithm: key.algorithm,
+                    not_before: key.not_before,
+                    expires: key.expires_at,
+                }),
             })
         })
     }
