@@ -19,7 +19,11 @@ impl<T> Delivery<T> {
     ) -> Result<Self> {
         let mut scopes =
             crate::authority_admission::conversation_scopes(c, cid, AuthorityMode::Read)?;
-        for identity in std::iter::once(actor.identity_id.as_str()).chain(identities) {
+        scopes.push(AuthorityScope::identity(
+            &actor.identity_id,
+            AuthorityMode::Read,
+        )?);
+        for identity in identities {
             scopes.push(AuthorityScope::identity(identity, AuthorityMode::Read)?);
         }
         Ok(Self {

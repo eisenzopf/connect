@@ -30,7 +30,9 @@ fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Deliv
     crate::audience::require_original(c, actor, cid, ContentKind::Session, sid)?;
     let (fact, members) = stored(c, cid, sid)?;
     let own = crate::audience::member(c, &actor.identity_id, cid, true)?;
-    if !members
+    if !members.iter().any(|(id, pid, epoch)| {
+        id == &actor.identity_id && pid == &own.participant_id && *epoch == own.membership_epoch
+    }) || members
         .iter()
         .any(|(id, _, _)| !actor.permits_recipient(id))
         || crate::session_control::view(c, cid, sid)?.state != "ended"
