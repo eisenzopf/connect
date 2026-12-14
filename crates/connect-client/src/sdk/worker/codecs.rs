@@ -178,6 +178,7 @@ pub(super) fn record(
         .all(|current| prepared.base.iter().any(|old| same_stream(old, current)))
     {
         entry.prepared = None;
+        entry.routing_waiters.changed();
         return Ok(());
     }
     let mut selected = prepared.selected.clone();
@@ -217,6 +218,7 @@ pub(super) fn record(
     entry.wire_handles = prepared.wire_handles.clone();
     entry.gates.extend(prepared.gates.clone());
     entry.prepared = None;
+    entry.routing_waiters.changed();
     media.routes.publish(conn, entry);
     Ok(())
 }
@@ -230,6 +232,7 @@ pub(super) fn failed(cache: &std::sync::Mutex<NativeCache>, key: &OperationKey) 
     {
         if entry.prepared.as_ref().is_some_and(|p| &p.key == key) {
             entry.prepared = None;
+            entry.routing_waiters.changed();
             entry.selected.stream_revision = StreamRevision::try_from(
                 entry
                     .selected

@@ -40,6 +40,7 @@ struct NativeConnection {
     gates: std::collections::BTreeMap<StreamId, controls::LocalGate>,
     selectors: std::collections::VecDeque<reconciliations::Origin>,
     reconciliation: Option<NativeReconciliation>,
+    routing_waiters: reconciliations::RoutingWaiters,
 }
 // Keep bounded retired metadata so a later offer cannot reuse a peer hop handle.
 type NativeCache = std::collections::BTreeMap<ConnectionId, NativeConnection>;
@@ -164,12 +165,6 @@ impl Shared {
         Ok(cache.values().any(|e| {
             !e.ended && &e.conversation == cid && &e.session == sid && !e.selectors.is_empty()
         }))
-    }
-    pub(super) fn catch_up_routing(&self, key: &OperationKey, p: &Value) -> Result<bool> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::request(ErrorKind::Cancelled, None, false));
-        }
-        reconciliations::catch_up_routing(&self.native, key, p)
     }
     pub(super) fn start(mut peer: CanonicalClient) -> Result<Arc<Self>> {
         let authority_expires = peer
@@ -333,8 +328,12 @@ impl Shared {
                                     if let Err(error)=observe_end(&owned_native,&owned_media,&key,&frame){break error.kind;}
                                 }
                                 if let Some((key,intent,expected,frame))=updating {
-                                    if super::selections::is_command(&key.command) {if let Err(error)=reconciliations::remember(&owned_native,&key,&frame.original()["payload"]) {break error.kind;}}
-                                    if let Err(error)=if super::selections::is_command(&key.command) {selections::observe(&owned_native,&owned_media,&key,expected,&frame)}else{controls::observe(&owned_native,&owned_media,&key,&intent,expected,&frame)}{break error.kind;}
+                                    let observed = if super::selections::is_command(&key.command) {
+                                        selections::observe(&owned_native,&owned_media,&key,Some(expected),&frame)
+                                    } else {
+                                        controls::observe(&owned_native,&owned_media,&key,&intent,expected,&frame)
+                                    };
+                                    if let Err(error) = observed {break error.kind;}
                                 }
                             }
                             match accepted {
@@ -495,8 +494,12 @@ impl Shared {
             None => Ok(None),
         }
     }
-    pub(super) fn remember_selector(&self, key: &OperationKey, p: &Value) -> Result<()> {
-        reconciliations::remember(&self.native, key, p)
+    pub(super) fn observe_selector(
+        &self,
+        key: &OperationKey,
+        frame: &crate::canonical::Envelope,
+    ) -> Result<()> {
+        selections::observe(&self.native, &self.media, key, None, frame)
     }
     pub(super) fn observe_reconciliation(&self, key: &OperationKey, p: &Value) -> Result<()> {
         reconciliations::observe(&self.native, &self.media, key, p)
@@ -879,6 +882,7 @@ fn retire_entry(
 ) -> Result<()> {
     media.retire(&entry.conversation, &entry.session, id)?;
     entry.ended = true;
+    entry.routing_waiters.changed();
     entry.prepared = None;
     media.routes.publish(id, entry);
     Ok(())

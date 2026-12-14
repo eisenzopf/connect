@@ -363,14 +363,15 @@ impl<T> Operation<T> {
                         if update.is_none()
                             && value.operation_id.as_str() == key.operation_id.as_str() =>
                     {
-                        update = Some(value);
+                        update = Some((value, frame));
                         raw_payload = Some(&frame.original()["payload"]);
                     }
                     Payload::Ack(_) => {}
                     _ => return Err(Error::request(ErrorKind::Protocol, None, false)),
                 }
             }
-            let update = update.ok_or_else(|| Error::request(ErrorKind::Protocol, None, false))?;
+            let (update, frame) =
+                update.ok_or_else(|| Error::request(ErrorKind::Protocol, None, false))?;
             if update.revision > 9_007_199_254_740_991 {
                 return Err(Error::request(ErrorKind::Protocol, None, false));
             }
@@ -413,26 +414,7 @@ impl<T> Operation<T> {
                 self.client.shared.retire_transition(key, &retired)?;
             }
             if selections::is_command(&key.command) {
-                self.client.shared.remember_selector(
-                    key,
-                    raw_payload
-                        .ok_or_else(|| Error::request(ErrorKind::Protocol, Some(key), false))?,
-                )?;
-                match state {
-                    OperationState::Completed => self.client.shared.record_selection(
-                        key,
-                        &selections::parse(
-                            update.result.as_ref().ok_or_else(|| {
-                                Error::request(ErrorKind::Protocol, Some(key), false)
-                            })?,
-                            key,
-                        )?,
-                    )?,
-                    OperationState::Failed | OperationState::Cancelled => {
-                        self.client.shared.fail_connection_update(key)?
-                    }
-                    _ => (),
-                }
+                self.client.shared.observe_selector(key, frame)?;
             }
             if key.command == "stream.reconcile" {
                 self.client.shared.observe_reconciliation(

@@ -193,6 +193,7 @@ impl Offer {
             gates: Default::default(),
             selectors: Default::default(),
             reconciliation: None,
+            routing_waiters: Default::default(),
         });
         media.routes.publish(&grant.connection, entry);
         Ok(())

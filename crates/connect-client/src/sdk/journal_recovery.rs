@@ -95,22 +95,8 @@ impl Client {
                 connection_id: Some(connection),
             },
         };
-        loop {
-            if options.signal.is_cancelled() {
-                return Err(failure(ErrorKind::Cancelled));
-            }
-            if Instant::now() >= until {
-                return Err(failure(ErrorKind::Deadline));
-            }
-            if self.shared.catch_up_routing(&key, p)? {
-                return Ok(());
-            }
-            // A different native preparation keeps its original recovery ID.
-            // Waiting here holds neither a control slot nor a permission reader.
-            tokio::select! {biased;
-                _=options.signal.cancelled()=>return Err(failure(ErrorKind::Cancelled)),
-                _=tokio::time::sleep_until(until.min(Instant::now()+Duration::from_millis(10)))=>(),
-            }
-        }
+        self.shared
+            .catch_up_routing(&key, p, &options.signal, until)
+            .await
     }
 }

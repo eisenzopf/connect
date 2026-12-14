@@ -135,9 +135,10 @@ pub(super) fn record(
         }
     }
     if old_matches || new_matches {
-        entry.known_revision =
+        entry.observe_revision(
             StreamRevision::try_from(entry.known_revision.get().max(observed.revision.get()))
-                .map_err(|_| fail())?;
+                .map_err(|_| fail())?,
+        );
     }
     if !old_matches {
         return Ok(());

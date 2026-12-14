@@ -45,6 +45,7 @@ fn fixture(
         gates: BTreeMap::new(),
         selectors: VecDeque::new(),
         reconciliation: None,
+        routing_waiters: Default::default(),
     };
     let media = media::Inbox::default();
     media.routes.publish(&key.connection_id, &entry);

@@ -445,6 +445,19 @@ async fn ready(
     tokio::task::JoinHandle<()>,
     Arc<Notify>,
 ) {
+    let owner = submitting(case).await;
+    owner.2.wait(options()).await.unwrap();
+    owner
+}
+async fn submitting(
+    case: Case,
+) -> (
+    Client,
+    sdk::Connection,
+    sdk::Operation<sdk::StreamSelectionReceipt>,
+    tokio::task::JoinHandle<()>,
+    Arc<Notify>,
+) {
     let (peer, host, signal) =
         controlled(Fault::SdkNative(super::Case::Reconciliation(case))).await;
     let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
@@ -477,7 +490,6 @@ async fn ready(
         )
         .await
         .unwrap();
-    selector.wait(options()).await.unwrap();
     (client, c, selector, host, signal)
 }
 async fn phase(c: &sdk::Connection, wanted: Phase) -> sdk::NativeReconciliation {
