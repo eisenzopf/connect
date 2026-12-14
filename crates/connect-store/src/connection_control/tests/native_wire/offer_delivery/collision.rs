@@ -105,3 +105,32 @@ async fn a_journaled_name_cannot_be_reused_by_a_different_member_after_restart()
     assert_eq!(state[0].state, "retired");
     Arc::try_unwrap(db).ok().unwrap().close();
 }
+
+#[tokio::test]
+async fn the_ledger_cannot_reserve_a_session_name_even_if_the_publication_has_not_fired() {
+    for ready in [false, true] {
+        let f = Fixture::new();
+        let (db, audience, handle, effect, lease) = original(&f).await;
+        if ready {
+            confirm(&f, &db, audience, handle, effect, &lease).await;
+        }
+        let mut request = f.request(0, "delivery");
+        request.intent.operation_id = format!("different-legacy-{ready}");
+        let conflicting = f.apply(0, request);
+        assert_eq!(
+            f.count("connections"),
+            0,
+            "legacy writer took an accepted Session name, ready={ready}, outcome={conflicting:?}"
+        );
+        assert_eq!(conflicting.err().unwrap().code, "conflict");
+        assert!(lease.current());
+        let public = observed(&f, &f.keys[0]);
+        assert_eq!(public.len(), usize::from(ready));
+        if ready {
+            assert_eq!(public[0].participant_id, f.pids[1]);
+            assert_eq!(public[0].state, "ready");
+        }
+        drop(lease);
+        Arc::try_unwrap(db).ok().unwrap().close();
+    }
+}
