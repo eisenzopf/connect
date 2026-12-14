@@ -23,6 +23,31 @@ impl Session {
         Ok(DirectionObservation { edge, version })
     }
 
+    /// Confirm one external selection in the same owner turn as publication.
+    /// The final check may veto the tentative subscription. Only a new edge
+    /// from this turn is removed. A pre-existing edge keeps its exact lease.
+    pub fn confirm_direction(
+        &mut self,
+        read: &DirectionObservation,
+        selected: impl FnOnce(&DirectedEdgeWitness) -> bool,
+    ) -> Option<DirectedEdgeWitness> {
+        let edge = &*read.edge;
+        if !self.direction_unchanged(read, edge) {
+            return None;
+        }
+        let added = self.subscribe(edge.clone()).ok()?;
+        let witness = self
+            .directed_witness(&edge.source, &edge.receiver, &edge.track)
+            .filter(selected);
+        if added && witness.is_none() {
+            self.remove_edge(edge);
+            // No withdrawal occurred. Preserve this observation for its
+            // caller until drop, exactly as before the tentative insertion.
+            self.observing = Arc::downgrade(&read.edge);
+        }
+        witness
+    }
+
     /// A replacement, removal and restoration, or an explicit withdrawal
     /// even while absent must invalidate the observation. Unrelated routes
     /// can change without preventing this direction from being reconsidered.
@@ -86,6 +111,38 @@ mod tests {
             s.set_programme(&reverse.receiver, &[]).unwrap();
             assert_ne!(s.route_generation(), before);
             assert!(s.direction_unchanged(&observation, &edge));
+        }
+    }
+
+    #[test]
+    fn failed_confirmation_restores_absence_or_keeps_the_prior_generation() {
+        for existing in [false, true] {
+            let (mut s, edge) = fixture();
+            if existing {
+                s.subscribe(edge.clone()).unwrap();
+            }
+            let current = |s: &Session| s.directed_audio_witness(&edge.source, &edge.receiver);
+            let before = current(&s);
+            let read = s.observe_direction(edge.clone()).unwrap();
+            let mut checked = false;
+            assert!(s
+                .confirm_direction(&read, |_| {
+                    checked = true;
+                    false
+                })
+                .is_none());
+            assert!(checked);
+            assert_eq!(
+                current(&s).map(|w| w.generation()),
+                before.as_ref().map(|w| w.generation())
+            );
+            assert!(before.is_none_or(|w| w.current()));
+            assert!(s.direction_unchanged(&read, &edge));
+            drop(read);
+            let next = s.observe_direction(edge.clone()).unwrap();
+            let grant = s.confirm_direction(&next, |_| true).unwrap();
+            assert!(grant.current());
+            assert_eq!(current(&s).unwrap().generation(), grant.generation());
         }
     }
 
