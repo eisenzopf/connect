@@ -27,6 +27,9 @@ impl Job {
 struct Waiting {
     due: BTreeMap<Instant, Vec<Name>>,
     pending: HashMap<Name, Job>,
+    // At most one terminal decision per reserved Live that has not
+    // delivered its intent yet. No timer or background scan.
+    early: HashMap<Name, StoreWork>,
 }
 
 impl Waiting {
@@ -83,10 +86,17 @@ impl Waiting {
             depths.store.fetch_sub(1, Ordering::Relaxed);
             let StoreWork::Effect(slot, effect, _) = &item;
             match effect {
-                Effect::RecordIntent { original, .. }
-                    if self.pending.contains_key(&(*slot, original.clone())) =>
-                {
-                    continue
+                Effect::RecordIntent { original, .. } => {
+                    let name = (*slot, original.clone());
+                    if self.pending.contains_key(&name) {
+                        continue;
+                    }
+                    let settlement = self.early.remove(&name);
+                    return Some(Job {
+                        item,
+                        attempts: 0,
+                        settlement,
+                    });
                 }
                 Effect::Settle { original, .. } => {
                     if let Some(earlier) = self.pending.get_mut(&(*slot, original.clone())) {
@@ -153,6 +163,15 @@ pub(super) async fn store_worker(
                 _ = tokio::time::sleep(DURABLE_RETRY_DELAY) => {}
             }
         };
+        if outcome == DurableOutcome::AwaitingIntent {
+            if let Effect::Settle { original, .. } = &effect {
+                waiting
+                    .early
+                    .entry((slot, original.clone()))
+                    .or_insert(StoreWork::Effect(slot, effect, ticket));
+            }
+            continue;
+        }
         if reservation && outcome == DurableOutcome::Unknown {
             waiting.park(Job {
                 item: StoreWork::Effect(slot, effect, ticket),

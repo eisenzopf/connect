@@ -138,6 +138,17 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     let Some(entry) = live.get_mut(original) else {
                         return DurableOutcome::Refused;
                     };
+                    // Turns release the shard before enqueuing effects.
+                    // Cancellation/expiry can therefore be delivered first.
+                    if !entry.accept_settled && matches!(effect, Effect::Settle { .. }) {
+                        if entry.slot != slot
+                            || entry.reservation.is_none()
+                            || ticket.as_ref().is_none_or(|t| !t.covers(slot, original))
+                        {
+                            return DurableOutcome::Refused;
+                        }
+                        return DurableOutcome::AwaitingIntent;
+                    }
                     let finish = match effect {
                         Effect::Settle { state, .. } => {
                             finish_for(state, entry.result_json.get().cloned())
