@@ -71,7 +71,7 @@ impl Video {
         runtime: &Runtime,
         submit: &mut ReplaceSubmit,
         transport: &EndpointTransport,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Option<Box<Self>>> {
         let request = submit.scope.request.as_ref().ok_or_else(Error::forbidden)?;
         let bridge = OptIn::from_request(request)?.is_some();
         let TransitionIntent::Replace {
@@ -101,7 +101,7 @@ impl Video {
         })?;
         let authority = submit.authority.as_mut().ok_or_else(Error::forbidden)?;
         authority.video = video.reserved.clone();
-        Ok(Some(video))
+        Ok(Some(Box::new(video)))
     }
 
     fn new(

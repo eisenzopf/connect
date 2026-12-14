@@ -30,7 +30,6 @@ pub(super) struct Public {
     pub(super) ready: OnceLock<Receipt>,
     pub(super) signal: Notify,
     pub(super) confirmed: AtomicBool,
-    pub(super) armed: AtomicBool,
     pub(super) captured: std::sync::Mutex<()>,
     sealed: AtomicBool,
 }
@@ -175,13 +174,14 @@ impl Video {
             .map_err(|_| Error::forbidden())?;
         // The anchor and guarded writer are now fixed. This publishes
         // only the challenge. No decoder proof is inferred from it.
-        self.public.armed.store(true, Ordering::Release);
         invoke(root, warm.start()).await?;
         invoke(root, warm.request_initial_picture()).await?;
         root.current()?;
         let mut recovery = warm.recovery_picture_at();
         loop {
             let notified = self.public.signal.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.public.confirmed.load(Ordering::Acquire) {
                 break;
             }
@@ -240,5 +240,32 @@ async fn invoke<'a>(
                 (result, excluded) = metadata_release::recording_async(retry.retry()).await;
             }
         }
+    }
+}
+
+// Read-only observation of the existing Core seal. This cannot prepare,
+// confirm, cancel or advance any resource or weaken an admission deadline.
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    #[doc(hidden)]
+    pub fn sealed_original_video_for_test(&self, record: &str) -> Option<u64> {
+        let root = self
+            .canonical_runtime
+            .get()?
+            .replacer
+            .get()?
+            .native_plan(record)?;
+        let handle = root.prepared.get()?;
+        if handle.intent().operation_id != record
+            || handle.cancellation().is_cancelled()
+            || handle.is_committed()
+        {
+            return None;
+        }
+        let cut = root.video.as_ref()?.public.cut.get()?;
+        if cut.frontier.operation_id() != record || !cut.frontier.requires_final_seal() {
+            return None;
+        }
+        cut.frontier.final_ordinal()
     }
 }
