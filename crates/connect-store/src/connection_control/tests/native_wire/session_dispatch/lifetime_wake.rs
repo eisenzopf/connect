@@ -8,6 +8,7 @@ use tokio::time::timeout;
 enum Change {
     Retirement,
     Member,
+    OtherRole,
     Credential,
     Endpoint,
 }
@@ -17,6 +18,7 @@ impl Change {
         let (sql, key) = match self {
             Self::Retirement => return lease.retire(),
             Self::Member => ("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1", &f.pids[1]),
+            Self::OtherRole => ("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1", &f.pids[2]),
             Self::Endpoint => ("UPDATE endpoints SET verification_state='revoked' WHERE id=?1", &f.endpoints[1]),
             Self::Credential => ("UPDATE credentials SET revoked=1 WHERE id=?1", &f.keys[1]),
         };
@@ -99,6 +101,10 @@ async fn check(change: Change) {
 #[tokio::test]
 async fn the_admitted_session_withdrawal_is_latched() {
     check(Change::Member).await;
+}
+#[tokio::test]
+async fn pending_offer_tracks_the_entire_admitted_session() {
+    check(Change::OtherRole).await;
 }
 #[tokio::test]
 async fn only_the_exact_credential_revocation_is_latched() {

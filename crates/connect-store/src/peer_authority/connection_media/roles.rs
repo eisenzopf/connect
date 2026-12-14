@@ -37,6 +37,9 @@ impl Store {
     ) -> Result<SessionRoleMediaRead> {
         if native.len() + telephone.len() > self.limits().connections
             || native.is_empty() && telephone.is_empty()
+            || native
+                .iter()
+                .any(|n| n.runtime_successor_current().is_some())
         {
             return Err(Error::forbidden());
         }

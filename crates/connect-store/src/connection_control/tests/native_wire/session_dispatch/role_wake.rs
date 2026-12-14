@@ -107,6 +107,36 @@ async fn role_wake_invalidates_old_packets_but_the_new_observer_can_receive() {
     assert!(outgoing.admit().is_err());
     assert!(incoming.admit().is_ok());
     assert!(incoming.packet_epoch().current());
+    {
+        let _held = f.store.connection().unwrap();
+        let current = f
+            .store
+            .try_session_role_media_read(
+                std::slice::from_ref(listener),
+                &[],
+                &f.cid,
+                "session",
+                listener.participant_id(),
+                listener.membership_epoch(),
+            )
+            .unwrap();
+        assert!(current.current());
+        assert_eq!(
+            current
+                .native(listener.runtime_connection_id())
+                .unwrap()
+                .target()
+                .presence_role,
+            "observer"
+        );
+        assert_eq!(
+            f.store
+                .try_native_session_role_hint(listener)
+                .unwrap()
+                .as_deref(),
+            Some("observer")
+        );
+    }
     role(&f, rev + 1, "speaker");
     timeout(Duration::from_secs(1), next).await.unwrap();
     assert!(
@@ -114,4 +144,40 @@ async fn role_wake_invalidates_old_packets_but_the_new_observer_can_receive() {
     );
     assert!(bind(listener.as_ref(), publisher.as_ref()).admit().is_ok());
     assert!(host.current() && guest.current());
+}
+
+#[tokio::test]
+async fn role_projection_requires_the_exact_current_roster_with_the_sql_lane_occupied() {
+    let f = Fixture::new();
+    let writer = open(&f);
+    let [host, guest] = pair(&f, &writer).await;
+    let source = guest.origin();
+    let epoch = source.membership_epoch();
+    let read = |sources: &[Arc<crate::NativeMediaOrigin>], epoch| {
+        f.store.try_session_role_media_read(
+            sources,
+            &[],
+            &f.cid,
+            "session",
+            source.participant_id(),
+            epoch,
+        )
+    };
+    let one = std::slice::from_ref(source);
+    let _held = f.store.connection().unwrap();
+    assert!(read(&[], epoch).is_err());
+    assert!(read(one, epoch + 1).is_err());
+    assert!(read(&[source.clone(), source.clone()], epoch).is_err());
+    assert!(read(std::slice::from_ref(host.origin()), epoch).is_err());
+    let before = read(one, epoch).unwrap();
+    assert!(before.current());
+    host.retire();
+    assert!(!before.current());
+    drop(before);
+    let next = read(one, epoch).unwrap();
+    assert!(next.current());
+    guest.retire();
+    assert!(!next.current());
+    drop(next);
+    assert!(read(one, epoch).is_err());
 }

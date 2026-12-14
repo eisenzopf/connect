@@ -1257,6 +1257,9 @@ impl Store {
         origin: &NativeMediaOrigin,
     ) -> Result<Option<String>> {
         current_owner(self, origin)?;
+        if let Some(active) = origin.session_active() {
+            return Ok(Some(active.facts()?.0.presence_role));
+        }
         let hint = snapshot::peek_map(self, &snapshot::metadata(origin)?.unary, None, |facts| {
             (facts.0.presence_role.clone(), facts.2)
         })?;
