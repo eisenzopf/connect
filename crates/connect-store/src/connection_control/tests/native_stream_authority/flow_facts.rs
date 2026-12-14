@@ -2,6 +2,7 @@
 use super::*;
 mod activation;
 mod end_capacity;
+mod reads;
 struct Observation(crate::NativeConnectionFlowFact);
 impl crate::NativeConnectionFlowObservation for Observation {
     fn observe(&self) -> crate::Result<crate::NativeConnectionFlowFact> {
@@ -187,9 +188,10 @@ fn session_start_failure_rolls_back_readiness_phase_and_journal_then_recovers_on
     };
     let proof = admit(&f, &delivery).unwrap();
     assert_eq!(
-        f.store
+        reads::once(&f, || f
+            .store
             .session_started_with_peer(&f.keys[0], &proof)
-            .unwrap(),
+            .unwrap()),
         original
     );
     drop(proof);
@@ -273,9 +275,10 @@ fn participant_join_failure_is_atomic_and_original_facts_survive_role_changes_an
     };
     let proof = admit(&f, &request).unwrap();
     assert_eq!(
-        f.store
+        reads::once(&f, || f
+            .store
             .session_participant_fact_with_peer(&f.keys[0], &proof)
-            .unwrap(),
+            .unwrap()),
         original
     );
     drop(proof);
@@ -789,7 +792,9 @@ fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceilin
         session_id: origin.session_id().into(),
     };
     let proof = f.admit(&request);
-    let fact = f.store.session_ended_with_peer(&f.keys[0], &proof).unwrap();
+    let fact = reads::once(&f, || {
+        f.store.session_ended_with_peer(&f.keys[0], &proof).unwrap()
+    });
     assert_eq!(fact.reason, "reconnect-grace-expired");
     assert_eq!(fact.reason_code, 408);
     assert!(fact.by_participant.is_none());

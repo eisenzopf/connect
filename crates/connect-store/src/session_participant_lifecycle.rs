@@ -1,8 +1,9 @@
 //! Actual public readiness enters an appearance; last terminal route or explicit
 //! departure leaves it. Pending/replacement Connections preserve the appearance.
+use crate::session_lifecycle::delivery::Delivery;
 use crate::{
-    Actor, AuthorityMode, AuthorityScope, NativeConnectionFlowFact, NativeMediaOrigin,
-    PeerAuthorityGuard, PeerCommand, Store,
+    Actor, AuthorityScope, NativeConnectionFlowFact, NativeMediaOrigin, PeerAuthorityGuard,
+    PeerCommand, Store,
 };
 mod appearance;
 use connect_protocol::{
@@ -235,21 +236,23 @@ fn stored(
         serde_json::from_str(&audience).map_err(|_| Error::storage())?,
     ))
 }
-pub(crate) fn read(
+fn checked(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     sid: &str,
     id: &str,
     live: bool,
-) -> Result<JournalData> {
+) -> Result<(JournalData, Vec<MemberView>)> {
     actor.require("session_get")?;
     crate::audience::require_original(c, actor, cid, ContentKind::Session, sid)?;
     let (data, members) = stored(c, cid, sid, id)?;
     let (_, _, pid, epoch, kind) = fields(&data)?;
     let own = crate::audience::member(c, &actor.identity_id, cid, true)?;
     if !members.iter().any(|m| {
-        m.participant_id == own.participant_id && m.membership_epoch == own.membership_epoch
+        m.identity_id == actor.identity_id
+            && m.participant_id == own.participant_id
+            && m.membership_epoch == own.membership_epoch
     }) || members
         .iter()
         .any(|m| !actor.permits_recipient(&m.identity_id))
@@ -275,7 +278,33 @@ pub(crate) fn read(
             return Err(Error::forbidden());
         }
     }
-    Ok(data)
+    Ok((data, members))
+}
+pub(crate) fn read(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    sid: &str,
+    id: &str,
+    live: bool,
+) -> Result<JournalData> {
+    checked(c, actor, cid, sid, id, live).map(|(fact, _)| fact)
+}
+fn delivery(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    sid: &str,
+    id: &str,
+) -> Result<Delivery<JournalData>> {
+    let (fact, members) = checked(c, actor, cid, sid, id, true)?;
+    Delivery::checked(
+        c,
+        actor,
+        cid,
+        fact,
+        members.iter().map(|m| m.identity_id.as_str()),
+    )
 }
 pub(crate) fn scopes(
     c: &Connection,
@@ -284,16 +313,7 @@ pub(crate) fn scopes(
     sid: &str,
     id: &str,
 ) -> Result<Vec<AuthorityScope>> {
-    read(c, actor, cid, sid, id, true)?;
-    let (_, members) = stored(c, cid, sid, id)?;
-    let mut scopes = crate::authority_admission::conversation_scopes(c, cid, AuthorityMode::Read)?;
-    for member in members {
-        scopes.push(AuthorityScope::identity(
-            &member.identity_id,
-            AuthorityMode::Read,
-        )?);
-    }
-    AuthorityScope::merged(&scopes)
+    delivery(c, actor, cid, sid, id).map(Delivery::scopes)
 }
 impl Store {
     pub fn session_participant_fact_with_peer(
@@ -312,12 +332,6 @@ impl Store {
         let c = self.connection()?;
         self.require_peer_source(&c, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
-        if !self.authority_covers(
-            Self::peer_scopes(proof),
-            &scopes(&c, &actor, conversation_id, session_id, fact_id)?,
-        ) {
-            return Err(Error::forbidden());
-        }
-        read(&c, &actor, conversation_id, session_id, fact_id, true)
+        delivery(&c, &actor, conversation_id, session_id, fact_id)?.release(self, proof)
     }
 }

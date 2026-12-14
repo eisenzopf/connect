@@ -1,11 +1,13 @@
 //! Durable Session activation from verified public Connection observations.
-use crate::{Actor, AuthorityMode, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
+use crate::{Actor, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
 use connect_protocol::{
     events::{SessionActiveConnection, SessionStarted},
     membership::{ContentKind, MemberView},
     Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+pub(crate) mod delivery;
+use delivery::Delivery;
 mod offer;
 use offer::confirmed_capabilities;
 pub(crate) use offer::{Capture, Offered};
@@ -192,19 +194,21 @@ pub(crate) fn stored(
         serde_json::from_str(&audience).map_err(|_| Error::storage())?,
     ))
 }
-pub(crate) fn read(
+fn checked(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     sid: &str,
     live: bool,
-) -> Result<SessionStarted> {
+) -> Result<(SessionStarted, Vec<MemberView>)> {
     actor.require("session_get")?;
     crate::audience::require_original(c, actor, cid, ContentKind::Session, sid)?;
     let (fact, audience) = stored(c, cid, sid)?;
     let own = crate::audience::member(c, &actor.identity_id, cid, true)?;
     if !audience.iter().any(|m| {
-        m.participant_id == own.participant_id && m.membership_epoch == own.membership_epoch
+        m.identity_id == actor.identity_id
+            && m.participant_id == own.participant_id
+            && m.membership_epoch == own.membership_epoch
     }) || audience
         .iter()
         .any(|m| !actor.permits_recipient(&m.identity_id))
@@ -217,7 +221,31 @@ pub(crate) fn read(
             return Err(Error::forbidden());
         }
     }
-    Ok(fact)
+    Ok((fact, audience))
+}
+pub(crate) fn read(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    sid: &str,
+    live: bool,
+) -> Result<SessionStarted> {
+    checked(c, actor, cid, sid, live).map(|(fact, _)| fact)
+}
+fn delivery(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    sid: &str,
+) -> Result<Delivery<SessionStarted>> {
+    let (fact, audience) = checked(c, actor, cid, sid, true)?;
+    Delivery::checked(
+        c,
+        actor,
+        cid,
+        fact,
+        audience.iter().map(|m| m.identity_id.as_str()),
+    )
 }
 pub(crate) fn scopes(
     c: &Connection,
@@ -225,20 +253,7 @@ pub(crate) fn scopes(
     cid: &str,
     sid: &str,
 ) -> Result<Vec<AuthorityScope>> {
-    read(c, actor, cid, sid, true)?;
-    let (_, audience) = stored(c, cid, sid)?;
-    let mut out = crate::authority_admission::conversation_scopes(c, cid, AuthorityMode::Read)?;
-    out.push(AuthorityScope::identity(
-        &actor.identity_id,
-        AuthorityMode::Read,
-    )?);
-    for m in audience {
-        out.push(AuthorityScope::identity(
-            &m.identity_id,
-            AuthorityMode::Read,
-        )?);
-    }
-    AuthorityScope::merged(&out)
+    delivery(c, actor, cid, sid).map(Delivery::scopes)
 }
 impl Store {
     /// Trusted hint template only; actual route delivery authorizes independently.
@@ -267,10 +282,6 @@ impl Store {
         let c = self.connection()?;
         self.require_peer_source(&c, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
-        let needed = scopes(&c, &actor, conversation_id, session_id)?;
-        if !self.authority_covers(Self::peer_scopes(proof), &needed) {
-            return Err(Error::forbidden());
-        }
-        read(&c, &actor, conversation_id, session_id, true)
+        delivery(&c, &actor, conversation_id, session_id)?.release(self, proof)
     }
 }
