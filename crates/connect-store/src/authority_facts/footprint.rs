@@ -341,7 +341,7 @@ impl Known {
         known.insert(text.into(), access.clone());
         access
     }
-    fn forget(&self) {
+    pub(super) fn forget(&self) {
         if let Ok(mut known) = self.0.lock() {
             known.clear();
         }

@@ -248,6 +248,14 @@ pub(crate) struct Change(
     Vec<(Key, Fact)>,
 );
 impl Change {
+    /// A real schema upgrade during connection setup is fenced by the
+    /// verified installation owner, before normal SQL Units can run here.
+    pub(crate) fn schema(owner: Arc<InstallationOwnership>) -> [Self; 2] {
+        let authority = Self::begin(Some(owner.clone()), Kind::Authority);
+        let state = Self::begin(Some(owner.clone()), Kind::State);
+        owner.facts().known().forget();
+        [authority, state]
+    }
     pub(crate) fn begin(owner: Option<Arc<InstallationOwnership>>, kind: Kind) -> Self {
         match &owner {
             // A poisoned map stays unused, so every read goes to SQL.

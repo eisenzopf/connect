@@ -207,8 +207,19 @@ impl NativeReplacementOrigin {
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("connection.replace")?;
         if row.is_native_replacement() {
-            let exact:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND n.expires_at>?5 AND o.lease_expires_at=n.expires_at)", params![self.record,self.credential,self.runtime,self.digest,crate::now()], |r|r.get(0))?;
-            if !exact || row.state() != OperationState::Preparing {
+            let expires_at: Option<i64> = crate::authority_facts::row(
+                c,
+                "SELECT /*rows of operation ?1*/ n.expires_at
+                 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
+                 WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3
+                 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner
+                 AND o.lease_expires_at=n.expires_at",
+                params![self.record, self.credential, self.runtime, self.digest],
+                |record| record.get(0),
+            )?;
+            if expires_at.is_none_or(|expiry| crate::now() >= expiry)
+                || row.state() != OperationState::Preparing
+            {
                 return Err(Error::forbidden());
             }
         } else {

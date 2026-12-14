@@ -38,6 +38,7 @@ pub(crate) fn ensure(
     if !owner.current() {
         return Err(Error::forbidden());
     }
+    let _schema = crate::authority_facts::Change::schema(owner);
     let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
         .map_err(|_| Error::storage())?;
     install(&tx)?;

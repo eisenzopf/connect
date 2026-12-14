@@ -943,7 +943,6 @@ impl Store {
         let media_authorization = authority.media_snapshot_registry()?;
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
-        authority_writer_boundary.register(&connection)?;
         journal_append::register(&connection)?;
         transitions::handoff_model::register(&connection)?;
         let acquire_schema_owner = || match runtime_ownership.permit(path)? {
@@ -957,6 +956,12 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
         authority_facts::install_triggers(&connection)?;
+        // The TEMP triggers above issue connection-local DDL before an SQL
+        // Unit exists. Installing commit hooks earlier would report those
+        // commits as an unidentified writer in every open installation.
+        // Schema upgrades have their own owner. Register all row guards
+        // and transaction hooks before exposing this connection.
+        authority_writer_boundary.register(&connection)?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
