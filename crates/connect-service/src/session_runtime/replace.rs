@@ -722,12 +722,11 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let outcome = entry.owed.clone().unwrap_or(outcome);
             (accepted, entry.recipients.clone(), outcome)
         };
-        let body = match &outcome {
-            Finish::Completed { result_json } => result_json.clone(),
-            Finish::Failed { problem } => serde_json::json!({ "code": problem.code() }).to_string(),
-            Finish::ExpiredAfterTeardown => serde_json::json!({ "code": "expired" }).to_string(),
-            Finish::Interrupted => serde_json::json!({ "code": "interrupted" }).to_string(),
-            Finish::Cancelled | Finish::Unknown => "{}".into(),
+        // The result belongs to the operation once. Every delivery shares
+        // a compact note, independent of the size of the result.
+        let body: Arc<str> = match outcome.code() {
+            Some(code) => serde_json::json!({ "code": code }).to_string().into(),
+            None => "{}".into(),
         };
         let journal: Vec<JournalNote> = recipients
             .into_iter()

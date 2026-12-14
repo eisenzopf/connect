@@ -294,7 +294,7 @@ fn an_invalid_journal_payload_rolls_back_the_terminal_fact() {
     let f = fixture();
     let accepted = accept(&f.sink, "op-broken");
     let invalid = JournalNote {
-        body_json: "{".to_owned(),
+        body_json: "{".into(),
         ..note(&owner())
     };
     assert_eq!(
