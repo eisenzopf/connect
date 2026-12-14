@@ -26,6 +26,7 @@ impl Lookup for DurableBinding {
             }
             durable::Command::ConnectionOffer
             | durable::Command::ConnectionEnd
+            | durable::Command::ConnectionUpdate
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe => {
                 RuntimeObservation::Offer(offer_journal::Observation::stored(key, id, row)?)

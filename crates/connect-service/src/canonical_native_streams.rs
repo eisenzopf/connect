@@ -1,6 +1,7 @@
 //! Native controls retain exact wire intent and owned effect custody.
 pub(crate) mod control;
 pub(crate) mod end;
+mod quality;
 mod selection;
 mod subscription_resources;
 use connect_protocol::{
@@ -68,6 +69,11 @@ impl Runtime {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
             let outcome = match a.envelope().kind() {
                 "connection.end" => self.session_end(a, physical, &credential).await,
+                "connection.update"
+                    if intent(a.envelope()).is_ok_and(|w| w.quality_interval_ms().is_some()) =>
+                {
+                    self.session_quality(a, physical, &credential).await
+                }
                 "stream.subscribe" | "stream.unsubscribe" => {
                     self.session_selection(a, physical, &credential).await
                 }

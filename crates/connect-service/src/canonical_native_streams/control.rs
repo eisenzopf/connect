@@ -121,6 +121,16 @@ impl Armed {
         Ok(&prior.scope)
     }
 
+    pub(super) fn deadline(&self) -> Instant {
+        let remaining = self
+            .prepared
+            .expires_at()
+            .saturating_mul(1000)
+            .saturating_sub(chrono::Utc::now().timestamp_millis())
+            .max(0) as u64;
+        Instant::now() + Duration::from_millis(remaining)
+    }
+
     pub(crate) fn committing(&mut self) -> Result<()> {
         self.slot.dispatch(&self.prepared)?;
         if let Err(error) = self.registered.committing() {
@@ -141,6 +151,14 @@ impl Armed {
             .registered
             .status(&query(&self.prepared.intent().operation_id))?;
         match result.state {
+            OperationState::Completed if self.prepared.intent().command == Command::Update => {
+                let interval = result
+                    .result
+                    .as_ref()
+                    .and_then(|value| value["quality_interval_ms"].as_u64())
+                    .ok_or_else(Error::storage)?;
+                self.slot.confirm_quality(&self.prepared, interval)?;
+            }
             OperationState::Completed if self.prepared.intent().command != Command::End => {
                 let observed: SelectionObservation =
                     serde_json::from_value(result.result.clone().ok_or_else(Error::storage)?)
