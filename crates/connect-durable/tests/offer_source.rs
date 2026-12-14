@@ -109,6 +109,7 @@ async fn partial_or_mistyped_offer_subjects_are_never_an_authorization() {
     let sql = Connection::open(&path).unwrap();
     for (damage, restore) in [
         ("command=2", "command=1"),
+        ("replacement_transport=2", "replacement_transport=NULL"),
         ("retained_identity='other'", "retained_identity=NULL"),
         (
             "candidate_connection_id='target'",
@@ -159,4 +160,91 @@ async fn partial_or_mistyped_offer_subjects_are_never_an_authorization() {
         );
     }
     d.close();
+}
+
+fn signal() -> EffectIntent<'static> {
+    EffectIntent {
+        provider: Provider::DeviceSignal,
+        provider_ref: None,
+    }
+}
+
+#[tokio::test]
+async fn only_the_original_committed_device_signal_can_dispatch_once() {
+    let d = open(&db("device-dispatch"));
+    let fx = fixture(&d).await;
+    let other = open(&db("device-other"));
+    let begin = d
+        .write(move |tx| {
+            let input = AcceptIntent {
+                expires_at: Some(i64::MAX),
+                ..original(fx)
+            };
+            let h = accepted(tx.accept_with_source(input, Some(&source(9)))?);
+            tx.begin_effect_kept(&h, signal())
+        })
+        .await
+        .unwrap();
+    let (h, key) = begin.value;
+    assert_eq!(begin.cost.data_statements(), 3);
+    assert!(other.claim_offer(&h, key).is_err());
+    let claim = d.claim_offer(&h, key).unwrap();
+    assert!(claim.issued_by(&d));
+    assert!(!claim.issued_by(&other));
+    assert_eq!(claim.operation_id(), b"one-offer");
+    assert_eq!(claim.source(), &source(9));
+    assert_eq!(claim.journal(), 37);
+    assert_eq!(claim.owner(), fx.owner);
+    assert_eq!(claim.expires_at(), i64::MAX);
+    assert_eq!(claim.record_id(), d.ids().encode(h.op()));
+    assert!(d.claim_offer(&h, key).is_err());
+}
+
+#[tokio::test]
+async fn uncommitted_signal_cannot_escape_even_when_the_same_key_and_name_are_reused() {
+    let d = open(&db("device-rollback"));
+    let fx = fixture(&d).await;
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let d = std::sync::Arc::new(d);
+    let worker = d.clone();
+    let job = tokio::spawn(async move {
+        worker
+            .write(move |tx| {
+                let input = AcceptIntent {
+                    expires_at: Some(i64::MAX),
+                    ..original(fx)
+                };
+                let h = accepted(tx.accept_with_source(input, Some(&source(9)))?);
+                send.send(tx.begin_effect_kept(&h, signal())?).unwrap();
+                wait.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                tx.fault_abort_transaction();
+                Ok(())
+            })
+            .await
+    });
+    let (leaked, key) = recv.await.unwrap();
+    assert!(d.claim_offer(&leaked, key).is_err());
+    release.send(()).unwrap();
+    assert!(job.await.unwrap().is_err());
+    let replacement = d
+        .write(move |tx| {
+            let input = AcceptIntent {
+                expires_at: Some(i64::MAX),
+                ..original(fx)
+            };
+            let h = accepted(tx.accept_with_source(input, Some(&source(9)))?);
+            tx.begin_effect_kept(&h, signal())
+        })
+        .await
+        .unwrap();
+    assert_eq!(leaked.op(), replacement.value.0.op());
+    assert_eq!(key, replacement.value.1);
+    assert!(d.claim_offer(&leaked, key).is_err());
+    assert!(d
+        .write(move |tx| tx.finish(leaked, Outcome::Succeeded(None)))
+        .await
+        .is_err());
+    assert!(d.claim_offer(&replacement.value.0, key).is_ok());
 }

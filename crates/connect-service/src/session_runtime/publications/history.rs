@@ -1,6 +1,7 @@
 //! Reconstruct historical observations only. A durable success describes
 //! a physical generation that belonged to an earlier process or ended call.
 use super::*;
+mod adapter;
 use crate::canonical_runtime::Runtime;
 use connect_durable as durable;
 use connect_protocol::replacement_activation::{
@@ -45,6 +46,8 @@ struct Receipt {
     retired_connection_ids: [String; 1],
     retained_connection_ids: [String; 1],
     native_activation: NativeActivationBoundary,
+    webrtc_public_video_phase: Option<Box<connect_protocol::webrtc_public_video_phase::Phase>>,
+    webrtc_public_video_bridge: Option<Box<connect_protocol::webrtc_public_video_bridge::Snapshot>>,
 }
 
 fn decode(
@@ -80,8 +83,8 @@ fn decode(
         || proof.source_connection_id != receipt.replaces
         || proof.target_connection_id != receipt.connection_id
         || proof.target_generation != receipt.generation
-        || !matches!(proof.audience, NativeActivationAudience::Public { .. })
         || proof.validate().is_err()
+        || !adapter::matches(scope, &receipt)
     {
         return Err(invalid());
     }

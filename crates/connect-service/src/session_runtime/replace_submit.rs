@@ -253,6 +253,7 @@ pub(crate) fn admission(
             conversation: old.conversation.to_string(),
             conversation_k,
             authority: Some(super::durable_sink::ReplacementAuthority {
+                transport: None,
                 actor_participant_id: participant.as_str().to_owned(),
                 actor_epoch: old.membership_epoch.ok_or_else(Error::forbidden)?,
                 initiator_identity: old

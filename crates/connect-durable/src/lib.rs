@@ -106,6 +106,8 @@ pub mod journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;
+mod offer_dispatch;
+pub use offer_dispatch::{OfferDispatch, offer_audience_digest};
 mod video_reservation;
 pub use operation_source::{
     OfferAuthority, OperationAuthority, OperationSource, ReplacementAuthority,
@@ -120,7 +122,7 @@ pub use call_records::{AnsweredCall, CallAnswered, CallRecord};
 pub use check::MAX_KEY_BYTES;
 pub use codes::{
     Capacity, CapacityKind, Command, Direction, EffectState, EndReason, EventKind, FailureCode,
-    InvitationState, KeyKind, OperationState, Provider, ResourceKind, Role, SourceKind, CAPACITY,
+    InvitationState, KeyKind, OperationState, Provider, ReplacementTransport, ResourceKind, Role, SourceKind, CAPACITY,
 };
 pub use external_effects::{idempotency_key, EffectIntent, EffectRecord, Settlement};
 pub use ids::IdCodec;
