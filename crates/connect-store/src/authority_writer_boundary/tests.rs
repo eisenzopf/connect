@@ -371,6 +371,11 @@ fn native_flow_phase_and_join_projection_preserve_permissions_but_control_mutati
         c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES(?1,?2,'part_flow','participant')", rusqlite::params![cid, fixture.identity]).unwrap();
         c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES(?1,?2,?3,?3,'accepted','[\"audio\"]',100,100)", rusqlite::params![sid,cid,fixture.identity]).unwrap();
         c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default','part_flow',1,'participant','present')", rusqlite::params![sid,cid]).unwrap();
+        // A public observation is now bound to a named attachment. Seed it
+        // under writer custody. The following interval only observes it.
+        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('boundary-device',?1,'tnt_default','fixture','fixture')",[&fixture.identity]).unwrap();
+        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('boundary-endpoint',?1,'tnt_default','boundary-device','webrtc','fixture-address','[\"audio\"]','verified','fixture-proof',?2)",rusqlite::params![fixture.identity,crate::now()]).unwrap();
+        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('original_observed_connection',?1,'part_flow',1,?2,'tnt_default','boundary-endpoint',1,'active',?3,?4,'{}')",rusqlite::params![sid,fixture.identity,fixture.store.runtime_epoch(),crate::now()]).unwrap();
     }
     drop(writer);
     let read = fixture
@@ -395,6 +400,21 @@ fn native_flow_phase_and_join_projection_preserve_permissions_but_control_mutati
                 |r| r.get(0),
             )
             .unwrap();
+        assert_eq!(
+            crate::session_participant_lifecycle::observed_join(
+                &c,
+                &fixture.store,
+                cid,
+                sid,
+                "part_flow",
+                1,
+                "foreign_connection",
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .unwrap_err()
+            .code,
+            "forbidden"
+        );
         crate::session_participant_lifecycle::observed_join(
             &c,
             &fixture.store,

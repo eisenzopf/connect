@@ -4,6 +4,7 @@ use crate::{
     Actor, AuthorityMode, AuthorityScope, NativeConnectionFlowFact, NativeMediaOrigin,
     PeerAuthorityGuard, PeerCommand, Store,
 };
+mod appearance;
 use connect_protocol::{
     events::{
         JournalData, SessionJoinedParticipant, SessionParticipantJoined, SessionParticipantLeft,
@@ -138,19 +139,10 @@ pub(crate) fn observed_join(
     connection: &str,
     at: i64,
 ) -> Result<()> {
-    let joined:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_connected_presence WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='joined')",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if joined {
+    let Some((subject, participant)) = appearance::join(c, cid, sid, pid, epoch, connection, at)?
+    else {
         return Ok(());
-    }
-    let identity: String = c
-        .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1",
-            [pid],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let subject = crate::audience::member(c, &identity, cid, true)?;
-    let (kind,role,name):(String,String,String)=c.query_row("SELECT p.kind,sp.role,COALESCE(i.display_name,i.alias) FROM participants p JOIN identities i ON i.id=p.identity_id JOIN session_participants sp ON sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE sp.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND sp.state='present' AND p.active=1",params![sid,pid,epoch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+    };
     c.execute(
         "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
         params![sid, crate::now()],
@@ -160,14 +152,7 @@ pub(crate) fn observed_join(
         fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
         session: crate::session_control::view(c, cid, sid)?,
         membership_epoch: epoch,
-        participant: SessionJoinedParticipant {
-            participant_id: pid.into(),
-            identity_id: subject.identity_id.clone(),
-            kind: serde_json::from_value(serde_json::json!(kind)).map_err(|_| Error::storage())?,
-            role,
-            display_name: name,
-            joined_at: at / 1000,
-        },
+        participant,
         via_connection: connection.into(),
     });
     append(c, store, data, &subject)
@@ -284,7 +269,7 @@ pub(crate) fn reconcile(
             .filter(|(target, _)| *target == pid || *target == "*")
             .map(|(_, r)| r)
             .unwrap_or("all-connections-ended");
-        let _ = original;
+        appearance::leave(original, cid, sid, &pid, epoch, &old, !admitted || !live)?;
         c.execute(
             "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
             params![sid, crate::now()],

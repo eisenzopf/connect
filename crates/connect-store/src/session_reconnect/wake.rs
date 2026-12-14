@@ -21,7 +21,7 @@ pub enum Reconnect {
 
 enum Work {
     Wait(Reconnect),
-    Reconcile(String),
+    Reconcile(String, Option<i64>),
 }
 
 impl Store {
@@ -57,7 +57,7 @@ impl Store {
             if matches!(state.as_str(), "accepted" | "ready") {
                 return Ok(
                     if crate::session_lifecycle::can_activate(tx, self, &cid, sid)? {
-                        Work::Reconcile(cid)
+                        Work::Reconcile(cid, deadline)
                     } else {
                         Work::Wait(Reconnect::Idle)
                     },
@@ -69,23 +69,24 @@ impl Store {
             let (departed, appearance) =
                 crate::session_participant_lifecycle::appearance_wake(tx, self, sid)?;
             if departed {
-                return Ok(Work::Reconcile(cid));
+                return Ok(Work::Reconcile(cid, deadline));
             }
             let now = chrono::Utc::now().timestamp_millis();
             let grace = match (connected_now(tx, self, sid)?, deadline) {
                 (true, None) => None,
-                (false, Some(at)) if at > now => Some(at),
+                (false, Some(at)) if chart::in_time(now, at) => Some(at),
                 (false, Some(_)) => match negotiation_until(tx, self, sid)? {
                     Some(until) if until > now => Some(until),
-                    _ => return Ok(Work::Reconcile(cid)),
+                    _ => return Ok(Work::Reconcile(cid, deadline)),
                 },
-                _ => return Ok(Work::Reconcile(cid)),
+                _ => return Ok(Work::Reconcile(cid, deadline)),
             };
             Ok(Work::Wait(
                 match grace.into_iter().chain(appearance).min() {
                     Some(millis) => Reconnect::At {
                         millis,
-                        claim: appearance.is_some() || deadline.is_some_and(|at| at <= now),
+                        claim: appearance.is_some()
+                            || deadline.is_some_and(|at| !chart::in_time(now, at)),
                     },
                     None => Reconnect::Idle,
                 },
@@ -98,14 +99,14 @@ impl Store {
     pub fn reconnect_turn(&self, sid: &str) -> Result<Reconnect> {
         match self.reconnect_work(sid)? {
             Work::Wait(wait) => Ok(wait),
-            Work::Reconcile(cid) => {
-                if self.reconcile_session_reconnect(&cid, sid)? {
+            Work::Reconcile(cid, deadline) => {
+                if self.reconcile_loss(&cid, sid, Some(deadline))? {
                     return Ok(Reconnect::Ended { conversation: cid });
                 }
                 // Re-arm from the committed loss instant, never from a retry.
                 match self.reconnect_work(sid)? {
                     Work::Wait(wait) => Ok(wait),
-                    Work::Reconcile(_) => Err(Error::new(
+                    Work::Reconcile(..) => Err(Error::new(
                         "authority-busy",
                         "Session changed during reconnection",
                     )),
