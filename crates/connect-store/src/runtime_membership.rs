@@ -41,6 +41,7 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    enrollment: OnceLock<Generation>,
 }
 
 impl Session {
@@ -85,7 +86,10 @@ struct Installed {
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
-pub(crate) type Suspended = HashMap<String, Arc<()>>;
+pub(crate) struct Ticket {
+    membership: bool,
+}
+pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
 impl Index {
     /// None means no active projection. Historical SQL must positively prove
@@ -145,12 +149,16 @@ impl Index {
         epoch: u64,
         count: usize,
     ) -> Result<Generation> {
-        self.resolve(sid, |session| {
-            session.view.session.conversation_id == conversation
-                && session
+        self.inspect(sid, |session| {
+            if session.view.session.conversation_id != conversation
+                || !session
                     .original
                     .get(participant)
                     .is_some_and(|m| m.active && m.epoch == epoch && m.enrolled == count)
+            {
+                return Err(Error::forbidden());
+            }
+            Ok(session.enrollment.get_or_init(Generation::default).clone())
         })?
         .ok_or_else(Error::forbidden)
     }

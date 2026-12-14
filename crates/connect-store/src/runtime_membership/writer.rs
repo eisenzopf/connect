@@ -5,6 +5,23 @@ use super::*;
 use rusqlite::Connection;
 
 impl Session {
+    fn refresh_enrollment(&mut self, observed: &Session) -> bool {
+        if self.original.len() != observed.original.len()
+            || !self.original.iter().all(|(pid, m)| {
+                observed.original.get(pid).is_some_and(|n| {
+                    n.identity == m.identity && n.epoch == m.epoch && n.active == m.active
+                })
+            })
+        {
+            return false;
+        }
+        for (pid, m) in &mut self.original {
+            m.enrolled = observed.original[pid].enrolled;
+        }
+        self.enrollment.take();
+        true
+    }
+
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
         ["conversation", "conversation-view"]
             .into_iter()
@@ -60,15 +77,19 @@ impl Index {
         let Some(index) = self.0.get() else {
             return Ok(());
         };
-        let mut touched = BTreeSet::new();
+        let mut touched = std::collections::BTreeMap::new();
         {
             let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
                 if let Some(sid) = key.membership_session() {
-                    touched.insert(sid.to_owned());
+                    touched.insert(sid.to_owned(), true);
+                } else if let Some(sid) = key.enrollment_session() {
+                    if entries.sessions.contains_key(sid) {
+                        touched.entry(sid.to_owned()).or_insert(false);
+                    }
                 }
                 if let Some(ids) = entries.dependents.get(key) {
-                    touched.extend(ids.iter().map(|id| id.to_string()));
+                    touched.extend(ids.iter().map(|id| (id.to_string(), true)));
                 }
             }
         }
@@ -77,17 +98,26 @@ impl Index {
         }
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
-        for sid in touched {
+        for (sid, membership) in touched {
             if entries.suspended.len() as u64 >= index.limits.sessions
                 && !entries.suspended.contains_key(&sid)
             {
                 return Err(load::capacity());
             }
+            // A later writer must not downgrade an unresolved membership
+            // change into an enrollment-only refresh.
+            let membership =
+                membership || entries.suspended.get(&sid).is_some_and(|t| t.membership);
             if let Some(current) = entries.sessions.get(sid.as_str()) {
-                current.suspend_presence();
-                retired.invalidate(&current.generation);
+                if let Some(roster) = current.enrollment.get() {
+                    retired.invalidate(roster);
+                }
+                if membership {
+                    current.suspend_presence();
+                    retired.invalidate(&current.generation);
+                }
             }
-            let ticket = Arc::new(());
+            let ticket = Arc::new(Ticket { membership });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -116,8 +146,20 @@ impl Index {
             {
                 continue;
             }
-            let previous = entries.remove(&id, &mut retired);
             entries.suspended.remove(&id);
+            if !ticket.membership {
+                // The same indexed read covers enrollment and membership.
+                // An unpublished adapter or retirement cannot retroactively
+                // invalidate another offer's frozen original Session.
+                if let (Some(current), Ok(Some(observed))) =
+                    (entries.sessions.get_mut(id.as_str()), &next)
+                {
+                    if current.refresh_enrollment(observed) {
+                        continue;
+                    }
+                }
+            }
+            let previous = entries.remove(&id, &mut retired);
             // Missing active entries fail closed. A failed read can never
             // install a partial audience or retain the prior generation.
             let installed = next.and_then(|value| match value {
