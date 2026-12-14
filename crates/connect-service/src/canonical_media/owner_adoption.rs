@@ -158,6 +158,17 @@ impl Successor {
             return Err(error);
         }
         started.start.unregister();
+        // The RTC adapter already owns a transport worker. The native
+        // signed preparation was a short control and needs a custodian.
+        if !matches!(
+            root.endpoint.transport,
+            connect_protocol::provisioning::EndpointTransport::Webrtc
+        ) {
+            if let Err(error) = root.follow_native_successor(entry.clone()) {
+                runtime.media.remove_incarnation(&root.candidate, entry);
+                return Err(error);
+            }
+        }
         Ok(observation)
     }
 

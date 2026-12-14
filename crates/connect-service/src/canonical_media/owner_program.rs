@@ -67,6 +67,7 @@ struct Direction {
     to: AttachmentId,
     track: TrackId,
     granted: OnceLock<DirectedEdgeWitness>,
+    source_role: Option<connect_store::SessionLifetime>,
     retained: Weak<Connection>,
     successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
@@ -97,6 +98,10 @@ impl Successor {
 impl Direction {
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
+            && self
+                .source_role
+                .as_ref()
+                .is_none_or(|g| g.publication_direction_current())
             && self.successor.current()
             && self.retained.upgrade().is_some_and(|remote| {
                 !remote.physical_retirement.peer_ended()

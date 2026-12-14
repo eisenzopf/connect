@@ -38,6 +38,7 @@ mod owner_continuation;
 mod owner_final_current;
 mod owner_cut;
 mod owner_adoption;
+mod owner_custody;
 mod owner_execution;
 mod owner_retirement;
 mod owner_turn;
@@ -1233,6 +1234,7 @@ impl Policy {
         drop(entries);
         self.remove_private_rtp_member(id);
         if let Some(connection) = removed {
+            connection.origin.retire_runtime_successor();
             connection.physical_retirement.changed.notify_waiters();
             self.project_detach(&connection);
         }
