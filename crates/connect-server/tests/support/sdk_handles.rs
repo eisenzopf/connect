@@ -11,6 +11,8 @@ mod events;
 mod invitations;
 #[path = "sdk_handles/media.rs"]
 mod media;
+#[path = "sdk_handles/media_checks.rs"]
+mod media_checks;
 #[path = "sdk_handles/media_ipc.rs"]
 mod media_ipc;
 #[path = "sdk_handles/raw.rs"]
@@ -21,6 +23,8 @@ mod receipts;
 mod reconciliations;
 #[path = "sdk_handles/runtime_controls.rs"]
 mod runtime_controls;
+#[path = "sdk_handles/selection_packets.rs"]
+mod selection_packets;
 #[path = "sdk_handles/selections.rs"]
 mod selections;
 #[path = "sdk_handles/stream_metadata.rs"]
