@@ -93,6 +93,7 @@ fn signed_and_http_replacement_operations_hold_the_exact_original_until_reply() 
             .admit_runtime_peer(&request, &wait(), &original)
             .unwrap();
         assert!(guard.current());
+        assert!(guard.runtime_session_witness().is_none());
         assert_eq!(guard.replacement_record(), Some("original"));
         assert_eq!(guard.key_id(), "key");
         assert!(f

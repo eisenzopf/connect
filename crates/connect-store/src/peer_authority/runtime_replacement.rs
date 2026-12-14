@@ -6,7 +6,9 @@ use connect_protocol::membership::ContentKind;
 use connect_protocol::transitions::id;
 
 mod target;
+mod witness;
 pub use target::RuntimeTarget;
+pub use witness::RuntimeSessionWitness;
 
 pub struct RuntimeReplacement {
     pub tenant: String,

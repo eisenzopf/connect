@@ -34,7 +34,9 @@ pub(crate) fn native_offer_activation_scopes(
 pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
-pub use runtime_replacement::{RuntimeOperationGuard, RuntimeReplacement, RuntimeTarget};
+pub use runtime_replacement::{
+    RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+};
 mod native_streams;
 #[cfg(feature = "test-support")]
 pub(crate) mod read_wait;

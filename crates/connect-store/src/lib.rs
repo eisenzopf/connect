@@ -158,7 +158,9 @@ pub use peer_authority::{
     SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
-pub use peer_authority::{RuntimeOperationGuard, RuntimeReplacement, RuntimeTarget};
+pub use peer_authority::{
+    RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+};
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
 mod provider_chat_context;
@@ -176,9 +178,9 @@ pub use incoming_contacts::SmsObservation;
 mod provider_message_endpoints;
 mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
+mod endpoint_directory;
 mod provisioning;
 mod runtime_membership;
-mod endpoint_directory;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 #[cfg(feature = "test-support")]
 pub mod provisioning_fixture;
