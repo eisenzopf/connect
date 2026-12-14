@@ -48,8 +48,8 @@ impl NativeDataWriter {
     pub(super) fn from_origin(origin: &NativeMediaOrigin) -> Self {
         Self {
             attempt: match &origin.attempt {
-                NativeMediaAdmission::Session(active) => Target::Session {
-                    record: active.record.clone(),
+                NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_) => Target::Session {
+                    record: origin.offer_record_id().to_owned(),
                 },
                 other => Target::Ledger(other.clone()),
             },

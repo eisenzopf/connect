@@ -55,7 +55,10 @@ impl NativeMediaOrigin {
         if actor.identity_id != member.identity_id
             || !actor.permits("session_get")
             || !actor.permits_recipient(&active.actor.identity_id)
-            || !active.audience.addressed_to(member)
+            || !active
+                .audience
+                .offer()
+                .is_some_and(|a| a.addressed_to(member))
             || !active.presence.active()
             || !active.current()
             || active.phase.load(Ordering::Acquire) != READY
@@ -82,6 +85,7 @@ impl NativeMediaOrigin {
     ) -> Option<&Arc<Active>> {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => Some(active),
+            NativeMediaAdmission::Runtime(runtime) => runtime.activated.published(),
             _ => None,
         }
     }
@@ -94,12 +98,26 @@ impl Active {
         target: &NativeMediaOrigin,
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
+        self.require_sender(store, target, proof)?;
+        if !matches!(&proof.request.command,PeerCommand::NativeConnectionOffer(i) if i==&target.intent)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    fn require_sender(
+        &self,
+        store: &Store,
+        target: &NativeMediaOrigin,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
         let issuer = proof.offer_issuer.as_deref().ok_or_else(Error::forbidden)?;
         let witness = proof.runtime_offer_witness().ok_or_else(Error::forbidden)?;
         if !self.current()
             || !witness.current_in(store)
             || !target.owner.ptr_eq(&Arc::downgrade(&proof._owner))
-            || !matches!(&proof.request.command,PeerCommand::NativeConnectionOffer(i) if i==&target.intent)
+            || !proof.current()
             || proof.native_member() != Some((target.participant_id(), target.membership_epoch()))
             || target.binding.credentials.last() != proof.request.credentials.last()
             || issuer.actor.identity_id != self.actor.identity_id
@@ -237,6 +255,24 @@ impl SessionOfferLease {
         {
             return Err(Error::forbidden());
         }
-        self.active.require_peer(store, origin, proof)
+        self.active.require_sender(store, origin, proof)?;
+        let PeerCommand::NativeConnectionOffer(retry) = &proof.request.command else {
+            return Err(Error::forbidden());
+        };
+        let original = &origin.intent;
+        if retry.operation_id != original.operation_id
+            || retry.connection_id != original.connection_id
+            || retry.session_id != original.session_id
+            || retry.conversation_id != original.conversation_id
+        {
+            return Err(Error::forbidden());
+        }
+        if retry != original {
+            return Err(Error::new(
+                "conflict",
+                "Different intent for the same pending offer",
+            ));
+        }
+        Ok(())
     }
 }

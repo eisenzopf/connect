@@ -22,10 +22,12 @@ impl Key {
                 | "session-participant"
                 | "session-audience"
                 | "session-presence"
-                | "owner-session"
                 | "session-view"
         )
         .then_some(&self.id)
+    }
+    pub(crate) fn enrollment_session(&self) -> Option<&str> {
+        (self.relation == "owner-session").then_some(&self.id)
     }
     pub(crate) fn endpoint_id(&self) -> Option<&str> {
         (self.relation == "endpoint").then_some(&self.id)

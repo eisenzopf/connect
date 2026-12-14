@@ -116,6 +116,7 @@ pub(in crate::canonical_media) struct Custody {
     pub(in crate::canonical_media) before_activation: Option<crate::canonical_native::Reply>,
     cancel: CancellationToken,
     physical: CancellationToken,
+    endpoint: Weak<Physical>,
     deadline: Instant,
 }
 
@@ -123,7 +124,7 @@ impl Custody {
     pub(in crate::canonical_media) fn new(
         root: &Arc<NativeMove>,
         start: &Start,
-        physical: &Physical,
+        physical: &Arc<Physical>,
         binding: Arc<WebRtcPhysicalBinding>,
         deadline: Instant,
         before_activation: Option<crate::canonical_native::Reply>,
@@ -151,6 +152,7 @@ impl Custody {
             before_activation,
             cancel: root.cancel.clone(),
             physical: physical.lifetime.clone(),
+            endpoint: Arc::downgrade(physical),
             deadline,
         }
     }
@@ -163,7 +165,15 @@ impl Custody {
             }
             // The move's deadline and initiating credential cannot expire
             // an adopted peer. Its own transport and origin now fence it.
-            std::future::pending::<()>().await;
+            let Some(endpoint) = self.endpoint.upgrade() else {
+                return;
+            };
+            let Some(entry) = self.source.installed.get().and_then(Weak::upgrade) else {
+                return;
+            };
+            runtime
+                .follow_installed_successor(&self.source.id, &entry, &endpoint)
+                .await;
         };
         tokio::select! {biased;
             _=runtime.stop.cancelled()=>{},
@@ -214,7 +224,9 @@ impl Custody {
             .map_err(|_| Error::new("cleanup-unconfirmed", "Original RTC route did not retire"));
         if let Some(entry) = self.source.installed.get().and_then(Weak::upgrade) {
             entry.physical_retirement.before_detach(&runtime.stop).await;
-            runtime.media.remove_physical(id, &entry.physical_retirement);
+            runtime
+                .media
+                .remove_physical(id, &entry.physical_retirement);
         }
         result.and(route)
     }

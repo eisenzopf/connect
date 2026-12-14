@@ -41,7 +41,7 @@ impl Store {
             || native.is_empty() && telephone.is_empty()
             || native
                 .iter()
-                .any(|n| n.runtime_successor_current().is_some())
+                .any(|n| n.runtime_successor_current().is_some() && n.session_active().is_none())
         {
             return Err(Error::forbidden());
         }

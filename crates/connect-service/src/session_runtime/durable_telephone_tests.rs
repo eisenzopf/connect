@@ -186,3 +186,32 @@ fn an_ambiguous_sip_begin_cannot_grant_a_dial_or_a_different_provider() {
         assert_eq!(f.entries().len(), 1);
     }
 }
+
+#[test]
+fn a_lost_native_finish_preserves_exactly_one_installation_receipt() {
+    let f = fixture();
+    let accepted = accept(&f.sink, "native-ack");
+    f.sink
+        .begin_external(&accepted, &takeover("native-ack"))
+        .unwrap();
+    let completed = Finish::Completed {
+        result_json: r#"{"generation":2}"#.into(),
+    };
+    let finish = |outcome: &Finish| {
+        f.sink
+            .finish_published(&accepted, outcome, &[note(&owner())])
+    };
+    LOSE.with(|lose| lose.set(true));
+    assert!(matches!(finish(&completed), Err(DurableError::Unknown)));
+    assert_eq!(f.entries().len(), 1);
+    assert!(finish(&Finish::Cancelled).is_err());
+    let (view, proof) = finish(&completed).unwrap();
+    assert_eq!(view.accepted, accepted);
+    let row = proof
+        .expect("original committed job")
+        .consume(&f.durable)
+        .unwrap();
+    assert_eq!(row, stored(&f, "native-ack"));
+    assert!(finish(&completed).unwrap().1.is_none());
+    assert_eq!(f.entries().len(), 1);
+}

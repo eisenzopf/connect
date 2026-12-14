@@ -10,6 +10,7 @@ use connect_protocol::connection_control::PreparedConnection;
 pub(in crate::peer_authority) struct SignedSuccessor {
     record: String,
     source: String,
+    grant: session_offer::SignedRole,
     claimed_candidate: bool,
     participant: String,
     epoch: u64,
@@ -34,6 +35,7 @@ impl SignedSuccessor {
         key: &PeerSigningKey,
         credentials: Option<&RuntimeCredentialWitness>,
         owner: &Arc<InstallationOwnership>,
+        guard: &AuthorityGuardSet,
     ) -> Result<Option<Arc<Self>>> {
         let Some(original) = replacement else {
             return Ok(None);
@@ -68,6 +70,7 @@ impl SignedSuccessor {
         Ok(Some(Arc::new(Self {
             record: original.record.clone(),
             source: original.source.clone(),
+            grant: session_offer::SignedRole::capture(original, meta, guard),
             claimed_candidate: original.candidate.as_ref() == Some(&intent.connection_id),
             participant: original.participant.clone(),
             epoch: original.epoch,
@@ -118,7 +121,7 @@ impl SignedSuccessor {
 pub(super) struct ActiveSuccessor {
     pub(super) record: String,
     claimed_candidate: bool,
-    session: crate::runtime_membership::Generation,
+    pub(super) activated: session_offer::Successor,
     credentials: RuntimeCredentialWitness,
     endpoint: Arc<crate::VerifiedEndpoint>,
 }
@@ -143,7 +146,7 @@ impl NativeMediaOrigin {
             crate::now() < self.expires_at
                 && self.owner.upgrade().is_some_and(|owner| owner.current())
                 && !active.endpoint.withdrawn()
-                && active.session.current()
+                && active.activated.current()
                 && active.credentials.current(),
         )
     }
@@ -194,7 +197,16 @@ impl Store {
             attempt: NativeMediaAdmission::Runtime(Arc::new(ActiveSuccessor {
                 record: target.record.clone(),
                 claimed_candidate: target.claimed_candidate,
-                session: session.generation.clone(),
+                activated: target.grant.prepare(
+                    &owner,
+                    &intent,
+                    connection,
+                    target.endpoint.clone(),
+                    target.installed.clone(),
+                    &session.generation,
+                    runtime_connection_id,
+                    &target.record,
+                )?,
                 credentials: target.installed.clone(),
                 endpoint: target.endpoint.clone(),
             })),

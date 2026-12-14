@@ -3,11 +3,12 @@
 //! signed live source until terminal release, then the committed outcome.
 mod history;
 mod telephone;
+mod successor;
 use super::{ConnectionId, Session, SessionRuntime, SlotRef};
 use crate::canonical_media::owner_telephone::line::Line;
 use connect_protocol::{events::ConnectionState, Error, Result};
 use connect_store::{NativeMediaOrigin, PeerConnectionProjection, RuntimePublication};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use history::install;
@@ -44,7 +45,7 @@ struct Series {
     key: i64,
     conversation: String,
     cuts: Vec<Observation>,
-    pending: HashSet<String>,
+    pending: HashMap<String, usize>,
     closed: bool,
 }
 
@@ -85,7 +86,7 @@ impl Publications {
                 key,
                 conversation: cid.into(),
                 cuts: Vec::new(),
-                pending: HashSet::new(),
+                pending: HashMap::new(),
                 closed: false,
             });
         if series.closed
@@ -96,10 +97,11 @@ impl Publications {
                 .cuts
                 .last()
                 .is_some_and(|last| last.topology >= observation.topology)
-            || !series.pending.insert(record.into())
+            || series.pending.contains_key(record)
         {
             return false;
         }
+        series.pending.insert(record.into(), series.cuts.len());
         published.slots.entry(slot).or_insert_with(|| sid.clone());
         let Some(series) = published.sessions.get_mut(sid) else {
             return false;
@@ -137,7 +139,7 @@ impl Publications {
         let Some(series) = published.sessions.get_mut(sid) else {
             return;
         };
-        if series.pending.remove(record) && series.pending.is_empty() && series.closed {
+        if series.pending.remove(record).is_some() && series.pending.is_empty() && series.closed {
             published.sessions.remove(sid);
         }
     }

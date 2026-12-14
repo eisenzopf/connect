@@ -129,6 +129,21 @@ impl Pair {
                         })
                 })
                 .collect();
+            // Each direction has a different sender. An observer may keep
+            // receiving from its peer after its own sender grant is revoked.
+            let publisher = if peer == target {
+                match &successor {
+                    Successor::Native { origin, .. } => Some(origin),
+                    Successor::Telephone(_) => None,
+                }
+            } else {
+                Some(&root.retained.origin)
+            };
+            let source_role = publisher
+                .map(|origin| origin.capture_publication_direction())
+                .transpose()
+                .map_err(|_| denied())?
+                .flatten();
             let direction = |track: &str| -> ControlResult<Arc<Direction>> {
                 let epoch = Arc::new(Direction {
                     publication: pair.publication.clone(),
@@ -138,6 +153,7 @@ impl Pair {
                     to: AttachmentId::new(this.as_str()).map_err(|_| denied())?,
                     track: TrackId::new(track).map_err(|_| denied())?,
                     granted: OnceLock::new(),
+                    source_role: source_role.clone(),
                     retained: Arc::downgrade(&root.retained),
                     successor: successor.clone(),
                     expires,

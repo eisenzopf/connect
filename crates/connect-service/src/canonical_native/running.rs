@@ -2,7 +2,6 @@
 //! retirement. Only the worker holds dispatch and terminal publication rights.
 use super::*;
 mod settlement;
-pub(crate) use settlement::finish as finish_journal;
 use crate::session_runtime::{
     durable_sink::{DurableKeys, OperationKey},
     offer_journal::{Admission, Observation, Open, Registered, Reservation},
@@ -10,6 +9,7 @@ use crate::session_runtime::{
 use connect_durable as durable;
 use connect_session_runtime::connection::OfferOutcome;
 use connect_store::{PeerAuthorityGuard, PeerOperationClaim, PreparedOffer, SessionOfferLease};
+pub(crate) use settlement::finish as finish_journal;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
@@ -56,6 +56,29 @@ fn response(
     Observation::stored(key, id, row)?.respond(&query(&key.operation))
 }
 
+/// A cancelled offer is no longer an exchange. Its status remains
+/// observable through operation.get under the current grant.
+fn retry(runtime: &Runtime, key: &OperationKey, row: durable::OperationRecord) -> Result<Reply> {
+    let id = runtime.durable.ids().encode(row.op);
+    let service = runtime.replacer.get().ok_or_else(Error::forbidden)?;
+    let record = match service.offers().observe(key)? {
+        Some(live) => {
+            if live.scope.record != id || live.scope.accepted_revision != row.accepted_revision {
+                return Err(Error::forbidden());
+            }
+            live.respond(&query(&key.operation))?
+        }
+        None => response(key, id, row)?,
+    };
+    if record.cancel_requested || record.state == OperationState::Cancelled {
+        return Err(Error::forbidden());
+    }
+    Ok(Reply {
+        record,
+        answered: false,
+    })
+}
+
 fn key(prepared: &PreparedOffer) -> Result<OperationKey> {
     let (tenant, principal) = prepared.keys().ok_or_else(Error::forbidden)?;
     Ok(OperationKey {
@@ -93,21 +116,7 @@ impl Running {
                 // accept_with_source matched the original command, signed
                 // digest, issuer, audience and membership. Never dispatch.
                 prepared.check_session_admission(store, proof)?;
-                let id = runtime.durable.ids().encode(row.op);
-                let record = if let Some(live) = replacer.offers().observe(&key)? {
-                    if live.scope.record != id
-                        || live.scope.accepted_revision != row.accepted_revision
-                    {
-                        return Err(Error::forbidden());
-                    }
-                    live.respond(&query(&key.operation))?
-                } else {
-                    response(&key, id, row)?
-                };
-                return Ok(Start::Replay(Reply {
-                    record,
-                    answered: false,
-                }));
+                return retry(runtime, &key, row).map(Start::Replay);
             }
             Reservation::New(open) => open,
         };
@@ -284,11 +293,6 @@ impl Running {
         if !admission.matches_record(&row) {
             return Err(Error::new("conflict", "Original offer conflicts"));
         }
-        let id = runtime.durable.ids().encode(row.op);
-        let record = response(&key, id, row)?;
-        Ok(Reply {
-            record,
-            answered: false,
-        })
+        retry(runtime, &key, row)
     }
 }

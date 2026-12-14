@@ -1,0 +1,179 @@
+//! Prepare a *dormant* role projection from the signed target. Only a
+//! committed replacement may put it into the active Session roster.
+use super::*;
+use crate::runtime_membership::Generation;
+use connect_protocol::connection_control::PreparedConnection;
+mod publication;
+
+#[derive(Clone)]
+pub(in crate::peer_authority::connection_media) struct SignedRole {
+    actor: Actor,
+    tenant: String,
+    scopes: Arc<[AuthorityScope]>,
+    original: Original,
+}
+
+#[derive(Clone)]
+struct Original {
+    owner: (i64, i64),
+    operation: String,
+    old: String,
+    retained: String,
+}
+
+pub(in crate::peer_authority::connection_media) struct Successor {
+    active: Arc<Active>,
+    original: Original,
+}
+
+impl SignedRole {
+    pub(in crate::peer_authority::connection_media) fn capture(
+        replacement: &RuntimeReplacement,
+        metadata: &CredentialMetadata,
+        guard: &AuthorityGuardSet,
+    ) -> Self {
+        Self {
+            actor: metadata.actor.clone(),
+            tenant: metadata.tenant_id.clone(),
+            scopes: guard.read_scopes().into(),
+            original: Original {
+                owner: replacement.durable_keys,
+                operation: replacement.operation.clone(),
+                old: replacement.source.clone(),
+                retained: replacement.retained.clone(),
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::peer_authority::connection_media) fn prepare(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        intent: &OfferIntent,
+        connection: &PreparedConnection,
+        endpoint: Arc<VerifiedEndpoint>,
+        credentials: RuntimeCredentialWitness,
+        admission: &Generation,
+        runtime: &str,
+        record: &str,
+    ) -> Result<Successor> {
+        let member = owner.memberships.prepare_offer(
+            &self.actor,
+            &self.tenant,
+            intent,
+            &connection.participant_id,
+            connection.membership_epoch,
+        )?;
+        if !member.generation.same(admission) || endpoint.identity != self.actor.identity_id {
+            return Err(Error::forbidden());
+        }
+        let mut connection = connection.clone();
+        connection.revision = connection
+            .revision
+            .checked_add(1)
+            .ok_or_else(Error::forbidden)?;
+        let view = PeerConnectionProjection {
+            session_lifetime: Default::default(),
+            session: member.session,
+            connection,
+            runtime_connection_id: runtime.into(),
+            device_id: endpoint.device.clone(),
+            endpoint_address: endpoint.address.clone(),
+            endpoint_transport: endpoint.transport.clone(),
+            endpoint_capabilities: endpoint.capabilities.clone(),
+            accepted_capabilities: member.accepted.as_ref().clone(),
+            presence_role: member.presence_role,
+            offer: intent.offer.clone(),
+            private_consultation: None,
+            handoff_preparation: false,
+            publication_suspended: false,
+        };
+        let active = Arc::new(Active {
+            record: record.into(),
+            actor: self.actor.clone(),
+            view,
+            endpoint,
+            until: credentials.deadline(),
+            credentials,
+            generation: member.presence.life.clone(),
+            presence: member.presence,
+            scopes: self.scopes.clone(),
+            phase: AtomicU8::new(PENDING),
+            phase_changed: event_listener::Event::new(),
+            admission: member.generation,
+            stream_revision: Default::default(),
+            control_held: Default::default(),
+            // A replacement's public snapshot is decoded by its own history.
+            audience: Audience::Successor {
+                conversation: intent.conversation_id.clone(),
+                subjects: member.subjects.into_boxed_slice(),
+                epochs: member.memberships,
+            },
+            topology_floor: Default::default(),
+        });
+        Ok(Successor {
+            active,
+            original: self.original.clone(),
+        })
+    }
+}
+
+impl Successor {
+    pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
+        self.active.current()
+    }
+    pub(in crate::peer_authority::connection_media) fn published(&self) -> Option<&Arc<Active>> {
+        (self.active.phase.load(Ordering::Acquire) != PENDING).then_some(&self.active)
+    }
+}
+
+impl NativeMediaOrigin {
+    /// A negative source-direction witness for a staged pair. It cannot
+    /// authorize an unpublished connection or mint a new route.
+    pub fn capture_publication_direction(&self) -> Result<Option<SessionLifetime>> {
+        let active = match &self.attempt {
+            NativeMediaAdmission::Session(active) => active,
+            NativeMediaAdmission::Runtime(runtime) => &runtime.activated.active,
+            _ => return Ok(None),
+        };
+        let view = active.view()?;
+        if !connect_protocol::session_control::role_permits_rtp_source(&view.presence_role) {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(view.session_lifetime))
+    }
+
+    pub fn retire_runtime_successor(self: &Arc<Self>) {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return;
+        };
+        let active = &runtime.activated.active;
+        let mut changed = false;
+        let mut retire = || changed = active.phase.swap(RETIRED, Ordering::AcqRel) != RETIRED;
+        if let Some(owner) = self.owner.upgrade() {
+            owner.session_offers.remove(self, retire);
+        } else {
+            retire();
+        }
+        if changed {
+            active.phase_changed.notify(usize::MAX);
+        }
+    }
+
+    /// This wait does not keep a grant or Store handle alive. Arm before
+    /// checking readiness to cover a fast COMMIT or close before first poll.
+    pub fn runtime_successor_change(
+        &self,
+    ) -> Option<(i64, impl std::future::Future<Output = ()> + Send + 'static)> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return None;
+        };
+        Some(runtime.activated.active.lifetime_signal())
+    }
+}
+
+impl SessionLifetime {
+    pub fn publication_direction_current(&self) -> bool {
+        self.0.is_some() && self.1.is_some() && self.current()
+    }
+}

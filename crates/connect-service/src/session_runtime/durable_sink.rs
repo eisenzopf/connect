@@ -236,6 +236,7 @@ pub(crate) enum DurableError {
 }
 
 pub(crate) use super::durable_binding::Reservation;
+pub(crate) type Finished = (DurableRecord, Option<connect_durable::SuccessorPublication>);
 
 /// The narrow durable boundary. Every method runs on the ordered durable
 /// worker's blocking thread, never inside an owner turn or on a media path.
@@ -264,6 +265,16 @@ pub(crate) trait DurableSink: Send + Sync + 'static {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError>;
+    /// A cold or repeated answer has no authority to activate a transport.
+    fn finish_published(
+        &self,
+        accepted: &AcceptedRef,
+        outcome: &Finish,
+        journal: &[JournalNote],
+    ) -> Result<Finished, DurableError> {
+        self.finish(accepted, outcome, journal)
+            .map(|record| (record, None))
+    }
     /// Fixture access to the raw replacement record. Service dispatch uses
     /// the shared typed operation lookup instead.
     #[cfg(test)]
