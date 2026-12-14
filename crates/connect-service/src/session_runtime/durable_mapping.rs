@@ -103,6 +103,7 @@ pub(super) fn record_of(
         session_id: record.source.as_ref().map(|s| s.session_id.clone()),
         connection_id: record.source.as_ref().and_then(|s| s.connection_id.clone()),
         expected_revision: record.source.as_ref().and_then(|s| s.expected_revision),
+        authority: record.source.as_ref().and_then(|s| s.authority.clone()),
         created_at: record.accepted_at / 1000,
         updated_at: record.updated_at / 1000,
         expires_at: record.expires_at.map(|ms| ms / 1000),
@@ -230,7 +231,11 @@ pub(crate) fn closeout_entry(
         })
         .to_string(),
         resource_revision: record.revision,
-        membership: None,
+        membership: record
+            .source
+            .as_ref()
+            .and_then(|s| s.authority.as_ref())
+            .map(durable::ReplacementAuthority::membership),
     }
 }
 
@@ -248,6 +253,15 @@ pub(super) fn entries_of(
         .map(|(n, note)| {
             let outcome: serde_json::Value = serde_json::from_str(&note.body_json)
                 .map_err(|_| durable::Error::Invalid("invalid journal outcome"))?;
+            let captured = view
+                .authority
+                .as_ref()
+                .map(durable::ReplacementAuthority::membership);
+            if let (Some(expected), Some(actual)) = (&captured, &note.membership) {
+                if expected != actual {
+                    return Err(durable::Error::Invalid("journal membership changed"));
+                }
+            }
             Ok(RuntimeJournalEntry {
                 id: format!("rt-{}-{}-{n}", view.accepted.record_id, record.revision),
                 recipient: note.recipient.clone(),
@@ -265,7 +279,7 @@ pub(super) fn entries_of(
                 })
                 .to_string(),
                 resource_revision: record.revision,
-                membership: note.membership.clone(),
+                membership: captured.or_else(|| note.membership.clone()),
             })
         })
         .collect()

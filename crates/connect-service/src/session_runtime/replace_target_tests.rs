@@ -167,6 +167,7 @@ async fn rig() -> Rig {
         digest: "digest".into(),
         conversation: "cnv".into(),
         conversation_k: 7,
+        authority: None,
         session: "ses".into(),
         participant: p("alice"),
         old: c("laptop"),

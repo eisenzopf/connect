@@ -103,6 +103,8 @@ pub mod ids;
 pub mod journal;
 pub mod keys;
 pub mod membership;
+mod operation_source;
+pub use operation_source::{OperationSource, ReplacementAuthority};
 pub mod operations;
 pub mod provisioning;
 pub mod worker;
@@ -129,8 +131,8 @@ pub use membership::{
     MAX_PENDING_INVITATIONS,
 };
 pub use operations::{
-    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, OperationSource,
-    Outcome, PurgeReport, Status,
+    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
+    Status,
 };
 pub use schema::{installation_fingerprint, PERIOD_TABLES, TABLES};
 pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};

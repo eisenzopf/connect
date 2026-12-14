@@ -228,6 +228,7 @@ impl DurableSink for DurableBinding {
             session_id: record.session.clone(),
             connection_id: record.connection.clone(),
             expected_revision: record.expected_revision,
+            authority: record.authority.clone(),
         };
         let accepted = self.write(move |tx| {
             tx.accept_with_source(
