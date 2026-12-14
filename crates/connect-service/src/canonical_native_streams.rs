@@ -1,5 +1,6 @@
 //! Native controls retain exact wire intent and owned effect custody.
 mod subscription_resources;
+pub(crate) mod control;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,

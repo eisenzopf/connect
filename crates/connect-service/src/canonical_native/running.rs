@@ -2,6 +2,7 @@
 //! retirement. Only the worker holds dispatch and terminal publication rights.
 use super::*;
 mod settlement;
+pub(crate) use settlement::finish as finish_journal;
 use crate::session_runtime::{
     durable_sink::{DurableKeys, OperationKey},
     offer_journal::{Admission, Observation, Open, Registered, Reservation},

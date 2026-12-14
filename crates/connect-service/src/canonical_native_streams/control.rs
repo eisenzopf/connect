@@ -1,0 +1,256 @@
+//! Stage one command against the published Session connection. Replaying
+//! an original never reserves another slot or obtains an engine handle.
+use super::*;
+use crate::{
+    canonical_native::{finish_journal, Reply},
+    peer_authority::Grant,
+    session_runtime::{
+        durable_sink::{DurableKeys, OperationKey},
+        offer_journal::{Admission, Observation, Open, Pending, Registered, Reservation},
+        replace::control_capacity::StreamHold,
+    },
+};
+use connect_durable as durable;
+use connect_protocol::{
+    native_streams::SelectionObservation,
+    transitions::{OperationAction, OperationRecord},
+};
+use connect_session_runtime::connection::OfferOutcome;
+use connect_store::{ControlSlot, PeerOperationClaim, PreparedControl};
+use tokio_util::sync::CancellationToken;
+
+pub(super) enum Start {
+    Reply(Reply),
+    Dispatch(Armed),
+}
+pub(crate) struct Armed {
+    pub(crate) prepared: PreparedControl,
+    pub(crate) open: Open,
+    pub(crate) registered: Registered,
+    pub(crate) stop: CancellationToken,
+    slot: ControlSlot,
+    capacity: StreamHold,
+}
+
+fn reply(record: OperationRecord) -> Reply {
+    Reply {
+        record,
+        answered: false,
+    }
+}
+
+fn query(id: &str) -> PeerOperationClaim {
+    PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: id.into(),
+        },
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+    }
+}
+
+fn rejected(error: durable::Error) -> Error {
+    match error {
+        durable::Error::Conflict(_) => {
+            Error::new("conflict", "Operation ID already names a different control")
+        }
+        durable::Error::Busy => Error::new("authority-busy", "Control writer is busy"),
+        durable::Error::Forbidden(_) => Error::forbidden(),
+        _ => Error::storage(),
+    }
+}
+
+fn physical_owner(
+    runtime: &Runtime,
+    a: &AuthorizedEnvelope,
+    physical: &Physical,
+    prepared: &PreparedControl,
+) -> Result<()> {
+    prepared.check(&runtime.media.store, proof(a)?)?;
+    physical.validate(
+        a,
+        a.authority::<StoreInvocationAuthority>()
+            .ok_or_else(Error::forbidden)?,
+    )?;
+    let id = ConnectionId::from_string(prepared.origin().runtime_connection_id());
+    let adapter = runtime.native_adapter(physical.binding.transport())?;
+    let binding = adapter
+        .physical_source(&id)
+        .map_err(|_| Error::forbidden())?;
+    if !Arc::ptr_eq(&binding, &physical.binding)
+        || !Arc::ptr_eq(
+            &runtime
+                .media
+                .entry(&id)
+                .map_err(|_| Error::forbidden())?
+                .origin,
+            prepared.origin(),
+        )
+        || physical.lifetime.is_cancelled()
+        || runtime.stop.is_cancelled()
+        || a.invocation_cancellation().is_cancelled()
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+impl Armed {
+    pub(crate) fn committing(&mut self) -> Result<()> {
+        self.slot.dispatch(&self.prepared)?;
+        if let Err(error) = self.registered.committing() {
+            self.slot.no_effect();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn finish(
+        mut self,
+        runtime: &Runtime,
+        pending: Pending<durable::OperationRecord>,
+    ) -> Result<Reply> {
+        let committed = finish_journal(runtime, &self.open, pending).await?;
+        self.registered.publish(committed)?;
+        let result = self
+            .registered
+            .status(&query(&self.prepared.intent().operation_id))?;
+        match result.state {
+            OperationState::Completed if self.prepared.intent().command != Command::End => {
+                let observed: SelectionObservation =
+                    serde_json::from_value(result.result.clone().ok_or_else(Error::storage)?)
+                        .map_err(|_| Error::storage())?;
+                self.slot.publish_selection(&self.prepared, &observed)?;
+            }
+            OperationState::Cancelled | OperationState::Failed => self.slot.no_effect(),
+            OperationState::Completed | OperationState::Unknown => {}
+            _ => return Err(Error::storage()),
+        }
+        self.capacity
+            .completed(result.state == OperationState::Unknown)?;
+        Ok(reply(result))
+    }
+
+    pub(crate) async fn fail(self, runtime: &Runtime, outcome: OfferOutcome) -> Result<Reply> {
+        let pending = self.open.settle(runtime.media.store.clone(), outcome)?;
+        self.finish(runtime, pending).await
+    }
+
+    pub(super) fn check(
+        &self,
+        runtime: &Runtime,
+        a: &AuthorizedEnvelope,
+        physical: &Physical,
+    ) -> Result<()> {
+        if self.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        physical_owner(runtime, a, physical, &self.prepared)
+    }
+
+    pub(super) fn refused(&self) -> OfferOutcome {
+        if self.stop.is_cancelled() {
+            OfferOutcome::Cancelled
+        } else if chrono::Utc::now().timestamp() >= self.prepared.expires_at() {
+            OfferOutcome::Expired
+        } else {
+            OfferOutcome::Refused
+        }
+    }
+}
+
+impl Runtime {
+    pub(super) async fn start_control(
+        &self,
+        a: &AuthorizedEnvelope,
+        physical: &Physical,
+        credential: &str,
+    ) -> Result<Start> {
+        let authority = a
+            .authority::<StoreInvocationAuthority>()
+            .ok_or_else(Error::forbidden)?;
+        let grant = authority
+            .guard::<Arc<Grant>>()
+            .ok_or_else(Error::forbidden)?;
+        let wire = intent(a.envelope())?;
+        if let Some(prior) = grant.session_control_replay(credential, &wire)? {
+            return Ok(Start::Reply(reply(
+                prior.respond(&query(&wire.operation_id))?,
+            )));
+        }
+        let proof = proof(a)?;
+        let store = &self.media.store;
+        let service = self.replacer.get().ok_or_else(Error::forbidden)?;
+        let prepared = store.prepare_session_control(proof)?;
+        physical_owner(self, a, physical, &prepared)?;
+        let (tenant, principal) = prepared.keys();
+        let key = OperationKey {
+            owner: prepared.owner().to_owned(),
+            tenant: prepared.tenant().to_owned(),
+            operation: wire.operation_id.clone(),
+            keys: DurableKeys { tenant, principal },
+        };
+        let request = Admission::control(&prepared)?;
+        let slot = prepared.reserve(store, proof)?;
+        let mut capacity = service.reserve_control(request.original()?, tenant)?;
+        let open = match request
+            .clone()
+            .acceptance(&self.durable, store.clone())
+            .wait()
+            .await
+            .map_err(rejected)?
+            .value
+        {
+            Reservation::Replay(row) => {
+                // An identical concurrent contender may have committed in
+                // the interval after this command's signed classification.
+                if !request.matches_record(&row) {
+                    return Err(Error::forbidden());
+                }
+                prepared.check(store, proof)?;
+                let observation =
+                    Observation::stored(&key, self.durable.ids().encode(row.op), row)?;
+                return Ok(Start::Reply(reply(
+                    observation.respond(&query(&wire.operation_id))?,
+                )));
+            }
+            Reservation::New(open) => open,
+        };
+        capacity.accepted();
+        let stop = a.invocation_cancellation().child_token();
+        let registered = match service.offers().register(key, &open, stop.clone()) {
+            Ok(active) => active,
+            Err(error) => {
+                finish_journal(
+                    self,
+                    &open,
+                    open.settle(store.clone(), OfferOutcome::Refused)?,
+                )
+                .await?;
+                capacity.completed(false)?;
+                return Err(error);
+            }
+        };
+        let armed = Armed {
+            prepared,
+            open,
+            registered,
+            stop,
+            slot,
+            capacity,
+        };
+        if !armed.prepared.revision_matches() {
+            let pending = armed.open.stale_revision(store.clone())?;
+            return armed.finish(self, pending).await.map(Start::Reply);
+        }
+        if armed.check(self, a, physical).is_err()
+            || armed.open.begin().wait().await.is_err()
+            || armed.check(self, a, physical).is_err()
+        {
+            let outcome = armed.refused();
+            return armed.fail(self, outcome).await.map(Start::Reply);
+        }
+        Ok(Start::Dispatch(armed))
+    }
+}

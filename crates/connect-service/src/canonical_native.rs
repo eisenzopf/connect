@@ -4,6 +4,7 @@ mod custody;
 mod running;
 use attempt::Attempt;
 pub(crate) use running::Running;
+pub(crate) use running::finish_journal;
 mod negotiation;
 mod refusal;
 mod retirement;

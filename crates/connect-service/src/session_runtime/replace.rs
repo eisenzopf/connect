@@ -11,6 +11,7 @@
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
 mod admission;
+pub(crate) mod control_capacity;
 mod dispatch;
 mod effects;
 pub(crate) mod observation;
