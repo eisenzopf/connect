@@ -57,7 +57,11 @@ impl Active {
 
     pub(super) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
         let mut current = self.state.lock().map_err(|_| Error::storage())?;
-        if self.released.load(std::sync::atomic::Ordering::Acquire) && !current.state.terminal() {
+        // Unknown is deliberately nonterminal to reconciliation. It is still
+        // an immutable committed observation after this exact worker exits.
+        let settled = current.state.terminal()
+            || (current.state == OperationState::Unknown && self.committed.get().is_some());
+        if self.released.load(std::sync::atomic::Ordering::Acquire) && !settled {
             return Err(Error::forbidden());
         }
         let cancel = matches!(claim.action, OperationAction::Cancel { .. })

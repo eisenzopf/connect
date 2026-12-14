@@ -136,8 +136,13 @@ impl Observation {
             Status::Stored(record) => (**record).clone(),
         };
         if let OperationAction::Cancel { operation_id, .. } = &claim.action {
+            let control = self.scope.command != connect_store::RuntimeConnectionCommand::Offer;
             let disposition = if record.state.terminal() {
                 "already_terminal"
+            } else if control && record.state == OperationState::Unknown {
+                // The attempted action cannot be cancelled or sent again.
+                // Leave the same reconciliation hold and outcome intact.
+                "reconciliation_required"
             } else if record.cancel_requested {
                 "cancel_requested"
             } else {
@@ -151,7 +156,15 @@ impl Observation {
                 &record,
                 chrono::Utc::now().timestamp(),
             );
-            reply.result = Some(serde_json::json!({"disposition":disposition}));
+            reply.result = Some(if control {
+                serde_json::json!({
+                    "disposition":disposition,
+                    "target_operation_id":record.operation_id,
+                    "state_at_decision":record.state,
+                })
+            } else {
+                serde_json::json!({"disposition":disposition})
+            });
             return Ok(reply);
         }
         Ok(record)
