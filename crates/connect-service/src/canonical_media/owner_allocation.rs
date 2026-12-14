@@ -20,6 +20,9 @@ use rvoip_core::orchestrator::peer_native::{PeerNativeAuthority, PeerNativeAutho
 
 pub(super) struct Allocation {
     pub(super) physical: Weak<Physical>,
+    pub(super) peer: Weak<rvoip_core::peer_admission::PeerAdmission>,
+    pub(super) session: connect_store::RuntimeSessionWitness,
+    pub(super) credentials: connect_store::RuntimeCredentialWitness,
     pub(super) webrtc: Option<Arc<rvoip_webrtc::canonical::WebRtcPhysicalBinding>>,
     pub(super) intent: OfferIntent,
     credential: String,
@@ -43,7 +46,9 @@ impl Allocation {
     ) -> Result<()> {
         physical.validate(a, authority)?;
         let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
-        if !Weak::ptr_eq(&self.physical, &Arc::downgrade(physical))
+        if !self.credentials.current()
+            || !self.session.current()
+            || !Weak::ptr_eq(&self.physical, &Arc::downgrade(physical))
             || physical.lifetime.is_cancelled()
             || self.credential != authority.binding().credential_id()
             || self.key_id != proof.key_id()
@@ -207,6 +212,10 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
+        let session_proof = proof
+            .runtime_session_witness()
+            .ok_or_else(Error::forbidden)?;
+        let credentials = runtime.media.store.runtime_target_witness(proof)?;
         let session = &self.source.original_view.session;
         let actor = current_member(a.principal(), session)?;
         let identity = IdentityBinding::from_authenticated(
@@ -275,7 +284,10 @@ impl NativeMove {
                 .map_err(|_| Error::forbidden())?;
         }
         let saved = Allocation {
+            session: session_proof,
+            credentials,
             physical: Arc::downgrade(physical),
+            peer: Arc::downgrade(a.peer_admission().ok_or_else(Error::forbidden)?),
             webrtc,
             intent: intent.clone(),
             credential: authority.binding().credential_id().to_owned(),

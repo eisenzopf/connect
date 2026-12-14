@@ -390,6 +390,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let mut leases = self.leases();
         for original in originals {
             if targets.remove(&original).is_some() {
+                leases.revoke(
+                    connect_media::replace::LeaseKind::Preparation,
+                    original.as_str(),
+                );
                 leases.revoke(connect_media::replace::LeaseKind::Target, original.as_str());
                 leases.revoke(connect_media::replace::LeaseKind::Start, original.as_str());
             }
@@ -704,7 +708,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let carriers = &self.carriers;
         let original = &arrival.original;
         // B2
-        let (deadline, _, successor, required) = carriers.live_original(original)?;
+        let (deadline, cancelled, successor, required) = carriers.live_original(original)?;
+        if cancelled {
+            return Err(Refusal::forbidden());
+        }
+        let plan = {
+            let live = carriers.lock();
+            live.get(original)
+                .filter(|entry| entry.slot == slot && entry.prepared)
+                .ok_or_else(Refusal::forbidden)?
+                .scope
+                .native
+                .clone()
+        };
         let live = carriers.snapshot(Some(original));
         let observed = {
             let mut targets = carriers.targets();
@@ -713,7 +729,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             let (physical, webrtc) = target.allocated.ok_or_else(Refusal::forbidden)?;
             let websocket = arrival.physical.transport == PhysicalTransport::WebSocket;
             if webrtc.is_some() != websocket
-                || physical.id != arrival.physical.id
+                || physical != arrival.physical
                 || webrtc != arrival.webrtc
             {
                 return Err(Refusal::forbidden());
@@ -743,8 +759,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             gate.observed(arrival.now, arrival.audio, arrival.video)
         };
         if observed {
-            for track in &required {
-                self.ready(slot, original, &successor, track);
+            if let Some(plan) = plan {
+                // Decoder evidence is one signal. Only C1 can release a
+                // real native cut after duplex IO and delivery confirmation.
+                plan.decoder_observed().map_err(|_| Refusal::forbidden())?;
+            } else {
+                for track in &required {
+                    self.ready(slot, original, &successor, track);
+                }
             }
         }
         Ok(ReadyReply::Captured { observed })

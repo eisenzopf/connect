@@ -25,6 +25,8 @@ pub(crate) struct NativeMove {
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
     pub(crate) credential: crate::StoreCredentialBinding,
+    controller: connect_store::RuntimeCredentialWitness,
+    pub(super) edges: super::owner_routes::Directions,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,
     pub(crate) candidate: ConnectionId,
@@ -33,6 +35,8 @@ pub(crate) struct NativeMove {
     pub(crate) prepared: OnceLock<Arc<DeviceReplacementPreparation>>,
     pub(super) allocated: OnceLock<super::owner_allocation::Allocation>,
     pub(super) started: OnceLock<Arc<super::owner_start::Started>>,
+    pub(super) audio:
+        OnceLock<Arc<crate::session_runtime::replace_participant_control::RvoipParticipantControl>>,
 }
 
 impl std::fmt::Debug for NativeMove {
@@ -47,6 +51,7 @@ impl NativeMove {
     pub(crate) fn capture(
         runtime: &Arc<Runtime>,
         credential: &crate::StoreCredentialBinding,
+        controller: connect_store::RuntimeCredentialWitness,
         admission: &mut Admission,
     ) -> Result<()> {
         use connect_protocol::provisioning::EndpointTransport;
@@ -120,6 +125,17 @@ impl NativeMove {
             retained,
             endpoint,
             credential: credential.clone(),
+            controller,
+            edges: super::owner_routes::Directions::capture(
+                runtime,
+                admission.slot,
+                &submit.old,
+                submit
+                    .scope
+                    .retained
+                    .as_ref()
+                    .ok_or_else(Error::forbidden)?,
+            )?,
             slot: admission.slot,
             original,
             candidate: ConnectionId::from_string(submit.new.as_str()),
@@ -128,6 +144,7 @@ impl NativeMove {
             prepared: OnceLock::new(),
             allocated: OnceLock::new(),
             started: OnceLock::new(),
+            audio: OnceLock::new(),
         });
         plan.current()?;
         submit.scope.native = Some(plan);
@@ -139,7 +156,15 @@ impl NativeMove {
         if self.cancel.is_cancelled()
             || Instant::now() >= self.deadline
             || self.credential.actor.expires_at <= chrono::Utc::now().timestamp()
+            || !self.controller.current()
             || !runtime.endpoints.current(&self.endpoint)
+            || self.allocated.get().is_some_and(|a| {
+                !a.session.current()
+                    || !a.credentials.current()
+                    || a.physical
+                        .upgrade()
+                        .is_none_or(|p| p.lifetime.is_cancelled())
+            })
         {
             return Err(Error::forbidden());
         }
@@ -185,6 +210,9 @@ impl NativeMove {
 
     pub(crate) fn discard(&self) {
         self.cancel.cancel();
+        if let Some(audio) = self.audio.get() {
+            audio.forget(self.original.as_str());
+        }
         if let Some(handle) = self.prepared.get() {
             handle.cancel();
         }

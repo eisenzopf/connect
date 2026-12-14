@@ -218,9 +218,9 @@ impl Service {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
         let mut admission = submit::admission(replacer.owner(), caller, command)?;
-        crate::canonical_media::owner_move::NativeMove::capture(
-            runtime, caller.binding.as_ref().ok_or_else(Error::forbidden)?, &mut admission,
-        )?;
+        let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
+        let controller = binding.runtime_controller_witness(runtime.media.store.clone()).await?;
+        crate::canonical_media::owner_move::NativeMove::capture(runtime, binding, controller, &mut admission)?;
         let original = admission
             .submit
             .key

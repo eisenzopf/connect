@@ -80,10 +80,10 @@ impl OwnerEventPump {
 
 /// The preparation phase a held authority is built for (was the old
 /// `continuation::Phase` of the Store invocation).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum HeldPhase {
     Attach,
-    Activate,
+    Activate(AudioAudiencePlan),
     /// The private audio preroll, at the replacement controller's revision.
     AudioPreroll {
         expected_revision: u64,
@@ -304,8 +304,16 @@ impl RvoipParticipantControl {
         }
     }
 
-    /// The peer's decoded-media report for this challenge, from the
-    /// readiness handler (C3), as the `DecoderObserved` endpoint signal.
+    /// The exact live preroll the signed decoder challenge must prove.
+    pub(crate) fn audio_preparation(
+        &self,
+        original: &str,
+    ) -> Option<Arc<AudioReplacementPreparation>> {
+        let entry = self.entry(original, None)?;
+        let audio = lock(&entry.audio).clone();
+        audio
+    }
+
     pub(crate) fn decoder_observed(&self, original: &str, on: bool) {
         if let Some(entry) = self.entry(original, None) {
             self.endpoint_event(&entry, EndpointSignal::DecoderObserved, on);
@@ -618,7 +626,7 @@ impl ParticipantControl for RvoipParticipantControl {
             .filter(|p| p.is_muted_endpoint_preparation() == plan.muted_only)
             .ok_or(ControlError::Refused("plan"))?;
         let held = self
-            .held(&entry, HeldPhase::Activate)
+            .held(&entry, HeldPhase::Activate(planned.clone()))
             .map_err(|_| ControlError::Refused("authority"))?;
         let s = &entry.staged;
         let (result, refused) = self.runtime.block_on(metadata_release::recording_async(

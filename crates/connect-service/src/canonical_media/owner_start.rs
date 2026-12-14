@@ -341,7 +341,8 @@ impl Runtime {
                 .map_err(refused);
             let installed = outcome.and_then(|started| {
                 settle?;
-                root.started.set(started).map_err(|_| Error::forbidden())
+                root.started.set(started).map_err(|_| Error::forbidden())?;
+                root.begin_audio(self, &physical)
             });
             if let Err(error) = installed {
                 root.discard();

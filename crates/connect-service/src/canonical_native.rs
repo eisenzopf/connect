@@ -345,7 +345,7 @@ impl Runtime {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == "connect-replacement-ready-v1"
         {
-            let outcome = self.replacement_ready(a, physical, &credential).await;
+            let outcome = self.session_target_ready(&a, &physical);
             let _ = tx.send(outcome);
             return Ok(());
         }

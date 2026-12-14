@@ -10,6 +10,8 @@
 //! Authorization is granted from owner state at admission. One fresh durable
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
+#[path = "replace_audio.rs"]
+pub(crate) mod audio;
 #[path = "replace_adapter.rs"]
 pub(crate) mod adapter;
 #[path = "replace_index.rs"]

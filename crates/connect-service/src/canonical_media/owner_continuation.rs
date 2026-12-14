@@ -1,0 +1,313 @@
+//! Current per-phase authority for Core's private audio preparation.
+//! Each call is bound to the same original, direction and physical owner.
+use super::{owner_move::NativeMove, owner_start::Started, *};
+use crate::session_runtime::replace_participant_control::{HeldAuthority, HeldPhase};
+use connect_media::replace::LiveRefusal;
+use rvoip_core::{
+    orchestrator::participant_control::{
+        ControlResult as RoleResult, DeviceReplacementEndpointEvent, DeviceReplacementSignalScope,
+        DeviceReplacementSignalSource, ParticipantControlError, ParticipantReplacementAuthority,
+        ParticipantReplacementControl, ParticipantReplacementLease, ParticipantReplacementScope,
+        ReplacementPhase,
+    },
+    staged_streams::{reliable_data::same_credential, MediaParticipantSource},
+};
+
+pub(super) struct Authority(pub(super) Weak<NativeMove>);
+
+impl HeldAuthority for Authority {
+    fn held(&self, phase: HeldPhase) -> Result<Box<dyn Any + Send + Sync>, LiveRefusal> {
+        let root = self.0.upgrade().ok_or(LiveRefusal::Stale)?;
+        let i = Invocation { root, phase };
+        i.started().map_err(|_| LiveRefusal::Forbidden)?;
+        Ok(Box::new(i))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Invocation {
+    root: Arc<NativeMove>,
+    phase: HeldPhase,
+}
+
+impl Invocation {
+    pub(super) fn started(&self) -> ControlResult<&Started> {
+        let root = &self.root;
+        let deny = || StreamControlError::Authority;
+        let runtime = root.current().map_err(denied)?;
+        let saved = root.started.get().ok_or_else(deny)?;
+        let allocated = root.allocated.get().ok_or_else(deny)?;
+        let handle = root.prepared.get().ok_or_else(deny)?;
+        if handle.is_committed()
+            || handle.cancellation().is_cancelled()
+            || !runtime.native_connection_live(&root.candidate)
+            || allocated
+                .physical
+                .upgrade()
+                .is_none_or(|p| p.lifetime.is_cancelled())
+            || !runtime
+                .replacer
+                .get()
+                .and_then(|r| r.native_plan(&saved.start.record))
+                .is_some_and(|p| Arc::ptr_eq(&p, root))
+        {
+            return Err(deny());
+        }
+        Ok(saved)
+    }
+
+    fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
+        let start = &self.started()?.start;
+        if id == &self.root.candidate {
+            let (new, old) = start.owners()?;
+            return start
+                .activation
+                .get()
+                .ok_or(StreamControlError::NotReady)?
+                .current_replacement(new, &old, &start.pending);
+        }
+        let bound = self.entry(id)?;
+        let old = bound.owner(&bound.original_view, &bound.principal, false)?;
+        bound
+            .activation()?
+            .ok_or(StreamControlError::NotReady)?
+            .current(old)
+    }
+
+    fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
+        [&self.root.source, &self.root.retained]
+            .into_iter()
+            .find(|c| c.origin.runtime_connection_id() == id.as_str())
+            .map(Arc::as_ref)
+            .ok_or(StreamControlError::Authority)
+    }
+
+    pub(super) fn role_control(
+        &self,
+        policy: &Policy,
+        scope: &ParticipantReplacementScope<'_>,
+    ) -> RoleResult<ParticipantReplacementControl> {
+        let active = self
+            .started()
+            .map_err(|_| ParticipantControlError::Authority)?;
+        if !std::ptr::eq(policy, Arc::as_ptr(&active.start.policy)) {
+            return Err(ParticipantControlError::Authority);
+        }
+        self.current(scope)?;
+        ParticipantReplacementControl::new(
+            Box::new(self.clone()),
+            self.root.cancel.clone(),
+            self.root.deadline,
+        )
+    }
+
+    pub(super) fn media_control(
+        &self,
+        policy: &Policy,
+        scope: &MediaScope<'_>,
+        intent: &MediaControlIntent<'_>,
+    ) -> ControlResult<MediaControl> {
+        let active = self.started()?;
+        let candidate = scope.connection == &self.root.candidate;
+        let valid = match (&self.phase, intent) {
+            (HeldPhase::Attach, MediaControlIntent::PreparePrivateAudio { expected, .. }) => {
+                candidate && *expected == 2
+            }
+            (HeldPhase::Activate(planned), MediaControlIntent::AudioAudience { plan }) => {
+                planned.same_intent(plan)
+            }
+            (
+                HeldPhase::AudioPreroll { expected_revision },
+                MediaControlIntent::PrepareReplacementAudio { source, expected },
+            ) => {
+                candidate
+                    && source.as_str() == self.root.source.origin.runtime_connection_id()
+                    && expected == expected_revision
+            }
+            _ => false,
+        };
+        if !valid || !std::ptr::eq(policy, Arc::as_ptr(&active.start.policy)) {
+            return Err(StreamControlError::Authority);
+        }
+        let principal = if candidate {
+            &active.start.principal
+        } else {
+            &self.entry(scope.connection)?.principal
+        };
+        let owner = self.owner(scope.connection)?;
+        if scope.conversation != owner.member.conversation()
+            || scope.session != owner.presence.session()
+            || !same_credential(scope.principal, principal)
+        {
+            return Err(StreamControlError::Authority);
+        }
+        MediaControl::new(
+            Box::new(Held {
+                invocation: self.clone(),
+                target: scope.connection.clone(),
+                owner,
+            }),
+            self.root.cancel.clone(),
+            self.root.deadline,
+        )
+    }
+
+    pub(super) fn signal(
+        &self,
+        policy: &Policy,
+        scope: &DeviceReplacementSignalScope<'_>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        let start = &self.started()?.start;
+        let DeviceReplacementSignalSource::NativePeer(peer) = scope.source else {
+            return Err(StreamControlError::Authority);
+        };
+        if !std::ptr::eq(policy, Arc::as_ptr(&start.policy))
+            || !matches!(self.phase, HeldPhase::Signal)
+            || !matches!(scope.event, DeviceReplacementEndpointEvent::MediaObserved)
+            || !self
+                .root
+                .allocated
+                .get()
+                .is_some_and(|a| Weak::ptr_eq(&a.peer, &Arc::downgrade(peer)))
+            || scope.pending.intent() != start.pending.intent()
+            || scope.pending.binding().connection() != &self.root.candidate
+            || scope.pending.generation() != start.pending.generation()
+            || scope.conversation.as_str() != start.target.connection.conversation_id
+            || scope.session.as_str() != start.target.connection.session_id
+            || !same_credential(scope.principal, &start.principal)
+            || scope
+                .target_principal
+                .is_none_or(|p| !same_credential(p, &start.principal))
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(Box::new(Held {
+            invocation: self.clone(),
+            target: self.root.candidate.clone(),
+            owner: self.owner(&self.root.candidate)?,
+        }))
+    }
+}
+
+impl ParticipantReplacementLease for Invocation {
+    fn current(
+        &self,
+        scope: &ParticipantReplacementScope<'_>,
+    ) -> RoleResult<ParticipantReplacementAuthority> {
+        let refuse = || ParticipantControlError::Authority;
+        let active = self.started().map_err(|_| refuse())?;
+        let start = &active.start;
+        let controller = self.root.credential.principal();
+        if scope.intent != start.pending.intent()
+            || scope.plan.is_some()
+            || !matches!(
+                (&self.phase, scope.phase),
+                (HeldPhase::Attach, ReplacementPhase::Attach)
+                    | (HeldPhase::Activate(_), ReplacementPhase::Activate)
+                    | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll)
+            )
+            || !same_credential(scope.principal, controller)
+            || scope.conversation.as_str() != start.target.connection.conversation_id
+            || scope.session.as_str() != start.target.connection.session_id
+        {
+            return Err(refuse());
+        }
+        let owner = self.owner(&self.root.candidate).map_err(|_| refuse())?;
+        Ok(ParticipantReplacementAuthority {
+            actor: current_member(controller, &self.root.source.original_view.session)
+                .map_err(|_| refuse())?,
+            target: owner.member,
+            endpoint: owner.endpoint,
+            may_send_audio: start.target.presence_role != "observer"
+                && owner.send_media.contains(&Medium::Audio),
+            may_receive_audio: owner.receive_media.contains(&Medium::Audio),
+        })
+    }
+}
+
+struct Held {
+    invocation: Invocation,
+    target: ConnectionId,
+    owner: MediaOwner,
+}
+
+impl Held {
+    fn receive(&self, source: &ConnectionId) -> ControlResult<Box<MediaOwner>> {
+        let root = &self.invocation.root;
+        let runtime = root.current().map_err(denied)?;
+        let owner = runtime
+            .session_owner
+            .get()
+            .ok_or(StreamControlError::Authority)?;
+        let from = connect_session_runtime::ConnectionId::new(source.as_str()).map_err(denied)?;
+        let to =
+            connect_session_runtime::ConnectionId::new(self.target.as_str()).map_err(denied)?;
+        let audio = connect_session_runtime::TrackId::new("audio").map_err(denied)?;
+        if !owner
+            .read(root.slot, |s| {
+                root.edges.current(s, &from, &to)
+                    && s.permits_replacement_receive(&root.original, &from, &to, &audio)
+            })
+            .map_err(denied)?
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let mut target = self.invocation.owner(&self.target)?;
+        target.may_route_source = true;
+        Ok(Box::new(target))
+    }
+}
+
+impl MediaAuthorityLease for Held {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+    fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
+        self.invocation.owner(&self.target).map(Box::new)
+    }
+    fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
+        let i = &self.invocation;
+        if source.connection == i.root.candidate {
+            let owner = i.owner(&source.connection)?;
+            let start = &i.started()?.start;
+            if source.conversation != *owner.member.conversation()
+                || source.session != *owner.presence.session()
+                || source.participant != *owner.member.participant()
+                || source.membership_epoch != owner.member.epoch()
+                || source.connection_generation != owner.connection.generation()
+                || !start.plan.selected().iter().any(|s| {
+                    s.requested.logical_id == source.logical_id
+                        && s.requested.medium == Medium::Audio
+                        && allows(&start.target, Medium::Audio, &s.format)
+                })
+            {
+                return Err(StreamControlError::Authority);
+            }
+        } else {
+            let entry = i.entry(&source.connection)?;
+            source_matches(source, entry, &entry.original_view)?;
+        }
+        self.receive(&source.connection)
+    }
+
+    fn control_participant_receive(
+        &self,
+        source: &MediaParticipantSource,
+    ) -> ControlResult<Box<MediaOwner>> {
+        let origin = self.invocation.owner(&source.connection)?;
+        if source.conversation != *origin.member.conversation()
+            || source.session != *origin.presence.session()
+            || source.participant != *origin.member.participant()
+            || source.identity != *origin.member.identity()
+            || source.membership_epoch != origin.member.epoch()
+            || source.medium != Medium::Audio
+        {
+            return Err(StreamControlError::Authority);
+        }
+        origin
+            .member
+            .revalidate_principal(&source.principal, chrono::Utc::now())
+            .map_err(denied)?;
+        self.receive(&source.connection)
+    }
+}

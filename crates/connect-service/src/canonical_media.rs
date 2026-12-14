@@ -29,6 +29,10 @@ mod owner_allocation;
 mod owner_projection;
 mod owner_start;
 mod owner_start_control;
+mod owner_continuation;
+mod owner_audio;
+mod owner_routes;
+mod owner_ready;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -1554,6 +1558,9 @@ impl MediaPolicy for Policy {
         scope: &rvoip_core::orchestrator::participant_control::DeviceReplacementSignalScope<'_>,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(i) = held.and_then(|h| h.downcast_ref::<owner_continuation::Invocation>()) {
+            return i.signal(self, scope);
+        }
         if let Some(i) = held.and_then(|h| {
             h.downcast_ref::<crate::telephone_replacement::continuation::Invocation>()
         }) {
@@ -1666,6 +1673,9 @@ impl MediaPolicy for Policy {
         intent: &MediaControlIntent<'_>,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
+        if let Some(i) = held.downcast_ref::<owner_continuation::Invocation>() {
+            return i.media_control(self, scope, intent);
+        }
         if let Some(start) = held.downcast_ref::<owner_start_control::Invocation>() {
             return start.control(self, scope, intent);
         }
