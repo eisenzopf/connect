@@ -95,12 +95,12 @@ th{font-weight:600}
 {
 const S={
 updated:"December 14, 2026",
-commit:"f845df8ea",
+commit:"e73adfa02",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The Store now writes one immutable fact per invitation target and derives pending ownership from those facts. Signed media behavior and production command switches are still under verification.",
+summary:"Signed offers passed on the selected audio build. Device replacement and media continuity still have failures. Invitation writes fell and the internal stream reconciliation rule now compiles from YAML v3.",
 
-figs:[["0", "command switches accepted"], ["1", "duplicate Store table removed from fresh state"], ["19 → 6", "measured writes for three invitees"], ["83", "pending lookup VM steps, with or without 10,000 closed epochs"], ["100,000", "unrelated Sessions in the isolated Mac probe"]],
-now:["Fresh Store schema 149 derives pending invitations from immutable targets. A three-invitee replay made no writes in the six measured groups. Older state stays with its matching binary.", "Rust cancellation preserves the original journal audience separately from the remaining notification targets. Durable wiring and the production command switch are open.", "The older signed replacement run stopped while subscribing to audio. Signed delivery, continuity, restart and total SQL costs remain open."],
+figs:[["0", "command switches accepted"], ["13 / 13", "signed offer cases on 1d3e689a9"], ["9 / 12", "signed replacement cases on 1d3e689a9"], ["19 → 6", "writes in six invitation groups"], ["1 removed · 1 added", "Store slot table removed, durable invitees added"]],
+now:["On 1d3e689a9 all 13 signed offers passed. Three replacement cases failed. The separate endpoint diagnostic measured 24.9 ms from the last old frame to the first public new frame. Candidate retirement timed out.", "The signed move cost probe counted 59 statements, including zero legacy writes. It failed the retained audio count. Signed quality and delivery failures are open on their recorded builds.", "Fresh Store state uses schema 149. Durable schema 11 adds one relation for ordinary invitations. Both are tested separately. The dispatcher and readers still need to move together."],
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
 ["RT-0", "Baseline counters", "prog", "Dec 12, old path on the test fixture: 199 statements per replace (326 counting trigger bodies), about 30,850 VM steps, 27.7 ms in release. New path: 5 durable statements in unit tests, not switched. Earlier live figure: 740–758 statements on r083 (Dec 12).", "Measure the new path on the same fixture when replace switches."],
@@ -143,6 +143,9 @@ issues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 14", "Signed SDK at 1d3e689a9 passed 27 and failed 6. The two separate continuous media diagnostics passed for the endpoint and failed for the candidate. All failures stay open against their original checks."],
+["Dec 14", "Durable schema 11 at 59b3b7f69 passed 150 checks with 4 ignored. Shared-file, recovery and schema integration passed 10. The additional normalized table has no live invitation dispatcher yet."],
+["Dec 14", "YAML v3 now requires the exact committed selector for server materialization. At 3de154d88 the combined runtime, orchestration, media and durable run passed 691 with 7 ignored. At e73adfa02 the Store passed 92 selected checks."],
 ["Dec 14", "Store 0250f412a passed 116 focused checks. Schema 149 removes the mutable invitation slot table. Three invitees used 6 top-level writes in the measured groups, down from 19. The earlier 4f809e989 test output was discarded because Cargo reused an older executable."],
 ["Dec 14", "At ec997abe7, 690 runtime, orchestration, durable storage and media checks passed and 7 were ignored. The cancellation journal audience now includes eligible members who declined. Only pending targets receive cancellation notifications. Production dispatch is still open."],
 ["Dec 14", "Signed successor setup failed on 6e0e6e15d before the move. The old device subscription remained unknown. Newer selected audio and codec publication changes still need signed verification. The Gate 6 matrix remains on hold."],
