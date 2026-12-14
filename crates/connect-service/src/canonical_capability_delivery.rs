@@ -1,5 +1,6 @@
 //! Latest native descriptor hints retain metadata while awaiting a writer.
 //! Current source/recipient readers exist only during actual bounded IO.
+use crate::canonical_delivery_wait::Delivery;
 use crate::{
     canonical_media::Connection,
     canonical_runtime::{Physical, Runtime},
@@ -125,7 +126,7 @@ impl Queue {
     fn next_ready(
         self: &Arc<Self>,
         runtime: &Arc<Runtime>,
-    ) -> std::result::Result<Option<HandlerDelivery>, DispatchError> {
+    ) -> std::result::Result<Delivery<HandlerDelivery>, DispatchError> {
         let mut state = self
             .state
             .lock()
@@ -166,7 +167,7 @@ impl Queue {
                 if !queued.source.declaration.ready() || !queued.target.registration.ready() {
                     state.order.push_back(key.clone());
                     state.items.insert(key, queued);
-                    break;
+                    return Ok(Delivery::Recheck(Duration::from_millis(5)));
                 }
                 let policy = Arc::new(Policy {
                     runtime: Arc::downgrade(runtime).into(),
@@ -200,24 +201,20 @@ impl Queue {
                     result,
                     watch,
                 });
-                return Ok(Some(delivery));
+                return Ok(Delivery::Ready(delivery));
             }
         }
-        Ok(None)
+        Ok(Delivery::Wait)
     }
     pub(crate) async fn next(
         self: &Arc<Self>,
         runtime: &Arc<Runtime>,
     ) -> std::result::Result<HandlerDelivery, DispatchError> {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if let Some(delivery) = self.next_ready(runtime)? {
-                return Ok(delivery);
-            }
-            tokio::select! {_=&mut changed=>{},_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
-        }
+        crate::canonical_delivery_wait::next(&self.changed, &runtime.stop, || {
+            self.next_ready(runtime)
+        })
+        .await?
+        .ok_or(DispatchError::Closed)
     }
 }
 
