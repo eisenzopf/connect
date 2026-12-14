@@ -1118,6 +1118,7 @@ fn runtime_directory_serves_verified_facts_and_withdraws_exact_generations() {
         assert_eq!(endpoint.transport, EndpointTransport::Quic);
         assert_eq!(endpoint.id, id);
         assert!(directory.current(&endpoint));
+        assert!(!endpoint.withdrawn());
         // A competing writer must not cause read-side SQL or invalidate an
         // unrelated current generation.
         let blocker = f.connection();
@@ -1139,6 +1140,8 @@ fn runtime_directory_serves_verified_facts_and_withdraws_exact_generations() {
     assert!(directory.current(first));
     f.store.execute_provisioning(&f.admin, revoke(1)).unwrap();
     assert!(!directory.current(first));
+    assert!(first.withdrawn());
+    assert!(!second.withdrawn());
     assert!(directory.verified(&first.id).is_none());
     assert!(directory.current(second));
     f.store
@@ -1152,4 +1155,5 @@ fn runtime_directory_serves_verified_facts_and_withdraws_exact_generations() {
         )
         .unwrap();
     assert!(!directory.current(second));
+    assert!(second.withdrawn());
 }
