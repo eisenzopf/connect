@@ -231,17 +231,10 @@ impl Signals {
                 Change::End(op, key, _) if self.0.get(op).is_some_and(|e| e.0 == *key) => Some(*op),
                 _ => None,
             })
-            .chain(
-                finished
-                    .iter()
-                    .filter(|r| {
-                        r.command == Command::ConnectionOffer
-                            || r.source
-                                .as_ref()
-                                .is_some_and(|s| s.control(r.command).is_some())
-                    })
-                    .map(|r| r.op),
-            )
+            // The operation key is unique within this writer. Any terminal
+            // row closes its dispatch, even if its publication already took
+            // the matching effect settlement out of the change list.
+            .chain(finished.iter().map(|row| row.op))
             .collect()
     }
     /// Existing dispatch rights are fenced before COMMIT. Only a failed

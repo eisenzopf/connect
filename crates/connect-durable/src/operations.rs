@@ -591,7 +591,11 @@ impl Tx<'_> {
             .map_err(storage)?
             .ok_or(Error::Conflict("operation changed since it was read"))?;
         self.bytes += 24;
-        if settled.command == Command::StreamReconcile && state == OperationState::Succeeded {
+        if matches!(
+            settled.command,
+            Command::SessionEnd | Command::StreamReconcile
+        ) && state == OperationState::Succeeded
+        {
             return self.poison(Error::Conflict(
                 "uncertain reconciliation has no control publication",
             ));

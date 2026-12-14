@@ -228,6 +228,42 @@ async fn an_unclaimed_dispatch_dies_with_its_terminal_operation() {
 }
 
 #[tokio::test]
+async fn a_transition_session_without_an_integer_session_key_is_still_scoped() {
+    let d = open(&db("session-end-transition"));
+    let fx = fixture(&d).await;
+    let input = AcceptIntent {
+        session: None,
+        ..request(fx)
+    };
+    let (handle, effect) = d
+        .write(move |tx| {
+            let original = accepted(tx.accept_with_source(input, Some(&source()))?);
+            tx.begin_effect_kept(&original, device())
+        })
+        .await
+        .unwrap()
+        .value;
+    let signal = d.control_signal(&handle, effect).unwrap();
+    let (row, mut publication) = d
+        .write(move |tx| {
+            tx.settle_effect(effect, Settlement::Confirmed, None)?;
+            let row = tx.finish_kept(&handle, Outcome::Succeeded(Some(b"joined")))?;
+            let publication = tx.control_publication(&handle, &row)?;
+            Ok((row, publication))
+        })
+        .await
+        .unwrap()
+        .value;
+    publication.consume(&signal, &row).unwrap();
+    assert_eq!(row.source.as_deref(), Some(&source()));
+    assert!(row.session.is_none());
+    let changed = d
+        .write(move |tx| tx.accept_with_source(request(fx), Some(&source())))
+        .await;
+    assert!(matches!(changed, Err(Error::Conflict(_))));
+}
+
+#[tokio::test]
 async fn a_single_job_cannot_issue_a_finished_dispatch_and_rollback_does_not_close_it() {
     let d = open(&db("session-end-same-job"));
     let fx = fixture(&d).await;
