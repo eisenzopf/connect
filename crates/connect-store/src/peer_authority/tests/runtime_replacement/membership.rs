@@ -1,0 +1,165 @@
+//! The lookup is made while the foreground writer is occupied and the SQL
+//! authorizer is disabled nowhere. Only changes made under real custody count.
+use super::*;
+use crate::runtime_membership::Generation;
+
+fn change(f: &Fixture, original: &RuntimeReplacement, action: impl FnOnce(&rusqlite::Connection)) {
+    let scopes = f
+        .store
+        .stable_authority(&wait(), || {
+            let c = f.store.connection()?;
+            crate::authority_admission::conversation_scopes(
+                &c,
+                &original.conversation,
+                AuthorityMode::Write,
+            )
+        })
+        .unwrap();
+    let c = f.store.connection_with_authority(&scopes).unwrap();
+    action(&c);
+}
+
+fn generation(f: &Fixture, original: &RuntimeReplacement) -> Generation {
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let _held = f.store.connection().unwrap();
+    owner
+        .memberships
+        .permit(&actor, original)
+        .unwrap()
+        .expect("active, loaded original")
+}
+
+fn allowed(f: &Fixture, original: &RuntimeReplacement) -> bool {
+    let claim = claim(original, false);
+    let mut req = f.request.clone();
+    req.command = PeerCommand::Operation(claim.clone());
+    let signed = f
+        .store
+        .admit_runtime_peer(&req, &wait(), original)
+        .is_ok_and(|g| g.current());
+    let bearer = f
+        .store
+        .admit_runtime_operation(&f.user, crate::now() + 60, &claim, original, &wait())
+        .is_ok_and(|g| g.current());
+    assert_eq!(signed, bearer, "the two transports must agree");
+    signed
+}
+
+#[test]
+fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
+    let (f, original) = setup();
+    let prior = generation(&f, &original);
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let remove =
+        "DELETE FROM resource_audiences WHERE kind='session' AND id=?1 AND participant_id=?2";
+    change(&f, &original, |c| {
+        let tx = c.unchecked_transaction().unwrap();
+        assert_eq!(
+            tx.execute(remove, params![original.session, original.participant])
+                .unwrap(),
+            1
+        );
+        tx.rollback().unwrap();
+        assert!(prior.current());
+    });
+    assert!(prior.current() && allowed(&f, &original));
+    change(&f, &original, |c| {
+        assert_eq!(
+            c.execute(remove, params![original.session, original.participant])
+                .unwrap(),
+            1
+        );
+        assert!(
+            !prior.current(),
+            "old grant still usable under committed writer"
+        );
+        let denied = owner.memberships.permit(&actor, &original).err().unwrap();
+        assert_eq!(
+            denied.code, "authority-busy",
+            "no historical fallback under a dirty generation"
+        );
+    });
+    assert!(!allowed(&f, &original));
+    change(&f, &original, |c| {
+        c.execute("INSERT INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) VALUES('session',?1,?2,?3,?4)",
+        params![original.session,original.conversation,original.participant,original.epoch]).unwrap();
+    });
+    assert!(allowed(&f, &original));
+    assert!(generation(&f, &original).current());
+    assert!(
+        !prior.current(),
+        "revocation and regrant never revive held credentials"
+    );
+}
+
+#[test]
+fn first_session_after_startup_is_indexed_and_does_not_evict_an_unrelated_grant() {
+    let (f, first) = setup();
+    let before = generation(&f, &first);
+    let (cid, sid, peer) = super::super::session_decisions::invitation(&f, "another");
+    let participant =
+        crate::audience::member(&f.store.connection().unwrap(), &f.identity, &cid, true).unwrap();
+    let next = RuntimeReplacement {
+        conversation: cid,
+        session: sid,
+        retained_owner: peer,
+        participant: participant.participant_id,
+        epoch: participant.membership_epoch,
+        ..first
+    };
+    assert!(before.current());
+    assert!(generation(&f, &next).current());
+    assert!(allowed(&f, &next));
+    change(&f, &next, |c| {
+        c.execute("UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",params![next.session,next.participant]).unwrap();
+    });
+    assert!(before.current(), "only changed graph reloaded");
+    assert!(allowed(&f, &next));
+    assert_no_legacy(&f);
+}
+
+#[test]
+fn actor_revocation_and_rejoin_cannot_reuse_the_original_epoch() {
+    let (f, original) = setup();
+    let generation = generation(&f, &original);
+    change(&f, &original, |c| {
+        c.execute(
+            "UPDATE participants SET active=0 WHERE participant_id=?1",
+            [&original.participant],
+        )
+        .unwrap();
+    });
+    assert!(!generation.current() && !allowed(&f, &original));
+    change(&f, &original, |c| {
+        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&original.participant]).unwrap();
+    });
+    assert!(
+        !allowed(&f, &original),
+        "same identity but different membership epoch"
+    );
+}
+
+#[test]
+fn terminal_history_is_authorized_independently_of_current_devices() {
+    let (f, original) = setup();
+    let prior = generation(&f, &original);
+    change(&f, &original, |c| {
+        c.execute(
+            "UPDATE sessions SET state='ended' WHERE id=?1",
+            [&original.session],
+        )
+        .unwrap();
+    });
+    assert!(!prior.current());
+    assert!(allowed(&f, &original));
+    change(&f, &original, |c| {
+        c.execute(
+            "UPDATE participants SET active=0 WHERE participant_id=?1",
+            [&original.participant],
+        )
+        .unwrap();
+    });
+    assert!(!allowed(&f, &original));
+}

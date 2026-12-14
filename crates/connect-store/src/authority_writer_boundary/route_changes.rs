@@ -149,7 +149,20 @@ impl State {
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
-        if registry.endpoints.suspend(&changes, &mut slot.endpoint_changes).is_err() {
+        if let Some(owner) = &slot.owner {
+            if owner
+                .memberships
+                .suspend(&changes, &mut slot.membership_changes)
+                .is_err()
+            {
+                return true;
+            }
+        }
+        if registry
+            .endpoints
+            .suspend(&changes, &mut slot.endpoint_changes)
+            .is_err()
+        {
             return true;
         }
         if registry

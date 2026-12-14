@@ -1,6 +1,7 @@
 //! Current grants for an original identified by the Session or durable owner.
 //! The stored footprint locates the resources. It confers no permission.
 use super::*;
+use crate::runtime_membership::Generation;
 use connect_protocol::membership::ContentKind;
 use connect_protocol::transitions::id;
 
@@ -28,7 +29,12 @@ pub struct RuntimeReplacement {
 impl RuntimeReplacement {
     /// Match the original operation members, including the submitting
     /// participant's exact epoch. A current history share is insufficient.
-    fn original(&self, c: &Connection, meta: &CredentialMetadata) -> Result<()> {
+    fn original(
+        &self,
+        store: &Store,
+        c: &Connection,
+        meta: &CredentialMetadata,
+    ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if meta.durable_keys != Some(self.durable_keys)
             || meta.tenant_id != self.tenant
@@ -36,6 +42,22 @@ impl RuntimeReplacement {
             || !actor.permits_recipient(&self.initiator)
             || !actor.permits_recipient(&self.retained_owner)
         {
+            return Err(Error::forbidden());
+        }
+        let installation = store.require_runtime_owner()?;
+        if let Some(generation) = installation.memberships.permit(actor, self)? {
+            return Ok(Some(generation));
+        }
+        // A missing live graph is not a historical grant. Only positively
+        // terminal Sessions may use the original audience from storage.
+        if self.target.is_some() {
+            return Err(Error::forbidden());
+        }
+        let terminal:bool=c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND conversation_id=?2 AND initiator_id=?3
+            AND state IN ('ended','rejected','cancelled','failed'))",
+            params![self.session,self.conversation,self.initiator],|r|r.get(0)).map_err(|_|Error::storage())?;
+        if !terminal {
             return Err(Error::forbidden());
         }
         let current = crate::audience::member(c, &self.owner, &self.conversation, true)?;
@@ -58,7 +80,7 @@ impl RuntimeReplacement {
             params![self.initiator, self.retained_owner, self.tenant],
             |row| row.get(0),
         )?;
-        same_tenant.then_some(()).ok_or_else(Error::forbidden)
+        same_tenant.then_some(None).ok_or_else(Error::forbidden)
     }
 
     fn operation(&self, claim: &PeerOperationClaim) -> Result<&'static str> {
@@ -116,13 +138,14 @@ impl RuntimeReplacement {
 
     fn check_operation(
         &self,
+        store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
-    ) -> Result<()> {
+    ) -> Result<Option<Generation>> {
         meta.actor.require(self.operation(claim)?)?;
         meta.actor.require("connection.replace")?;
-        self.original(c, meta)
+        self.original(store, c, meta)
     }
 
     pub(super) fn peer(
@@ -131,13 +154,14 @@ impl RuntimeReplacement {
         c: &Connection,
         meta: &CredentialMetadata,
         req: &PeerAuthorityRequest,
-    ) -> Result<(Vec<AuthorityScope>, i64)> {
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         match (&req.command, &self.target) {
             (PeerCommand::Operation(claim), None) => {
-                self.check_operation(c, meta, claim)?;
+                let membership = self.check_operation(store, c, meta, claim)?;
                 Ok((
                     self.scopes(matches!(claim.action, OperationAction::Cancel { .. }))?,
                     meta.actor.expires_at,
+                    membership,
                 ))
             }
             (PeerCommand::NativeConnectionOffer(intent), Some(target)) => {
@@ -151,6 +175,7 @@ impl RuntimeReplacement {
 /// HTTP holds the same operation resources across dispatch and reply as
 /// authenticated peer commands. This guard cannot be used to start media.
 pub struct RuntimeOperationGuard {
+    membership: Option<Generation>,
     owner: Arc<InstallationOwnership>,
     _resources: Arc<AuthorityGuardSet>,
     until: i64,
@@ -162,7 +187,9 @@ impl RuntimeOperationGuard {
         &self.record
     }
     pub fn current(&self) -> bool {
-        self.owner.current() && crate::now() < self.until
+        self.owner.current()
+            && crate::now() < self.until
+            && self.membership.as_ref().is_none_or(Generation::current)
     }
 }
 
@@ -192,13 +219,14 @@ impl Store {
         let resources =
             self.acquire_authority(&AuthorityScope::merged(&original.scopes(mutation)?)?, wait)?;
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
-        let until = crate::authority_facts::steady(&c, |tx| {
+        let (until, membership) = crate::authority_facts::steady(&c, |tx| {
             let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
-            original.check_operation(tx, &meta, claim)?;
-            Ok(expires_at.min(meta.actor.expires_at))
+            let generation = original.check_operation(self, tx, &meta, claim)?;
+            Ok((expires_at.min(meta.actor.expires_at), generation))
         })?;
         wait.check()?;
         let guard = RuntimeOperationGuard {
+            membership,
             owner,
             _resources: resources,
             until,

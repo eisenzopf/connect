@@ -26,7 +26,7 @@ impl RuntimeTarget {
         device: &PeerDeviceClaim,
         original: &RuntimeReplacement,
         intent: &OfferIntent,
-    ) -> Result<(Vec<AuthorityScope>, i64)> {
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         let marker = &intent.offer["replacement_preparation"];
         connect_protocol::replacement_readiness::validate_marker(marker)?;
         let candidate = original
@@ -53,10 +53,15 @@ impl RuntimeTarget {
             return Err(Error::forbidden());
         }
         meta.actor.require("connection.offer")?;
-        original.original(c, meta)?;
+        let membership = original
+            .original(store, c, meta)?
+            .ok_or_else(Error::forbidden)?;
         let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
         controller.actor.require("connection.replace")?;
-        original.original(c, &controller)?;
+        original.original(store, c, &controller)?;
+        if !membership.current() {
+            return Err(Error::forbidden());
+        }
         // Populated at runtime startup and suspended before each affected
         // writer commits. The outer admission repeats this under the fences.
         let current = store
@@ -86,6 +91,10 @@ impl RuntimeTarget {
         if original.candidate.is_none() {
             scopes.push(AuthorityScope::connection(&candidate, AuthorityMode::Read)?);
         }
-        Ok((scopes, self.expires_at.min(controller.actor.expires_at)))
+        Ok((
+            scopes,
+            self.expires_at.min(controller.actor.expires_at),
+            Some(membership),
+        ))
     }
 }
