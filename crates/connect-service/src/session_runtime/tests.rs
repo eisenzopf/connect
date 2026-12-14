@@ -44,6 +44,7 @@ struct Fake {
     notices: Mutex<Vec<Effect>>,
     /// While true, every durable write waits (a held Store).
     held: Mutex<bool>,
+    writer_entered: tokio::sync::Notify,
     release: Condvar,
     record_intent: Mutex<Option<DurableOutcome>>,
 }
@@ -79,6 +80,7 @@ impl Carriers for Fake {
     }
     fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
         let mut held = self.held.lock().unwrap();
+        self.writer_entered.notify_one();
         while *held {
             held = self.release.wait(held).unwrap();
         }
@@ -108,7 +110,11 @@ async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
 
 /// Alice moves from her laptop to her phone while talking to Bob.
 fn two_party(owner: &SessionRuntime) -> SlotRef {
-    let slot = owner.open(key("s1")).unwrap();
+    two_party_in(owner, "s1")
+}
+
+fn two_party_in(owner: &SessionRuntime, session: &str) -> SlotRef {
+    let slot = owner.open(key(session)).unwrap();
     owner
         .turn(slot, |s| {
             // As the registry projection does: the Store path authorized
@@ -218,11 +224,26 @@ async fn durable_reservation_precedes_preparation_and_the_cut_reaches_the_adapte
 async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
     let fake = Arc::new(Fake::default());
     fake.hold();
+    struct Release(Arc<Fake>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.unhold();
+        }
+    }
+    let release = Release(fake.clone());
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
     let slot = two_party(&owner);
-    // An ephemeral profile prepares in the admitting turn; its intent record
-    // waits in the held Store.
+    // Hold a real reservation in a different Session. The v3 ephemeral
+    // move must never submit its own reservation.
+    let blocked = two_party_in(&owner, "blocked");
+    owner
+        .admit(blocked, replace("blocked", true))
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), fake.writer_entered.notified())
+        .await
+        .expect("the other Session reached the held writer");
     owner.admit(slot, replace("m2", false)).unwrap().unwrap();
     ready_all(&owner, &fake, slot, "m2").await;
     eventually("cut planned while the Store is held", || {
@@ -248,14 +269,19 @@ async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
     })
     .await;
     assert!(fake.durable().is_empty(), "the Store is still held");
-    fake.unhold();
-    eventually("intent and settlement recorded in order", || {
+    drop(release);
+    eventually("sibling intent followed by ephemeral settlement", || {
         let d = fake.durable();
-        d.len() >= 2
-            && matches!(d[0], Effect::RecordIntent { .. })
-            && d.iter().any(|e| matches!(e, Effect::Settle { .. }))
+        matches!(d.as_slice(),
+            [Effect::RecordIntent { original: sibling, .. },
+             Effect::Settle { original: moved, state: ReceiptState::Published { .. } }, ..]
+            if sibling == &o("blocked") && moved == &o("m2"))
     })
     .await;
+    assert!(!fake
+        .durable()
+        .iter()
+        .any(|e| matches!(e, Effect::RecordIntent { original, .. } if original == &o("m2"))));
     stop.cancel();
 }
 

@@ -38,12 +38,11 @@ mod tests {
     async fn a_fifo_is_refused_without_waiting_for_a_writer() {
         let temp = tempfile::tempdir().unwrap();
         let fifo = temp.path().join("connect.yaml");
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
         let error = load(Some(&fifo)).await.unwrap_err();
         assert!(error
             .to_string()
