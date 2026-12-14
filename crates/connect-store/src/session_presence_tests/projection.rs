@@ -127,8 +127,7 @@ fn lifecycle_pages_seek_all_four_sources_and_share_one_rollback_safe_order() {
     assert_eq!(f.store.session_lifecycle_hint_watermark().unwrap(), 0);
     {
         let mut c = f.conversation_fixture_writer();
-        let sql = "SELECT sequence,kind,fact_id,conversation_id,session_id
-            FROM session_lifecycle_hints WHERE sequence>?1 ORDER BY sequence LIMIT ?2";
+        let sql = crate::session_participant_lifecycle::LIFECYCLE_PAGE;
         let plan = c
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap()

@@ -35,6 +35,8 @@ pub(crate) fn fields(data: &JournalData) -> Result<(&str, &SessionView, &str, u6
     }
 }
 mod hints;
+#[cfg(test)]
+pub(crate) use hints::PAGE as LIFECYCLE_PAGE;
 mod publication;
 mod terminal;
 pub(crate) use terminal::ended;

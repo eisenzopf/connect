@@ -10,14 +10,16 @@ CREATE VIEW next_lifecycle_key AS SELECT 1+max(
  coalesce((SELECT max(fact_k) FROM record_ready_facts),0)
 ) AS next_k;
 
+-- Keep the same TEXT affinity in every branch. Without the casts SQLite
+-- collects and sorts all rows after the cursor before returning a small page.
 CREATE VIEW session_lifecycle_hints(sequence,kind,fact_id,conversation_id,session_id) AS
  SELECT fact_k,kind,fact_id,conversation_id,session_id FROM session_participant_facts
  UNION ALL
- SELECT fact_k,'session_started',session_id,conversation_id,session_id FROM session_started_facts
+ SELECT fact_k,CAST('session_started' AS TEXT),session_id,conversation_id,session_id FROM session_started_facts
  UNION ALL
- SELECT fact_k,'session_ended',session_id,conversation_id,session_id FROM session_terminal_facts
+ SELECT fact_k,CAST('session_ended' AS TEXT),session_id,conversation_id,session_id FROM session_terminal_facts
  UNION ALL
- SELECT fact_k,'record_ready',uuid,conversation_id,session_id FROM record_ready_facts;
+ SELECT fact_k,CAST('record_ready' AS TEXT),uuid,conversation_id,session_id FROM record_ready_facts;
 
 CREATE TRIGGER freeze_session_terminal_fact AFTER INSERT ON journal
  WHEN (NEW.kind='session_ended' OR (NEW.kind='session_control' AND json_extract(NEW.data_json,'$.session.state')='ended'))

@@ -2,7 +2,7 @@
 //! identifies the original fact but never authorizes its delivery.
 use super::*;
 
-const PAGE: &str = "SELECT sequence,kind,fact_id,conversation_id,session_id
+pub(crate) const PAGE: &str = "SELECT sequence,kind,fact_id,conversation_id,session_id
     FROM session_lifecycle_hints WHERE sequence>?1 ORDER BY sequence LIMIT ?2";
 
 impl Store {
