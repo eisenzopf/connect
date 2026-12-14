@@ -26,7 +26,8 @@ struct Waiting {
 pub(crate) struct Settlement {
     pub(super) stop: CancellationToken,
     pub(super) running: Option<Registration>,
-    physical: Option<Physical>,
+    pub(super) physical: Option<Physical>,
+    pub(super) attempts: super::begin::Attempts,
     waiting: Option<Waiting>,
     writing: Option<Finish>,
 }
@@ -126,7 +127,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let Some(call) = entry.telephone.as_mut() else {
                 return false;
             };
-            if call.running.as_ref() != Some(stamp) || call.physical.is_some() {
+            if call.running.as_ref() != Some(stamp)
+                || call.physical.is_some()
+                || call.writing_begin()
+            {
                 return false;
             }
             call.physical = Some(proof);

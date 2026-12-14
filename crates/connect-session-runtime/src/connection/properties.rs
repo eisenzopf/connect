@@ -28,7 +28,7 @@ const CONNECTIONS: usize = 4;
 #[derive(Default)]
 struct Ledger {
     /// `Accepted` emitted and not yet answered by the modelled store.
-    pending: BTreeMap<OriginalId, ConnectionId>,
+    pending: BTreeMap<OriginalId, (ConnectionId, Reservation)>,
     /// `Accepted` the modelled store committed (the only durable ones).
     accepted: BTreeMap<OriginalId, usize>,
     finished: BTreeMap<OriginalId, Vec<OfferOutcome>>,
@@ -71,22 +71,26 @@ impl Ledger {
     }
 
     /// The modelled store answers a pending `Accepted`.
-    fn store_answer(&mut self, original: &OriginalId, commit: bool) {
-        let connection = self.pending.remove(original).expect("pending");
+    fn store_answer(&mut self, original: &OriginalId, commit: bool) -> Reservation {
+        let (connection, reservation) = self.pending.remove(original).expect("pending");
         if commit {
             *self.accepted.entry(original.clone()).or_default() += 1;
             *self.durables.entry(connection).or_default() += 1;
         }
+        reservation
     }
 
     fn durable(&mut self, ctx: &str, d: &Durable) {
         match d {
             Durable::Accepted {
+                reservation,
                 original,
                 connection,
                 ..
             } => {
-                let earlier = self.pending.insert(original.clone(), connection.clone());
+                let earlier = self
+                    .pending
+                    .insert(original.clone(), (connection.clone(), reservation.clone()));
                 assert!(
                     earlier.is_none(),
                     "{ctx}: Accepted emitted twice while pending"
@@ -276,16 +280,16 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
                 let original = oid(&format!("op-{n}"));
                 let commit = rng.below(3) != 0;
                 if ledger.pending.contains_key(&original) {
-                    ledger.store_answer(&original, commit);
+                    let reservation = ledger.store_answer(&original, commit);
                     let r = if commit {
-                        book.reserved(&original)
+                        book.reserved(&original, &reservation, now)
                     } else {
-                        book.reservation_failed(&original)
+                        book.reservation_failed(&original, &reservation)
                     };
                     let e = r.unwrap_or_else(|err| panic!("{ctx}: store answer refused: {err}"));
                     (if commit { "committed" } else { "store-refused" }, e, false)
                 } else if commit {
-                    match book.reserved(&original) {
+                    match book.reserved(&original, &Reservation::issue(), now) {
                         Ok(e) => {
                             assert!(e.is_empty(), "{ctx}: stray commit did work");
                             ("stray-commit", e, true)
@@ -294,7 +298,8 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
                     }
                 } else {
                     assert!(
-                        book.reservation_failed(&original).is_err(),
+                        book.reservation_failed(&original, &Reservation::issue())
+                            .is_err(),
                         "{ctx}: refusal accepted without a pending Accepted"
                     );
                     ("stray-refusal", Vec::new(), true)
@@ -328,6 +333,7 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
             }
             9 | 13 | 14 => {
                 let r = ReadyReport {
+                    streams: answer(1).streams,
                     stream_revision: rng.below(6),
                     participant_revision: 1,
                 };
@@ -378,11 +384,11 @@ fn run(seed: u64, steps: usize, harsh: bool) -> Vec<String> {
     for original in pending {
         let ctx = format!("seed {seed} drain store {original}");
         let commit = rng.below(2) == 0;
-        ledger.store_answer(&original, commit);
+        let reservation = ledger.store_answer(&original, commit);
         let e = if commit {
-            book.reserved(&original)
+            book.reserved(&original, &reservation, now)
         } else {
-            book.reservation_failed(&original)
+            book.reservation_failed(&original, &reservation)
         }
         .unwrap();
         ledger.record(&ctx, &e);

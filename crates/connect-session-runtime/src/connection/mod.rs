@@ -36,11 +36,15 @@
 //! (committed) or leaves no record at all (refused).
 //!
 //! Duplicate protection: an original's status is answered from memory only
-//! while its entry is retained (see [`ConnectionBook::new`]). After a retired
+//! while its entry is retained (see [`ConnectionBook::with_model`]). After a retired
 //! entry is evicted, a retry of the same original is protected only by the
 //! durable store, which must keep `Accepted` keyed by original and refuse a
 //! second acceptance of it.
+mod commands;
+mod flow;
+mod observations;
 mod types;
+pub use flow::OfferAuthority;
 
 #[cfg(test)]
 mod properties;
@@ -51,7 +55,7 @@ pub use types::{
     Answer, AttemptId, ConnectionEffect, ConnectionError, ConnectionFact, ConnectionState,
     ConnectionView, Durable, EndpointId, Medium, NegotiatedStream, Observed, Offer, OfferAdmit,
     OfferOutcome, OfferPhase, OfferRequest, OfferStatus, OfferedStream, PrepareSpec, Readiness,
-    ReadyReport, RetireCause, RuntimeConnectionId, StreamDirection, MAX_STREAMS,
+    ReadyReport, Reservation, RetireCause, RuntimeConnectionId, StreamDirection, MAX_STREAMS,
 };
 
 use crate::ids::{ConnectionId, OriginalId};
@@ -60,6 +64,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 type Effects = Vec<ConnectionEffect>;
 
 struct OfferOp {
+    reservation: Reservation,
     original: OriginalId,
     digest: String,
     deadline: u64,
@@ -67,12 +72,13 @@ struct OfferOp {
 }
 
 struct Entry<B> {
+    transport: flow::Flow,
     spec: PrepareSpec,
     /// The binding seam: identity, tenant, credential, key, device, source
     /// lease expiry, resources and preparation record belong to the shared
     /// `binding` module (and quota to `capacity`), not to this one. The book
     /// stores whatever that module hands in at prepare, keeps it with the
-    /// entry until eviction, and never reads it.
+    /// entry until eviction. The host checks it on each admission.
     binding: B,
     generation: u64,
     revision: u64,
@@ -155,6 +161,8 @@ pub struct BookStats {
 /// [`ConnectionBook::retire`] with [`RetireCause::Revoked`]. `()` until that
 /// module lands.
 pub struct ConnectionBook<B = ()> {
+    model: crate::RuntimeModel,
+    authority: fn(&B, &PrepareSpec, u64) -> OfferAuthority,
     entries: HashMap<ConnectionId, Entry<B>>,
     by_runtime: HashMap<RuntimeConnectionId, ConnectionId>,
     by_original: HashMap<OriginalId, ConnectionId>,
@@ -166,6 +174,7 @@ pub struct ConnectionBook<B = ()> {
     bound: usize,
 }
 
+#[cfg(test)]
 impl ConnectionBook<()> {
     /// A book without bindings. See [`ConnectionBook::with_bindings`].
     pub fn new(retain: usize) -> Self {
@@ -182,8 +191,28 @@ impl<B> ConnectionBook<B> {
     /// `retain` bounds how many retired Connections stay readable in memory.
     /// Once an entry is evicted, duplicate protection for its original rests
     /// on the durable store keeping `Accepted` keyed by original.
+    #[cfg(test)]
     pub fn with_bindings(retain: usize) -> Self {
+        Self::with_model(crate::RuntimeModel::compiled(), retain, |_, _, revision| {
+            OfferAuthority {
+                current: true,
+                binding: true,
+                capacity: true,
+                expected_revision: Some(revision),
+            }
+        })
+    }
+
+    /// The Session supplies the approved startup chart and its non-blocking
+    /// authorization check. Only tests may use uncredentialed bindings.
+    pub fn with_model(
+        model: crate::RuntimeModel,
+        retain: usize,
+        authority: fn(&B, &PrepareSpec, u64) -> OfferAuthority,
+    ) -> Self {
         Self {
+            model,
+            authority,
             entries: HashMap::new(),
             by_runtime: HashMap::new(),
             by_original: HashMap::new(),
@@ -240,405 +269,6 @@ impl<B> ConnectionBook<B> {
         Some((id.clone(), e.attempt))
     }
 
-    // ---- commands -------------------------------------------------------
-
-    /// `connection.prepare`: hold a new Connection in `preparing` with its
-    /// immutable offer. Nothing durable: a crash before the offer finishes
-    /// loses it and the client prepares again.
-    ///
-    /// `binding` is the shared binding module's value for this Connection;
-    /// the book keeps it until the entry is evicted and never interprets it.
-    pub fn prepare_bound(
-        &mut self,
-        spec: PrepareSpec,
-        binding: B,
-    ) -> Result<Effects, ConnectionError> {
-        if spec.generation == 0
-            || spec.membership_epoch == 0
-            || !spec.offer.valid()
-            || spec.replaces.as_ref() == Some(&spec.connection)
-        {
-            return Err(ConnectionError::InvalidRequest);
-        }
-        if self.entries.contains_key(&spec.connection)
-            || self.by_runtime.contains_key(&spec.runtime_connection)
-            || self.by_original.contains_key(&spec.offer_original)
-        {
-            return Err(ConnectionError::Exists);
-        }
-        if let Some(old) = spec.replaces.as_ref().and_then(|r| self.entries.get(r)) {
-            // Lineage: the same participant, a strictly newer generation than
-            // any the replaced Connection had while live.
-            let live_generation = if old.terminal() {
-                old.generation - 1
-            } else {
-                old.generation
-            };
-            if old.spec.participant != spec.participant || spec.generation <= live_generation {
-                return Err(ConnectionError::InvalidRequest);
-            }
-        }
-        let id = spec.connection.clone();
-        self.by_runtime
-            .insert(spec.runtime_connection.clone(), id.clone());
-        self.by_original
-            .insert(spec.offer_original.clone(), id.clone());
-        let mut entry = Entry {
-            generation: spec.generation,
-            revision: 0,
-            state: ConnectionState::Preparing,
-            observed_at: None,
-            offer: None,
-            attempt: None,
-            answer: None,
-            readiness: None,
-            retire: None,
-            releasing: false,
-            spec,
-            binding,
-        };
-        let fact = entry.publish(ConnectionState::Preparing);
-        let recipients = entry.spec.recipients.clone();
-        self.entries.insert(id, entry);
-        self.live += 1;
-        Ok(vec![ConnectionEffect::Hint { fact, recipients }])
-    }
-
-    /// `connection.offer`: accept the original bound at prepare. Negotiation
-    /// starts only once the store commits `Accepted` ([`Self::reserved`]).
-    pub fn offer(
-        &mut self,
-        request: OfferRequest,
-        now: u64,
-    ) -> Result<OfferAdmit, ConnectionError> {
-        let Some(e) = self.entries.get(&request.connection) else {
-            return Err(ConnectionError::UnknownConnection);
-        };
-        if e.spec.offer_original != request.original {
-            return Err(ConnectionError::Conflict);
-        }
-        if let Some(op) = &e.offer {
-            return if op.digest == request.digest {
-                Ok(OfferAdmit::Replay(e.status().expect("offer present")))
-            } else {
-                Err(ConnectionError::Conflict)
-            };
-        }
-        if e.state != ConnectionState::Preparing {
-            return Err(ConnectionError::WrongState);
-        }
-        if request.digest.is_empty() {
-            return Err(ConnectionError::InvalidRequest);
-        }
-        if request.deadline <= now {
-            return Err(ConnectionError::Expired);
-        }
-        let mut effects = Vec::with_capacity(2);
-        let e = self.entries.get_mut(&request.connection).expect("checked");
-        e.offer = Some(OfferOp {
-            original: request.original.clone(),
-            digest: request.digest.clone(),
-            deadline: request.deadline,
-            phase: OfferPhase::Reserving,
-        });
-        effects.push(ConnectionEffect::Durable(Durable::Accepted {
-            original: request.original.clone(),
-            digest: request.digest,
-            connection: request.connection.clone(),
-            participant: e.spec.participant.clone(),
-            membership_epoch: e.spec.membership_epoch,
-            deadline: request.deadline,
-        }));
-        effects.push(ConnectionEffect::Schedule {
-            original: request.original,
-            connection: request.connection.clone(),
-            at: request.deadline,
-        });
-        Ok(OfferAdmit::Accepted(effects))
-    }
-
-    /// The store committed `Accepted`. Start negotiating, or, if the
-    /// original was stopped while the acceptance was pending, finish it now
-    /// that there is an acceptance to finish.
-    pub fn reserved(&mut self, original: &OriginalId) -> Result<Effects, ConnectionError> {
-        let id = self.connection_of(original)?;
-        let e = &self.entries[&id];
-        match e.offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Reserving) => Ok(vec![self.negotiate(&id)]),
-            Some(OfferPhase::Aborting(why)) if e.attempt.is_none() => {
-                Ok(self.unestablished(&id, why))
-            }
-            // Already confirmed: a duplicate answer from the store.
-            Some(_) => Ok(Vec::new()),
-            None => Err(ConnectionError::UnknownOriginal),
-        }
-    }
-
-    /// The store refused `Accepted` (duplicate original, quota). The original
-    /// was never accepted, so nothing is recorded for it, now or later. The
-    /// Connection returns to `preparing` without an offer and the client may
-    /// offer again, unless it was retired while waiting: then it retires now
-    /// with a hint, as a Connection that was never offered does.
-    ///
-    /// Only an original still waiting for its acceptance can be refused. A
-    /// refusal after [`Self::reserved`] contradicts the store's own answer and
-    /// is rejected with `WrongState` without changing anything.
-    pub fn reservation_failed(
-        &mut self,
-        original: &OriginalId,
-    ) -> Result<Effects, ConnectionError> {
-        let id = self.connection_of(original)?;
-        let e = self.entries.get_mut(&id).expect("indexed");
-        match e.offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Reserving) => {
-                e.offer = None;
-                Ok(Vec::new())
-            }
-            Some(OfferPhase::Aborting(why)) if e.attempt.is_none() => {
-                e.offer = None;
-                if why != OfferOutcome::Ended && e.retire.is_none() {
-                    return Ok(Vec::new());
-                }
-                let cause = e.retire.take().unwrap_or(RetireCause::Ended);
-                let (fact, was_bound) = e.retire_now(cause);
-                let recipients = e.spec.recipients.clone();
-                self.end_lifetime(&id, was_bound);
-                Ok(vec![ConnectionEffect::Hint { fact, recipients }])
-            }
-            Some(_) => Err(ConnectionError::WrongState),
-            None => Err(ConnectionError::UnknownOriginal),
-        }
-    }
-
-    /// The owner cancels the original before it is ready.
-    pub fn cancel(&mut self, original: &OriginalId) -> Result<Effects, ConnectionError> {
-        let id = self.connection_of(original)?;
-        match self.entries[&id].offer.as_ref().map(|o| o.phase) {
-            None => Err(ConnectionError::UnknownOriginal),
-            Some(OfferPhase::Finished(_)) => Err(ConnectionError::Finished),
-            Some(OfferPhase::Aborting(_)) => Ok(Vec::new()),
-            Some(_) => Ok(self.abandon(&id, OfferOutcome::Cancelled)),
-        }
-    }
-
-    /// A scheduled deadline fired. Acts only if the original is still
-    /// unfinished and its deadline has passed; any other wake is stale.
-    pub fn expire(&mut self, original: &OriginalId, now: u64) -> Effects {
-        let Ok(id) = self.connection_of(original) else {
-            return Vec::new();
-        };
-        let due = self.entries[&id].offer.as_ref().is_some_and(|o| {
-            now >= o.deadline
-                && matches!(
-                    o.phase,
-                    OfferPhase::Reserving | OfferPhase::Negotiating | OfferPhase::Answered
-                )
-        });
-        if !due {
-            return Vec::new();
-        }
-        self.abandon(&id, OfferOutcome::Expired)
-    }
-
-    /// End a Connection's lifetime. Idempotent. A ready Connection releases
-    /// its physical binding and retires when the adapter confirms; one still
-    /// negotiating is aborted and its original ends as `Ended`.
-    pub fn retire(
-        &mut self,
-        connection: &ConnectionId,
-        cause: RetireCause,
-    ) -> Result<Effects, ConnectionError> {
-        if matches!(cause, RetireCause::Lost | RetireCause::Unestablished(_)) {
-            // Only adapter reports and offer outcomes produce these.
-            return Err(ConnectionError::InvalidRequest);
-        }
-        let Some(e) = self.entries.get_mut(connection) else {
-            return Err(ConnectionError::UnknownConnection);
-        };
-        match (e.state, e.offer.as_ref().map(|o| o.phase)) {
-            (ConnectionState::Retired | ConnectionState::Retiring, _) => Ok(Vec::new()),
-            (ConnectionState::Preparing, None) => {
-                // Never offered: nothing was recorded, so its end is a hint.
-                let (fact, was_bound) = e.retire_now(cause);
-                let recipients = e.spec.recipients.clone();
-                self.end_lifetime(connection, was_bound);
-                Ok(vec![ConnectionEffect::Hint { fact, recipients }])
-            }
-            (ConnectionState::Preparing, Some(OfferPhase::Aborting(_))) => {
-                // Already stopping. Remember the retire, so a refused
-                // acceptance still ends the Connection rather than
-                // returning it to `preparing`.
-                e.retire.get_or_insert(cause);
-                Ok(Vec::new())
-            }
-            (ConnectionState::Preparing, Some(_)) => {
-                e.retire = Some(cause);
-                Ok(self.abandon(connection, OfferOutcome::Ended))
-            }
-            (ConnectionState::Unknown, _) if e.releasing => Ok(Vec::new()),
-            (ConnectionState::Ready | ConnectionState::Unknown, _) => {
-                let attempt = e.attempt.expect("ready and unknown keep their binding");
-                if e.state == ConnectionState::Ready {
-                    e.state = ConnectionState::Retiring;
-                }
-                e.retire = Some(cause);
-                e.releasing = true;
-                Ok(vec![ConnectionEffect::Release {
-                    connection: connection.clone(),
-                    runtime_connection: e.spec.runtime_connection.clone(),
-                    attempt,
-                    generation: e.generation,
-                }])
-            }
-        }
-    }
-
-    // ---- adapter reports ------------------------------------------------
-
-    /// The adapter answered the offer for this attempt.
-    pub fn answered(
-        &mut self,
-        runtime: &RuntimeConnectionId,
-        attempt: AttemptId,
-        answer: Answer,
-    ) -> Observed {
-        let Some(id) = self.bound(runtime, attempt) else {
-            return Observed::Stale;
-        };
-        let e = self.entries.get_mut(&id).expect("indexed");
-        match e.offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Negotiating) => {}
-            Some(OfferPhase::Answered) => {
-                return if e.answer.as_ref() == Some(&answer) {
-                    Observed::Duplicate
-                } else {
-                    Observed::Invalid
-                };
-            }
-            _ => return Observed::Stale,
-        }
-        if !answer_fits(&e.spec.offer, e.generation, &answer) {
-            return Observed::Invalid;
-        }
-        e.answer = Some(answer);
-        e.offer.as_mut().expect("negotiating").phase = OfferPhase::Answered;
-        Observed::Applied(Vec::new())
-    }
-
-    /// The adapter admitted media on the answered streams. The Connection is
-    /// ready in this turn; the `Finished` record follows on the store lane.
-    pub fn ready(
-        &mut self,
-        runtime: &RuntimeConnectionId,
-        attempt: AttemptId,
-        report: ReadyReport,
-        now: u64,
-    ) -> Observed {
-        let Some(id) = self.bound(runtime, attempt) else {
-            return Observed::Stale;
-        };
-        let e = self.entries.get_mut(&id).expect("indexed");
-        match e.offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Answered) => {}
-            Some(OfferPhase::Negotiating) => return Observed::Invalid,
-            Some(OfferPhase::Finished(OfferOutcome::Completed)) => return Observed::Duplicate,
-            _ => return Observed::Stale,
-        }
-        if report.stream_revision == 0 || report.participant_revision == 0 {
-            return Observed::Invalid;
-        }
-        let answer = e.answer.as_ref().expect("answered");
-        let readiness = Readiness {
-            streams: answer.streams.clone(),
-            stream_revision: report.stream_revision,
-            participant_revision: report.participant_revision,
-        };
-        e.readiness = Some(readiness.clone());
-        e.observed_at = Some(now);
-        let op = e.offer.as_mut().expect("answered");
-        op.phase = OfferPhase::Finished(OfferOutcome::Completed);
-        let original = op.original.clone();
-        let fact = e.publish(ConnectionState::Ready);
-        Observed::Applied(vec![ConnectionEffect::Durable(Durable::Finished {
-            original,
-            outcome: OfferOutcome::Completed,
-            fact,
-            readiness: Some(readiness),
-            recipients: e.spec.recipients.clone(),
-        })])
-    }
-
-    /// The adapter definitely allocated nothing for this attempt.
-    pub fn refused(&mut self, runtime: &RuntimeConnectionId, attempt: AttemptId) -> Observed {
-        let Some(id) = self.bound(runtime, attempt) else {
-            return Observed::Stale;
-        };
-        let outcome = match self.entries[&id].offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Negotiating | OfferPhase::Answered) => OfferOutcome::Refused,
-            Some(OfferPhase::Aborting(why)) => why,
-            _ => return Observed::Stale,
-        };
-        Observed::Applied(self.unestablished(&id, outcome))
-    }
-
-    /// The adapter could not say whether it allocated. The original ends as
-    /// `Unknown`; the attempt stays bound until the adapter reports release.
-    pub fn uncertain(&mut self, runtime: &RuntimeConnectionId, attempt: AttemptId) -> Observed {
-        let Some(id) = self.bound(runtime, attempt) else {
-            return Observed::Stale;
-        };
-        let e = self.entries.get_mut(&id).expect("indexed");
-        let requested = match e.offer.as_ref().map(|o| o.phase) {
-            Some(OfferPhase::Negotiating | OfferPhase::Answered) => None,
-            Some(OfferPhase::Aborting(why)) => Some(why),
-            Some(OfferPhase::Finished(OfferOutcome::Unknown)) => return Observed::Duplicate,
-            _ => return Observed::Stale,
-        };
-        let op = e.offer.as_mut().expect("present");
-        op.phase = OfferPhase::Finished(OfferOutcome::Unknown);
-        let original = op.original.clone();
-        e.answer = None;
-        e.retire = requested.map(RetireCause::Unestablished);
-        let fact = e.publish(ConnectionState::Unknown);
-        Observed::Applied(vec![ConnectionEffect::Durable(Durable::Finished {
-            original,
-            outcome: OfferOutcome::Unknown,
-            fact,
-            readiness: None,
-            recipients: e.spec.recipients.clone(),
-        })])
-    }
-
-    /// The adapter released this attempt's physical binding, asked or not.
-    pub fn released(&mut self, runtime: &RuntimeConnectionId, attempt: AttemptId) -> Observed {
-        let Some(id) = self.bound(runtime, attempt) else {
-            return Observed::Stale;
-        };
-        let e = self.entries.get_mut(&id).expect("indexed");
-        match e.state {
-            ConnectionState::Preparing => {
-                let outcome = match e.offer.as_ref().map(|o| o.phase) {
-                    Some(OfferPhase::Aborting(why)) => why,
-                    // Dropped before ready without being asked.
-                    _ => OfferOutcome::Failed,
-                };
-                Observed::Applied(self.unestablished(&id, outcome))
-            }
-            ConnectionState::Ready | ConnectionState::Retiring | ConnectionState::Unknown => {
-                let cause = e.retire.unwrap_or(RetireCause::Lost);
-                let (fact, was_bound) = e.retire_now(cause);
-                let recipients = e.spec.recipients.clone();
-                self.end_lifetime(&id, was_bound);
-                Observed::Applied(vec![ConnectionEffect::Durable(Durable::Retired {
-                    fact,
-                    cause,
-                    recipients,
-                })])
-            }
-            ConnectionState::Retired => Observed::Stale,
-        }
-    }
-
     // ---- internals ------------------------------------------------------
 
     fn connection_of(&self, original: &OriginalId) -> Result<ConnectionId, ConnectionError> {
@@ -677,24 +307,27 @@ impl<B> ConnectionBook<B> {
     /// for the store's answer (no record may name an unaccepted original);
     /// with an attempt bound, the adapter is asked to abort and the original
     /// ends when it reports the attempt refused or released.
-    fn abandon(&mut self, id: &ConnectionId, outcome: OfferOutcome) -> Effects {
+    fn abandon(
+        &mut self,
+        id: &ConnectionId,
+        outcome: OfferOutcome,
+        now: u64,
+    ) -> Result<Effects, ConnectionError> {
         let e = self.entries.get_mut(id).expect("indexed");
-        match e.attempt {
-            None => {
-                let op = e.offer.as_mut().expect("offer present");
-                debug_assert_eq!(op.phase, OfferPhase::Reserving);
-                op.phase = OfferPhase::Aborting(outcome);
-                Vec::new()
-            }
-            Some(attempt) => {
-                e.offer.as_mut().expect("offer present").phase = OfferPhase::Aborting(outcome);
-                vec![ConnectionEffect::Abort {
-                    connection: id.clone(),
-                    runtime_connection: e.spec.runtime_connection.clone(),
-                    attempt,
-                }]
-            }
-        }
+        let op = e.offer.as_mut().expect("offer present");
+        let abort = e
+            .transport
+            .stop(outcome, e.attempt.is_some(), now, op.deadline, e.revision)?;
+        op.phase = OfferPhase::Aborting(outcome);
+        Ok(if abort {
+            vec![ConnectionEffect::Abort {
+                connection: id.clone(),
+                runtime_connection: e.spec.runtime_connection.clone(),
+                attempt: e.attempt.expect("abort names the submitted attempt"),
+            }]
+        } else {
+            Vec::new()
+        })
     }
 
     /// The original ended before ready and nothing is bound: one durable

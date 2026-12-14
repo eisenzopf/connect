@@ -264,3 +264,6 @@ async fn cleanup_before_settlement_waits_for_the_owner_decision() {
     assert!(!r.carriers.telephone_done(&stamp, Physical::Gone));
     r.stop.cancel();
 }
+
+#[path = "telephone_begin.rs"]
+mod begin;

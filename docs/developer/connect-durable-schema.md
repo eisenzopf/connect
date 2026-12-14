@@ -148,19 +148,21 @@ For the existing unscoped budget fixtures, migration 8 raised accept from 83 to 
 
 The [service binding tests](../../crates/connect-service/src/session_runtime/durable_binding_tests.rs) measure SQLite trace callbacks including Store trigger programs. The Mac Studio component run used metered test builds. BEGIN and COMMIT add two control statements per isolated transaction. Grouped jobs share a transaction and retain their own savepoints.
 
-| Tested step | Issued data statements | Traced data statements | Migration 6 VM steps | Migration 7 VM steps |
-| --- | ---: | ---: | ---: | ---: |
-| Finish without a result or entries | 1 | 1 | 152 | 162 |
-| Finish without a result, one Store entry | 2 | 5 | 709 | 719 |
-| Finish with a result, one confirmed attempt and two Store entries | 4 | 10 | 1,338 | 1,355 |
+| Tested step | Issued data statements | Traced data statements | Migration 6 VM steps | Migration 7 VM steps | Migration 8 VM steps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Finish without a result or entries | 1 | 1 | 152 | 162 | 162 |
+| Finish without a result, one Store entry | 2 | 5 | 709 | 719 | 719 |
+| Finish with a result, one confirmed attempt and two Store entries | 4 | 10 | 1,338 | 1,355 | 1,355 |
 
 A fresh accept uses one INSERT including all original scope columns. The first external attempt adds a Committing update and an effect INSERT before dispatch. The last row above counts only the finish transaction. The six additional traces come from the three Store trigger programs on each inserted journal row. These component counts exclude media, network and concurrency measurements.
 
-The [large-result test](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) compares backups taken before and after one 60 KiB result and a full batch of 128 notifications. All deliveries go to the same owner, the only authorized recipient. The snapshot grew by 8,040,448 bytes when each delivery stored its own result copy. With one result and compact references it grew by 163,840 bytes under both migrations 6 and 7. The test checks all public events, the stored result and its replay after restore, revocation and narrower recipient grants. A malformed last notification rolls back the entire batch. The measurement is a file-size comparison on this fixture.
+The [large-result test](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) compares backups taken before and after one 60 KiB result and a full batch of 128 notifications. All deliveries go to the same owner, the only authorized recipient. The snapshot grew by 8,040,448 bytes when each delivery stored its own result copy. With one result and compact references it grew by 163,840 bytes under migrations 6, 7 and 8. The test checks all public events, the stored result and its replay after restore, revocation and narrower recipient grants. A malformed last notification rolls back the entire batch. The measurement is a file-size comparison on this fixture.
 
 The [restart batch test](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) interrupts 129 operations for one principal in one conversation. Recovery issues two scans, 129 conditional updates, two principal reads, two conversation reads and two ordered journal inserts. SQLite reports 524 data traces including 387 Store trigger programs, plus BEGIN and COMMIT. Migration 7 used 78,031 VM steps, up from 76,741 on migration 6. The test fails the second journal batch after insertion, checks that all 129 operations remain pending and no entries are visible, then checks exactly 129 ordered entries after retry and a second recovery pass.
 
 The [WAL retention test](../../crates/connect-durable/tests/wal_retention.rs) commits a 1 MiB event and then a small event after a successful backfill. With a ten-commit checkpoint interval, the previously observed 1,231,912-byte allocation fell to 655,360 bytes on reset. Both runs reduced the active log from 299 to three frames. The test reads the first body and both sequence numbers after reopening. The sustained-write check in [worker rules](../../crates/connect-durable/tests/rules.rs) measures allocation before taking the frame sample and rejects SQLite’s busy sentinel as a measurement.
+
+The same 129-operation restart fixture on migration 8 traced 526 statements, including two control statements, and measured 78,418 VM steps. This fixture covers recovery of original owner scopes without a WebRTC video reservation.
 
 ### Recovering public replacement observations
 
