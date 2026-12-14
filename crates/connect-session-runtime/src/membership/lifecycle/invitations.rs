@@ -2,6 +2,26 @@
 use super::*;
 
 impl SessionMembership {
+    pub(super) fn insert_invited(
+        &mut self,
+        invited: Vec<Grant>,
+        original: &Original,
+        issuer: &IdentityId,
+        revision: u64,
+    ) {
+        if invited.is_empty() {
+            return;
+        }
+        let source = Arc::new(InvitationSource {
+            original: original.id.clone(),
+            issuer: issuer.clone(),
+            revision,
+        });
+        for g in invited {
+            self.insert(g, Some(source.clone()));
+        }
+    }
+
     /// A manager invites more participants into an existing Session.
     pub fn invite(
         &mut self,
@@ -33,9 +53,7 @@ impl SessionMembership {
             .iter()
             .map(|g| (g.participant.clone(), g.epoch))
             .collect();
-        for g in invited {
-            self.insert(g, PresenceState::Invited);
-        }
+        self.insert_invited(invited, original, &actor.identity, self.revision + 1);
         Ok(self.commit(
             original,
             None,
@@ -124,39 +142,6 @@ impl SessionMembership {
                 epoch,
                 ending,
             },
-            effects,
-            releases,
-        ))
-    }
-
-    /// A manager withdraws the Session's unaccepted invitation. Once anyone
-    /// accepted, clearing the Session requires [`Self::end`].
-    pub fn cancel(
-        &mut self,
-        session: &mut Session,
-        original: &Original,
-        actor: &Actor,
-        expected: Option<u64>,
-        reason: &str,
-    ) -> Result<Answer, Refusal> {
-        let optional = self.phase == Phase::Invited;
-        if let Some(revision) = self.begin(original, expected, optional)? {
-            return Ok(Answer::Replay { revision });
-        }
-        if !valid_reason(reason) {
-            return Err(Refusal::InvalidRequest);
-        }
-        if !self.is_manager(actor) {
-            return Err(Refusal::Forbidden);
-        }
-        if self.phase != Phase::Invited {
-            return Err(Refusal::WrongState);
-        }
-        let (ending, effects, releases) = self.finish(session, EndKind::Cancelled, reason);
-        Ok(self.commit(
-            original,
-            None,
-            Fact::Cancelled { ending },
             effects,
             releases,
         ))
