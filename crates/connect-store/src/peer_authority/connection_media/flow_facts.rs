@@ -18,7 +18,7 @@ pub trait NativeConnectionFlowObservation: Send + Sync {
     fn observe(&self) -> Result<NativeConnectionFlowFact>;
 }
 impl Store {
-    /// Persist the first real flow observation for this original incarnation.
+    /// Seal the first real flow observation for this original incarnation.
     /// Read custody is independently reacquired by the caller; this method
     /// never calls Core, sends a hint or grants IO. A public observation joins
     /// its appearance; Session activation waits for current observed public
@@ -58,6 +58,9 @@ impl Store {
         }
         for id in &fact.streams {
             connect_protocol::transitions::id(id)?;
+        }
+        if let NativeMediaAdmission::Session(active) = &origin.attempt {
+            return active.record_flow(self, origin, read, observation, fact);
         }
         let mut c = self.try_connection()?;
         let tx = c
