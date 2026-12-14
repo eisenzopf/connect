@@ -168,7 +168,25 @@ async fn restart_reports_the_bound_end_original_without_another_dispatch() {
         .await
         .unwrap();
         assert!(again.closed.is_empty());
-        assert_eq!(world.operation_events(&cursor), events);
+        // Each read seals a fresh cursor. Verify both positions by
+        // resuming the journal, then compare every other field exactly.
+        let mut resumed = world.operation_events(&cursor);
+        assert_eq!(resumed.len(), events.len());
+        for (index, (old, new)) in events.iter().zip(&mut resumed).enumerate() {
+            let old_position = old["cursor"].as_str().unwrap();
+            let new_position = new["cursor"].as_str().unwrap();
+            assert_ne!(old_position, new_position);
+            for position in [old_position, new_position] {
+                let tail = world.operation_events(position);
+                assert_eq!(tail.len(), events.len() - index - 1);
+                for (mut actual, expected) in tail.into_iter().zip(&events[index + 1..]) {
+                    actual["cursor"] = expected["cursor"].clone();
+                    assert_eq!(&actual, expected);
+                }
+            }
+            new["cursor"] = old["cursor"].clone();
+            assert_eq!(new, old);
+        }
         let retry = plan.reserve(&d, journal.clone()).await.unwrap();
         match retry {
             Reservation::Replay(stored) => assert!(dispatched && &stored == row),
