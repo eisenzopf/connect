@@ -1,5 +1,7 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
+mod controller;
+pub use controller::RuntimeControllerMembership;
 mod load;
 mod offer;
 mod selection;
@@ -102,39 +104,6 @@ impl Index {
         self.resolve(&original.session, |session| {
             session.permits(actor, original)
         })
-    }
-
-    /// A new move needs two distinct, present original members. The owner
-    /// supplies the two sealed media origins, not participant names asserted by
-    /// the wire command. Historical Session grants cannot start a new move.
-    pub(crate) fn controller(
-        &self,
-        actor: &Actor,
-        pair: &crate::RuntimeController,
-    ) -> Result<Generation> {
-        self.resolve(pair.source.session_id(), |session| {
-            let present = |origin: &crate::NativeMediaOrigin, identity: &str| {
-                session
-                    .original
-                    .get(origin.participant_id())
-                    .is_some_and(|member| {
-                        member.active
-                            && member.present_role.is_some()
-                            && member.identity == identity
-                            && member.epoch == origin.membership_epoch()
-                    })
-            };
-            session.tenant == pair.tenant
-                && session.view.session.conversation_id == pair.source.conversation_id()
-                && session.view.initiator_identity == pair.initiator
-                && session
-                    .source
-                    .as_deref()
-                    .is_some_and(|id| actor.permits_recipient(id))
-                && present(&pair.source, &actor.identity_id)
-                && present(&pair.retained, &pair.retained_owner)
-        })?
-        .ok_or_else(Error::forbidden)
     }
 
     pub(crate) fn installed(&self) -> bool {
