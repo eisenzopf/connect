@@ -5,6 +5,7 @@ use crate::canonical_media::owner_telephone::line::Line;
 use crate::canonical_runtime::Runtime;
 use connect_session_runtime::SlotRef;
 mod gate;
+mod selection;
 use connect_store::RuntimeTelephoneRole;
 use rvoip_core::orchestrator::participant_control::{
     ControlResult, ParticipantControlError::Authority,
@@ -118,23 +119,30 @@ impl Sender {
         generations: [u64; 2],
     ) -> ControlResult<()> {
         let owner = host.session_owner.get().ok_or(Authority)?;
-        let routes = owner
-            .read(slot, |session| session.route_generation())
-            .map_err(|_| Authority)?;
-        let sid = self.owner().presence.session();
-        let clock = host.core.staged_media_selection_clock(sid)?;
-        let selection = clock.generation();
-        let selected = host.core.try_selected_rtp_pair(
-            sid,
-            self.receiver().owner.connection.connection(),
-            self.owner().connection.connection(),
-        )?;
-        if !self.matches_pair(&selected) || selection == u64::MAX {
-            return Err(Authority);
-        }
         let previous = &self.receiver().epoch;
         let renewed = previous.renewed.as_ref().ok_or(Authority)?;
         let old = &previous.audio;
+        let edge = connect_session_runtime::Edge {
+            source: old.from.clone(),
+            receiver: old.to.clone(),
+            track: old.track.clone(),
+        };
+        let observed = owner
+            .turn(slot, |s| (s.observe_direction(edge.clone()), Vec::new()))
+            .map_err(|_| Authority)?
+            .map_err(|_| Authority)?;
+        let sid = self.owner().presence.session();
+        let clock = host.core.staged_media_selection_clock(sid)?;
+        let generation = || clock.generation();
+        let selected = || {
+            let pair = host.core.try_selected_rtp_pair(
+                sid,
+                self.receiver().owner.connection.connection(),
+                self.owner().connection.connection(),
+            )?;
+            Ok(self.matches_pair(&pair))
+        };
+        let selection = selection::read(generation, selected)?;
         let source_role = if self.from_target {
             None
         } else {
@@ -163,12 +171,7 @@ impl Sender {
             successor: old.successor.clone(),
             expires: old.expires,
         });
-        let current = || {
-            role.observed()
-                && self.installed(line)
-                && next.authorized()
-                && selection == clock.generation()
-        };
+        let current = || role.observed() && self.installed(line) && next.authorized();
         let grant = owner
             .turn(slot, |s| {
                 let source = &self.source().owner.member;
@@ -192,17 +195,33 @@ impl Sender {
                     ends,
                     &next.track,
                     role.topology(),
-                    routes,
+                    &observed,
                     role.role(),
-                    current,
+                    || current() && selection == generation(),
                 );
+                let grant = grant.ok_or_else(|| {
+                    if selection != generation() && s.direction_unchanged(&observed, &edge) {
+                        rvoip_core::staged_streams::StreamControlError::MetadataBusy.into()
+                    } else {
+                        Authority
+                    }
+                });
                 (grant, Vec::new())
             })
-            .map_err(|_| Authority)?
-            .ok_or(Authority)?;
+            .map_err(|_| Authority)??;
         next.granted.set(grant).map_err(|_| Authority)?;
+        // A global scene change may be unrelated. Re-read the same two
+        // selected ports while the directed witness still fences withdrawal.
+        let latest = if selection == generation() {
+            selection
+        } else {
+            selection::read(generation, selected)?
+        };
         if !current() || !next.current() {
             return Err(Authority);
+        }
+        if latest != generation() {
+            return Err(rvoip_core::staged_streams::StreamControlError::MetadataBusy.into());
         }
         renewed.store(Some(next));
         Ok(())

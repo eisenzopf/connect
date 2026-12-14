@@ -1,7 +1,8 @@
 //! The Session can reissue one exact selected direction. Neither a role nor
 //! an endpoint name can restore a detached, fenced or unrelated attachment.
 use connect_session_runtime::{
-    AttachmentState, ConnectionId, DirectedEdgeWitness, Edge, Session, TrackId,
+    AttachmentState, ConnectionId, DirectedEdgeWitness, DirectionObservation, Edge, Session,
+    TrackId,
 };
 
 #[derive(Clone, Copy)]
@@ -28,27 +29,26 @@ pub(super) fn issue(
     [source, receiver]: [End<'_>; 2],
     track: &TrackId,
     topology: u64,
-    routes: u64,
+    observed: &DirectionObservation,
     role: &str,
     selected: impl FnOnce() -> bool,
 ) -> Option<DirectedEdgeWitness> {
+    let edge = Edge {
+        source: source.id.clone(),
+        receiver: receiver.id.clone(),
+        track: track.clone(),
+    };
     if !connect_protocol::session_control::role_permits_rtp_source(role)
         || track.as_str() != "audio"
         || session.topology_revision() != topology
-        || session.route_generation() != routes
+        || !session.direction_unchanged(observed, &edge)
         || !source.exact(session)
         || !receiver.exact(session)
         || !selected()
     {
         return None;
     }
-    session
-        .subscribe(Edge {
-            source: source.id.clone(),
-            receiver: receiver.id.clone(),
-            track: track.clone(),
-        })
-        .ok()?;
+    session.subscribe(edge).ok()?;
     session.directed_witness(source.id, receiver.id, track)
 }
 
@@ -79,23 +79,60 @@ mod tests {
             participant: "bob",
             epoch: 7,
         };
+        let observe = |session: &mut Session, from: End<'_>, to: End<'_>| {
+            session
+                .observe_direction(Edge {
+                    source: from.id.clone(),
+                    receiver: to.id.clone(),
+                    track: track.clone(),
+                })
+                .unwrap()
+        };
         session.project_topology("conversation", 10).unwrap();
-        let routes = session.route_generation();
-        let old = issue(&mut session, [a, b], &track, 10, routes, "speaker", || true).unwrap();
-        let receive = issue(&mut session, [b, a], &track, 10, routes, "speaker", || true).unwrap();
+        let routes = observe(&mut session, a, b);
+        let old = issue(&mut session, [a, b], &track, 10, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
+        drop(routes);
+        let routes = observe(&mut session, b, a);
+        let receive = issue(&mut session, [b, a], &track, 10, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
+        drop(routes);
+        let routes = observe(&mut session, b, a);
         session.restrict_observer(&member).unwrap();
         assert!(!old.current() && receive.current());
         session.project_topology("conversation", 11).unwrap();
-        let routes = session.route_generation();
+        assert!(session.direction_unchanged(
+            &routes,
+            &Edge {
+                source: retained.clone(),
+                receiver: phone.clone(),
+                track: track.clone()
+            }
+        ));
+        drop(routes);
+        let routes = observe(&mut session, a, b);
+        assert!(issue(
+            &mut session,
+            [a, b],
+            &track,
+            11,
+            &routes,
+            "observer",
+            || { true }
+        )
+        .is_none());
         assert!(
-            issue(&mut session, [a, b], &track, 11, routes, "observer", || {
+            issue(&mut session, [a, b], &track, 10, &routes, "speaker", || {
                 true
             })
             .is_none()
         );
-        assert!(issue(&mut session, [a, b], &track, 10, routes, "speaker", || true).is_none());
         assert!(
-            issue(&mut session, [a, b], &track, 11, routes, "speaker", || {
+            issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
                 false
             })
             .is_none()
@@ -109,29 +146,48 @@ mod tests {
                     _ => ends[index].epoch += 1,
                 }
                 assert!(
-                    issue(&mut session, ends, &track, 11, routes, "speaker", || true).is_none()
+                    issue(&mut session, ends, &track, 11, &routes, "speaker", || true).is_none()
                 );
             }
         }
         assert!(session.directed_audio_witness(&phone, &retained).is_none());
-        let fresh = issue(&mut session, [a, b], &track, 11, routes, "speaker", || true).unwrap();
+        let fresh = issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
         assert!(fresh.current() && !old.current() && receive.current());
         assert_ne!(fresh.generation(), old.generation());
         session.restrict_observer(&member).unwrap();
         assert!(!fresh.current() && receive.current());
         // A concurrent removal of the reverse programme must also
         // defeat a selection read before that withdrawal.
-        let routes = session.route_generation();
+        drop(routes);
+        let routes = observe(&mut session, b, a);
         session.set_programme(&phone, &[]).unwrap();
         assert!(!receive.current());
-        assert!(issue(&mut session, [b, a], &track, 11, routes, "speaker", || true).is_none());
+        assert!(
+            issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+                true
+            })
+            .is_none()
+        );
         assert!(session.directed_audio_witness(&retained, &phone).is_none());
-        let routes = session.route_generation();
-        let receive = issue(&mut session, [b, a], &track, 11, routes, "speaker", || true).unwrap();
+        drop(routes);
+        let routes = observe(&mut session, b, a);
+        let receive = issue(&mut session, [b, a], &track, 11, &routes, "speaker", || {
+            true
+        })
+        .unwrap();
         assert!(receive.current());
         session.fence_connection(&retained);
-        let routes = session.route_generation();
-        assert!(issue(&mut session, [a, b], &track, 11, routes, "speaker", || true).is_none());
+        drop(routes);
+        let routes = observe(&mut session, a, b);
+        assert!(
+            issue(&mut session, [a, b], &track, 11, &routes, "speaker", || {
+                true
+            })
+            .is_none()
+        );
         assert!(!receive.current());
     }
 }
