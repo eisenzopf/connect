@@ -17,6 +17,7 @@ pub struct OperationSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OperationAuthority {
     Offer(OfferAuthority),
+    End(OfferAuthority),
     Replacement(ReplacementAuthority),
 }
 
@@ -90,14 +91,21 @@ impl OperationSource {
     pub fn replacement(&self) -> Option<&ReplacementAuthority> {
         match self.authority.as_ref()? {
             OperationAuthority::Replacement(a) => Some(a),
-            OperationAuthority::Offer(_) => None,
+            OperationAuthority::Offer(_) | OperationAuthority::End(_) => None,
         }
     }
 
     pub fn offer(&self) -> Option<&OfferAuthority> {
         match self.authority.as_ref()? {
             OperationAuthority::Offer(a) => Some(a),
-            OperationAuthority::Replacement(_) => None,
+            OperationAuthority::End(_) | OperationAuthority::Replacement(_) => None,
+        }
+    }
+
+    pub fn end(&self) -> Option<&OfferAuthority> {
+        match self.authority.as_ref()? {
+            OperationAuthority::End(a) => Some(a),
+            OperationAuthority::Offer(_) | OperationAuthority::Replacement(_) => None,
         }
     }
 
@@ -108,7 +116,7 @@ impl OperationSource {
                 a.actor_epoch,
                 &a.initiator_identity,
             ),
-            OperationAuthority::Offer(a) => (
+            OperationAuthority::Offer(a) | OperationAuthority::End(a) => (
                 &a.actor_participant_id,
                 a.actor_epoch,
                 &a.initiator_identity,
@@ -127,9 +135,14 @@ impl OperationSource {
             + self.conversation_id.len()
             + self.session_id.len()
             + self.connection_id.as_ref().map_or(0, String::len);
-        if let Some(a) = self.offer() {
-            if command != Command::ConnectionOffer || self.connection_id.is_none() {
-                return Err(Error::Invalid("offer authority scope"));
+        if let Some(a) = self.offer().or_else(|| self.end()) {
+            let expected = if self.end().is_some() {
+                Command::ConnectionEnd
+            } else {
+                Command::ConnectionOffer
+            };
+            if command != expected || self.connection_id.is_none() {
+                return Err(Error::Invalid("native connection authority scope"));
             }
             check::id(&a.actor_participant_id, "actor_participant_id")?;
             check::id(&a.initiator_identity, "initiator_identity")?;
@@ -137,8 +150,8 @@ impl OperationSource {
                 return Err(Error::Invalid("actor_epoch"));
             }
             bytes += 8 + a.actor_participant_id.len() + a.initiator_identity.len();
-        } else if command == Command::ConnectionOffer {
-            return Err(Error::Invalid("missing offer authority"));
+        } else if matches!(command, Command::ConnectionOffer | Command::ConnectionEnd) {
+            return Err(Error::Invalid("missing native connection authority"));
         }
         if let Some(a) = self.replacement() {
             if command != Command::ConnectionReplace {
@@ -170,17 +183,22 @@ impl OperationSource {
         let connection_id = r.get::<_, Option<String>>(9)?;
         let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(12)? {
             match command {
-                Command::ConnectionOffer => {
+                Command::ConnectionOffer | Command::ConnectionEnd => {
                     for col in 15..=19 {
                         if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                             return Err(rusqlite::Error::InvalidQuery);
                         }
                     }
-                    Some(OperationAuthority::Offer(OfferAuthority {
+                    let scope = OfferAuthority {
                         actor_participant_id,
                         actor_epoch: r.get(13)?,
                         initiator_identity: r.get(14)?,
-                    }))
+                    };
+                    Some(if command == Command::ConnectionEnd {
+                        OperationAuthority::End(scope)
+                    } else {
+                        OperationAuthority::Offer(scope)
+                    })
                 }
                 Command::ConnectionReplace => {
                     Some(OperationAuthority::Replacement(ReplacementAuthority {
