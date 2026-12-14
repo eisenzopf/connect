@@ -76,10 +76,13 @@ impl Open {
             return Err(Error::forbidden());
         }
         let attempt = self.attempt.clone();
+        let committed = self.committed.clone();
         Ok(Pending(Some(Box::pin(async move {
             let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
             let done = writer
                 .write_retained(move |tx| {
+                    let original = committed.get().ok_or(durable::Error::Storage)?;
+                    tx.retiring_offer(original, entries.len())?;
                     journal.append_in(tx, &entries)?;
                     if let Some(unit) = guard.as_mut() {
                         unit.appended(entries.len());

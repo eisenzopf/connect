@@ -4,6 +4,7 @@ use crate::{Scope, Store};
 use connect_protocol::events::{EventQuery, SnapshotQuery};
 use connect_protocol::{Limits, Operation, Outcome};
 use rusqlite::params;
+mod holds;
 
 fn fixture() -> (tempfile::TempDir, Store, String, String, String) {
     let dir = tempfile::tempdir().unwrap();

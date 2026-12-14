@@ -229,16 +229,17 @@ fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
 macro_rules! append {
     ($column:literal,$value:literal,$shared:expr) => {
         if $shared {
-            append!($column, $value, "SELECT ", " WHERE NOT EXISTS(
-                SELECT 1 FROM durable_principals p
-                JOIN durable_tenants t ON t.tenant_k=p.tenant_k
-                JOIN main.operations o ON o.tenant_id=t.tenant_id AND o.owner_id=p.principal_id
-                WHERE p.principal_k=?2 AND o.operation_id=CAST(?3 AS TEXT))")
+            append!($column, $value, "SELECT ", concat!(
+                " WHERE NOT EXISTS(SELECT 1 FROM ",
+                crate::provisioning::public_owner!("?2"),
+                " p JOIN main.operations o ON o.tenant_id=p.tenant_id AND o.owner_id=p.owner_id
+                  WHERE o.operation_id=CAST(?3 AS TEXT))"
+            ))
         } else {
             append!($column, $value, "VALUES(", ")")
         }
     };
-    ($column:literal,$value:literal,$begin:literal,$end:literal) => {
+    ($column:literal,$value:literal,$begin:literal,$end:expr) => {
         concat!(
             "INSERT INTO durable_operations(tenant_k,owner_k,operation_id,command,digest,session_k,",
             "state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,",
@@ -407,7 +408,7 @@ impl Tx<'_> {
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
-            self.reserve_terminal(intent.command, op, source)?;
+            self.reserve_terminal(intent, op, source)?;
             return Ok(Accept::New(Accepted {
                 issuance: self.issue(),
                 device: crate::offer_dispatch::Original::capture(intent, source),
@@ -461,7 +462,7 @@ impl Tx<'_> {
                 |r| r.get(0),
             )
             .map_err(storage)?;
-        self.reserve_terminal(intent.command, existing.op.0, source)?;
+        self.reserve_terminal(intent, existing.op.0, source)?;
         Ok(Accept::New(Accepted {
             issuance: self.issue(),
             device: crate::offer_dispatch::Original::capture(intent, source),

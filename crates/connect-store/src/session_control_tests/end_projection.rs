@@ -19,6 +19,7 @@ pub(super) fn open(store: &Store) -> Arc<d::Durable> {
                 installation_id: [4; 16],
                 id_secret: [3; 32],
                 owner_epoch: 1,
+                meter: true,
                 transition_journal: Some(
                     store
                         .session_capacity(crate::register_session_end(journal))

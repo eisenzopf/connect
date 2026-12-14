@@ -140,7 +140,6 @@ const TABLES: [(&str, &str); 16] = [
 /// Changes by a handle that had no installation owner to tell.
 static UNOWNED: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
 pub(crate) fn unowned_writes() -> u64 {
     UNOWNED.load(Ordering::Acquire)
 }

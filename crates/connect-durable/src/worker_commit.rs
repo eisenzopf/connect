@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
-    charges: Vec<crate::transition_capacity::Charge>,
+    charges: crate::transition_capacity::Charges,
     offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     reply: Reply,
@@ -101,7 +101,7 @@ impl State {
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
                     issuance: None,
-                    charges: Vec::new(),
+                    charges: Default::default(),
                     offer_changes: Vec::new(),
                     transition: self.transition.as_ref(),
                     sql: db,
@@ -134,7 +134,7 @@ impl State {
                     ..
                 } = tx;
                 let error = poisoned.or(ran.error).or_else(|| {
-                    (pending_control_publications != 0)
+                    (pending_control_publications != 0 || charges.incomplete())
                         .then_some(Error::Conflict("missing control publication"))
                 });
                 // SQLite may have rolled the whole transaction back itself
@@ -232,7 +232,7 @@ impl State {
             let commit_cost = meter::since(commit_at);
             for job in &mut ready {
                 if let Some(journal) = &self.transition {
-                    journal.committed(&mut job.charges, &job.finished);
+                    job.charges.committed(journal, &job.finished);
                 }
                 self.signals.publish(&job.offer_changes, &job.finished);
             }

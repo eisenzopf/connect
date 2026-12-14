@@ -20,12 +20,30 @@ impl TransitionCapacity for One {
         assert!(self.0.lock().unwrap().replace(op).is_none());
         Ok(())
     }
-    fn append(&self, _: &Connection, count: usize, finished: &[OperationRecord]) -> Result<()> {
+    fn reserve_offer(&self, _: &Connection, _: OpKey, _: u16, _: i64) -> Result<()> {
+        unreachable!()
+    }
+    fn retiring(&self, _: &OperationRecord, _: usize) -> Result<()> {
+        unreachable!()
+    }
+    fn append(
+        &self,
+        _: &Connection,
+        count: usize,
+        finished: &[OperationRecord],
+        _: Option<OpKey>,
+    ) -> Result<u64> {
         if count != 1 || finished.first().map(|r| r.op) != *self.0.lock().unwrap() {
             return Err(Error::Busy);
         }
-        Ok(())
+        Ok(1)
     }
+    fn committed(&self, finished: &[OperationRecord], _: u64, _: Option<OpKey>) {
+        for row in finished {
+            self.release(row.op);
+        }
+    }
+    fn rolled_back(&self, _: u64, _: Option<OpKey>) {}
     fn release(&self, op: OpKey) {
         assert_eq!(self.0.lock().unwrap().take(), Some(op));
     }

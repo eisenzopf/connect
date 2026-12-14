@@ -60,11 +60,7 @@ impl Tx<'_> {
                 "journal writer not registered for this entry",
             ));
         };
-        if let Some(budget) = self.transition.and_then(|journal| journal.capacity.as_ref()) {
-            if let Err(error) = budget.append(self.sql, entries.len(), &self.finished) {
-                return self.poison(error);
-            }
-        }
+        self.charge_append(entries.len())?;
         match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
                 // Count variable bodies too. A single large outcome can spend

@@ -2,7 +2,7 @@
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;
 
-fn fits(c: &Connection, limit: u64, consumed: u64, additional: u64, journal: bool) -> Result<bool> {
+fn outstanding(c: &Connection, journal: bool) -> Result<u64> {
     let common: u64 = crate::authority_facts::one(c, "SELECT (SELECT COUNT(*) FROM tasks WHERE state IN ('ready','running','waiting'))+(SELECT COUNT(*) FROM operations WHERE ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))", &[], |r|r.get(0),
     )?;
     let native: u64 = crate::authority_facts::one(
@@ -37,12 +37,20 @@ fn fits(c: &Connection, limit: u64, consumed: u64, additional: u64, journal: boo
     } else {
         0
     };
-    Ok(consumed
-        .checked_add(additional)
-        .and_then(|n| n.checked_add(common))
-        .and_then(|n| n.checked_add(native))
+    common
+        .checked_add(native)
         .and_then(|n| n.checked_add(streams))
         .and_then(|n| n.checked_add(writers))
+        .ok_or_else(Error::storage)
+}
+pub(crate) fn outstanding_journal(c: &Connection) -> Result<u64> {
+    outstanding(c, true)
+}
+fn fits(c: &Connection, limit: u64, consumed: u64, additional: u64, journal: bool) -> Result<bool> {
+    let reserved = outstanding(c, journal)?;
+    Ok(consumed
+        .checked_add(additional)
+        .and_then(|n| n.checked_add(reserved))
         .is_some_and(|n| n <= limit))
 }
 pub(crate) fn journal(c: &Connection, limit: u64, consumed: u64, additional: u64) -> Result<bool> {

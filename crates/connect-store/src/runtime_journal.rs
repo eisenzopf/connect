@@ -252,8 +252,9 @@ pub fn register_runtime_journal_writer(c: &Connection) -> bool {
 /// connection that is not a Store handle, from before it begins until it has
 /// committed or rolled back. While held, this Store uses no remembered state
 /// fact (they are read from SQL); when dropped, it counts a commit, forgets
-/// them, and raises its bound on the journal's size by the rows appended, so
-/// capacity checks never undercount.
+/// them, and raises its bound for raw writers. The ordered writer publishes
+/// its bound inside the transaction, before a delayed reply could hide a
+/// commit. Duplicate charges only advance the next exact recount.
 #[must_use]
 pub struct RuntimeJournalUnit {
     owner: std::sync::Arc<crate::installation_ownership::InstallationOwnership>,
@@ -320,6 +321,19 @@ impl crate::Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let written = append_runtime_journal_in(&tx, entries)?;
+        // This convenience path has no durable reservation. Check the
+        // actual insert count inside the transaction so a duplicate at
+        // capacity still succeeds without spending another writer's hold.
+        if written != 0
+            && !crate::authority_facts::journal_fits(&tx, |used| {
+                crate::tasks::budget::journal(&tx, self.limits.journal_events, used, 0)
+            })?
+        {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Runtime journal capacity exhausted",
+            ));
+        }
         tx.commit().map_err(|_| Error::storage())?;
         Ok(written)
     }
