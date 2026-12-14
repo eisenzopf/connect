@@ -81,6 +81,9 @@ impl SessionOfferLease {
     pub fn origin(&self) -> &Arc<NativeMediaOrigin> {
         &self.origin
     }
+    pub fn operation_id(&self) -> &str {
+        &self.origin.intent.operation_id
+    }
     pub fn expires_at(&self) -> i64 {
         self.active.until
     }

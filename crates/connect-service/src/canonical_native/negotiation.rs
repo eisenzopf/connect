@@ -11,6 +11,7 @@ impl Runtime {
         stage: &mut &'static str,
         registration: Option<&workers::Registration>,
         invocation_stop: &tokio_util::sync::CancellationToken,
+        operation_stop: tokio_util::sync::CancellationToken,
     ) -> Result<Reply> {
         let authority = a
             .authority::<StoreInvocationAuthority>()
@@ -19,63 +20,28 @@ impl Runtime {
 
         let transport = physical.binding.transport();
         let native = self.native_adapter(transport)?;
-        let endpoint_transport = crate::canonical_runtime::endpoint_transport(transport)?;
-        *stage = "prepare-status";
-        let record = self.media.store.prepare_native_offer_with_peer(
-            credential,
-            proof(&a)?,
-            physical.binding.media().map(|_| endpoint_transport.clone()),
-        )?;
-        if record.state != OperationState::Accepted {
-            return Ok(Reply {
-                record,
-                answered: false,
-            });
-        }
-        if physical.binding.media().is_none() {
-            return Err(Error::new(
-                "unsupported-media-profile",
-                "This physical transport negotiated canonical control only",
-            ));
-        }
-        *stage = "profile";
-        let prepared = self
-            .media
-            .store
-            .project_offer_with_peer(credential, proof(&a)?)?;
-        let projection = prepared.view();
-        if projection.endpoint_transport != endpoint_transport {
-            return Err(Error::forbidden());
-        }
         let base = base_profile()?;
-        if crate::canonical_media::offer_plan(projection, &base, a.principal()).is_err() {
-            return self
-                .refuse_native_offer(
-                    a,
-                    &physical,
-                    credential,
-                    NativeOfferPreflightRefusal::UnsupportedProfile,
-                )
-                .await;
-        }
-        *stage = "begin";
-        let Some((lease, _)) = self
-            .media
-            .store
-            .begin_native_offer_with_peer(credential, proof(&a)?)?
-        else {
-            return Ok(Reply {
-                record: self.media.store.prepare_native_offer_with_peer(
-                    credential,
-                    proof(&a)?,
-                    physical.binding.media().map(|_| endpoint_transport.clone()),
-                )?,
-                answered: false,
-            });
+        *stage = "admission";
+        let (lease, prepared) = match self
+            .start_attempt(&a, &physical, credential, &base, operation_stop)
+            .await?
+        {
+            attempt::Decision::Replay(reply) => return Ok(reply),
+            attempt::Decision::Reject => {
+                return self
+                    .refuse_native_offer(
+                        a,
+                        &physical,
+                        credential,
+                        NativeOfferPreflightRefusal::UnsupportedProfile,
+                    )
+                    .await
+            }
+            attempt::Decision::Issue(lease, prepared) => (lease, prepared),
         };
         let custody = lease_slot.insert(OfferCustody {
             transport: None,
-            lease: Arc::new(lease),
+            lease,
             retirement: None,
         });
         let lease = &custody.lease;
@@ -83,9 +49,7 @@ impl Runtime {
         *stage = "origin";
         let origin = self
             .native_preflight(&a, deadline, || {
-                self.media
-                    .store
-                    .native_media_origin_with_peer(credential, proof(&a)?, lease)
+                lease.origin(&self.media.store, credential, proof(&a)?)
             })
             .await?;
         let read = self
@@ -225,25 +189,22 @@ impl Runtime {
             .collect();
         // A normal offer can proceed even if its endpoint or private profile
         // does not permit a controller to select it for replacement.
-        let provisional = if let Some(registration) = registration {
-            match self
-                .media
-                .store
-                .runtime_candidate(&entry.origin, lease, proof(&a)?)
-            {
-                Ok(offer) => Some(registration.publish(offer, &physical)?),
-                Err(error) => {
-                    tracing::debug!(code=%error.code, "Ordinary offer is ineligible for candidate selection");
-                    None
-                }
+        let provisional = match (registration, lease) {
+            (Some(registration), Attempt::Session(operation)) => {
+                Some(registration.publish(operation.lease.candidate()?, &physical)?)
             }
-        } else {
-            None
+            (_, Attempt::Private(_)) => None,
+            _ => return Err(Error::forbidden()),
         };
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Original resource invocation still retained"))?;
-        let preparation = if custody.transport.is_some() {
-            original.into_pending_offer_preparation(participant, streams, deadline, lease.clone())
+        let preparation = if let Attempt::Session(operation) = lease {
+            original.into_pending_offer_preparation(
+                participant,
+                streams,
+                deadline,
+                operation.clone(),
+            )
         } else {
             original.into_resource_preparation(participant, streams, deadline)
         };
@@ -268,29 +229,11 @@ impl Runtime {
         let wait =
             connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
         let (activation_proof, current) = self
-            .owned_store_call(move || loop {
+            .owned_store_call(move || {
                 if Instant::now() >= until || cancel.is_cancelled() {
                     return Err(Error::forbidden());
                 }
-                let result = (|| {
-                    let proof = store.resume_native_offer_activation_authority(
-                        &credential_for_read,
-                        &origin,
-                        &original_attempt,
-                        &wait,
-                    )?;
-                    let read = store.native_media_read_with_peer(&origin, None, &proof)?;
-                    Ok::<_, Error>((Arc::new(proof), Arc::new(read)))
-                })();
-                match result {
-                    Err(error) if error.code == "authority-busy" && Instant::now() < until => {
-                        std::thread::sleep(
-                            Duration::from_millis(5)
-                                .min(until.saturating_duration_since(Instant::now())),
-                        )
-                    }
-                    result => return result,
-                }
+                original_attempt.resume(&store, &credential_for_read, &origin, &wait)
             })
             .await?;
         if Instant::now() >= deadline
@@ -315,16 +258,15 @@ impl Runtime {
         let private = current.target().private_consultation.clone();
         let handoff_preparation = current.target().handoff_preparation;
         let isolated = private.is_some() || handoff_preparation;
-        let admission_operation = if isolated {
-            lease.record_id()
-        } else {
-            lease.operation_id()
-        };
+        let admission_operation = lease.admission_id();
+        if let Attempt::Session(operation) = lease {
+            operation.committing()?;
+        }
         let invocation = Arc::new(Invocation {
             policy: self.media.clone(),
             connection: entry.clone(),
             authorized: a.clone(),
-            resumed: Some(activation_proof.clone()),
+            resumed: activation_proof.clone(),
             read: current.clone(),
             participant_revision: self
                 .participant_revision_until(&sid, deadline, &a.invocation_cancellation())
@@ -438,23 +380,26 @@ impl Runtime {
             offer.ready(&evidence)?;
         }
         *stage = "ready-commit";
-        let record = loop {
-            match self.media.store.complete_native_offer_with_peer(
-                credential,
-                lease,
-                &activation_proof,
-                &evidence,
-            ) {
-                Ok(record) => break record,
-                Err(error)
-                    if error.code == "authority-busy"
-                        && Instant::now() < deadline
-                        && !a.invocation_cancellation().is_cancelled() =>
-                {
-                    tokio::time::sleep(Duration::from_millis(5)).await
+        let record = match lease {
+            Attempt::Session(operation) => operation.ready(self, &evidence).await?,
+            Attempt::Private(lease) => loop {
+                match self.media.store.complete_native_offer_with_peer(
+                    credential,
+                    lease,
+                    activation_proof.as_deref().ok_or_else(Error::forbidden)?,
+                    &evidence,
+                ) {
+                    Ok(record) => break record,
+                    Err(error)
+                        if error.code == "authority-busy"
+                            && Instant::now() < deadline
+                            && !a.invocation_cancellation().is_cancelled() =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(5)).await
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
-            }
+            },
         };
         drop(invocation);
         drop(current);

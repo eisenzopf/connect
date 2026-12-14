@@ -50,6 +50,13 @@ pub(crate) struct Plan {
 }
 
 impl PreparedOffer {
+    pub fn session_tenant(&self) -> Result<&str> {
+        match &self.preparation {
+            PreparedSource::Session(plan) => Ok(&plan.endpoint.tenant),
+            _ => Err(Error::forbidden()),
+        }
+    }
+
     /// The signed scope grant must still be held. Endpoint selection for a new
     /// operation must stay unique until acceptance. After acceptance the exact
     /// prepared endpoint, not a newly provisioned sibling, owns the negotiation.
