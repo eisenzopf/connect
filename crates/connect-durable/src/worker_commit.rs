@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 /// A job that ran and is waiting for its transaction to commit.
 struct Ready {
+    charges: Vec<crate::transition_capacity::Charge>,
     offer_changes: Vec<crate::offer_dispatch::Change>,
     issuance: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     reply: Reply,
@@ -100,6 +101,7 @@ impl State {
                 let job_bounds = (self.keys, self.tally);
                 let mut tx = Tx {
                     issuance: None,
+                    charges: Vec::new(),
                     offer_changes: Vec::new(),
                     transition: self.transition.as_ref(),
                     sql: db,
@@ -120,6 +122,7 @@ impl State {
                     continue;
                 };
                 let Tx {
+                    charges,
                     offer_changes,
                     issuance,
                     undo,
@@ -139,6 +142,7 @@ impl State {
                 if db.is_autocommit() {
                     (self.keys, self.tally) = job_bounds;
                     self.live.undo(undo);
+                    drop(charges);
                     (ran.reply)(Err(error.unwrap_or(Error::Storage)));
                     aborted = true;
                     break;
@@ -148,6 +152,7 @@ impl State {
                         if !lone && Self::execute(db, "RELEASE job").is_err() {
                             (self.keys, self.tally) = job_bounds;
                             self.live.undo(undo);
+                            drop(charges);
                             (ran.reply)(Err(Error::Storage));
                             aborted = true;
                             break;
@@ -155,6 +160,7 @@ impl State {
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
+                            charges,
                             offer_changes,
                             issuance,
                             reply: ran.reply,
@@ -172,6 +178,7 @@ impl State {
                         };
                         (self.keys, self.tally) = job_bounds;
                         self.live.undo(undo);
+                        drop(charges);
                         (ran.reply)(Err(error));
                         if lone {
                             if rolled.is_err() {
@@ -212,6 +219,7 @@ impl State {
                 (self.keys, self.tally) = bounds;
                 self.live.undo(undo_all);
                 for job in ready {
+                    drop(job.charges);
                     (job.reply)(Err(Error::Storage));
                 }
                 if aborted {
@@ -222,7 +230,10 @@ impl State {
                 continue;
             }
             let commit_cost = meter::since(commit_at);
-            for job in &ready {
+            for job in &mut ready {
+                if let Some(journal) = &self.transition {
+                    journal.committed(&mut job.charges, &job.finished);
+                }
                 self.signals.publish(&job.offer_changes, &job.finished);
             }
             self.publish();

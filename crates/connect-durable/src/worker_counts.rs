@@ -35,7 +35,7 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    pub(super) fn counters(&self, keys: &Keys) -> Counters {
+    pub(crate) fn counters(&self, keys: &Keys) -> Counters {
         Counters {
             live_operations: keys.op - self.purged_total,
             journal_events: keys.seq - self.dropped_seq,

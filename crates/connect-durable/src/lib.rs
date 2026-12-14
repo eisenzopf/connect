@@ -95,6 +95,8 @@ mod schema;
 #[cfg(feature = "test-support")]
 pub mod statement_probe;
 mod transition;
+mod transition_capacity;
+pub use transition_capacity::TransitionCapacity;
 pub use transition::TransitionJournal;
 
 pub mod blocks;

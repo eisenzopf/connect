@@ -1,6 +1,8 @@
 //! A whole Session is never the guest's similarly named Connection.
 //! Success must be bound to a committed effect and one writer.
 mod common;
+#[path = "session_end/capacity.rs"]
+mod capacity;
 #[path = "session_end/transition.rs"]
 mod transition;
 use common::*;
