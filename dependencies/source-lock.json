@@ -3974,6 +3974,12 @@
       "path": "patches/rvoip/connect-sip-route-retirement.patch",
       "sha256": "3f15b52fa8ec917754a14b0d0e806656830c465800a103b1cc1c93e3c55a4180",
       "source": "COS-07A CO-R043 observe only the exact managed SIP route retirement or Core reservation withdrawal without polling the Session."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-confirmed-dialog.patch",
+      "sha256": "93c50bfaec7f282d6a1df453849469dad87e63e1441dd4e1916977ca5c8d58d8",
+      "source": "COS-07A CO-R043 bind established SIP replacement requests to both original dialog tags and the exact admitted Session generation. No signalling or media format changes."
     }
   ]
 }
