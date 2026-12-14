@@ -190,7 +190,21 @@ fn publisher_epochs(
     let Some(names) = event["offer_subjects"].as_array() else {
         return Ok(false);
     };
-    if epochs.is_empty() || epochs.len() != names.len() || epochs.len() > 256 {
+    if epochs.is_empty()
+        || epochs.len() != names.len()
+        || epochs.len() > 256
+        || epochs.iter().any(|entry| {
+            entry.as_array().is_none_or(|pair| {
+                pair.len() != 2
+                    || pair[0]
+                        .as_str()
+                        .is_none_or(|id| id.is_empty() || id.len() > 256)
+                    || pair[1]
+                        .as_u64()
+                        .is_none_or(|epoch| epoch == 0 || epoch > i64::MAX as u64)
+            })
+        })
+    {
         return Ok(false);
     }
     let mut command=c.prepare_cached(
