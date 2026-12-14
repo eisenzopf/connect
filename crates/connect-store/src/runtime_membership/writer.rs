@@ -4,6 +4,23 @@ use super::*;
 
 use rusqlite::Connection;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refresh {
+    Enrollment,
+    Observation,
+    Membership,
+}
+
+impl Refresh {
+    /// Mixing projections never lets a pending membership loss look like
+    /// an appearance. A released generation cannot be revived by rollback.
+    fn include(&mut self, other: Self) {
+        if *self != other {
+            *self = Self::Membership;
+        }
+    }
+}
+
 impl Session {
     fn refresh_enrollment(&mut self, observed: &Session) -> bool {
         if self.original.len() != observed.original.len()
@@ -84,15 +101,23 @@ impl Index {
         {
             let entries = index.directory.read().map_err(|_| Error::storage())?;
             for key in changes {
-                if let Some(sid) = key.membership_session() {
-                    touched.insert(sid.to_owned(), true);
-                } else if let Some(sid) = key.enrollment_session() {
-                    if entries.sessions.contains_key(sid) {
-                        touched.entry(sid.to_owned()).or_insert(false);
-                    }
+                let changed = if let Some(sid) = key.membership_session() {
+                    Some((sid, Refresh::Membership))
+                } else if let Some(sid) = key.observed_session() {
+                    Some((sid, Refresh::Observation))
+                } else {
+                    key.enrollment_session()
+                        .filter(|sid| entries.sessions.contains_key(*sid))
+                        .map(|sid| (sid, Refresh::Enrollment))
+                };
+                if let Some((sid, refresh)) = changed {
+                    touched
+                        .entry(sid.to_owned())
+                        .or_insert(refresh)
+                        .include(refresh);
                 }
                 if let Some(ids) = entries.dependents.get(key) {
-                    touched.extend(ids.iter().map(|id| (id.to_string(), true)));
+                    touched.extend(ids.iter().map(|id| (id.to_string(), Refresh::Membership)));
                 }
             }
         }
@@ -101,26 +126,31 @@ impl Index {
         }
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
-        for (sid, membership) in touched {
+        for (sid, mut refresh) in touched {
             if entries.suspended.len() as u64 >= index.limits.sessions
                 && !entries.suspended.contains_key(&sid)
             {
                 return Err(load::capacity());
             }
-            // A later writer must not downgrade an unresolved membership
-            // change into an enrollment-only refresh.
-            let membership =
-                membership || entries.suspended.get(&sid).is_some_and(|t| t.membership);
+            if let Some(ticket) = entries.suspended.get(&sid) {
+                refresh.include(ticket.refresh);
+            }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
                 if let Some(roster) = current.enrollment.get() {
                     retired.invalidate(roster);
                 }
-                if membership {
+                if refresh == Refresh::Membership {
                     current.suspend_presence();
+                    current.withdraw_controls(&mut retired);
+                }
+                if refresh != Refresh::Enrollment {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket { membership, invitation: OnceLock::new() });
+            let ticket = Arc::new(Ticket {
+                refresh,
+                invitation: OnceLock::new(),
+            });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -150,7 +180,7 @@ impl Index {
                 continue;
             }
             entries.suspended.remove(&id);
-            if !ticket.membership {
+            if ticket.refresh == Refresh::Enrollment {
                 // The same indexed read covers enrollment and membership.
                 // An unpublished adapter or retirement cannot retroactively
                 // invalidate another offer's frozen original Session.
@@ -173,6 +203,11 @@ impl Index {
                 None => Ok(()),
             });
             if let Some(prior) = previous {
+                prior.transfer_controls(
+                    entries.sessions.get(id.as_str()),
+                    ticket.refresh,
+                    &mut retired,
+                );
                 prior.transfer_invitations(
                     entries.sessions.get(id.as_str()),
                     &mut retired,

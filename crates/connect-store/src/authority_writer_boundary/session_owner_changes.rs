@@ -153,7 +153,12 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         WHEN OLD.state IS NOT NEW.state OR OLD.state_revision IS NOT NEW.state_revision
           OR OLD.topology_revision IS NOT NEW.topology_revision OR OLD.updated_at IS NOT NEW.updated_at
           OR OLD.ended_reason IS NOT NEW.ended_reason OR OLD.media IS NOT NEW.media
-        BEGIN SELECT {change}('session-view',NEW.id,NULL); END;
+        BEGIN SELECT {change}(CASE
+          WHEN OLD.state IN ('accepted','ready','active')
+           AND (OLD.state IS NEW.state OR NEW.state='active')
+           AND OLD.topology_revision IS NEW.topology_revision
+           AND OLD.ended_reason IS NEW.ended_reason AND OLD.media IS NEW.media
+          THEN 'session-observation' ELSE 'session-view' END,NEW.id,NULL); END;
         CREATE TEMP TRIGGER IF NOT EXISTS connect_room_projection
         AFTER UPDATE OF revision ON main.conversations WHEN OLD.revision IS NOT NEW.revision
         BEGIN SELECT {change}('conversation-view',NEW.id,NULL); END;
@@ -302,6 +307,32 @@ mod tests {
                 ("owner-session".into(), "s".into(), None),
                 ("session-view".into(), "s".into(), None),
             ]
+        );
+
+        // A joined/start fact refreshes the snapshot but does not grant
+        // media. An access change in the same update always dominates.
+        seen.lock().unwrap().clear();
+        c.execute_batch(
+            "UPDATE sessions SET state='accepted' WHERE id='s';
+             UPDATE sessions SET state_revision=1,updated_at=1 WHERE id='s';
+             UPDATE sessions SET state='active',updated_at=2 WHERE id='s';
+             UPDATE sessions SET state_revision=2,media='video' WHERE id='s';
+             UPDATE sessions SET state='ended',updated_at=3 WHERE id='s';",
+        )
+        .unwrap();
+        let observations = seen.lock().unwrap();
+        assert_eq!(
+            observations
+                .iter()
+                .map(|row| row.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "session-view",
+                "session-observation",
+                "session-observation",
+                "session-view",
+                "session-view"
+            ],
         );
     }
 }

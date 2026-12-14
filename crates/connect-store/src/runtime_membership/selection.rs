@@ -12,7 +12,7 @@ impl Index {
         audience: &OfferAudience,
         defaults: &[String],
     ) -> Result<()> {
-        self.inspect(&wire.session_id, |session| {
+        self.inspect_for(&wire.session_id, true, |session| {
             let view = &session.view.session;
             if view.conversation_id != wire.conversation_id || !session.view.is_open() {
                 return Err(Error::forbidden());

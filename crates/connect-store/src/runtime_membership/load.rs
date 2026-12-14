@@ -57,6 +57,7 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
         original: HashMap::new(),
         identities: HashSet::new(),
         generation: Generation::default(),
+        controls: OnceLock::new(),
         enrollment: OnceLock::new(),
     })
 }
