@@ -52,6 +52,26 @@ impl Sources {
             self.add("device", &enrolled.device_id);
         }
     }
+    /// A non-enrolled signed controller's key and Device are known only
+    /// from its original signed grant. Preserve both and its shorter expiry
+    /// when admitting the target under the same identity fence.
+    pub(super) fn include_controller(
+        &mut self,
+        store: &Store,
+        meta: &CredentialMetadata,
+        signed: Option<&RuntimeCredentialWitness>,
+    ) -> Result<i64> {
+        self.include(meta);
+        let Some(prior) = signed else {
+            return Ok(meta.actor.expires_at);
+        };
+        let credential = Key::new("credential", &meta.actor.credential_id, None);
+        if !prior.current_in(store) || !prior.pins.dependencies().any(|k| k == &credential) {
+            return Err(Error::forbidden());
+        }
+        self.0.extend(prior.pins.dependencies().cloned());
+        Ok(prior.until.min(meta.actor.expires_at))
+    }
     pub(super) fn signed(&mut self, meta: &CredentialMetadata, req: &PeerAuthorityRequest) {
         self.include(meta);
         self.add("signing-key", &req.key_id);

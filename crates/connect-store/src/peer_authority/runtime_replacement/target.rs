@@ -14,6 +14,7 @@ pub struct RuntimeTarget {
     pub transport: EndpointTransport,
     /// The original submitter's credential and maximum lease.
     pub controller: String,
+    pub controller_witness: Option<RuntimeCredentialWitness>,
     pub expires_at: i64,
 }
 
@@ -61,7 +62,8 @@ impl RuntimeTarget {
             .ok_or_else(Error::forbidden)?;
         let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
         controller.actor.require("connection.replace")?;
-        sources.include(&controller);
+        let until =
+            sources.include_controller(store, &controller, self.controller_witness.as_ref())?;
         original.original(store, c, &controller)?;
         if !membership.current() {
             return Err(Error::forbidden());
@@ -95,10 +97,6 @@ impl RuntimeTarget {
         if original.candidate.is_none() {
             scopes.push(AuthorityScope::connection(&candidate, AuthorityMode::Read)?);
         }
-        Ok((
-            scopes,
-            self.expires_at.min(controller.actor.expires_at),
-            Some(membership),
-        ))
+        Ok((scopes, self.expires_at.min(until), Some(membership)))
     }
 }

@@ -27,6 +27,7 @@ fn target_setup() -> (Fixture, RuntimeReplacement, PeerAuthorityRequest, String)
         generation: None,
         transport: EndpointTransport::Quic,
         controller: controller.clone(),
+        controller_witness: None,
         expires_at: crate::now() + 40,
     });
     let mut request = f.request.clone();
@@ -339,3 +340,6 @@ fn controller_generation_cannot_revive_after_permission_loss_or_owner_retirement
     f.store.require_runtime_owner().unwrap().retire();
     assert!(!second.current());
 }
+
+#[path = "controller_witness.rs"]
+mod controller_witness;

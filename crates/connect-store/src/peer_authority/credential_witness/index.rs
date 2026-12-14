@@ -46,6 +46,10 @@ impl Index {
 }
 
 impl Pins {
+    pub(super) fn dependencies(&self) -> impl Iterator<Item = &Key> {
+        self.keys.iter().map(|(key, _)| key)
+    }
+
     pub(super) fn current(&self) -> bool {
         self.owner.upgrade().is_some_and(|owner| owner.current())
             && self
