@@ -209,12 +209,12 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     };
     let slot = replacer
         .owner()
-        .project_attach(key.clone(), c("laptop"), p("alice"), 1)
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
     assert_eq!(
         replacer
             .owner()
-            .project_attach(key, c("bob"), p("bob"), 1)
+            .project_attach(key, c("bob"), p("bob"), 1, "cnv", 1)
             .unwrap(),
         slot
     );
@@ -284,7 +284,10 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         required: vec![audio(Direction::Receive), audio(Direction::Send)],
         within,
         recipients: vec!["idn-alice".into(), "idn-bob".into()],
-        named: Default::default(),
+        named: crate::session_runtime::replace_submit::Named {
+            expected_revision: Some(1),
+            ..Default::default()
+        },
         scope: Default::default(),
     }
 }
@@ -1551,7 +1554,7 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
     assert_eq!(before.role, "speaker");
     assert!(phone_may_send_audio(&before));
 
-    r.replacer.role_changed(&c("laptop"), "observer");
+    r.replacer.role_changed(&c("laptop"), "cnv", 2, "observer");
     assert_eq!(
         r.media.roles.lock().unwrap().as_slice(),
         &[("observer".to_owned(), Some("observer".to_owned()))],
@@ -1563,7 +1566,7 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
 
     // Counter: a change for a connection the owner has not projected
     // reaches no replace and projects nothing.
-    r.replacer.role_changed(&c("stranger"), "speaker");
+    r.replacer.role_changed(&c("stranger"), "cnv", 2, "speaker");
     assert_eq!(r.media.roles.lock().unwrap().len(), 1);
     assert_eq!(owner.role_of(&c("stranger")), None);
     r.stop.cancel();
@@ -1640,6 +1643,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
                     membership_epoch: 1,
                     public: &public,
                     conversation: "cnv",
+                    topology_revision: 1,
                     identity: &identity,
                     role,
                 })
@@ -1647,7 +1651,7 @@ fn attach_phone(r: &Rig, phone: &str, participant: &str, role: Option<&str>) {
         }
         None => {
             let slot = owner
-                .project_attach(key, c(phone), p(participant), 1)
+                .project_attach(key, c(phone), p(participant), 1, "cnv", 1)
                 .unwrap();
             owner.project_owner(c(phone), &public, &identity, slot, "cnv");
         }
@@ -1762,5 +1766,70 @@ async fn a_stale_adapter_callback_cannot_end_a_second_takeover() {
         r.sink.memory.record(&key).unwrap().state,
         DurableState::Completed
     );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn stale_topology_and_foreign_scope_reserve_nothing_and_never_attach_a_candidate() {
+    let r = rig();
+    for (wrong, refusal) in [
+        ("tenant", ReplaceRefusal::Forbidden),
+        ("session", ReplaceRefusal::Forbidden),
+        ("conversation", ReplaceRefusal::Forbidden),
+        ("missing revision", ReplaceRefusal::Invalid),
+        ("revision", ReplaceRefusal::Conflict),
+    ] {
+        let mut request = submit("scope", 60_000);
+        match wrong {
+            "tenant" => request.key.tenant = "other".into(),
+            "session" => request.session = "other".into(),
+            "conversation" => request.conversation = "other".into(),
+            "missing revision" => request.named.expected_revision = None,
+            _ => request.named.expected_revision = Some(2),
+        }
+        assert_eq!(
+            r.replacer.submit(r.slot, &grant(), request),
+            Err(refusal),
+            "{wrong}"
+        );
+        assert_eq!(r.sink.writes(), Writes::default());
+        assert!(r
+            .replacer
+            .owner()
+            .read(r.slot, |s| s.attachment(&c("phone")).is_none()
+                && s.receipt_count() == 0)
+            .unwrap());
+    }
+    r.replacer
+        .submit(r.slot, &grant(), submit("scope", 60_000))
+        .unwrap();
+    prepared(&r, "scope").await;
+    let mut expired = grant();
+    expired.credential_expires_at = Some(0);
+    assert_eq!(
+        r.replacer.submit(r.slot, &expired, submit("scope", 60_000)),
+        Err(ReplaceRefusal::Forbidden)
+    );
+    assert_eq!(r.sink.writes().accepts, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_role_projection_cannot_roll_back_the_topology_or_change_conversation() {
+    let r = rig();
+    let owner = r.replacer.owner();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    r.replacer.role_changed(&c("laptop"), "cnv", 9, "observer");
+    r.replacer.role_changed(&c("laptop"), "cnv", 8, "speaker");
+    r.replacer
+        .role_changed(&c("laptop"), "another", 10, "speaker");
+    assert_eq!(owner.read(r.slot, |s| s.topology_revision()).unwrap(), 9);
+    assert_eq!(owner.role_of(&c("laptop")).as_deref(), Some("observer"));
+    assert_eq!(
+        r.replacer
+            .submit(r.slot, &grant(), submit("old-revision", 60_000)),
+        Err(ReplaceRefusal::Conflict)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
     r.stop.cancel();
 }

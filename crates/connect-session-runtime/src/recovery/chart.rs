@@ -2,8 +2,11 @@
 //! chart can request a close-out or a capacity hold. No restart row dispatches
 //! an adapter, even when the original still owns a submitted effect.
 use super::*;
+use connect_orchestration::typed::Deadline;
 use connect_orchestration::{
-    typed::connection_selection::{step, CapacityHold, Event, GuardValues, OperationEffect, State},
+    typed::connection_selection::{
+        step, CapacityHold, Event, GuardValues, Guards, OperationEffect, State,
+    },
     Effect,
 };
 
@@ -19,17 +22,9 @@ pub(super) fn operation(
 ) -> Result<Close, RecoveryError> {
     let refused = || RecoveryError::RejectedRecord(op.record.clone());
     let prior_unknown = op.phase == OperationPhase::Unknown;
-    let expired = op.expires_at.is_some_and(|deadline| deadline <= now);
     let risk = outside.and_then(|entry| entry.reason()).or_else(|| {
         (op.phase == OperationPhase::Committing).then_some(CloseReason::CommitInFlight)
     });
-    let event = if prior_unknown || risk.is_some() {
-        Event::OperationRestartUnknown
-    } else if expired {
-        Event::OperationRestartExpired
-    } else {
-        Event::OperationRestartInterrupted
-    };
     let source = State {
         operation_effect: if prior_unknown {
             OperationEffect::Unknown
@@ -39,12 +34,19 @@ pub(super) fn operation(
         ..State::default()
     };
     let guards = GuardValues {
-        correlated: !op.record.is_empty() && !op.epoch.is_empty(),
-        no_submission: risk.is_none() && !prior_unknown,
-        possible_submission: risk.is_some(),
-        effect_expired: expired,
-        effect_in_time: !expired,
+        event_custody_matches_fact_custody: !op.record.is_empty() && !op.epoch.is_empty(),
+        fact_no_submission: risk.is_none() && !prior_unknown,
+        fact_possible_submission: risk.is_some(),
+        event_now: Some(now),
+        fact_effect_deadline: Some(op.expires_at.map_or(Deadline::Never, Deadline::At)),
         ..GuardValues::default()
+    };
+    let event = if prior_unknown || risk.is_some() {
+        Event::OperationRestartUnknown
+    } else if guards.effect_expired(Event::OperationRestartExpired) {
+        Event::OperationRestartExpired
+    } else {
+        Event::OperationRestartInterrupted
     };
     let (next, row) = step(source, event, &guards).map_err(|_| refused())?;
     let decision = match (next.operation_effect, row.effects) {
@@ -69,6 +71,10 @@ pub(super) fn operation(
     })
 }
 
+pub(super) fn identified(e: &EffectRecord) -> bool {
+    !e.record.is_empty() && !e.effect.is_empty() && !e.attempt.is_empty() && !e.epoch.is_empty()
+}
+
 pub(super) fn attempt(e: &EffectRecord) -> Result<EffectClose, RecoveryError> {
     let refused = || RecoveryError::RejectedRecord(e.record.clone());
     let event = match e.reach {
@@ -76,12 +82,9 @@ pub(super) fn attempt(e: &EffectRecord) -> Result<EffectClose, RecoveryError> {
         Reach::External => Event::EffectRestartUnknown,
     };
     let guards = GuardValues {
-        correlated: !e.record.is_empty()
-            && !e.effect.is_empty()
-            && !e.attempt.is_empty()
-            && !e.epoch.is_empty(),
-        no_submission: e.reach == Reach::InProcess,
-        possible_submission: e.reach == Reach::External,
+        event_custody_matches_fact_custody: identified(e),
+        fact_no_submission: e.reach == Reach::InProcess,
+        fact_possible_submission: e.reach == Reach::External,
         ..GuardValues::default()
     };
     let (next, row) = step(State::default(), event, &guards).map_err(|_| refused())?;

@@ -121,10 +121,12 @@ async fn rig() -> Rig {
         session: SessionId::new("ses").unwrap(),
     };
     let slot = owner
-        .project_attach(key.clone(), c("laptop"), p("alice"), 1)
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1, "cnv", 1)
         .unwrap();
     assert_eq!(
-        owner.project_attach(key, c("bob"), p("bob"), 1).unwrap(),
+        owner
+            .project_attach(key, c("bob"), p("bob"), 1, "cnv", 1)
+            .unwrap(),
         slot
     );
     owner
@@ -172,7 +174,10 @@ async fn rig() -> Rig {
         required: vec![audio(Direction::Receive), audio(Direction::Send)],
         within: 60_000,
         recipients: vec!["idn-alice".into()],
-        named: Default::default(),
+        named: crate::session_runtime::replace_submit::Named {
+            expected_revision: Some(1),
+            ..Default::default()
+        },
         scope: ReplaceScope {
             request: Some(TransitionRequest {
                 operation_id: operation.into(),

@@ -14,13 +14,13 @@ use super::durable_sink::{
     Accept, AcceptRecord, AcceptedRef, DurableError, DurableKeys, DurableRecord, DurableSink,
     DurableState, ExternalAttempt, Finish, JournalNote, OperationKey,
 };
-use super::{Admitted, Carriers, DurableOutcome, SessionRuntime};
+use super::{Carriers, DurableOutcome, SessionRuntime};
 use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
 use connect_session_runtime::{
     ConnectionId, CutAttempt, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant,
     OriginalId, ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use connect_media::replace::live::{CurrentMembership, LiveCredential, ReplaceOrigin};
@@ -1132,6 +1132,9 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         submit: ReplaceSubmit,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
         if !grant.may_replace
+            || grant
+                .credential_expires_at
+                .is_none_or(|until| until <= chrono::Utc::now().timestamp())
             || grant.identity != grant.participant_identity
             || grant.identity != grant.target_identity
             || grant.identity != submit.key.owner
@@ -1139,6 +1142,22 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             return Err(ReplaceRefusal::Forbidden);
         }
+        let session = super::session_key(Some(&submit.key.tenant), &submit.session)
+            .ok_or(ReplaceRefusal::Forbidden)?;
+        if self.owner.resolve(&session).ok() != Some(slot)
+            || !self
+                .owner
+                .read(slot, |s| {
+                    s.conversation() == Some(submit.conversation.as_str())
+                })
+                .unwrap_or(false)
+        {
+            return Err(ReplaceRefusal::Forbidden);
+        }
+        let expected_revision = submit
+            .named
+            .expected_revision
+            .ok_or(ReplaceRefusal::Invalid)?;
         let original = submit.key.replacement_id().ok_or(ReplaceRefusal::Invalid)?;
         {
             let mut live = self.carriers.lock();
@@ -1230,41 +1249,34 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 );
             }
         }
-        // The successor may receive exactly what the incumbent receives now.
-        let old = submit.old.clone();
-        let new = submit.new.clone();
-        let participant = submit.participant.clone();
-        let grant_sources: BTreeSet<ConnectionId> = self
-            .owner
-            .turn(slot, |s| {
-                let _ = s.attach(new.clone(), participant.clone());
-                let sources = s
-                    .edges()
-                    .filter(|e| e.receiver == old && e.source != new)
-                    .map(|e| e.source.clone())
-                    .collect();
-                (sources, Vec::new())
-            })
-            .map_err(|_| ReplaceRefusal::Stopped)?;
+        // Resolve receive permissions, attach the candidate and decide in
+        // one owner turn. A rejected intent leaves no unowned candidate.
         let request = MoveRequest {
+            expected_revision,
             original: original.clone(),
-            digest: submit.digest.clone(),
+            digest: submit.digest,
             variant: MoveVariant::ReplaceAttachment {
                 participant: submit.participant,
                 old: submit.old,
                 new: submit.new,
             },
             required: submit.required,
-            deadline: self.owner.now() + submit.within,
+            deadline: self.owner.now().saturating_add(submit.within),
             drain: None,
             durable: true,
-            successor_may_receive: grant_sources,
+            successor_may_receive: Default::default(),
         };
-        let refused = match self.owner.admit(slot, request) {
-            Ok(Ok(Admitted::Accepted | Admitted::Replay(_))) => {
-                return Ok(self.status(slot, &original))
-            }
-            Ok(Err(MoveError::Conflict)) => ReplaceRefusal::Conflict,
+        let decision = self
+            .owner
+            .turn(slot, |s| match s.admit_replacement(request) {
+                Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
+                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => (Ok(()), Vec::new()),
+                Err(refused) => (Err(refused), Vec::new()),
+            });
+        let refused = match decision {
+            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
+            Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
             Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
             Ok(Err(_)) => ReplaceRefusal::Invalid,
             Err(_) => ReplaceRefusal::Stopped,
@@ -1480,11 +1492,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// takes it, and every live replace moving that attachment is told
     /// through [`OwnerEvent::RoleChanged`]; its next snapshot carries the
     /// new role. An unattached connection projects nothing.
-    pub(crate) fn role_changed(&self, connection: &ConnectionId, role: &str) {
-        if self.owner.owner_of(connection).is_none() {
+    pub(crate) fn role_changed(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+    ) {
+        if !self
+            .owner
+            .project_role_revision(connection, conversation, revision, role)
+        {
             return;
         }
-        self.owner.project_role(connection.clone(), role);
         let moving: Vec<(OriginalId, SlotRef, ParticipantId)> = self
             .carriers
             .lock()

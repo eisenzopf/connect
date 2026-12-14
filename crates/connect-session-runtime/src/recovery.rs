@@ -439,6 +439,11 @@ pub fn recover(input: &RecoveryInput<'_>) -> Result<RecoveryPlan, RecoveryError>
             }
             continue;
         }
+        // Retained terminal evidence can force Unknown and a quota hold.
+        // Validate its custody just as strictly as an unfinished attempt.
+        if !chart::identified(e) {
+            return Err(RecoveryError::RejectedRecord(e.record.clone()));
+        }
         outside.entry(&e.record).or_default().note(e);
     }
 

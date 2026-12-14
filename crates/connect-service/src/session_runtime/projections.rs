@@ -128,6 +128,36 @@ impl SessionRuntime {
             .cloned()
     }
 
+    /// Route a role observation to the Session that owns the runtime ID.
+    /// Release the index lock before entering its shard.
+    pub(super) fn project_role_revision(
+        &self,
+        connection: &ConnectionId,
+        conversation: &str,
+        revision: u64,
+        role: &str,
+    ) -> bool {
+        let slot = {
+            let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(entry) = projections.by_runtime.get(connection) else {
+                return false;
+            };
+            if entry.conversation.as_ref() != conversation {
+                return false;
+            }
+            entry.slot
+        };
+        self.turn(slot, |s| {
+            let current = s.attachment(connection).is_some()
+                && s.project_topology(conversation, revision).is_ok();
+            if current {
+                self.project_role(connection.clone(), role);
+            }
+            (current, Vec::new())
+        })
+        .unwrap_or(false)
+    }
+
     /// The identity behind an attached connection, from memory.
     pub(crate) fn owner_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
         self.owners

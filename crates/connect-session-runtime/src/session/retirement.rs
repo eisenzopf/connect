@@ -50,16 +50,18 @@ impl Session {
             RetireReason::AtCut => return Vec::new(),
         };
         let guards = GuardValues {
-            correlated: m.request.original == *original,
-            drain_timer_matches: reason == RetireReason::Deadline,
-            drain_expired: self.now >= until,
-            current_binding: self.busy.get(m.request.variant.incumbent()) == Some(original),
-            usable_tracks: exact,
-            original_notice: self
+            event_custody_matches_fact_custody: m.request.original == *original,
+            event_timer_matches_fact_drain_timer: reason == RetireReason::Deadline,
+            event_now: Some(self.now),
+            fact_drain_deadline: Some(until),
+            event_binding_matches_fact_binding: self.busy.get(m.request.variant.incumbent())
+                == Some(original),
+            fact_required_tracks_matches_event_ready_tracks: exact,
+            event_publication_matches_fact_publication: self
                 .receipts
                 .get(original)
                 .is_some_and(|r| r.state == ReceiptState::Published { route_generation }),
-            target_authorized: self.may_receive(m.request.variant.successor()),
+            fact_target_authorized: self.may_receive(m.request.variant.successor()),
             ..GuardValues::default()
         };
         let m = self.moves.get_mut(original).expect("original held");
@@ -144,17 +146,19 @@ impl Session {
         };
         let was_terminal = m.flow.phase().is_terminal();
         let guards = GuardValues {
-            correlated: m.request.original == *original,
+            event_custody_matches_fact_custody: m.request.original == *original,
             // Only a signed, admitted operation can request its cancellation.
-            current_authority: self.busy.get(m.request.variant.incumbent()) == Some(original),
-            current_binding: self.busy.get(m.request.variant.successor()) == Some(original),
-            no_submission: m.flow.awaiting_reservation() && m.plan.is_none(),
-            not_applied: event == Event::MovePreparationRefused,
-            prepare_timer_matches: matches!(
+            fact_current_authority: self.busy.get(m.request.variant.incumbent()) == Some(original),
+            event_binding_matches_fact_binding: self.busy.get(m.request.variant.successor())
+                == Some(original),
+            fact_no_submission: m.flow.awaiting_reservation() && m.plan.is_none(),
+            event_definitely_not_applied: event == Event::MovePreparationRefused,
+            event_timer_matches_fact_prepare_timer: matches!(
                 event,
                 Event::MovePreparationExpired | Event::MoveReservationExpired
             ),
-            prepare_expired: self.now >= m.request.deadline,
+            event_now: Some(self.now),
+            fact_prepare_deadline: Some(m.request.deadline),
             ..GuardValues::default()
         };
         let Ok(step) = m.flow.advance(event, guards, Witness::default()) else {

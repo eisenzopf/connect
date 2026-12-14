@@ -82,6 +82,7 @@ fn session() -> (Runtime, SlotRef, Arc<RouteView>) {
 
 fn replace(drain: Option<u64>) -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("r1"),
         digest: "r1".into(),
         variant: MoveVariant::ReplaceAttachment {

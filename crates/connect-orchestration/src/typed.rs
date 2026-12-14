@@ -10,6 +10,13 @@
 //! The caller keeps its data and runs the effects.
 use crate::{Effect, EventId};
 
+/// An unbounded operation has no expiry even at the largest finite tick.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Deadline {
+    At(u64),
+    Never,
+}
+
 /// The row that decided, and its effects in declaration order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Step {

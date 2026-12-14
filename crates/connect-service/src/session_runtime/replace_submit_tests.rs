@@ -59,9 +59,11 @@ fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
     let alice = ParticipantId::new("alice").unwrap();
     let bob = ParticipantId::new("bob").unwrap();
     let slot = owner
-        .project_attach(key(), c("rt-laptop"), alice, 1)
+        .project_attach(key(), c("rt-laptop"), alice, 1, "cnv", 4)
         .unwrap();
-    owner.project_attach(key(), c("rt-bob"), bob, 1).unwrap();
+    owner
+        .project_attach(key(), c("rt-bob"), bob, 1, "cnv", 4)
+        .unwrap();
     owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot, "cnv");
     owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "cnv");
     assert_eq!(owner.load_conversation("cnv", || Some(7)), Some(7));
@@ -101,6 +103,8 @@ async fn connections_the_owner_does_not_hold_are_refused() {
             c("rt-tablet"),
             ParticipantId::new("alice").unwrap(),
             1,
+            "cnv",
+            4,
         )
         .unwrap();
     owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot, "cnv");
@@ -225,7 +229,14 @@ async fn activation_is_shared_across_sessions_and_released_at_last_detach() {
         ..key()
     };
     let slot2 = owner
-        .project_attach(other, c("rt-peer"), ParticipantId::new("peer").unwrap(), 1)
+        .project_attach(
+            other,
+            c("rt-peer"),
+            ParticipantId::new("peer").unwrap(),
+            1,
+            "cnv",
+            4,
+        )
         .unwrap();
     owner.project_owner(c("rt-peer"), "conn-peer", "idn-peer", slot2, "cnv");
     owner.project_detach(slot, &c("rt-laptop")).unwrap();

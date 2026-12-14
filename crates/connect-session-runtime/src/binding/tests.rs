@@ -481,6 +481,7 @@ fn fixture() -> (Session, BindingIndex<Entry>) {
 
 fn replace() -> MoveRequest {
     MoveRequest {
+        expected_revision: 1,
         original: o("r1"),
         digest: "r1".into(),
         variant: MoveVariant::ReplaceAttachment {

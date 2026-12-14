@@ -84,6 +84,7 @@ fn plan(
         .collect();
     let original = rt::OriginalId::new("parity").unwrap();
     let request = rt::MoveRequest {
+        expected_revision: 1,
         original: original.clone(),
         digest: "parity".into(),
         variant: rt::MoveVariant::ReplaceAttachment {

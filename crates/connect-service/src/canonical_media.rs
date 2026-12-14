@@ -1021,11 +1021,15 @@ impl Policy {
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
         drop(entries);
-        self.project_attach(&connection, &read.target().presence_role);
+        self.project_attach(
+            &connection,
+            &read.target().presence_role,
+            read.target().session.session.topology_revision,
+        );
         Ok(connection)
     }
     /// Shadow projection only: the Store path still decides every move.
-    fn project_attach(&self, connection: &Connection, role: &str) {
+    fn project_attach(&self, connection: &Connection, role: &str, topology_revision: u64) {
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -1047,6 +1051,7 @@ impl Policy {
             membership_epoch: origin.membership_epoch(),
             public: origin.connection_id(),
             conversation: origin.conversation_id(),
+            topology_revision,
             identity: &connection.principal.subject,
             role,
         }) {

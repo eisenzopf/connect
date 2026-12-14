@@ -52,8 +52,8 @@ impl Session {
                     let m = self.moves.get_mut(&original).expect("present");
                     let Some(plan) = &m.plan else { continue };
                     let guards = GuardValues {
-                        correlated: m.request.original == original,
-                        current_binding: plan.attempt.original == original,
+                        event_custody_matches_fact_custody: m.request.original == original,
+                        event_binding_matches_fact_binding: plan.attempt.original == original,
                         ..GuardValues::default()
                     };
                     let data = Witness {
