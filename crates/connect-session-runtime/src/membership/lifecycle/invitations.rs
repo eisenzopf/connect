@@ -1,5 +1,33 @@
 //! Invitation issuance, acceptance, rejection and cancellation.
 use super::*;
+use connect_orchestration::typed::{
+    invitation::{propose, Decision as JournalDecision},
+    participant_appearance::{Event, GuardValues, ParticipantAppearance},
+};
+
+pub(super) fn check_invitation(
+    presence: &Presence,
+    revision: u64,
+    authorized: bool,
+    event: Event,
+    expected: JournalDecision,
+) -> Result<Arc<InvitationSource>, Refusal> {
+    let source = presence.invitation.as_ref().ok_or(Refusal::WrongState)?;
+    let inputs = GuardValues {
+        fact_current_authority: authorized,
+        event_invite_matches_fact_invite: presence.registered && source.revision <= revision,
+        ..Default::default()
+    };
+    if presence.state != PresenceState::Invited {
+        return Err(Refusal::WrongState);
+    }
+    let decision =
+        propose(ParticipantAppearance::Invited, event, &inputs).map_err(|_| Refusal::WrongState)?;
+    if decision != expected {
+        return Err(Refusal::Unavailable);
+    }
+    Ok(source.clone())
+}
 
 impl SessionMembership {
     pub(super) fn insert_invited(
@@ -79,9 +107,14 @@ impl SessionMembership {
             return Ok(Answer::Replay { revision });
         }
         let participant = self.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
-        if self.state_of(&participant) != Some(PresenceState::Invited) {
-            return Err(Refusal::WrongState);
-        }
+        let target = &self.presence[&participant];
+        check_invitation(
+            target,
+            self.revision(),
+            target.identity == actor.identity,
+            Event::SessionAccept,
+            JournalDecision::Accept,
+        )?;
         self.set_state(&participant, PresenceState::Accepted);
         let session_accepted = self.phase == Phase::Invited;
         self.phase = Phase::Accepted;
@@ -121,9 +154,14 @@ impl SessionMembership {
             return Err(Refusal::InvalidRequest);
         }
         let participant = self.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
-        if self.state_of(&participant) != Some(PresenceState::Invited) {
-            return Err(Refusal::WrongState);
-        }
+        let target = &self.presence[&participant];
+        check_invitation(
+            target,
+            self.revision(),
+            target.identity == actor.identity,
+            Event::SessionReject,
+            JournalDecision::Reject,
+        )?;
         self.set_state(&participant, PresenceState::Left);
         let mut releases: Vec<Release> = self.release_of(&participant).into_iter().collect();
         let creator_live = self

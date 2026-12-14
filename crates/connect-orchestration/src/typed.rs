@@ -39,4 +39,5 @@ include!(concat!(env!("OUT_DIR"), "/typed.rs"));
 #[cfg(test)]
 mod conformance;
 
+pub mod invitation;
 pub mod presence;
