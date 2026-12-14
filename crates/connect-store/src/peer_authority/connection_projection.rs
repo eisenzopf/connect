@@ -34,11 +34,76 @@ pub struct PreparedOffer {
     pub(crate) view: PeerConnectionProjection,
     intent: connect_protocol::connection_control::OfferIntent,
     pub(crate) recipients: Vec<String>,
+    installation: std::sync::Weak<InstallationOwnership>,
     keys: Option<(i64, i64)>,
     expires_at: i64,
 }
 
+/// Only a verified preparation can produce a live audience. This is an
+/// immutable set of subjects to recheck, never a token permitting media.
+pub struct OfferAudience {
+    installation: std::sync::Weak<InstallationOwnership>,
+    owner: String,
+    operation: String,
+    conversation: String,
+    session: String,
+    connection: String,
+    participant: String,
+    epoch: u64,
+    keys: (i64, i64),
+    recipients: Arc<[String]>,
+}
+
+impl OfferAudience {
+    pub(crate) fn installed(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        offer: &RuntimeOffer,
+    ) -> bool {
+        self.installation.as_ptr() == Arc::as_ptr(owner)
+            && self.owner == offer.owner
+            && self.operation == offer.operation
+            && self.conversation == offer.conversation
+            && self.session == offer.session
+            && self.connection == offer.source
+            && self.participant == offer.participant
+            && self.epoch == offer.epoch
+            && self.keys == offer.durable_keys
+    }
+    pub fn recipients(&self) -> &[String] {
+        &self.recipients
+    }
+}
+
 impl PreparedOffer {
+    pub fn audience(&self) -> Result<Arc<OfferAudience>> {
+        if self.view.handoff_preparation
+            || self.view.private_consultation.is_some()
+            || self.intent.offer.get("replacement_preparation").is_some()
+            || self.recipients.is_empty()
+            || self.recipients.len() > 256
+            || !self.recipients.windows(2).all(|p| p[0] < p[1])
+            || self
+                .recipients
+                .binary_search(&self.view.session.actor.identity_id)
+                .is_err()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Arc::new(OfferAudience {
+            installation: self.installation.clone(),
+            owner: self.view.session.actor.identity_id.clone(),
+            operation: self.intent.operation_id.clone(),
+            conversation: self.intent.conversation_id.clone(),
+            session: self.intent.session_id.clone(),
+            connection: self.intent.connection_id.clone(),
+            participant: self.view.connection.participant_id.clone(),
+            epoch: self.view.connection.membership_epoch,
+            keys: self.keys.ok_or_else(Error::forbidden)?,
+            recipients: Arc::from(self.recipients.as_slice()),
+        }))
+    }
+
     pub fn view(&self) -> &PeerConnectionProjection {
         &self.view
     }
@@ -138,6 +203,7 @@ impl Store {
             view: projection,
             intent: request.intent.clone(),
             recipients: saved.resources,
+            installation: Arc::downgrade(&proof._owner),
             keys: binding.durable_keys,
             expires_at: proof.expires_at(),
         })

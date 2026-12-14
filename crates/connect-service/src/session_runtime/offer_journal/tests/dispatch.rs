@@ -271,7 +271,19 @@ fn the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path() {
     foreign.keys.principal += 1;
     assert!(sink.lookup(&foreign).unwrap().is_none());
     assert_eq!(sink.spent().data_statements(), 2);
+    let stale = sink.offers.observe(&key).unwrap().unwrap();
     drop(active);
+    let late = connect_store::PeerOperationClaim {
+        action: connect_protocol::transitions::OperationAction::Cancel {
+            operation_id: "late-cancel".into(),
+            target_operation_id: key.operation.clone(),
+            reason: None,
+        },
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+    };
+    assert!(stale.respond(&late).is_err());
     identify();
     assert_eq!(sink.spent().data_statements(), 3);
     assert_eq!(db.counters().live_operations, 1);

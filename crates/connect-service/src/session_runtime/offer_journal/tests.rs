@@ -80,6 +80,7 @@ fn setup(world: &TestStore) -> Admission {
             )),
         },
         subjects,
+        audience: None,
         conversation: world.conversation_k,
         until: chrono::Utc::now().timestamp_millis() + 60000,
     }

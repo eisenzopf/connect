@@ -90,6 +90,7 @@ impl Observation {
             participant: actor.actor_participant_id.clone(),
             epoch: actor.actor_epoch,
             accepted_revision: record.accepted_revision,
+            audience: None,
         };
         let (state, result) = match record.status().map_err(|_| Error::storage())? {
             S::Accepted => (P::Accepted, None),

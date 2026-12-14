@@ -30,6 +30,9 @@ impl Open {
                 Ok((record, guard))
             })
             .await?;
+        self.committed
+            .set(done.value.0.clone())
+            .map_err(|_| durable::Error::Conflict("offer already committed"))?;
         Ok(durable::Done {
             value: done.value.0,
             cost: done.cost,

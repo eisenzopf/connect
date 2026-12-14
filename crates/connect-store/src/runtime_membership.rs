@@ -1,6 +1,7 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod load;
+mod offer;
 mod writer;
 
 use crate::media_authorization::established::Key;
