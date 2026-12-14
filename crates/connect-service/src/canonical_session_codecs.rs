@@ -282,7 +282,8 @@ impl Runtime {
         let runtime = Arc::downgrade(self);
         let store = self.media.store.clone();
         let stop = self.stop.child_token();
-        *worker = Some(handle.spawn(run(runtime, store.clone(), stop)));
+        let cursor = store.native_work_cursor()?;
+        *worker = Some(handle.spawn(run(runtime, store.clone(), stop, cursor)));
         // A failed installation cannot leave a usable availability marker.
         if let Err(error) = store.install_session_codec_coordinator() {
             if let Some(worker) = worker.take() {

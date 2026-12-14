@@ -1,61 +1,26 @@
-//! The Session worker ignores unrelated commits while no legacy work is
-//! outstanding. The lease clock still repairs a dropped or delayed notice.
-use connect_store::{Store, StoreChange, StoreChangeSignal};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-
-#[derive(Default)]
-struct Changes(AtomicBool);
-
-impl StoreChangeSignal for Changes {
-    fn changed(&self, change: &StoreChange) {
-        if matches!(change, StoreChange::NativeStreamWork) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-}
-
-pub(super) struct Schedule {
-    inserts: Option<Arc<Changes>>,
-    busy: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Work {
-    Reconcile,
-    CheckIdle,
+//! The installation cursor outlives individual waits. Only work outstanding
+//! in the legacy journal needs the commit and lease clocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Schedule {
+    #[default]
+    Scan,
+    Busy,
+    Idle,
 }
 
 impl Schedule {
-    pub(super) fn listen(store: &Store) -> Self {
-        let changes = Arc::new(Changes::default());
-        let signal: Arc<dyn StoreChangeSignal> = changes.clone();
-        Self {
-            inserts: store
-                .register_store_changes(&signal)
-                .is_ok()
-                .then_some(changes),
-            busy: true,
-        }
+    /// A failed scan leaves Scan armed. A changed generation covers a
+    /// missed wake, including when the last scan found an empty queue.
+    pub(super) fn due(self, changed: bool, committed: bool, clock: bool) -> bool {
+        changed || self == Self::Scan || (self == Self::Busy && (committed || clock))
     }
 
-    /// Consume hints before reading. A commit during a scan remains pending.
-    pub(super) fn next(&self, retry: bool, commit: bool, clock: bool) -> Option<Work> {
-        let inserted = self
-            .inserts
-            .as_ref()
-            .map_or(commit, |c| c.0.swap(false, Ordering::AcqRel));
-        if inserted || retry || (self.busy && (commit || clock)) {
-            Some(Work::Reconcile)
+    pub(super) fn observed(busy: bool) -> Self {
+        if busy {
+            Self::Busy
         } else {
-            clock.then_some(Work::CheckIdle)
+            Self::Idle
         }
-    }
-
-    pub(super) fn observed(&mut self, busy: bool) {
-        self.busy = busy;
     }
 }
 
@@ -65,33 +30,21 @@ mod tests {
 
     #[test]
     fn unrelated_commits_do_not_restart_legacy_work_and_missed_hints_still_recover() {
-        let changes = Arc::new(Changes::default());
-        let mut schedule = Schedule {
-            inserts: Some(changes.clone()),
-            busy: true,
-        };
-        assert_eq!(schedule.next(true, false, false), Some(Work::Reconcile));
-        schedule.observed(false);
-        changes.changed(&StoreChange::RecordWork);
+        let start = Schedule::default();
+        assert!(start.due(false, false, false));
+        let idle = Schedule::observed(false);
         for _ in 0..1000 {
-            assert_eq!(schedule.next(false, true, false), None);
+            assert!(!idle.due(false, true, false));
+            assert!(!idle.due(false, false, true));
+            assert!(!idle.due(false, true, true));
         }
-        assert_eq!(schedule.next(false, false, true), Some(Work::CheckIdle));
-        changes.changed(&StoreChange::NativeStreamWork);
-        changes.changed(&StoreChange::NativeStreamWork);
-        assert_eq!(schedule.next(false, false, false), Some(Work::Reconcile));
-        assert_eq!(schedule.next(false, false, false), None);
-        // A new insert between the SQL observation and settlement cannot
-        // be lost when the earlier scan reports an empty queue.
-        changes.changed(&StoreChange::NativeStreamWork);
-        schedule.observed(false);
-        assert_eq!(schedule.next(false, false, false), Some(Work::Reconcile));
-        schedule.observed(true);
-        assert_eq!(schedule.next(false, true, false), Some(Work::Reconcile));
-        assert_eq!(schedule.next(false, false, true), Some(Work::Reconcile));
-        schedule.observed(false);
-        assert_eq!(schedule.next(true, false, false), Some(Work::Reconcile));
-        schedule.inserts = None;
-        assert_eq!(schedule.next(false, true, false), Some(Work::Reconcile));
+        // No hint or further SQL commit is needed to discover the change.
+        assert!(idle.due(true, false, false));
+        let busy = Schedule::observed(true);
+        assert!(busy.due(false, true, false));
+        assert!(busy.due(false, false, true));
+        assert!(busy.due(true, false, false));
+        assert!(!busy.due(false, false, false));
+        assert!(Schedule::Scan.due(false, false, false));
     }
 }
