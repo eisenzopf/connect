@@ -62,25 +62,35 @@ impl NativeMove {
         let source = self.source.clone();
         let host = runtime.clone();
         let work = async move {
-            if !host
-                .media
-                .entry(&id)
-                .is_ok_and(|live| Arc::ptr_eq(&live, &source))
-            {
-                return;
+            let current = match host.media.entries.snapshot() {
+                Ok(entries) => entries.get(&id).cloned(),
+                Err(_) => {
+                    host.retirement_failed.store(true, Ordering::Release);
+                    return;
+                }
+            };
+            // A credential refresh changes the view but shares this physical
+            // retirement token. A different connection never shares it.
+            if let Some(live) = current.filter(|live| {
+                Arc::ptr_eq(&live.physical_retirement, &source.physical_retirement)
+                    && live.owner_attachment.get() == source.owner_attachment.get()
+            }) {
+                if host.native_connection_live(&id)
+                    && host
+                        .core
+                        .end_connection(id.clone(), EndReason::Normal)
+                        .await
+                        .is_err()
+                    && host.native_connection_live(&id)
+                {
+                    host.retirement_failed.store(true, Ordering::Release);
+                    return;
+                }
+                host.media.remove_incarnation(&id, &live);
             }
-            if host.native_connection_live(&id)
-                && host
-                    .core
-                    .end_connection(id.clone(), EndReason::Normal)
-                    .await
-                    .is_err()
-                && host.native_connection_live(&id)
-            {
-                host.retirement_failed.store(true, Ordering::Release);
-                return;
-            }
-            host.media.remove_incarnation(&id, &source);
+            // The registry's disconnect names its admission generation.
+            // Retirement advanced the generation, so complete this exact
+            // owner unlink even if another custodian removed the old Arc.
             if let Target::Retired(generation) = target {
                 let _ = owner.project_disconnect(slot, &old, generation);
             }
