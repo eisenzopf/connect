@@ -232,8 +232,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         (&entry.record.key == key).then(|| (original, entry.slot, entry.named.clone()))
     }
 
-    /// The stored record of a replace this process does not hold live
-    /// (after a restart, or forgotten): one durable read.
+    #[cfg(test)]
     pub(crate) fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.carriers.sink.stored(key)
     }
