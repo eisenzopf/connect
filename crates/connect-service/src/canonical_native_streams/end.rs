@@ -26,6 +26,10 @@ struct Pending {
 /// future and admission graph. Keep that graph out of the Send/Sync proof
 /// for every installed physical connection.
 pub(crate) trait Claim: Send {
+    fn reference(
+        &self,
+        expected: &Arc<connect_store::NativeMediaOrigin>,
+    ) -> Result<connect_store::ControlOrigin>;
     fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()>;
     fn released(self: Box<Self>, fact: ConnectionFact);
 }
@@ -49,6 +53,22 @@ impl Drop for Handoff {
 }
 
 impl Claim for Handoff {
+    fn reference(
+        &self,
+        expected: &Arc<connect_store::NativeMediaOrigin>,
+    ) -> Result<connect_store::ControlOrigin> {
+        let prepared = &self
+            .pending
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .armed
+            .prepared;
+        if !Arc::ptr_eq(prepared.origin(), expected) {
+            return Err(Error::forbidden());
+        }
+        prepared.reference()
+    }
+
     fn begin(&mut self, runtime: &Runtime, physical: &Physical) -> Result<()> {
         if self.sent {
             return Err(Error::forbidden());
