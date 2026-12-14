@@ -156,10 +156,39 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .map(|r| r.state)
     }
 
-    /// The result the finish records when the move publishes.
-    pub(crate) fn set_result(&self, original: &OriginalId, result_json: String) {
-        if let Some(entry) = self.carriers.lock().get_mut(original) {
-            entry.result_json = Some(result_json);
-        }
+    /// Couple a verified physical observation to the exact owner cut. A
+    /// stale report cannot install data for a newer attempt. The result is
+    /// visible to the finish worker before the owner releases its effects.
+    pub(crate) fn published(
+        &self,
+        slot: SlotRef,
+        attempt: &CutAttempt,
+        result_json: String,
+        seal: impl FnOnce(&connect_session_runtime::Session) -> bool,
+    ) -> bool {
+        let Some(result) = self
+            .carriers
+            .lock()
+            .get(&attempt.original)
+            .filter(|e| e.slot == slot && e.accepted.is_some() && e.finished.is_none())
+            .map(|e| e.result_json.clone())
+        else {
+            return false;
+        };
+        let structured = serde_json::from_str::<serde_json::Value>(&result_json)
+            .is_ok_and(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+        let now = self.owner.now();
+        self.owner
+            .turn(slot, |s| {
+                if s.issued_cut(&attempt.original) != Some(attempt) {
+                    return (false, Vec::new());
+                }
+                let Ok(effects) = s.complete_cut(attempt, CutOutcome::Published, now) else {
+                    return (false, Vec::new());
+                };
+                let recorded = seal(s) && structured && result.set(result_json).is_ok();
+                (recorded, effects)
+            })
+            .unwrap_or(false)
     }
 }

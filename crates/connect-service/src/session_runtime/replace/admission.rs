@@ -100,7 +100,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         accepted: None,
                         replayed: None,
                         finished: None,
-                        result_json: None,
+                        result_json: Arc::default(),
                         cancel_requested: false,
                         revision: 0,
                         media_effects: Vec::new(),

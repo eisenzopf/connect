@@ -126,8 +126,9 @@ fn refused_problem(code: &str) -> connect_media::replace::FinishProblem {
 
 pub(super) fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
     match state {
-        ReceiptState::Published { .. } => Finish::Completed {
-            result_json: result_json.unwrap_or_else(|| "{}".into()),
+        ReceiptState::Published { .. } => match result_json {
+            Some(result_json) => Finish::Completed { result_json },
+            None => Finish::Unknown,
         },
         ReceiptState::Cancelled => Finish::Cancelled,
         ReceiptState::Expired => Finish::expired(),

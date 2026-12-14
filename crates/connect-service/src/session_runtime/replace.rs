@@ -189,7 +189,7 @@ struct Live {
     /// a restart). The live move is cancelled and this record answers.
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
-    result_json: Option<String>,
+    result_json: Arc<OnceLock<String>>,
     /// In memory only: the cancel decision itself is never written.
     cancel_requested: bool,
     /// A finish attempt is running; another waits for it.

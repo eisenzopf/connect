@@ -339,6 +339,32 @@ async fn ready_and_cut(r: &Rig, operation: &str) -> CutPlan {
     r.media.cuts.lock().unwrap().last().cloned().unwrap()
 }
 
+/// The test adapter reports its observed successor separately from the
+/// publication signal. No production result is synthesized from a signal.
+fn publish_observation(r: &Rig, attempt: &CutAttempt) {
+    assert!(r.replacer.published(
+        r.slot,
+        attempt,
+        r#"{"generation":2}"#.into(),
+        |_| true,
+    ));
+}
+
+#[tokio::test]
+async fn published_without_an_observed_result_is_never_completed() {
+    let r = rig();
+    r.replacer.submit(r.slot, &grant(), submit("missing", 60_000)).unwrap();
+    prepared(&r, "missing").await;
+    let plan = ready_and_cut(&r, "missing").await;
+    r.replacer.complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    eventually("unknown finish", || finished(&r, "missing").is_some()).await;
+    let record = finished(&r, "missing").unwrap();
+    assert_eq!(record.state, DurableState::Unknown);
+    assert_eq!(record.outcome, Some(Finish::Unknown));
+    assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}
+
 #[tokio::test]
 async fn success_writes_accept_one_committing_attempt_and_one_finish() {
     let r = rig();
@@ -366,11 +392,8 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
         r.sink.memory.record(&key).unwrap().state,
         DurableState::Committing
     );
-    r.replacer
-        .set_result(&o("op-ok"), r#"{"generation":2}"#.into());
     r.sink.hold();
-    r.replacer
-        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    publish_observation(&r, &plan.attempt);
     // Published in memory, but not reported done before the finish commits.
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(
@@ -469,8 +492,7 @@ async fn target_lost_after_the_switch_keeps_the_completed_finish() {
         .unwrap();
     prepared(&r, "op-late").await;
     let plan = ready_and_cut(&r, "op-late").await;
-    r.replacer
-        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    publish_observation(&r, &plan.attempt);
     eventually("finish", || finished(&r, "op-late").is_some()).await;
     r.replacer.target_lost(r.slot, &c("phone"));
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -499,8 +521,7 @@ async fn retry_with_the_same_operation_is_one_replace_and_another_intent_conflic
         Err(ReplaceRefusal::Conflict)
     );
     let plan = ready_and_cut(&r, "op-retry").await;
-    r.replacer
-        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    publish_observation(&r, &plan.attempt);
     eventually("finish", || finished(&r, "op-retry").is_some()).await;
     // A lost result: the same submission returns the same finish, no new cut.
     let again = r
@@ -735,8 +756,7 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
     let key = submit("op-down", 0).key;
     let accepted = r.sink.memory.record(&key).unwrap().accepted;
     r.sink.failing_finishes.store(8, Ordering::Release);
-    r.replacer
-        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    publish_observation(&r, &plan.attempt);
     eventually("finish attempts fail", || {
         r.sink.finish_calls.load(Ordering::Acquire) >= 4
     })
@@ -883,8 +903,7 @@ async fn a_cancel_after_the_cut_starts_is_refused_and_stays_committing() {
         r.replacer.status(r.slot, &o("op-late-cancel")),
         ReplaceStatus::Committing
     );
-    r.replacer
-        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
+    publish_observation(&r, &plan.attempt);
     eventually("finish", || finished(&r, "op-late-cancel").is_some()).await;
     let done = finished(&r, "op-late-cancel").unwrap();
     assert_eq!(done.state, DurableState::Completed, "not cancelled");
@@ -1772,8 +1791,13 @@ async fn a_stale_adapter_callback_cannot_end_a_second_takeover() {
             Some(next.attempt.clone())
         );
     }
-    r.replacer
-        .complete_cut(r.slot, &next.attempt, CutOutcome::Published);
+    assert!(!r.replacer.published(
+        r.slot,
+        &first.attempt,
+        r#"{"generation":99}"#.into(),
+        |_| panic!("stale cut attempted to seal the current route"),
+    ));
+    publish_observation(&r, &next.attempt);
     eventually("finish retry", || finished(&r, "op-retry").is_some()).await;
     assert_eq!(
         r.sink.memory.record(&key).unwrap().state,

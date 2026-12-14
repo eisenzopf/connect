@@ -105,7 +105,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 let result = self
                     .lock()
                     .get(original)
-                    .and_then(|l| l.result_json.clone());
+                    .and_then(|l| l.result_json.get().cloned());
                 self.finish(original, finish_for(state, result))
             }
             Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),
