@@ -223,9 +223,7 @@ impl Transport {
         // The exact original ticket survives attachment removal. Never
         // synthesize a retirement from the current owner of its public ID.
         let observed = sessions
-            .turn(self.slot, |session| {
-                (session.release_offer(&self.negotiation), Vec::new())
-            })
+            .release_offer(self.slot, &self.negotiation)
             .map_err(denied)?;
         match observed {
             model::Observed::Applied(effects) => {

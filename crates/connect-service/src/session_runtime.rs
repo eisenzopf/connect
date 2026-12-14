@@ -358,6 +358,25 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
+        self.apply_turn(slot, f)
+    }
+
+    /// The canonical drain stops new commands before joining its physical
+    /// workers. Their original tickets still need a final release observation.
+    /// This entry point cannot create an offer, attach media or activate it.
+    pub(crate) fn release_offer(
+        &self,
+        slot: SlotRef,
+        ticket: &connect_session_runtime::Negotiation,
+    ) -> Result<connect_session_runtime::connection::Observed, RuntimeError> {
+        self.apply_turn(slot, |session| (session.release_offer(ticket), Vec::new()))
+    }
+
+    fn apply_turn<T>(
+        &self,
+        slot: SlotRef,
+        f: impl FnOnce(&mut Session) -> (T, Vec<Effect>),
+    ) -> Result<T, RuntimeError> {
         let (((value, effects), release), changed) =
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
