@@ -189,7 +189,26 @@ impl Store {
         .map(Some)
     }
 
+    /// A changed-intent refusal is an application reply only after the
+    /// physical sender and the original receipt have both been authenticated.
+    pub fn admit_session_control_conflict(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        prior: &RuntimeOffer,
+    ) -> Result<PeerAuthorityGuard> {
+        self.admit_peer_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::Read,
+            Some(runtime_replacement::Subject::ControlConflict(prior)),
+        )
+    }
+
     pub fn prepare_session_control(&self, proof: &PeerAuthorityGuard) -> Result<PreparedControl> {
+        if proof.rejected_session_control() {
+            return Err(Error::forbidden());
+        }
         let wire = intent(&proof.request)?;
         let owner = self.require_runtime_owner()?;
         let origin = owner

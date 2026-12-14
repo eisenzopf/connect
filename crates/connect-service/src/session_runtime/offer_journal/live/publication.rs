@@ -49,11 +49,18 @@ impl Registered {
         if expected != &committed || catalog.is_some() != needs_catalog {
             return Err(Error::forbidden());
         }
+        let writer = self
+            .inner
+            .open
+            .writer
+            .upgrade()
+            .ok_or_else(Error::storage)?;
         let observation = Observation::projected(
             &self.key,
             self.inner.scope.record.clone(),
             committed,
             self.inner.scope.observed_generation,
+            Some(writer.ids()),
         )?;
         let Status::Stored(done) = observation.status else {
             return Err(Error::storage());
@@ -64,7 +71,8 @@ impl Registered {
             return Err(Error::forbidden());
         }
         let mut current = self.inner.state.lock().map_err(|_| Error::storage())?;
-        if current.state.terminal()
+        if current.subscription_record_id != done.subscription_record_id
+            || current.state.terminal()
             || current.state == OperationState::Unknown
             || (done.state == OperationState::Completed
                 && ((current.cancel_requested
@@ -80,6 +88,7 @@ impl Registered {
                     | durable::Command::CapabilityAdvertise
                     | durable::Command::StreamSubscribe
                     | durable::Command::StreamUnsubscribe
+                    | durable::Command::StreamReconcile
             )
         {
             let (plan, slot) = control.ok_or_else(Error::forbidden)?;

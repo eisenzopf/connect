@@ -26,6 +26,7 @@ impl PreparedControl {
         };
         if row.digest != seal
             || row.command != command
+            || source.subscription() != self.subscription_key()?
             || (row.owner.tenant().get(), row.owner.get()) != self.keys()
             || row.journal != self.conversation_key()
             || Some(row.expires_at) != self.expires_at().checked_mul(1000)
@@ -42,7 +43,7 @@ impl PreparedControl {
         Ok(())
     }
 
-    fn next_revision(&self, row: &durable::OperationRecord) -> Result<u64> {
+    fn next_revision(&self, row: &durable::OperationRecord) -> Result<(u64, Option<Arc<Capture>>)> {
         let wire = self.intent();
         let bytes = row.outcome.as_deref().ok_or_else(Error::forbidden)?;
         match (wire.command, row.command) {
@@ -51,7 +52,7 @@ impl PreparedControl {
                 let observed: SelectionObservation =
                     serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
                 self.require_selection(&observed)?;
-                Ok(observed.stream_revision)
+                Ok((observed.stream_revision, Capture::selection(observed)?))
             }
             (Command::Update, durable::Command::ConnectionUpdate) => {
                 if wire.codec_update() {
@@ -62,13 +63,18 @@ impl PreparedControl {
                         Some(self.origin().generation()),
                         self.stream_revision(),
                     )?;
-                    return Ok(observed.stream_revision);
+                    let capture = Capture::new(
+                        observed.stream_revision,
+                        self.origin().generation(),
+                        Some(observed.codec_bindings),
+                    )?;
+                    return Ok((observed.stream_revision, Some(capture)));
                 }
                 if wire.quality_interval_ms().is_none() {
                     let observed: connect_protocol::native_gates::GateObservation =
                         serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
                     self.require_gate(&observed)?;
-                    return Ok(observed.stream_revision);
+                    return Ok((observed.stream_revision, None));
                 }
                 let observed: QualityObservation =
                     serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
@@ -80,7 +86,7 @@ impl PreparedControl {
                 {
                     return Err(Error::forbidden());
                 }
-                Ok(observed.stream_revision)
+                Ok((observed.stream_revision, None))
             }
             _ => Err(Error::forbidden()),
         }
@@ -100,11 +106,19 @@ impl ControlSlot {
         if !self.original(control) || self.resolved {
             return Err(Error::forbidden());
         }
-        let (revision, catalog, hint) = match control.intent().command {
-            Command::Advertise => (self.revision, Some(control.catalog_result(row)?), None),
+        let ((revision, capture), catalog, hint) = match control.intent().command {
+            Command::Advertise => (
+                (self.revision, None),
+                Some(control.catalog_result(row)?),
+                None,
+            ),
             Command::Reconcile => {
-                let (revision, hint) = control.reconciliation_result(row)?;
-                (revision, None, hint)
+                let (observed, hint) = control.reconciliation_result(row)?;
+                (
+                    (observed.stream_revision, Capture::selection(observed)?),
+                    None,
+                    hint,
+                )
             }
             _ => (control.next_revision(row)?, None, None),
         };
@@ -132,6 +146,24 @@ impl ControlSlot {
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        // A physical change can commit without a descriptor. If that cost
+        // this connection its prior readiness, a later complete capture may
+        // now satisfy the last missing member without new packet evidence.
+        let recovered = if let Some(next) = capture {
+            let complete = next.capabilities.is_some();
+            let prior = current.capture.replace(next);
+            complete
+                && prior.is_some_and(|old| {
+                    old.capabilities.is_none()
+                        && self
+                            .active
+                            .first_flow
+                            .get()
+                            .is_some_and(|flow| flow.stream_revision < old.revision)
+                })
+        } else {
+            false
+        };
         if selector.is_some()
             || revision != self.revision
             || control.intent().command == Command::Reconcile
@@ -145,6 +177,17 @@ impl ControlSlot {
             self.active.catalog.store(Some(item));
         }
         self.resolved = true;
+        drop(current);
+        if recovered {
+            let origin = control.origin();
+            if let Some(owner) = origin.owner.upgrade() {
+                owner.store_changed(
+                    &[crate::StoreChange::SessionInput(origin.session_id().into())],
+                    false,
+                    &[],
+                );
+            }
+        }
         Ok(())
     }
 }

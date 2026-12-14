@@ -1,6 +1,7 @@
 //! One accepted control per physical connection. A worker lost after the
 //! irreversible boundary leaves the slot closed, even on task cancellation.
 use super::*;
+use crate::session_lifecycle::Capture;
 use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
 mod publication;
@@ -9,6 +10,7 @@ mod publication;
 /// without advancing the stream revision if no port needed replacement.
 #[derive(Default)]
 pub(super) struct ControlState {
+    pub(super) capture: Option<Arc<Capture>>,
     pub(super) held: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
     pub(super) hint: Option<Arc<connect_protocol::native_streams::ReconciliationHint>>,

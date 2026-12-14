@@ -11,7 +11,9 @@ use crate::{
     peer_authority::Grant,
     session_runtime::{
         durable_sink::{DurableKeys, OperationKey},
-        offer_journal::{Admission, Observation, Open, Pending, Registered, Reservation},
+        offer_journal::{
+            Admission, Confirmation, Observation, Open, Pending, Registered, Reservation,
+        },
         replace::control_capacity::StreamHold,
     },
 };
@@ -19,8 +21,22 @@ use connect_durable as durable;
 use connect_protocol::transitions::{OperationAction, OperationRecord};
 use connect_session_runtime::connection::OfferOutcome;
 use connect_session_runtime::connection::{ControlEffect, ControlTurn};
-use connect_store::{ControlSlot, PeerOperationClaim, PreparedControl};
+use connect_store::{ControlSlot, NativeReconciliationRead, PeerOperationClaim, PreparedControl};
 use tokio_util::sync::CancellationToken;
+
+enum Initiator<'a> {
+    Signed(&'a AuthorizedEnvelope, &'a Physical),
+    Reconciliation(&'a NativeReconciliationRead),
+}
+
+impl Initiator<'_> {
+    fn check(&self, runtime: &Runtime, plan: &PreparedControl) -> Result<()> {
+        match self {
+            Self::Signed(envelope, physical) => physical_owner(runtime, envelope, physical, plan),
+            Self::Reconciliation(source) => plan.check_reconciliation(&runtime.media.store, source),
+        }
+    }
+}
 
 pub(super) enum Start {
     Reply(Reply),
@@ -145,12 +161,36 @@ impl Armed {
     }
 
     pub(crate) fn committing(&mut self, runtime: &Runtime, action: ControlEffect) -> Result<()> {
-        let turn = self.permit(runtime, action)?;
+        let turn = self.permit(runtime, action, None)?;
+        self.dispatch(turn, false)
+    }
+
+    pub(crate) fn dispatch_reconciliation(
+        &mut self,
+        runtime: &Runtime,
+        source: &NativeReconciliationRead,
+    ) -> Result<Option<Confirmation>> {
+        self.prepared
+            .check_reconciliation(&runtime.media.store, source)?;
+        let turn = self.permit(runtime, ControlEffect::ReplaceProgram, Some(source))?;
+        let resources = self.prepared.intent().payload["plan"]["resources_changed"]
+            .as_bool()
+            .ok_or_else(Error::forbidden)?;
+        let answer = resources
+            .then(|| self.registered.await_parameters())
+            .transpose()?;
+        self.dispatch(turn, resources)?;
+        Ok(answer)
+    }
+
+    fn dispatch(&mut self, turn: ControlTurn, awaiting_answer: bool) -> Result<()> {
         let (handle, effect) = self.open.begun()?;
         self.slot.dispatch(&self.prepared, handle, effect)?;
-        if let Err(error) = self.registered.committing() {
-            self.slot.no_effect();
-            return Err(error);
+        if !awaiting_answer {
+            if let Err(error) = self.registered.committing() {
+                self.slot.no_effect();
+                return Err(error);
+            }
         }
         self.turn = Some(turn);
         Ok(())
@@ -214,7 +254,7 @@ impl Armed {
         physical_owner(runtime, a, physical, &self.prepared)
     }
 
-    pub(super) fn refused(&self) -> OfferOutcome {
+    pub(crate) fn refused(&self) -> OfferOutcome {
         if self.stop.is_cancelled() {
             OfferOutcome::Cancelled
         } else if chrono::Utc::now().timestamp() >= self.prepared.expires_at() {
@@ -246,9 +286,47 @@ impl Runtime {
         }
         let proof = proof(a)?;
         let store = &self.media.store;
-        let service = self.replacer.get().ok_or_else(Error::forbidden)?;
         let prepared = store.prepare_session_control(proof)?;
         physical_owner(self, a, physical, &prepared)?;
+        let slot = prepared.reserve(store, proof)?;
+        self.start_prepared(
+            prepared,
+            slot,
+            Initiator::Signed(a, physical),
+            a.invocation_cancellation().child_token(),
+        )
+        .await
+    }
+
+    /// Only the runtime can issue a reoffer. A terminal record cannot
+    /// produce a new handle to the media adapter, even for identical input.
+    pub(crate) async fn start_reconciliation(
+        &self,
+        prepared: PreparedControl,
+        slot: ControlSlot,
+        source: &NativeReconciliationRead,
+        stop: CancellationToken,
+    ) -> Result<Armed> {
+        prepared.check_reconciliation(&self.media.store, source)?;
+        match self
+            .start_prepared(prepared, slot, Initiator::Reconciliation(source), stop)
+            .await?
+        {
+            Start::Dispatch(armed) => Ok(armed),
+            Start::Reply(_) => Err(Error::forbidden()),
+        }
+    }
+
+    async fn start_prepared(
+        &self,
+        prepared: PreparedControl,
+        slot: ControlSlot,
+        initiator: Initiator<'_>,
+        stop: CancellationToken,
+    ) -> Result<Start> {
+        let store = &self.media.store;
+        let service = self.replacer.get().ok_or_else(Error::forbidden)?;
+        let wire = prepared.intent();
         let (tenant, principal) = prepared.keys();
         let key = OperationKey {
             owner: prepared.owner().to_owned(),
@@ -257,7 +335,6 @@ impl Runtime {
             keys: DurableKeys { tenant, principal },
         };
         let request = Admission::control(&prepared)?;
-        let slot = prepared.reserve(store, proof)?;
         let mut capacity = service.reserve_control(request.original()?, tenant)?;
         let open = match request
             .clone()
@@ -270,10 +347,10 @@ impl Runtime {
             Reservation::Replay(row) => {
                 // An identical concurrent contender may have committed in
                 // the interval after this command's signed classification.
-                if !request.matches_record(&row) {
+                if !matches!(initiator, Initiator::Signed(..)) || !request.matches_record(&row) {
                     return Err(Error::forbidden());
                 }
-                prepared.check(store, proof)?;
+                initiator.check(self, &prepared)?;
                 let observation =
                     Observation::stored(&key, self.durable.ids().encode(row.op), row)?;
                 if observation
@@ -290,7 +367,6 @@ impl Runtime {
             Reservation::New(open) => open,
         };
         capacity.accepted();
-        let stop = a.invocation_cancellation().child_token();
         let registered = match service.offers().register(key, &open, stop.clone()) {
             Ok(active) => active,
             Err(error) => {
@@ -317,10 +393,12 @@ impl Runtime {
             let pending = armed.open.stale_revision(store.clone())?;
             return armed.finish(self, pending).await.map(Start::Reply);
         }
-        if armed.check(self, a, physical).is_err()
-            || armed.open.begin().wait().await.is_err()
-            || armed.check(self, a, physical).is_err()
-        {
+        let current = || {
+            !armed.stop.is_cancelled()
+                && !self.stop.is_cancelled()
+                && initiator.check(self, &armed.prepared).is_ok()
+        };
+        if !current() || armed.open.begin().wait().await.is_err() || !current() {
             let outcome = armed.refused();
             return armed.fail(self, outcome).await.map(Start::Reply);
         }

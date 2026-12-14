@@ -293,6 +293,39 @@ fn owned_invitation(f: &Fixture) -> (String, Request, crate::SessionInvitationDe
     (host, invite, claim)
 }
 #[test]
+fn invitation_delivery_recovers_the_exact_reply_committed_during_caller_registration() {
+    let f = Fixture::new(600);
+    let (_, _, claim) = owned_invitation(&f);
+    let id: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT record_id FROM operations WHERE operation_id='owned-invitation-original'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let batch = || f.store.session_invitation_batch(&id).unwrap().unwrap();
+    let registered = batch();
+    assert_eq!(registered.sources(), std::slice::from_ref(&claim.source));
+    let mut request = f.request.clone();
+    request.command = PeerCommand::SessionInvitationDecision(claim.clone());
+    let proof = f.admit(&request).unwrap();
+    let outcome = f
+        .store
+        .apply_session_invitation_decision(&f.user, claim.clone(), &proof, &|| true)
+        .unwrap();
+    drop(proof);
+    for queued in [registered, batch()] {
+        assert_eq!(
+            queued.resolve(&f.store).unwrap(),
+            vec![(claim.source.clone(), Some(outcome.clone()))]
+        );
+    }
+}
+
+#[test]
 fn owned_invitation_decision_needs_exact_fresh_peer_claim_and_no_caller_operation() {
     let f = Fixture::new(600);
     let (_, invite, claim) = owned_invitation(&f);

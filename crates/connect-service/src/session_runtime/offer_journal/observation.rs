@@ -41,7 +41,7 @@ impl Observation {
         record_id: String,
         record: durable::OperationRecord,
     ) -> Result<Self> {
-        Self::projected(key, record_id, record, None)
+        Self::projected(key, record_id, record, None, None)
     }
 
     pub(super) fn projected(
@@ -49,6 +49,7 @@ impl Observation {
         record_id: String,
         record: durable::OperationRecord,
         generation: Option<u64>,
+        ids: Option<&durable::IdCodec>,
     ) -> Result<Self> {
         use durable::Status as S;
         use OperationState as P;
@@ -65,6 +66,15 @@ impl Observation {
         {
             return Err(Error::forbidden());
         }
+        // Recovery uses the same installation codec as the original writer.
+        // Never derive the parent from the current selector, which may have changed.
+        let subscription_record_id = match (record.command, original.subscription()) {
+            (durable::Command::StreamReconcile, Some(parent)) if parent.get() < record.op.get() => {
+                Some(ids.ok_or_else(Error::storage)?.encode(parent))
+            }
+            (durable::Command::StreamReconcile, _) | (_, Some(_)) => return Err(Error::storage()),
+            _ => None,
+        };
         let mut scope = RuntimeOffer {
             observed_generation: None,
             command: super::control::kind(record.command, record.digest)
@@ -91,6 +101,10 @@ impl Observation {
                     details["advertisement_record_id"] =
                         serde_json::Value::String(record_id.clone());
                 }
+                if let Some(id) = &subscription_record_id {
+                    details["server_reconciliation"] = true.into();
+                    details["subscription_record_id"] = id.clone().into();
+                }
                 (P::Completed, Some(details))
             }
             S::Cancelled => (P::Cancelled, None),
@@ -112,7 +126,7 @@ impl Observation {
             session_id: Some(scope.session.clone()),
             connection_id: Some(scope.source.clone()),
             expected_revision: original.expected_revision,
-            subscription_record_id: None,
+            subscription_record_id,
             state,
             revision: record.revision,
             created_at: record.accepted_at / 1000,

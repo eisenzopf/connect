@@ -123,13 +123,48 @@ impl Registered {
         self.inner.respond(query)
     }
 
+    pub(crate) fn committing(&self) -> Result<()> {
+        self.inner.committing()
+    }
+
+    /// The endpoint queries Preparing on this exact child before answering.
+    /// This capability cannot extend the lifetime of a dropped registration.
+    pub(crate) fn await_parameters(&self) -> Result<Confirmation> {
+        if !matches!(
+            self.inner.scope.command,
+            connect_store::RuntimeConnectionCommand::Reconcile(_)
+        ) || !self.inner.open.attempt.acknowledged()
+            || !self.inner.dispatchable()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Confirmation(Arc::downgrade(&self.inner)))
+    }
+}
+
+pub(crate) struct Confirmation(Weak<Active>);
+
+impl Confirmation {
+    pub(crate) fn answered(&self, operation: &str, revision: u64) -> Result<()> {
+        let active = self.0.upgrade().ok_or_else(Error::forbidden)?;
+        if active.scope.operation != operation
+            || active.open.request.source.expected_revision != Some(revision)
+        {
+            return Err(Error::forbidden());
+        }
+        active.committing()
+    }
+}
+
+impl Active {
     /// Fences an arriving cancellation against the decision to activate.
     /// Only the durable reply may publish the final state.
-    pub(crate) fn committing(&self) -> Result<()> {
-        let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
-        if state.cancel_requested
-            || !self.inner.open.attempt.acknowledged()
-            || self.inner.stop.is_cancelled()
+    fn committing(&self) -> Result<()> {
+        let mut state = self.state.lock().map_err(|_| Error::storage())?;
+        if self.released.load(std::sync::atomic::Ordering::Acquire)
+            || state.cancel_requested
+            || !self.open.attempt.acknowledged()
+            || self.stop.is_cancelled()
             || state.state != OperationState::Preparing
             || state
                 .expires_at
@@ -171,9 +206,10 @@ impl Operations {
         key: &OperationKey,
         id: String,
         row: super::durable::OperationRecord,
+        ids: &super::durable::IdCodec,
     ) -> Result<Observation> {
         let Some(live) = self.observe(key)? else {
-            return Observation::stored(key, id, row);
+            return Observation::projected(key, id, row, None, Some(ids));
         };
         let Status::Live(active) = &live.status else {
             return Err(Error::forbidden());
@@ -244,7 +280,10 @@ impl Operations {
             session_id: Some(scope.session.clone()),
             connection_id: Some(scope.source.clone()),
             expected_revision: request.source.expected_revision,
-            subscription_record_id: None,
+            subscription_record_id: request
+                .source
+                .subscription()
+                .map(|op| writer.ids().encode(op)),
             state: OperationState::Preparing,
             revision: scope.accepted_revision,
             created_at: open.handle.accepted_at() / 1000,

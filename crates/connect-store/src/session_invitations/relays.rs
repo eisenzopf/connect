@@ -68,17 +68,6 @@ impl Store {
             epoch,
         })
     }
-    /// Immutable runtime reconstruction, not a grant to publish the contents.
-    pub fn session_invitation_decision_template(
-        &self,
-        source: &SessionInvitationSource,
-    ) -> Result<Option<SessionInvitationDecisionOutcome>> {
-        self.require_runtime_owner()?;
-        if !source.owner.current() || source.runtime != self.runtime_epoch {
-            return Err(Error::forbidden());
-        }
-        outcome(&*self.connection()?, source)
-    }
     pub fn session_invitation_relay_with_peer(
         &self,
         source: &SessionInvitationSource,

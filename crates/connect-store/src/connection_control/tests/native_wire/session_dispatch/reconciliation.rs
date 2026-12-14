@@ -5,6 +5,8 @@ use crate::connection_control::tests::control_receipt::Attempt;
 use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
 use std::time::Duration;
 
+mod wrong_original;
+
 #[tokio::test]
 async fn only_committed_explicit_selections_can_drive_later_materialization() {
     let mut f = Fixture::new();
@@ -49,6 +51,7 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
         "an offer does not select any future source"
     );
     let mut prior: Option<crate::NativeReconciliationRead> = None;
+    let mut delivery: Option<crate::NativeReconciliationRead> = None;
     for (command, payload) in [
         (
             Command::Subscribe,
@@ -120,7 +123,7 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
         assert_eq!(sources.len(), 1);
         assert!(Arc::ptr_eq(&sources[0].0, other.origin()));
         assert!(sources[0].1.current() && sources[0].1.permits_subscriptions());
-        let (proposal, held) = materialize(&current).unwrap();
+        let (proposal, mut held) = materialize(&current).unwrap();
         assert_eq!(proposal.subscription_record_id(), Some(record.as_str()));
         assert!(proposal.check_reconciliation(&f.store, &current).is_ok());
         assert!(materialize(&current).is_err(), "two simultaneous plans");
@@ -147,7 +150,45 @@ async fn only_committed_explicit_selections_can_drive_later_materialization() {
             ),
             Ok(Some(_))
         ));
+        if command == Command::Subscribe {
+            assert_eq!(proposal.subscription_key().unwrap(), Some(row.op));
+            let attempt = Attempt::begin(&db, &proposal).await;
+            let output = SelectionObservation {
+                command_type: Command::Reconcile,
+                ..observed.clone()
+            };
+            let (rolled_back, mut aborted) = attempt.finish(&output, true).await;
+            attempt.dispatch(&mut held, &proposal).unwrap();
+            assert!(held.publish(&proposal, &mut aborted, &rolled_back).is_err());
+            let id = db.ids().encode(rolled_back.op);
+            let hint = |key: &str| f.store.try_native_reconciliation_hint_read(origin, key);
+            assert!(hint(&id).is_err());
+            let (saved, mut valid) = attempt.finish(&output, false).await;
+            assert_eq!(saved.source.as_ref().unwrap().subscription(), Some(row.op));
+            assert!(
+                hint(&id).is_err(),
+                "journal commit alone changed live routing"
+            );
+            held.publish(&proposal, &mut valid, &saved).unwrap();
+            assert!(hint(&record).is_err());
+            let (reader, receipt) = hint(&id).unwrap();
+            assert_eq!(receipt.subscription_record_id, record);
+            assert_eq!(receipt.stream_revision, 1);
+            assert!(receipt.journal_hint && !receipt.resources_changed);
+            assert!(reader.current());
+            assert_eq!(read().unwrap().subscription_record_id(), record);
+            delivery = Some(reader);
+        } else {
+            assert!(
+                !delivery.as_ref().unwrap().current(),
+                "old hint survived a new exclusion"
+            );
+        }
         drop(held);
+        assert!(
+            materialize(delivery.as_ref().unwrap()).is_err(),
+            "delivery granted a second reoffer"
+        );
         assert!(proposal.check_reconciliation(&f.store, &current).is_err());
         if let Some(earlier) = prior.replace(current) {
             assert_ne!(earlier.subscription_record_id(), record);

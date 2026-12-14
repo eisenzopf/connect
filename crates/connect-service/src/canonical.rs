@@ -75,6 +75,14 @@ impl CanonicalHandler {
         if let Some(physical) = &self.physical {
             physical.validate(authorized, authority)?;
         }
+        if proof.rejected_session_control() {
+            // Reached only after the signed physical invocation was verified.
+            // A conflict can neither enroll a device nor dispatch a control.
+            return Err(Error::new(
+                "conflict",
+                "Operation ID already names a different control",
+            ));
+        }
         crate::canonical_enrollment::admit(
             self.service.store.clone(),
             self.physical.as_ref(),
@@ -253,13 +261,9 @@ impl CanonicalHandler {
                 let caller = authorized
                     .map(crate::canonical_invitations::Caller::capture)
                     .transpose()?;
-                if let Some(caller) = &caller {
-                    self.service
-                        .remember_session_invitation_caller(&record.record_id, caller)
-                        .await?;
-                }
                 self.service
-                    .queue_session_invitations(record.record_id.clone());
+                    .queue_session_invitations(record.record_id.clone(), caller)
+                    .await?;
             }
             self.service.queue_session_initialization(
                 initialization_credential,

@@ -145,11 +145,21 @@ pub(super) fn admit(
                     Some(_) => return Err(Error::forbidden()),
                     None => None,
                 };
-                if let Some(proof) = store.admit_session_control_peer(request, wait, prior)? {
-                    return Ok((
-                        proof,
-                        observed.map(|prior| Box::new(CommandSource::Status(prior))),
-                    ));
+                match store.admit_session_control_peer(request, wait, prior) {
+                    Ok(Some(proof)) => {
+                        return Ok((
+                            proof,
+                            observed.map(|prior| Box::new(CommandSource::Status(prior))),
+                        ))
+                    }
+                    Ok(None) => {}
+                    Err(error) if error.code == "conflict" && prior.is_some() => {
+                        let original = prior.ok_or_else(Error::forbidden)?;
+                        let denial =
+                            store.admit_session_control_conflict(request, wait, original)?;
+                        return Ok((denial, None));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             None

@@ -16,6 +16,8 @@ mod capture;
 pub use cancellations::SessionInvitationCancellation;
 pub(crate) use capture::{freeze, insert_presence};
 pub(crate) mod decisions;
+mod delivery;
+pub use delivery::{SessionInvitationBatch, SessionInvitationOffer};
 pub(crate) mod relays;
 
 #[derive(Clone)]
@@ -208,22 +210,6 @@ pub(crate) fn read_scopes(
     metadata(c, actor, source).map(|(_, scopes)| scopes)
 }
 impl Store {
-    /// Protected immutable template construction only, never recipient/delivery
-    /// authorization. Actual IO must use fresh exact peer/source read authority.
-    pub fn session_invitation_template(
-        &self,
-        source: &SessionInvitationSource,
-    ) -> Result<SessionInvitationMetadata> {
-        self.require_runtime_owner()?;
-        if !source.owner.current() || source.runtime != self.runtime_epoch {
-            return Err(Error::forbidden());
-        }
-        let c = self.connection()?;
-        c.query_row("SELECT s.id,s.conversation_id,s.session_id,s.owner_id,s.from_participant_id,s.from_epoch,t.participant_id,t.membership_epoch,s.medium,s.intent,s.capabilities_json,s.created_at FROM session_invitation_sources s JOIN session_invitation_targets t ON t.source_id=s.id WHERE s.id=?1 AND t.participant_id=?2 AND t.identity_id=?3 AND t.membership_epoch=?4",params![source.source,source.participant,source.identity,source.epoch],|r| {
-            let text:String=r.get(10)?;let capabilities_offer=serde_json::from_str(&text).map_err(|_|rusqlite::Error::InvalidQuery)?;
-            Ok(SessionInvitationMetadata{invitation_id:r.get(0)?,conversation_id:r.get(1)?,session_id:r.get(2)?,from_identity_id:r.get(3)?,from_participant_id:r.get(4)?,from_membership_epoch:r.get(5)?,target_participant_id:r.get(6)?,target_membership_epoch:r.get(7)?,medium:r.get(8)?,intent:r.get(9)?,capabilities_offer,created_at:r.get(11)?})
-        }).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
-    }
     /// Metadata under the exact fresh owned peer/source read union. It retains
     /// no additional reader; keep the originating proof through actual IO.
     pub fn session_invitation_metadata_with_peer(
@@ -263,52 +249,6 @@ impl Store {
             identity: identity.into(),
             epoch,
         })
-    }
-    /// Protected runtime enumeration from an already completed invitation
-    /// receipt. This mints metadata only, with no retained authority reader.
-    /// Task-scoped sources remain reserved for their G6-055 policy integration.
-    pub fn session_invitation_sources(
-        &self,
-        record_id: &str,
-    ) -> Result<Vec<SessionInvitationSource>> {
-        let owner = self.require_runtime_owner()?;
-        let c = self.connection()?;
-        let mut q=c.prepare(r#"SELECT s.id,t.participant_id,t.identity_id,t.membership_epoch
-FROM session_invitation_sources s JOIN session_invitation_targets t ON t.source_id=s.id
-JOIN operations op ON op.tenant_id=s.tenant_id AND op.owner_id=s.owner_id AND op.operation_id=s.operation_id
-JOIN operation_control_receipts receipt ON receipt.operation_record_id=op.record_id AND receipt.actor_participant_id=s.from_participant_id AND receipt.actor_membership_epoch=s.from_epoch AND receipt.actor_authority='member' AND receipt.task_id IS NULL AND receipt.grant_id IS NULL
-WHERE op.record_id=?1 AND op.command_type='session.invite' AND op.state='completed' ORDER BY t.participant_id LIMIT 257"#).map_err(|_|Error::storage())?;
-        let rows = q
-            .query_map([record_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, u64>(3)?,
-                ))
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::storage())?;
-        if rows.len() > 256 {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Invitation source capacity exceeded",
-            ));
-        }
-        Ok(rows
-            .into_iter()
-            .map(
-                |(source, participant, identity, epoch)| SessionInvitationSource {
-                    owner: owner.clone(),
-                    runtime: self.runtime_epoch.clone(),
-                    source,
-                    participant,
-                    identity,
-                    epoch,
-                },
-            )
-            .collect())
     }
     /// Immediate fresh admission, suitable for a bounded actual metadata write.
     /// Never wait/think with this reader: drop it after IO and reacquire for the

@@ -1,0 +1,90 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+@@ -264,6 +264,14 @@
+         plan: &NativeSubscriptionPlan,
+         pending_operation: Option<&str>,
+     ) -> Result<NativeSubscriptionAuthority, super::auth_dispatch::DispatchError>;
++    /// Called only for the original request, after the signed answer and its
++    /// parameters have been verified and before the Core commit. A rejected
++    /// transition must unwind the provisional resources without a new offer.
++    fn confirm_parameters(
++        &self,
++        operation: &str,
++        reply: &super::native_requests::NativeRequestReply,
++    ) -> Result<(), super::auth_dispatch::DispatchError>;
+     /// Record the exact local/uncertain outcome in the host's existing journal.
+     /// Reuse held authority; never reenter its domain behind a queued writer.
+     async fn observe(
+@@ -297,6 +305,7 @@
+     plan: NativeSubscriptionPlan,
+     operation: String,
+     authority: super::auth_dispatch::AuthorityLease,
++    policy: std::sync::Arc<dyn NativeSubscriptionPolicy>,
+     deadline: tokio::time::Instant,
+     cancel: tokio_util::sync::CancellationToken,
+     confirmation: std::sync::Mutex<
+@@ -309,6 +318,7 @@
+         plan: NativeSubscriptionPlan,
+         operation: String,
+         authority: super::auth_dispatch::AuthorityLease,
++        policy: std::sync::Arc<dyn NativeSubscriptionPolicy>,
+     ) -> std::sync::Arc<Self> {
+         let scope = origin.request_scope(plan.selection.expected_revision());
+         let deadline = authority
+@@ -323,6 +333,7 @@
+             plan,
+             operation,
+             authority,
++            policy,
+             deadline,
+             cancel,
+             confirmation: std::sync::Mutex::new(None),
+@@ -362,6 +373,12 @@
+         if !reply.current() || reply.scope().stream_revision != self.scope.stream_revision {
+             return Err(NativeOfferError::Cancelled);
+         }
++        if !self.plan.changes_resources() || !self.current() {
++            return Err(NativeOfferError::Cancelled);
++        }
++        self.policy
++            .confirm_parameters(self.operation(), reply)
++            .map_err(NativeOfferError::Dispatch)?;
+         *self.confirmation.lock().unwrap_or_else(|p| p.into_inner()) = Some(reply.commit_fence());
+         Ok(())
+     }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+@@ -203,6 +203,7 @@
+                                     plan.clone(),
+                                     operation.clone(),
+                                     authority.lease,
++                                    runtime.policy.clone(),
+                                 );
+                                 let (outcome, no_effect) = match known.clone() {
+                                     Some(known) => known,
+diff --git a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/tests/support/canonical_media/native_offers/future_subscriptions.rs
+@@ -345,6 +345,20 @@
+             operation,
+             lease: AuthorityLease::holding(p),
+         })
++    }
++    fn confirm_parameters(
++        &self,
++        operation: &str,
++        reply: &rvoip_uctp::v2::native_requests::NativeRequestReply,
++    ) -> Result<(), DispatchError> {
++        let proof = reply.authority::<FreshProof>().ok_or(DispatchError::Authority)?;
++        if !Arc::ptr_eq(&self.domain, &proof.domain)
++            || proof.operation != operation
++            || !proof.plan.changes_resources()
++        {
++            return Err(DispatchError::Authority);
++        }
++        validate(proof, reply.scope())
+     }
+     async fn observe(
+         &self,

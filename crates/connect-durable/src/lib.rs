@@ -111,6 +111,7 @@ pub mod session_invitations;
 mod session_invitees;
 mod session_receipt;
 mod session_target;
+mod stream_reconcile;
 mod successor_publication;
 pub use successor_publication::SuccessorPublication;
 mod control_publication;

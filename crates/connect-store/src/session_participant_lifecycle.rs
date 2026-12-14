@@ -52,9 +52,19 @@ fn audience(c: &Connection, cid: &str, sid: &str, subject: &MemberView) -> Resul
     }
     Ok(members)
 }
-fn append(c: &Connection, store: &Store, data: JournalData, subject: &MemberView) -> Result<()> {
+fn append(
+    c: &Connection,
+    store: &Store,
+    data: JournalData,
+    subject: &MemberView,
+    allowed: impl Fn(&MemberView) -> bool,
+) -> Result<()> {
     let (id, session, pid, epoch, kind) = fields(&data)?;
-    let members = audience(c, &session.conversation_id, &session.id, subject)?;
+    let mut members = audience(c, &session.conversation_id, &session.id, subject)?;
+    members.retain(allowed);
+    if !members.iter().any(|m| m.participant_id == pid && m.membership_epoch == epoch) {
+        return Err(Error::forbidden());
+    }
     if !crate::conversations::capacity(c, members.len() as u64, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
@@ -111,52 +121,9 @@ fn append(c: &Connection, store: &Store, data: JournalData, subject: &MemberView
         correlation.as_ref().map(|(owner, operation)| (owner.as_str(), operation.as_str())),
     )
 }
-pub(crate) fn joined(
-    c: &Connection,
-    store: &Store,
-    origin: &NativeMediaOrigin,
-    flow: &NativeConnectionFlowFact,
-) -> Result<()> {
-    observed_join(
-        c,
-        store,
-        origin.conversation_id(),
-        origin.session_id(),
-        origin.participant_id(),
-        origin.membership_epoch(),
-        origin.connection_id(),
-        flow.observed_at_millis,
-    )
-}
-/// Metadata only, called after current authority and actual ready proof validation.
-pub(crate) fn observed_join(
-    c: &Connection,
-    store: &Store,
-    cid: &str,
-    sid: &str,
-    pid: &str,
-    epoch: u64,
-    connection: &str,
-    at: i64,
-) -> Result<()> {
-    let Some((subject, participant)) = appearance::join(c, cid, sid, pid, epoch, connection, at)?
-    else {
-        return Ok(());
-    };
-    c.execute(
-        "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
-        params![sid, crate::now()],
-    )
-    .map_err(|_| Error::storage())?;
-    let data = JournalData::SessionParticipantJoined(SessionParticipantJoined {
-        fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
-        session: crate::session_control::view(c, cid, sid)?,
-        membership_epoch: epoch,
-        participant,
-        via_connection: connection.into(),
-    });
-    append(c, store, data, &subject)
-}
+mod join;
+pub(crate) use join::{joined, observed_join, session_joined};
+
 /// Runs inside the mutation/observed-retirement transaction, never from silence.
 /// Sufficient same-transaction witness that reconcile cannot mutate lifecycle
 /// rows. The caller holds the complete Conversation/member Reads through DML.
@@ -217,6 +184,9 @@ pub(crate) fn appearance_wake(
         if !admitted {
             return Ok((true, None));
         }
+        if store.require_runtime_owner()?.session_offers.attached(sid, Some((&participant, epoch)))? {
+            continue;
+        }
         let Some(until) =
             crate::transitions::joined_presence_until(c, store, sid, &participant, epoch)?
         else {
@@ -254,6 +224,7 @@ pub(crate) fn reconcile(
         let live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','interrupted'))",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
         if admitted
             && (live
+                || store.require_runtime_owner()?.session_offers.attached(sid, Some((&pid, epoch)))?
                 || crate::transitions::native_replacement_preserves_joined_presence(
                     c, store, sid, &pid, epoch,
                 )?)
@@ -287,6 +258,9 @@ pub(crate) fn reconcile(
                 reason: why.into(),
             }),
             subject,
+            |member| members.iter().any(|original| original.participant_id == member.participant_id
+                && original.membership_epoch == member.membership_epoch
+                && original.identity_id == member.identity_id),
         )?;
     }
     Ok(())

@@ -218,6 +218,8 @@ pub struct PeerAuthorityRequest {
 /// is only a status read or continuation of its own reserved selection.
 enum OfferAccess {
     Fresh(Arc<crate::NativeMediaOrigin>),
+    // Verified conflict only. No operation status, replay or media grant.
+    Conflict,
     Receipt {
         record: String,
         audience: Option<std::sync::Weak<OfferAudience>>,
@@ -258,8 +260,12 @@ impl PeerAuthorityGuard {
     pub fn offer_record(&self) -> Option<&str> {
         match self.offer_access.as_ref()? {
             OfferAccess::Fresh(origin) => Some(origin.offer_record_id()),
+            OfferAccess::Conflict => None,
             OfferAccess::Receipt { record, .. } => Some(record),
         }
+    }
+    pub fn rejected_session_control(&self) -> bool {
+        matches!(self.offer_access, Some(OfferAccess::Conflict))
     }
     pub fn key_id(&self) -> &str {
         &self.request.key_id

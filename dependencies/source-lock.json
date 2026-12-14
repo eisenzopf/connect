@@ -3998,6 +3998,18 @@
       "path": "patches/rvoip/connect-capability-deferred-publication.patch",
       "sha256": "9590dd708a78808b9569b6e4693fee8501d3cfc294b8ef3dfb9a5275ee938626",
       "source": "Hold the original negotiated request slot through Session settlement. Expose a new capability catalog only on positive durable publication, preserving the previous declaration on drop."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-confirm-subscription-answer.patch",
+      "sha256": "c1c658a5d96958c7bed14f30b9af362a3fcded097c89fbdf447c5444f6f81025",
+      "source": "Advance the exact server subscription operation only after the original signed answer and parameter validation. Preserve the existing UCTP exchange, cancellation and Core commit checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-observation-wakes.patch",
+      "sha256": "8ec3238f08065b7d57fcc538ea4c8439e025581327c75335c87ade4623beb972",
+      "source": "Park stable native subscription catalogs on their existing generation signals and deadline. Hand off the original observation even at expiry and await the journal without reentering Core."
     }
   ]
 }

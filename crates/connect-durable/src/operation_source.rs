@@ -1,6 +1,6 @@
 //! Immutable public resource names and authority subjects. These name
 //! the facts the caller must reauthorize. They are never a retained grant.
-use crate::{check, Command, Error, ReplacementTransport, Result};
+use crate::{check, Command, Error, OpKey, ReplacementTransport, Result};
 use rusqlite::Row;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,10 @@ pub enum OperationAuthority {
     Update(OfferAuthority),
     Subscribe(OfferAuthority),
     Unsubscribe(OfferAuthority),
+    Reconcile {
+        actor: OfferAuthority,
+        subscription: OpKey,
+    },
     Advertise(OfferAuthority),
     Replacement(ReplacementAuthority),
 }
@@ -110,11 +114,21 @@ impl OperationSource {
         self.control(Command::ConnectionEnd)
     }
 
+    /// Encode this original key with the installation's ID codec. It is
+    /// still meaningful after retention purges the selection operation.
+    pub fn subscription(&self) -> Option<OpKey> {
+        match self.authority.as_ref()? {
+            OperationAuthority::Reconcile { subscription, .. } => Some(*subscription),
+            _ => None,
+        }
+    }
+
     pub fn control(&self, command: Command) -> Option<&OfferAuthority> {
         match (command, self.authority.as_ref()?) {
             (Command::ConnectionEnd, OperationAuthority::End(a))
             | (Command::ConnectionUpdate, OperationAuthority::Update(a))
             | (Command::StreamSubscribe, OperationAuthority::Subscribe(a))
+            | (Command::StreamReconcile, OperationAuthority::Reconcile { actor: a, .. })
             | (Command::CapabilityAdvertise, OperationAuthority::Advertise(a))
             | (Command::StreamUnsubscribe, OperationAuthority::Unsubscribe(a)) => Some(a),
             _ => None,
@@ -132,6 +146,7 @@ impl OperationSource {
             | OperationAuthority::End(a)
             | OperationAuthority::Update(a)
             | OperationAuthority::Subscribe(a)
+            | OperationAuthority::Reconcile { actor: a, .. }
             | OperationAuthority::Advertise(a)
             | OperationAuthority::Unsubscribe(a) => (
                 &a.actor_participant_id,
@@ -158,6 +173,7 @@ impl OperationSource {
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
+                | Command::StreamReconcile
                 | Command::CapabilityAdvertise
                 | Command::StreamUnsubscribe
         ) {
@@ -176,6 +192,14 @@ impl OperationSource {
                 return Err(Error::Invalid("actor_epoch"));
             }
             bytes += 8 + a.actor_participant_id.len() + a.initiator_identity.len();
+            if let Some(subscription) = self.subscription() {
+                if subscription.get() <= 0
+                    || !matches!(self.expected_revision, Some(1..=9_007_199_254_740_991))
+                {
+                    return Err(Error::Invalid("reconciliation selection scope"));
+                }
+                bytes += 8;
+            }
         } else if self.authority.is_some() && self.replacement().is_none() {
             return Err(Error::Invalid("native authority on another command"));
         }
@@ -199,6 +223,9 @@ impl OperationSource {
     /// must fail the read, never become an unrestricted None.
     pub(crate) fn from_row(r: &Row<'_>, command: Command) -> rusqlite::Result<Option<Self>> {
         let Some(conversation_id) = r.get::<_, Option<String>>(7)? else {
+            if command == Command::StreamReconcile {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             for col in [8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19] {
                 if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                     return Err(rusqlite::Error::InvalidQuery);
@@ -213,9 +240,13 @@ impl OperationSource {
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
+                | Command::StreamReconcile
                 | Command::CapabilityAdvertise
                 | Command::StreamUnsubscribe => {
                     for col in 15..=19 {
+                        if col == 18 && command == Command::StreamReconcile {
+                            continue;
+                        }
                         if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                             return Err(rusqlite::Error::InvalidQuery);
                         }
@@ -230,6 +261,10 @@ impl OperationSource {
                         Command::ConnectionEnd => OperationAuthority::End(scope),
                         Command::ConnectionUpdate => OperationAuthority::Update(scope),
                         Command::StreamSubscribe => OperationAuthority::Subscribe(scope),
+                        Command::StreamReconcile => OperationAuthority::Reconcile {
+                            actor: scope,
+                            subscription: OpKey(r.get(18)?),
+                        },
                         Command::CapabilityAdvertise => OperationAuthority::Advertise(scope),
                         Command::StreamUnsubscribe => OperationAuthority::Unsubscribe(scope),
                         _ => return Err(rusqlite::Error::InvalidQuery),

@@ -5,7 +5,7 @@ use super::*;
 
 // Terminal writes already know the state, code and time. Return only
 // the values the caller does not have, including the immutable subjects.
-pub(super) const CORE: &str = "tenant_k,command,digest,session_k,terminal_reserve,expires_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,accepted_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,video_reservation,replacement_transport";
+pub(super) const CORE: &str = "tenant_k,command,digest,session_k,terminal_reserve,expires_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,accepted_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,media_reservation,replacement_transport";
 pub(super) const ADMISSION: &str = "owner_epoch,accepted_at";
 pub(super) const KEY: &str = "owner_k,operation_id";
 pub(super) const STATUS: &str = "state,code,finished_at";
@@ -30,6 +30,17 @@ fn record(
         .or(committing_at)
         .unwrap_or(accepted_at)
         .max(accepted_at);
+    let source = OperationSource::from_row(r, command)?;
+    if source
+        .as_ref()
+        .and_then(OperationSource::subscription)
+        .is_some_and(|parent| parent >= op)
+        || (command == Command::StreamReconcile
+            && (r.get::<_, Option<i64>>(6)?.is_none_or(|key| key <= 0)
+                || r.get::<_, Option<i64>>(5)?.is_none_or(|at| at <= 0)))
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     Ok(OperationRecord {
         op,
         owner: PrincipalKey {
@@ -46,7 +57,7 @@ fn record(
         expires_at: r.get(5)?,
         accepted_at,
         journal: r.get(6)?,
-        source: OperationSource::from_row(r, command)?.map(std::sync::Arc::new),
+        source: source.map(std::sync::Arc::new),
         accepted_revision,
         state,
         code,

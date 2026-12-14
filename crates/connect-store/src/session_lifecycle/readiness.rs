@@ -102,49 +102,7 @@ fn native(
     let capabilities = if let Some(raw) = bindings {
         let bindings: Vec<connect_protocol::native_streams::CodecBinding> =
             serde_json::from_str(&raw).map_err(|_| Error::storage())?;
-        connect_protocol::native_streams::validate_codec_bindings(&bindings)?;
-        if bindings
-            .iter()
-            .any(|b| b.connection_generation != origin.generation())
-        {
-            return Err(Error::forbidden());
-        }
-        let mut out = serde_json::json!({});
-        for binding in bindings {
-            let key = match binding.medium.as_str() {
-                "audio" => "audio_codecs",
-                "video" | "screen" => "video_codecs",
-                "data" => "data_protocols",
-                _ => return Err(Error::forbidden()),
-            };
-            let mut codec = binding.codec;
-            let value = if binding.medium == "data" {
-                codec["name"].clone()
-            } else {
-                if let Some(name) = codec["name"].as_str() {
-                    codec["name"] = serde_json::json!(match name {
-                        "pcmu" => "g.711-mu",
-                        "pcma" => "g.711-a",
-                        name => name,
-                    });
-                }
-                let params = codec["params"].as_object_mut().ok_or_else(Error::storage)?;
-                params.remove("payload_type");
-                params.entry("fmtp").or_insert(serde_json::Value::Null);
-                codec
-            };
-            let values = out
-                .as_object_mut()
-                .ok_or_else(Error::storage)?
-                .entry(key)
-                .or_insert_with(|| serde_json::json!([]))
-                .as_array_mut()
-                .ok_or_else(Error::storage)?;
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
-        out
+        super::confirmed_capabilities(bindings, origin.generation())?
     } else {
         flow.negotiated_capabilities
     };

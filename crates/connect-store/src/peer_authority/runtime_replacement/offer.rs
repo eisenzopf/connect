@@ -165,6 +165,36 @@ impl RuntimeOffer {
         Ok(None)
     }
 
+    /// Reconfirm a changed intent under the same owner and original audience
+    /// scopes. Preserve normal admission errors for expired grants, different
+    /// commands and unobservable records. Only a conflict may reach the peer.
+    pub(super) fn conflict(
+        &self,
+        store: &Store,
+        c: &Connection,
+        meta: &CredentialMetadata,
+        request: &PeerAuthorityRequest,
+    ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let PeerCommand::NativeStream(intent) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        if !matches!(self.current(store, c, meta, Some(intent)), Err(e) if e.code == "conflict") {
+            return Err(Error::forbidden());
+        }
+        // A live observation must keep the exact in-memory generation. Cold
+        // comparisons already checked the sealed acceptance in this snapshot.
+        let generation = if self.audience.is_some() {
+            self.current(store, c, meta, None)?
+        } else {
+            None
+        };
+        Ok((
+            self.scopes_in(AuthorityMode::Read)?,
+            meta.actor.expires_at,
+            generation,
+        ))
+    }
+
     pub(super) fn peer(
         &self,
         store: &Store,

@@ -6,15 +6,27 @@ use connect_protocol::{
     Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+mod offer;
+use offer::confirmed_capabilities;
+pub(crate) use offer::{Capture, Offered};
 mod readiness;
 pub(crate) use readiness::{ReadyConnection, ReadyOrigin};
+
+struct Snapshot {
+    audience: Vec<MemberView>,
+    ready: Vec<ReadyConnection>,
+    /// These appearances commit with their first real Session observation.
+    /// The other sources below still use the ledger join on activation.
+    public: Vec<Offered>,
+}
 
 fn pending_snapshot(
     c: &Connection,
     store: &Store,
     cid: &str,
     sid: &str,
-) -> Result<Option<(Vec<MemberView>, Vec<ReadyConnection>)>> {
+    proposal: Option<(&crate::NativeMediaOrigin, &crate::NativeConnectionFlowFact)>,
+) -> Result<Option<Snapshot>> {
     let current = crate::session_control::view(c, cid, sid)?;
     if current.state == "active" {
         return Ok(None);
@@ -31,7 +43,8 @@ fn pending_snapshot(
     if already {
         return Ok(None);
     }
-    if !readiness::observed_coverage(c, store, sid)? {
+    let offers = store.observed_session_offers(cid, sid, proposal)?;
+    if offers.is_empty() && !readiness::observed_coverage(c, store, sid)? {
         return Ok(None);
     }
     let mut q=c.prepare("SELECT p.identity_id FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 AND sp.state='present' ORDER BY p.participant_id").map_err(|_|Error::storage())?;
@@ -47,7 +60,11 @@ fn pending_snapshot(
     if audience.is_empty() {
         return Ok(None);
     }
-    let ready = readiness::current(c, store, sid)?;
+    let (public, mut ready): (Vec<_>, Vec<_>) = offers
+        .into_iter()
+        .filter(|(offer, _)| offer.covers(&audience))
+        .unzip();
+    ready.extend(readiness::current(c, store, sid)?);
     if audience.iter().any(|member| {
         !ready.iter().any(|value| {
             value.connection.participant_id == member.participant_id
@@ -61,15 +78,40 @@ fn pending_snapshot(
     if ready.iter().any(|value| value.expires_at <= crate::now()) {
         return Ok(None);
     }
-    Ok(Some((audience, ready)))
+    Ok(Some(Snapshot { audience, ready, public }))
 }
 pub(crate) fn can_activate(c: &Connection, store: &Store, cid: &str, sid: &str) -> Result<bool> {
-    Ok(pending_snapshot(c, store, cid, sid)?.is_some())
+    Ok(pending_snapshot(c, store, cid, sid, None)?.is_some())
 }
 pub(crate) fn activate(c: &Connection, store: &Store, cid: &str, sid: &str) -> Result<bool> {
-    let Some((audience, ready)) = pending_snapshot(c, store, cid, sid)? else {
+    let Some(snapshot) = pending_snapshot(c, store, cid, sid, None)? else {
         return Ok(false);
     };
+    commit(c, store, cid, sid, snapshot)
+}
+
+pub(crate) fn activate_observed(
+    c: &Connection,
+    store: &Store,
+    origin: &crate::NativeMediaOrigin,
+    fact: &crate::NativeConnectionFlowFact,
+) -> Result<bool> {
+    let cid = origin.conversation_id();
+    let sid = origin.session_id();
+    let Some(snapshot) = pending_snapshot(c, store, cid, sid, Some((origin, fact)))? else {
+        return Ok(false);
+    };
+    commit(c, store, cid, sid, snapshot)
+}
+
+fn commit(
+    c: &Connection,
+    store: &Store,
+    cid: &str,
+    sid: &str,
+    snapshot: Snapshot,
+) -> Result<bool> {
+    let Snapshot { audience, ready, public } = snapshot;
     // This is the durable activation observation. Accepted-set changes can
     // make already observed Connections sufficient without another packet.
     let started_at = crate::now();
@@ -121,7 +163,7 @@ pub(crate) fn activate(c: &Connection, store: &Store, cid: &str, sid: &str) -> R
         audience.iter().map(|member| (member.identity_id.as_str(), None)),
         None,
     )?;
-    for value in ready {
+    for value in ready.into_iter().skip(public.len()) {
         crate::session_participant_lifecycle::observed_join(
             c,
             store,
@@ -132,6 +174,9 @@ pub(crate) fn activate(c: &Connection, store: &Store, cid: &str, sid: &str) -> R
             &value.connection.connid,
             value.observed_at_millis,
         )?;
+    }
+    if public.iter().any(|offer| !offer.current()) {
+        return Err(Error::new("authority-busy", "The observed Session roster changed"));
     }
     Ok(true)
 }

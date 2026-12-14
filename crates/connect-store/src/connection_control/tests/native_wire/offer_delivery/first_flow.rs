@@ -3,6 +3,7 @@
 use super::*;
 use crate::{NativeConnectionFlowFact as Fact, NativeConnectionFlowObservation};
 use std::sync::atomic::{AtomicBool, Ordering};
+mod journal;
 
 struct Observation<F>(F);
 

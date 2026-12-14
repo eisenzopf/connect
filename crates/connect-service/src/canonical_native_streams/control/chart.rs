@@ -26,7 +26,12 @@ fn intent_kind(wire: &Intent) -> Result<ControlIntent> {
 }
 
 impl Armed {
-    pub(super) fn permit(&self, runtime: &Runtime, adapter: ControlEffect) -> Result<ControlTurn> {
+    pub(super) fn permit(
+        &self,
+        runtime: &Runtime,
+        adapter: ControlEffect,
+        read: Option<&NativeReconciliationRead>,
+    ) -> Result<ControlTurn> {
         if self.turn.is_some() {
             return Err(Error::forbidden());
         }
@@ -47,10 +52,15 @@ impl Armed {
             expected_revision: wire.expected_revision,
             stream_revision: revision,
         };
-        let turn = runtime
-            .model
-            .control(intent_kind(wire)?, facts)
-            .map_err(|_| Error::forbidden())?;
+        let turn = match read {
+            Some(read) => runtime.model.reconcile_subscription(
+                facts,
+                plan.subscription_record_id().ok_or_else(Error::forbidden)?,
+                read.current().then(|| read.subscription_record_id()),
+            ),
+            None => runtime.model.control(intent_kind(wire)?, facts),
+        }
+        .map_err(|_| Error::forbidden())?;
         if turn.effect() != adapter {
             return Err(Error::forbidden());
         }

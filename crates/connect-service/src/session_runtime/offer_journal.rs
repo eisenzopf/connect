@@ -13,7 +13,7 @@ mod delivery;
 mod finish;
 mod live;
 mod observation;
-pub(crate) use live::{Operations, Registered};
+pub(crate) use live::{Confirmation, Operations, Registered};
 pub(crate) use observation::Observation;
 mod pending;
 mod ready;

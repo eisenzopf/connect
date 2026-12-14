@@ -131,6 +131,9 @@ pub struct Tx<'c> {
     pub(crate) live: &'c mut Live,
     pub(crate) undo: Vec<Undo>,
     pub(crate) finished: Vec<OperationRecord>,
+    /// Every successful signed selection and reconciliation must issue
+    /// its own confirmed publication in this job before commit.
+    pub(crate) pending_selection_publications: usize,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
