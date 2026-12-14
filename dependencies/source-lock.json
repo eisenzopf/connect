@@ -4076,6 +4076,12 @@
       "path": "patches/rvoip/connect-core-fanout-allocation.patch",
       "sha256": "5c5f2c2c430e34d8e419a55a5e88e49083735cba4df99cc8a3850fd3f5216248",
       "source": "Serialize cold stream allocation per physical subscription and retry cleanly after refusal or cancellation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-opus-fixture-history.patch",
+      "sha256": "8ac532d28a22e0f3d952f12bec1b40e9a62ca1a08de7deacbd93f6ca110ecff5",
+      "source": "Use the production ReleaseMutex for history in the Opus warm-cut test fixture."
     }
   ]
 }
