@@ -37,6 +37,19 @@ impl Delivery {
 }
 
 impl OfferAudience {
+    pub(crate) fn addressed_to(&self, member: &connect_protocol::membership::MemberView) -> bool {
+        member.active
+            && self.conversation == member.conversation_id
+            && self
+                .recipients
+                .binary_search(&member.identity_id)
+                .ok()
+                .and_then(|i| self.delivery.as_ref()?.memberships.get(i))
+                .is_some_and(|(id, epoch)| {
+                    id == &member.participant_id && *epoch == member.membership_epoch
+                })
+    }
+
     fn check<'a>(&'a self, record: &OperationRecord) -> Result<&'a Delivery> {
         let delivery = self.delivery.as_ref().ok_or_else(Error::forbidden)?;
         let source = record.source.as_deref().ok_or_else(Error::forbidden)?;
