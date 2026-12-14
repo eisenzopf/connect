@@ -3,8 +3,10 @@ mod attempt;
 mod custody;
 mod running;
 use attempt::Attempt;
-pub(crate) use running::Running;
+pub(crate) use attempt::{Attempt as OfferAttempt, Decision as OfferDecision};
 pub(crate) use running::finish_journal;
+pub(crate) use running::Running;
+pub(crate) use transport::{deadline as offer_deadline, Transport as OfferTransport};
 mod negotiation;
 mod refusal;
 mod retirement;
@@ -282,7 +284,8 @@ impl Runtime {
                     .scope(Scope::Connection)
                     .ok_or_else(Error::forbidden)?;
                 let session = attempt::ordinary(&a)
-                    && physical.binding.transport() != rvoip_core::Transport::WebSocket;
+                    && (physical.binding.transport() != rvoip_core::Transport::WebSocket
+                        || proof(&a)?.admitted_session_offer());
                 let limit = self.media.store.limits().connections;
                 let registration = if session {
                     self.native_workers

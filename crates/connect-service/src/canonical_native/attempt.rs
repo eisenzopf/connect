@@ -6,12 +6,12 @@ use running::Running;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
-pub(super) enum Attempt {
+pub(crate) enum Attempt {
     Session(Arc<Running>),
     Private(Arc<NativeOfferLease>),
 }
 
-pub(super) enum Decision {
+pub(crate) enum Decision {
     Replay(Reply),
     Reject,
     Issue(Attempt, Box<PreparedOffer>),
@@ -28,8 +28,23 @@ pub(super) fn ordinary(a: &AuthorizedEnvelope) -> bool {
     .all(|name| payload.get(*name).is_none())
 }
 
+/// WebSocket carries RTC signaling only. Do not advertise it as a generic
+/// native media transport or accept an unmarked preparation on this path.
+pub(super) fn offer_transport(
+    physical: &Physical,
+    grant: &PeerAuthorityGuard,
+) -> Result<connect_protocol::provisioning::EndpointTransport> {
+    if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+        if !grant.admitted_session_offer() {
+            return Err(Error::forbidden());
+        }
+        return Ok(connect_protocol::provisioning::EndpointTransport::Webrtc);
+    }
+    crate::canonical_runtime::endpoint_transport(physical.binding.transport())
+}
+
 impl Runtime {
-    pub(super) async fn start_attempt(
+    pub(crate) async fn start_attempt(
         self: &Arc<Self>,
         a: &Arc<AuthorizedEnvelope>,
         physical: &Physical,
@@ -39,7 +54,11 @@ impl Runtime {
     ) -> Result<Decision> {
         let store = &self.media.store;
         let proof = proof(a)?;
-        let transport = crate::canonical_runtime::endpoint_transport(physical.binding.transport())?;
+        let transport = offer_transport(physical, proof)?;
+        let rtc = physical.binding.transport() == rvoip_core::Transport::WebSocket;
+        if rtc && (!ordinary(a) || self.webrtc.get().is_none()) {
+            return Err(Error::forbidden());
+        }
         if ordinary(a) {
             if self
                 .session_owner
@@ -57,7 +76,8 @@ impl Runtime {
                     .map(Decision::Replay);
             }
             let prepared = store.plan_session_offer(credential, proof)?;
-            if physical.binding.media().is_none() || prepared.view().endpoint_transport != transport
+            if (!rtc && physical.binding.media().is_none())
+                || prepared.view().endpoint_transport != transport
             {
                 return Err(Error::new(
                     "unsupported-media-profile",
@@ -125,7 +145,19 @@ impl Attempt {
             Self::Private(l) => l.runtime_connection_id(),
         }
     }
-    pub(super) fn expires_at(&self) -> i64 {
+    pub(crate) fn matches_origin(&self, origin: &Arc<NativeMediaOrigin>) -> bool {
+        match self {
+            Self::Session(r) => Arc::ptr_eq(r.lease.origin(), origin) && r.lease.current(),
+            Self::Private(l) => origin.matches_original_offer(l),
+        }
+    }
+    pub(crate) fn operation_id(&self) -> &str {
+        match self {
+            Self::Session(r) => r.lease.operation_id(),
+            Self::Private(l) => l.operation_id(),
+        }
+    }
+    pub(crate) fn expires_at(&self) -> i64 {
         match self {
             Self::Session(r) => r.lease.expires_at(),
             Self::Private(l) => l.expires_at(),
@@ -137,7 +169,7 @@ impl Attempt {
             Self::Private(l) => l.record_id(),
         }
     }
-    pub(super) fn origin(
+    pub(crate) fn origin(
         &self,
         store: &connect_store::Store,
         credential: &str,
@@ -148,7 +180,7 @@ impl Attempt {
             Self::Private(l) => store.native_media_origin_with_peer(credential, proof, l),
         }
     }
-    pub(super) fn resume(
+    pub(crate) fn resume(
         &self,
         store: &connect_store::Store,
         credential: &str,

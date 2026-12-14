@@ -31,17 +31,24 @@ impl Runtime {
             let _ = tx.send(outcome);
             return Ok(());
         }
-        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
-            let original: OriginalWorker<'_, ()> =
-                Box::pin(self.webrtc_worker(a, physical, credential, tx));
-            return original.await;
-        }
         if registration.is_none() {
             // A movement has closed this exact lane. Never reserve new work
             // or invoke a different preparation owner on a late replay.
             let result = Running::closed_replay(&self, &a, &physical, &credential).await;
             let _ = tx.send(result);
             return Ok(());
+        }
+        if physical.binding.transport() == rvoip_core::Transport::WebSocket {
+            // A Session cancellation only stops its own preparation. Private
+            // handoffs retain their original physical and runtime lifetime.
+            let operation_stop = if proof(&a).is_ok_and(|grant| grant.admitted_session_offer()) {
+                cancellation.as_ref().unwrap_or(&self.stop).child_token()
+            } else {
+                self.stop.clone()
+            };
+            let original: OriginalWorker<'_, ()> =
+                Box::pin(self.webrtc_worker(a, physical, credential, tx, operation_stop));
+            return original.await;
         }
         let native = match self.native_adapter(physical.binding.transport()) {
             Ok(native) => native,

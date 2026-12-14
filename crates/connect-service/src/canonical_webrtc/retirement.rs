@@ -68,6 +68,24 @@ impl Runtime {
             return Ok(());
         };
         let retirement = owned.entry.as_ref().map(|e| e.physical_retirement.clone());
+        let lease = match lease {
+            OfferAttempt::Session(operation) => {
+                // The exact ticket, never a fresh ID lookup, identifies the
+                // retired attachment. A failed preparation may have none.
+                let fact = owned
+                    .transport
+                    .take()
+                    .map(|offer| offer.released(self))
+                    .transpose()?
+                    .flatten();
+                operation.released(self, fact.as_ref()).await?;
+                if let Some(token) = retirement {
+                    token.committed();
+                }
+                return Ok(());
+            }
+            OfferAttempt::Private(lease) => lease,
+        };
         let retired = Retired {
             lease,
             id: owned.id.take(),

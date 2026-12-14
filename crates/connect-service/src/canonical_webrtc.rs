@@ -1,6 +1,6 @@
 //! Protected WebRTC signaling composition. An SDP answer is not media readiness.
 use crate::{
-    canonical_native::Reply,
+    canonical_native::{OfferAttempt, OfferTransport, Reply},
     canonical_runtime::{Physical, Runtime},
     Service, StoreInvocationAuthority,
 };
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 mod admission;
 mod gates;
 mod ice;
+mod offer;
 pub(crate) use ice::ack_details as ice_ack_details;
 mod reserved_replacement;
 mod retirement;
@@ -224,7 +225,8 @@ impl ReplacementSource for InitialResourceSource {
 }
 #[derive(Default)]
 struct Owned {
-    lease: Option<Arc<NativeOfferLease>>,
+    lease: Option<OfferAttempt>,
+    transport: Option<OfferTransport>,
     attempt: Option<Arc<dyn Attempt>>,
     binding: Option<Arc<WebRtcPhysicalBinding>>,
     id: Option<ConnectionId>,
@@ -238,8 +240,8 @@ struct Owned {
     resource_source: Option<Arc<InitialResourceSource>>,
 }
 impl Owned {
-    fn lease(&self) -> Result<&NativeOfferLease> {
-        self.lease.as_deref().ok_or_else(Error::storage)
+    fn lease(&self) -> Result<&OfferAttempt> {
+        self.lease.as_ref().ok_or_else(Error::storage)
     }
 }
 // Preserve the existing owned Box and lexical await/drop boundary, while
@@ -254,11 +256,12 @@ impl Runtime {
         physical: Arc<Physical>,
         credential: String,
         tx: tokio::sync::oneshot::Sender<Result<Reply>>,
+        operation_stop: CancellationToken,
     ) -> Result<()> {
         let mut owned = Owned::default();
         let handler_finished = a.invocation_cancellation();
         let start: OriginalWorker<'_, Reply> =
-            Box::pin(self.webrtc_start(a, &physical, &credential, &mut owned));
+            Box::pin(self.webrtc_start(a, &physical, &credential, &mut owned, &operation_stop));
         let outcome = start.await;
         let succeeded = outcome.is_ok();
         let _ = tx.send(outcome);
@@ -272,13 +275,19 @@ impl Runtime {
                 let deadline = owned.deadline.unwrap_or_else(Instant::now);
                 let finished = tokio::select! { biased;
                     _=self.stop.cancelled()=>false,
+                    _=operation_stop.cancelled()=>false,
                     _=physical.lifetime.cancelled()=>false,
                     _=tokio::time::sleep_until(deadline)=>false,
                     _=handler_finished.cancelled()=>true,
                 };
                 if finished {
                     let admission: OriginalWorker<'_, admission::Ready> =
-                        Box::pin(self.webrtc_admit(&mut owned, physical.clone(), &credential));
+                        Box::pin(self.webrtc_admit(
+                            &mut owned,
+                            physical.clone(),
+                            &credential,
+                            &operation_stop,
+                        ));
                     match admission.await {
                         Ok(ready) => {
                             if let (Some(id), Some(entry)) = (&owned.id, &owned.entry) {
@@ -294,7 +303,7 @@ impl Runtime {
                                 tokio::select! { biased;
                                     _=attempt.closed()=>{},
                                     _=self.follow_live_offer(
-                                        id, &physical, None, &entry.physical_retirement, &observe
+                                        id, &physical, Some(&operation_stop), &entry.physical_retirement, &observe
                                     )=>{},
                                 }
                             }
@@ -314,6 +323,7 @@ impl Runtime {
         physical: &Physical,
         credential: &str,
         owned: &mut Owned,
+        operation_stop: &CancellationToken,
     ) -> Result<Reply> {
         let host = self.webrtc.get().ok_or_else(|| {
             Error::new(
@@ -332,36 +342,21 @@ impl Runtime {
         {
             return Err(Error::forbidden());
         }
-        let record = self.media.store.prepare_native_offer_with_peer(
-            credential,
-            proof,
-            Some(EndpointTransport::Webrtc),
-        )?;
-        if record.state != OperationState::Accepted {
-            return Ok(Reply {
-                record,
-                answered: false,
-            });
-        }
-        let Some((lease, record)) = self
-            .media
-            .store
-            .begin_native_offer_with_peer(credential, proof)?
-        else {
-            return Ok(Reply {
-                record: self.media.store.prepare_native_offer_with_peer(
-                    credential,
-                    proof,
-                    Some(EndpointTransport::Webrtc),
-                )?,
-                answered: false,
-            });
+        let base = crate::canonical_native::base_profile()?;
+        let (record, prepared_offer) = match owned
+            .start(self, &a, physical, credential, proof, &base, operation_stop)
+            .await?
+        {
+            offer::Setup::Replay(reply) => return Ok(reply),
+            offer::Setup::Issue(record, prepared) => (record, prepared),
         };
-        // Retain the non-cloneable original lease before the first suspension.
-        owned.lease = Some(Arc::new(lease));
-        let remaining =
-            (owned.lease()?.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
-        let deadline = Instant::now() + Duration::from_secs(remaining.min(30));
+        let started = Instant::now();
+        let deadline = crate::canonical_native::offer_deadline(
+            owned.lease()?.expires_at(),
+            started,
+            chrono::Utc::now(),
+        )?
+        .min(started + Duration::from_secs(30));
         owned.deadline = Some(deadline);
         owned.correlation = Some(a.envelope().id().to_owned());
         // Origin issuance uses the exact current originating invocation fence.
@@ -371,9 +366,7 @@ impl Runtime {
         let lease = owned.lease()?;
         let origin = self
             .native_preflight(&a, deadline, || {
-                self.media
-                    .store
-                    .native_media_origin_with_peer(credential, proof, lease)
+                lease.origin(&self.media.store, credential, proof)
             })
             .await?;
         let read = match self
@@ -399,7 +392,6 @@ impl Runtime {
             &a.invocation_cancellation(),
         )
         .await?;
-        let base = crate::canonical_native::base_profile()?;
         let entry = self
             .media
             .register(origin.clone(), a.principal().clone(), &base, &read)
@@ -410,6 +402,10 @@ impl Runtime {
         entry.physical_retirement.bind(&physical.lifetime);
         owned.entry = Some(entry.clone());
         owned.peer = Some(peer.clone());
+        owned.register_offer(self, physical, prepared_offer)?;
+        if operation_stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
         let binding = host.reserve_physical(&peer, physical.lifetime.child_token())?;
         owned.binding = Some(binding.clone());
         let owner = entry
@@ -514,12 +510,20 @@ impl Runtime {
             .iter()
             .map(|s| s.requested.logical_id.as_str().to_owned())
             .collect();
-        let a = Arc::new(
-            Arc::try_unwrap(a)
-                .map_err(|_| Error::new("conflict", "Original RTC invocation still retained"))?
-                .into_resource_preparation(participant.clone(), streams, deadline)
-                .map_err(|_| Error::forbidden())?,
-        );
+        let original = Arc::try_unwrap(a)
+            .map_err(|_| Error::new("conflict", "Original RTC invocation still retained"))?;
+        let preparation = match owned.lease()? {
+            OfferAttempt::Session(operation) => original.into_pending_offer_preparation(
+                participant.clone(),
+                streams,
+                deadline,
+                operation.clone(),
+            ),
+            OfferAttempt::Private(_) => {
+                original.into_resource_preparation(participant.clone(), streams, deadline)
+            }
+        };
+        let a = Arc::new(preparation.map_err(|_| Error::forbidden())?);
         owned.resource_source = Some(source.clone());
         let witness = OfferWitness::issue(&origin, &binding, owned.lease()?)?;
         let attempt = host.start(Preparation {
@@ -538,6 +542,7 @@ impl Runtime {
         let answer = tokio::select! {
             biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
+            _=operation_stop.cancelled()=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","WebRTC answer deadline")),
             answer=attempt.answer(deadline)=>answer?,
