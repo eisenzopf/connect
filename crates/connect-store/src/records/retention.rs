@@ -125,6 +125,23 @@ pub(crate) fn write_policy(
     .map_err(|_| Error::storage())?;
     Ok(())
 }
+// The two inputs are independently ordered and capped before the merge.
+// At most one pending job exists per UUID. Removing pending duplicates
+// from the first N due rows leaves enough rows to fill every unused slot.
+pub(crate) const PENDING_SELECTION: &str = "SELECT uuid FROM (
+    SELECT uuid,0 AS priority,cutoff AS due FROM (
+        SELECT uuid,cutoff FROM record_retention_jobs WHERE state='pending'
+        ORDER BY cutoff,uuid LIMIT ?2
+    )
+    UNION ALL
+    SELECT r.uuid,1,r.retention_due FROM (
+        SELECT uuid,retention_due FROM session_records WHERE deleted=0 AND retention_due<=?1
+        ORDER BY retention_due,uuid LIMIT ?2
+    ) r WHERE NOT EXISTS (
+        SELECT 1 FROM record_retention_jobs j WHERE j.uuid=r.uuid AND j.state='pending'
+    )
+) ORDER BY priority,due,uuid LIMIT ?2";
+
 impl Store {
     /// Trusted protected installation configuration, never a client capability.
     /// This only selects policy for future terminal transactions.
@@ -144,7 +161,9 @@ impl Store {
             ));
         }
         let c = self.connection()?;
-        let mut q=c.prepare("SELECT uuid FROM (SELECT uuid,0 AS priority,cutoff AS due FROM record_retention_jobs WHERE state='pending' UNION ALL SELECT uuid,1,retention_due FROM session_records r WHERE deleted=0 AND retention_due<=?1 AND NOT EXISTS(SELECT 1 FROM record_retention_jobs j WHERE j.uuid=r.uuid AND j.state='pending')) ORDER BY priority,due,uuid LIMIT ?2").map_err(|_|Error::storage())?;
+        let mut q = c
+            .prepare_cached(PENDING_SELECTION)
+            .map_err(|_| Error::storage())?;
         let rows = q
             .query_map(params![cutoff, limit], |r| r.get(0))
             .map_err(|_| Error::storage())?
