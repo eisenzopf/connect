@@ -55,7 +55,8 @@ impl Observation {
             return Err(Error::forbidden());
         }
         let scope = RuntimeOffer {
-            command: connect_store::RuntimeConnectionCommand::Offer,
+            command: super::control::kind(record.command, record.digest)
+                .map_err(|_| Error::forbidden())?,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
             durable_keys: (key.keys.tenant, key.keys.principal),
@@ -74,7 +75,7 @@ impl Observation {
             S::Committing => (P::Committing, None),
             S::Succeeded => (
                 P::Completed,
-                Some(super::ready::details(record.outcome.as_deref())?),
+                Some(super::control::details(&record, original)?),
             ),
             S::Cancelled => (P::Cancelled, None),
             S::Failed(_) | S::Expired | S::Interrupted => (P::Failed, None),
@@ -83,7 +84,7 @@ impl Observation {
         let projection = OperationRecord {
             operation_id: key.operation.clone(),
             record_id,
-            command_type: "connection.offer".into(),
+            command_type: scope.command.name().into(),
             conversation_id: Some(scope.conversation.clone()),
             session_id: Some(scope.session.clone()),
             connection_id: Some(scope.source.clone()),

@@ -82,7 +82,7 @@ impl Open {
 
     /// The handle selects its worker. No caller can substitute a different
     /// installation with the same numeric key, revision and epoch.
-    fn completion(
+    pub(super) fn completion(
         &self,
         journal: Arc<dyn JournalWriter>,
         answer: super::finish::Answer,

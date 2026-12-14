@@ -6,6 +6,7 @@ use connect_session_runtime::connection::OfferOutcome;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Answer {
     Ready(Arc<[u8]>),
+    Control(Arc<[u8]>),
     Cancelled,
     Failed(durable::FailureCode),
     Unknown,
@@ -32,7 +33,11 @@ impl Answer {
         use durable::{Outcome, Settlement};
         let (handle, effect) = open.settlement(tx)?;
         let row = match self {
-            Self::Ready(bytes) if effect.is_some() && open.attempt.acknowledged() => {
+            Self::Ready(bytes) | Self::Control(bytes)
+                if effect.is_some()
+                    && open.attempt.acknowledged()
+                    && matches!(self, Self::Ready(_)) == open.request.ready.is_some() =>
+            {
                 tx.finish_kept(handle, Outcome::Succeeded(Some(bytes)))?
             }
             Self::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None))?,
@@ -53,7 +58,7 @@ impl Answer {
         };
         if let Some(effect) = effect {
             match self {
-                Self::Ready(_) => {
+                Self::Ready(_) | Self::Control(_) => {
                     tx.settle_effect(effect, Settlement::Confirmed, None)?;
                 }
                 Self::Failed(_) | Self::Cancelled => {
@@ -70,7 +75,7 @@ impl Answer {
     fn matches(&self, row: &durable::OperationRecord) -> bool {
         use durable::OperationState as S;
         let (state, code, payload) = match self {
-            Self::Ready(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
+            Self::Ready(bytes) | Self::Control(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
             Self::Cancelled => (S::Cancelled, None, None),
             Self::Failed(code) => (S::Failed, Some(*code), None),
             Self::Unknown => (S::Unknown, None, None),

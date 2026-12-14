@@ -44,7 +44,13 @@ pub(crate) fn closeout_entry(
     recipient: &str,
     conversation: &str,
 ) -> durable::Result<RuntimeJournalEntry> {
-    if record.command == durable::Command::ConnectionOffer {
+    if matches!(
+        record.command,
+        durable::Command::ConnectionOffer
+            | durable::Command::ConnectionEnd
+            | durable::Command::StreamSubscribe
+            | durable::Command::StreamUnsubscribe
+    ) {
         return crate::session_runtime::offer_journal::terminal(record, record_id, recipient);
     }
     let (state, code) = match record.status()? {

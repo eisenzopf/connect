@@ -42,6 +42,17 @@ pub(crate) struct Teardown {
 /// took one, under the capacity scope of the row's own tenant key (no
 /// lookup: the replace path scopes capacity by `tenant_k`).
 fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
+    if matches!(
+        record.command,
+        durable::Command::ConnectionEnd
+            | durable::Command::StreamSubscribe
+            | durable::Command::StreamUnsubscribe
+    ) {
+        return Some(Reservation {
+            tenant: super::replace::capacity_tenant(record.tenant().get())?,
+            kind: Reserved::Stream,
+        });
+    }
     if !matches!(
         record.command,
         durable::Command::ConnectionReplace | durable::Command::ConnectionOffer
@@ -116,7 +127,12 @@ async fn recover_with_cost(
                         super::durable_binding::replacement_source(record)?;
                         replacement_id
                     }
-                    durable::Command::ConnectionOffer if record.source.is_some() => {
+                    durable::Command::ConnectionOffer
+                    | durable::Command::ConnectionEnd
+                    | durable::Command::StreamSubscribe
+                    | durable::Command::StreamUnsubscribe
+                        if record.source.is_some() =>
+                    {
                         super::offer_journal::source(record)?;
                         offer_id
                     }

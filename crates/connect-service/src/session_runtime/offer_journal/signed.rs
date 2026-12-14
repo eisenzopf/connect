@@ -34,7 +34,7 @@ impl Admission {
             identity: actor.identity_id.clone(),
             operation: wire.operation_id.clone(),
             digest,
-            ready: super::ready::Scope::capture(view)?,
+            ready: Some(super::ready::Scope::capture(view)?),
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),
@@ -80,11 +80,11 @@ impl Admission {
     /// A normalized wire digest alone does not include the actor epoch or
     /// conversation address. Validate every immutable field on a cold replay.
     pub(crate) fn matches_record(&self, row: &durable::OperationRecord) -> bool {
-        row.command == durable::Command::ConnectionOffer
+        self.command().is_ok_and(|command| row.command == command)
             && row.owner == self.owner
             && row.operation_id == self.operation.as_bytes()
             && row.source.as_deref() == Some(&self.source)
             && row.journal == Some(self.conversation)
-            && row.digest == super::audience_digest(&self.digest, &self.subjects)
+            && row.digest == self.record_digest()
     }
 }
