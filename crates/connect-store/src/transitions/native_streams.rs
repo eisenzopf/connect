@@ -725,7 +725,9 @@ impl Store {
         let owner = self.require_runtime_owner()?;
         let (ids, scopes) = {
             let c = self.connection()?;
-            let mut statement=c.prepare("SELECT o.record_id FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id WHERE o.state NOT IN ('completed','cancelled','failed','unknown') AND (o.expires_at<=?1 OR (n.effect_started=1 AND (n.attempt_runtime IS NOT ?2 OR o.lease_expires_at IS NULL OR o.lease_expires_at<=?1))) ORDER BY o.created_at,o.record_id LIMIT ?3").map_err(|_|Error::storage())?;
+            let mut statement = c
+                .prepare(super::native_recovery::STREAMS)
+                .map_err(|_| Error::storage())?;
             let ids = statement
                 .query_map(params![crate::now(), self.runtime_epoch(), limit], |r| {
                     r.get::<_, String>(0)
