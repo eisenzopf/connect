@@ -50,9 +50,7 @@ fn create_installation(path: &Path) -> std::io::Result<Vec<u8>> {
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let mut existing = Vec::with_capacity(INSTALLATION_BYTES);
-            std::fs::File::open(path)?.read_to_end(&mut existing)?;
-            return Ok(existing);
+            return read_private_installation(path);
         }
         Err(error) => return Err(error),
     }
@@ -62,29 +60,63 @@ fn create_installation(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn read_private_installation(path: &Path) -> std::io::Result<Vec<u8>> {
+    let info = std::fs::symlink_metadata(path)?;
+    if !info.is_file() || info.len() != INSTALLATION_BYTES as u64 {
+        return Err(std::io::Error::other("invalid installation file"));
+    }
+    let file = std::fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        if opened.mode() & 0o077 != 0 || (opened.dev(), opened.ino()) != (info.dev(), info.ino()) {
+            return Err(std::io::Error::other("installation file is not private"));
+        }
+    }
+    let mut bytes = Vec::with_capacity(INSTALLATION_BYTES);
+    file.take((INSTALLATION_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Verify a stopped installation or its backup without opening an owner
+/// or generating new key material. The caller copies this private file
+/// along with the verified database. No secret bytes enter the manifest.
+pub fn durable_installation_for_backup(state: &Path) -> connect_protocol::Result<Option<PathBuf>> {
+    use connect_protocol::Error;
+    use sha2::{Digest, Sha256};
+    let path = installation_file(state);
+    let expected = durable::installation_fingerprint(state).map_err(|_| Error::storage())?;
+    let Some(expected) = expected else {
+        return Ok(None);
+    };
+    let bytes = read_private_installation(&path).map_err(|_| Error::storage())?;
+    let actual: [u8; 32] = Sha256::digest(&bytes).into();
+    if actual != expected {
+        return Err(Error::storage());
+    }
+    Ok(Some(path))
+}
+
 /// The installation ID and ID secret, created once beside the state file
 /// (mode 0600, never in the database, never logged).
 fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
     let path = installation_file(state);
-    let mut bytes = Vec::with_capacity(INSTALLATION_BYTES);
-    match std::fs::File::open(&path) {
-        Ok(mut file) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if file.metadata()?.permissions().mode() & 0o077 != 0 {
-                    return Err(std::io::Error::other(
-                        "durable installation file is readable by others",
-                    ));
-                }
-            }
-            file.read_to_end(&mut bytes)?;
-        }
+    let bytes = match read_private_installation(&path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            bytes = create_installation(&path)?;
+            if state.try_exists()?
+                && durable::installation_fingerprint(state)
+                    .map_err(|_| std::io::Error::other("cannot verify durable state"))?
+                    .is_some()
+            {
+                return Err(std::io::Error::other("missing durable installation file"));
+            }
+            create_installation(&path)?
         }
         Err(error) => return Err(error),
-    }
+    };
     if bytes.len() != INSTALLATION_BYTES {
         return Err(std::io::Error::other("durable installation file"));
     }
@@ -92,10 +124,58 @@ fn installation(state: &Path) -> std::io::Result<([u8; 16], [u8; 32])> {
     let mut secret = [0u8; 32];
     id.copy_from_slice(&bytes[..16]);
     secret.copy_from_slice(&bytes[16..]);
-    if secret == [0; 32] {
+    if id == [0; 16] || secret == [0; 32] {
         return Err(std::io::Error::other("durable ID secret is all zero"));
     }
     Ok((id, secret))
+}
+
+/// Use the same worker and atomic journal for an ephemeral installation,
+/// but join the Store's private memory VFS. Bootstrap and the runtime
+/// acquire the exclusive lease in turn. The on-disk marker is never opened.
+pub(crate) fn open_for_store(
+    store: &connect_store::Store,
+    meter: bool,
+) -> durable::Result<durable::Durable> {
+    if !store.is_ephemeral() {
+        return open(store.path(), meter);
+    }
+    let lease = store.claim_ephemeral_journal().map_err(|e| {
+        if e.code == "installation-busy" {
+            durable::Error::Busy
+        } else {
+            durable::Error::Storage
+        }
+    })?;
+    let uri = lease.uri().to_owned();
+    // Independent domains for the installation prefix and ID permutation.
+    // The per-process root never leaves memory. Each activation has a new
+    // VFS name, even if its configured marker is reused in this process.
+    use ring::hmac;
+    static ROOT: std::sync::OnceLock<hmac::Key> = std::sync::OnceLock::new();
+    if ROOT.get().is_none() {
+        let key = hmac::Key::generate(hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+            .map_err(|_| durable::Error::Storage)?;
+        let _ = ROOT.set(key);
+    }
+    let root = ROOT.get().ok_or(durable::Error::Storage)?;
+    let mut installation_id = [0u8; 16];
+    let mut id_secret = [0u8; 32];
+    installation_id.copy_from_slice(
+        &hmac::sign(root, format!("installation:{uri}").as_bytes()).as_ref()[..16],
+    );
+    id_secret.copy_from_slice(hmac::sign(root, format!("record-ids:{uri}").as_bytes()).as_ref());
+    durable::Durable::open_ephemeral(
+        &uri,
+        durable::Config {
+            meter,
+            installation_id,
+            id_secret,
+            transition_journal: Some(transition_journal()),
+            ..Default::default()
+        },
+        lease,
+    )
 }
 
 /// Open connect-durable on the Store's file with this process's owner epoch.
@@ -213,10 +293,14 @@ pub(crate) struct TestStore {
 #[cfg(test)]
 impl TestStore {
     pub(crate) fn create(path: &Path) -> Self {
-        use connect_protocol::{Operation, Outcome};
-        let store = std::sync::Arc::new(
+        Self::from_store(
             connect_store::Store::initialize(path, connect_protocol::Limits::default()).unwrap(),
-        );
+        )
+    }
+
+    fn from_store(store: connect_store::Store) -> Self {
+        use connect_protocol::{Operation, Outcome};
+        let store = std::sync::Arc::new(store);
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 3600;
@@ -307,6 +391,31 @@ pub(crate) fn test_provision_as(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn restoring_state_without_its_matching_installation_never_mints_new_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.sqlite3");
+        let world = super::TestStore::create(&state);
+        assert!(super::durable_installation_for_backup(&state)
+            .unwrap()
+            .is_none());
+        super::open(&state, false).unwrap().close();
+        let file = super::durable_installation_for_backup(&state)
+            .unwrap()
+            .unwrap();
+        let saved = dir.path().join("saved");
+        std::fs::rename(&file, &saved).unwrap();
+        assert!(super::open(&state, false).is_err());
+        assert!(super::durable_installation_for_backup(&state).is_err());
+        assert!(!file.exists());
+        super::create_installation(&file).unwrap();
+        assert!(super::open(&state, false).is_err());
+        assert!(super::durable_installation_for_backup(&state).is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(&saved, &file).unwrap();
+        super::open(&state, false).unwrap().close();
+        drop(world);
+    }
+    #[test]
     fn the_installation_is_created_once_and_kept() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.sqlite3");
@@ -349,3 +458,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ephemeral_journal_tests.rs"]
+mod ephemeral;

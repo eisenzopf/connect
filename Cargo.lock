@@ -1052,6 +1052,7 @@ dependencies = [
  "connect-orchestration",
  "connect-protocol",
  "connect-session-runtime",
+ "connect-store",
  "ed25519-dalek",
  "fs2",
  "hex",

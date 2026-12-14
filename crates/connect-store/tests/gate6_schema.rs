@@ -4,29 +4,19 @@ use connect_protocol::Limits;
 use connect_store::{Store, SCHEMA_VERSION};
 use rusqlite::Connection;
 
-fn seed(c: &Connection) {
-    c.execute_batch(
-        "PRAGMA foreign_keys=ON;
-         INSERT INTO identities(id,alias,capabilities) VALUES('id_alice','alice','[]'),('id_bob','bob','[]');
-         INSERT INTO conversations(id) VALUES('conv_one');
-         INSERT INTO participants(conversation_id,identity_id,participant_id,role)
-          VALUES('conv_one','id_alice','part_alice','agent'),('conv_one','id_bob','part_bob','customer');
-         INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('dev_alice','id_alice','tnt_default','browser','fixture');
-         INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at)
-          VALUES('ep_alice','id_alice','tnt_default','dev_alice','webrtc','private-endpoint-address','{}','verified','proof_one',100);
-         INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at)
-          VALUES('sess_one','conv_one','id_alice','id_bob','active','[\"audio\"]',100,100);
-         INSERT INTO session_participants VALUES('sess_one','conv_one','tnt_default','part_alice',1,'agent','present');
-         INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json)
-          VALUES('conn_retained','sess_one','part_alice',1,'id_alice','tnt_default','ep_alice',3,'active','old_runtime',100,'{}');
-         INSERT INTO messages(id,conversation_id,sender,body,sender_participant_id,audience_mode) VALUES('msg_private','conv_one','id_alice','private content','part_alice','explicit');
-         INSERT INTO message_audiences VALUES('msg_private','conv_one','part_alice',1,'sender'),('msg_private','conv_one','part_bob',1,'recipient');
-         INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at)
-          VALUES('opr_one','tnt_default','id_alice','op_one','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','connection.replace','conv_one','sess_one','conn_retained','{}','unknown',100,100);
-         INSERT INTO operation_resources VALUES('opr_one','tnt_default','session','sess_one',1);
-         INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,provider_ref,observation_json) VALUES('effect_one','opr_one','fixture','correlation_one','none','unknown',1,'provider_reference',NULL);
-         INSERT INTO operation_observations VALUES('observation_one','opr_one','fixture','event_one','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','id_alice','{}',100);",
-    ).unwrap();
+use connect_store::SchemaStep::*;
+
+fn seed(store: &Store, raw: &Connection) {
+    // A raw writer remains unauthorized. The actual seed is issued by a
+    // scoped unit. No SQL guard is disabled for this test.
+    let denied = raw
+        .execute("INSERT INTO conversations(id) VALUES('conv_one')", [])
+        .unwrap_err();
+    assert!(
+        denied.to_string().contains("connect_store_writer_guard_v1"),
+        "{denied}"
+    );
+    store.apply_schema_fixture_for_test(Seed).unwrap();
 }
 
 #[test]
@@ -39,7 +29,7 @@ fn gate6_backup_preserves_ids_audiences_unknown_effects_and_fences_live_claims()
         SCHEMA_VERSION
     );
     let c = Connection::open(&path).unwrap();
-    seed(&c);
+    seed(&store, &c);
     let backup = dir.path().join("backup.sqlite3");
     let snapshot = store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
@@ -137,34 +127,35 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
 fn gate6_constraints_reject_rebinding_stale_epoch_cross_owner_and_false_completion() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let _store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize(&path, Limits::default()).unwrap();
     let c = Connection::open(&path).unwrap();
-    seed(&c);
-    for statement in [
-        "UPDATE participants SET identity_id='id_bob' WHERE participant_id='part_alice'",
-        "UPDATE participants SET membership_epoch=2 WHERE participant_id='part_alice'",
-        "UPDATE conversations SET revision=9007199254740992",
-        "UPDATE operations SET result_json='{\"completed\":true}' WHERE state='unknown'",
-        "INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES('conn_stolen','sess_one','part_alice',1,'id_bob','tnt_default','ep_alice',1,'preparing')",
-        "INSERT INTO message_receipts(message_id,participant_id,membership_epoch,channel,delivery_id,kind,provenance,observed_at) VALUES('msg_private','part_alice',2,'native','part_alice','read','client_reported',100)",
-        "INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,replaces) VALUES('conn_stale','sess_one','part_alice',1,'id_alice','tnt_default','ep_alice',2,'preparing','conn_retained')",
-    ] { assert!(c.execute_batch(statement).is_err(),"constraint accepted: {statement}"); }
-    c.execute(
-        "UPDATE participants SET active=0 WHERE participant_id='part_bob'",
-        [],
-    )
-    .unwrap();
-    assert!(c
-        .execute(
-            "UPDATE participants SET active=1 WHERE participant_id='part_bob'",
-            []
-        )
-        .is_err());
-    c.execute(
-        "UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_bob'",
-        [],
-    )
-    .unwrap();
+    seed(&store, &c);
+    for step in [
+        RebindParticipant,
+        ChangeEpochWithoutRemoval,
+        OutOfRangeRevision,
+        UnknownWithResult,
+        StolenConnection,
+        StaleReceipt,
+        StaleReplacement,
+    ] {
+        let failure = store.apply_schema_fixture_for_test(step).unwrap_err();
+        assert_eq!(
+            failure.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{step:?}: {failure}"
+        );
+    }
+    store.apply_schema_fixture_for_test(Remove).unwrap();
+    let failure = store
+        .apply_schema_fixture_for_test(RejoinWithoutEpoch)
+        .unwrap_err();
+    assert_eq!(
+        failure.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation),
+        "{failure}"
+    );
+    store.apply_schema_fixture_for_test(Rejoin).unwrap();
     assert_eq!(
         c.query_row(
             "SELECT membership_epoch FROM message_audiences WHERE participant_id='part_bob'",
@@ -197,20 +188,20 @@ fn gate6_constraints_reject_rebinding_stale_epoch_cross_owner_and_false_completi
 fn gate6_snapshot_digest_covers_new_private_and_effect_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let _store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize(&path, Limits::default()).unwrap();
     let c = Connection::open(&path).unwrap();
-    seed(&c);
+    seed(&store, &c);
     let mut before = Store::inspect_snapshot(&path).unwrap();
-    for statement in [
-        "UPDATE endpoints SET verification_evidence='changed-private-proof'",
-        "UPDATE operation_effects SET provider_ref='changed-provider-reference'",
-        "UPDATE operation_observations SET data_json='{\"changed\":true}'",
-        "UPDATE message_audiences SET purpose='sender' WHERE participant_id='part_bob'",
-        "UPDATE operation_resources SET fencing_generation=2",
-        "UPDATE message_receipts SET observed_at=observed_at+1",
-        "INSERT INTO receipt_preferences VALUES('part_bob',1,1,1)",
+    for step in [
+        ChangeVerification,
+        ChangeProviderRef,
+        ChangeObservation,
+        ChangeAudience,
+        ChangeFence,
+        ChangeReceipt,
+        SetPreferences,
     ] {
-        c.execute_batch(statement).unwrap();
+        store.apply_schema_fixture_for_test(step).unwrap();
         let after = Store::inspect_snapshot(&path).unwrap();
         assert_ne!(before.digest, after.digest);
         before = after;

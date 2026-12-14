@@ -61,3 +61,27 @@ effect counter. Neither scope qualifies Linux hosting or named live-provider
 rehearsals. The assigned G6-047 recovery audit is complete; the evidence records
 its actual phase, authority and shutdown witnesses and keeps later operating
 profiles and Gate 6 acceptance separate.
+
+## Backing up a durable installation
+
+Stop the canonical server and use the matching build to capture the complete
+protected directory. Both destinations must be new.
+
+```sh
+connect backup --server-config ./live/server.toml --config ./live/operator.toml --output ./backup
+connect restore --backup ./backup --directory ./restored
+```
+
+The backup contains private credentials. Keep its file permissions intact.
+The database snapshot covers operation records, effect attempts, journal
+periods and the tenant and principal mappings. The private file
+`state.sqlite3.durable-installation` binds the durable operation IDs and
+provider idempotency keys to that database. A database-only SQLite backup
+does not include this file. The CLI copies and verifies it alongside the
+database when a durable installation exists.
+
+A missing or mismatched installation key prevents recovery. Restore the
+matching protected backup before restarting. Generating a new key would
+change the meaning of existing IDs. Preserve older schemas with their
+matching binary. Initialize a fresh installation explicitly when a schema
+change requires it.

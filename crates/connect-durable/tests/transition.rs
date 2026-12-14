@@ -191,3 +191,58 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
     };
     assert_eq!(record, done);
 }
+
+#[tokio::test]
+async fn another_installation_or_secret_cannot_reinterpret_an_existing_operation() {
+    let path = db("installation");
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let handle = accept(&durable, fx, "op-address").await;
+    let id = durable.ids().encode(handle.op());
+    let counters = durable.counters();
+    durable.close();
+    let binding = installation_fingerprint(&path).unwrap().unwrap();
+    for config in [
+        Config {
+            installation_id: [21; 16],
+            ..metered()
+        },
+        Config {
+            id_secret: [23; 32],
+            ..metered()
+        },
+    ] {
+        let refused = Durable::open(&path, config);
+        assert!(matches!(
+            refused,
+            Err(Error::Invalid("installation does not match durable state"))
+        ));
+        assert_eq!(installation_fingerprint(&path).unwrap(), Some(binding));
+    }
+    let durable = open(&path);
+    assert_eq!(durable.ids().encode(handle.op()), id);
+    assert_eq!(durable.counters(), counters);
+    assert_eq!(
+        durable
+            .read(move |r| r.principal_id(fx.owner))
+            .await
+            .expect("mapped owner")
+            .value
+            .is_some(),
+        true
+    );
+}
+
+#[test]
+fn a_file_path_or_extra_uri_parameter_cannot_be_opened_as_an_ephemeral_database() {
+    for uri in [
+        "state.sqlite3",
+        "file:/connect-abcdefgh?vfs=memdb",
+        "file:/connect-0123456789abcdef0123456789abcdef?vfs=memdb&mode=rwc",
+    ] {
+        assert!(matches!(
+            Durable::open_ephemeral(uri, metered(), ()),
+            Err(Error::Invalid("invalid ephemeral database name"))
+        ));
+    }
+}
