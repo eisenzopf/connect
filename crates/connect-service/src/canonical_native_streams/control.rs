@@ -151,13 +151,19 @@ impl Armed {
             .registered
             .status(&query(&self.prepared.intent().operation_id))?;
         match result.state {
-            OperationState::Completed if self.prepared.intent().command == Command::Update => {
+            OperationState::Completed if self.prepared.intent().quality_interval_ms().is_some() => {
                 let interval = result
                     .result
                     .as_ref()
                     .and_then(|value| value["quality_interval_ms"].as_u64())
                     .ok_or_else(Error::storage)?;
                 self.slot.confirm_quality(&self.prepared, interval)?;
+            }
+            OperationState::Completed if self.prepared.intent().command == Command::Update => {
+                let gates =
+                    serde_json::from_value(result.result.clone().ok_or_else(Error::storage)?)
+                        .map_err(|_| Error::storage())?;
+                self.slot.publish_gate(&self.prepared, &gates)?;
             }
             OperationState::Completed if self.prepared.intent().command != Command::End => {
                 let observed: SelectionObservation =

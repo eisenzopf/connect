@@ -68,7 +68,7 @@ impl Invocation {
         let store = &runtime.media.store;
         let read = Arc::new(match source {
             Source::Session(plan) if Arc::ptr_eq(plan.origin(), &entry.origin) => {
-                plan.quality_read(store, proof)?
+                plan.local_update_read(store, proof)?
             }
             Source::Session(_) => return Err(Error::forbidden()),
             Source::Ledger(lease) => {

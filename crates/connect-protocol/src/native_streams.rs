@@ -117,6 +117,13 @@ impl Intent {
     pub fn is_ice_restart(&self) -> bool {
         self.command == Command::Update && self.payload["action"] == "ice-restart"
     }
+    /// Local connection controls do not negotiate a new media profile.
+    /// The full signed payload still goes through validate() at admission.
+    pub fn local_update(&self) -> bool {
+        self.command == Command::Update
+            && (self.quality_interval_ms().is_some() || crate::native_gates::is_gate(&self.payload))
+    }
+
     /// Exact local quality update; the original payload remains ledger identity.
     pub fn quality_interval_ms(&self) -> Option<u64> {
         (self.command == Command::Update && self.payload["action"] == "quality")

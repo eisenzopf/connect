@@ -9,7 +9,7 @@ use connect_session_runtime::connection::{ConnectionFact, ConnectionState};
 use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
 use durable::{Command, OperationAuthority as Authority};
 use serde_json::Value;
-mod quality;
+mod update;
 
 pub(super) fn issuer(
     source: &durable::OperationSource,
@@ -48,7 +48,7 @@ impl Admission {
         };
         let authority = match wire.command {
             Wire::End => Authority::End(actor),
-            Wire::Update if wire.quality_interval_ms().is_some() => Authority::Update(actor),
+            Wire::Update if wire.local_update() => Authority::Update(actor),
             Wire::Subscribe => Authority::Subscribe(actor),
             Wire::Unsubscribe => Authority::Unsubscribe(actor),
             _ => return Err(Error::forbidden()),
@@ -168,7 +168,7 @@ pub(super) fn details(
             return serde_json::to_value(outcome).map_err(|_| Error::storage());
         }
         Command::ConnectionUpdate => {
-            return quality::details(bytes, id, generation, source.expected_revision)
+            return update::details(bytes, id, generation, source.expected_revision)
         }
         Command::StreamSubscribe => Wire::Subscribe,
         Command::StreamUnsubscribe => Wire::Unsubscribe,

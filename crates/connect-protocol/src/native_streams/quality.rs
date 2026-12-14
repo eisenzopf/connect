@@ -21,8 +21,8 @@ impl QualityObservation {
     pub fn validate(&self) -> Result<()> {
         id(&self.connection_id)?;
         if self.resources_changed
-            || self.connection_generation == 0
-            || self.stream_revision == 0
+            || !(1..=9_007_199_254_740_991).contains(&self.connection_generation)
+            || !(1..=9_007_199_254_740_991).contains(&self.stream_revision)
             || !valid_interval(self.quality_interval_ms)
         {
             return Err(invalid());

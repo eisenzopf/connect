@@ -21,6 +21,46 @@ impl StreamInvocation {
 }
 
 impl Policy {
+    /// Hold/resume and mute/unmute change the installed target's own
+    /// controller. They cannot stage another source or borrow an RTP grant.
+    pub(crate) fn gate_invocation(
+        self: &Arc<Self>,
+        authorized: Arc<AuthorizedEnvelope>,
+        plan: rvoip_uctp::v2::native_control::NativeControlPlan,
+        control: &PreparedControl,
+        deadline: tokio::time::Instant,
+    ) -> Result<Arc<StreamInvocation>> {
+        let proof = authorized
+            .authority::<StoreInvocationAuthority>()
+            .and_then(|grant| grant.peer_guard())
+            .ok_or_else(Error::forbidden)?;
+        let target = control.local_update_read(&self.store, proof)?;
+        if !connect_protocol::native_gates::is_gate(&control.intent().payload)
+            || plan.expected_revision() != control.stream_revision()
+        {
+            return Err(Error::forbidden());
+        }
+        let id = ConnectionId::from_string(control.origin().runtime_connection_id());
+        let connection = self.entry(&id).map_err(|_| Error::forbidden())?;
+        if !Arc::ptr_eq(&connection.origin, control.origin()) {
+            return Err(Error::forbidden());
+        }
+        let invocation = Arc::new(StreamInvocation {
+            policy: self.clone(),
+            connection,
+            authorized,
+            resumed: None,
+            plan: Plan::Gates(plan),
+            revision: control.stream_revision(),
+            subscription_observation: None,
+            target: Arc::new(target),
+            sources: BTreeMap::new(),
+            deadline,
+        });
+        invocation.current().map_err(|_| Error::forbidden())?;
+        Ok(invocation)
+    }
+
     pub(crate) fn selection_invocation(
         self: &Arc<Self>,
         core: &rvoip_core::Orchestrator,

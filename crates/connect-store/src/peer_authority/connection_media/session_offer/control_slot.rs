@@ -68,15 +68,15 @@ impl PreparedControl {
         Ok(slot)
     }
 
-    /// A quality change affects only the signed target's own report cadence.
+    /// A gate or cadence change addresses only the signed target.
     /// No selector expansion, roster sweep or borrowed peer is involved.
-    pub fn quality_read(
+    pub fn local_update_read(
         &self,
         store: &Store,
         proof: &PeerAuthorityGuard,
     ) -> Result<NativeMediaRead> {
         self.check(store, proof)?;
-        if self.intent().quality_interval_ms().is_none()
+        if !self.intent().local_update()
             || self.intent().expected_revision != Some(self.stream_revision())
         {
             return Err(Error::forbidden());
@@ -87,6 +87,22 @@ impl PreparedControl {
             return Err(Error::forbidden());
         }
         Ok(read)
+    }
+
+    pub fn require_gate(
+        &self,
+        observed: &connect_protocol::native_gates::GateObservation,
+    ) -> Result<()> {
+        observed.validate(&self.intent().payload)?;
+        if self.intent().command != Command::Update
+            || self.intent().expected_revision != Some(self.stream_revision())
+            || self.stream_revision().checked_add(1) != Some(observed.stream_revision)
+            || observed.connection_id != self.origin().connection_id()
+            || observed.connection_generation != self.origin().generation()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
     }
 
     pub fn require_selection(&self, observed: &SelectionObservation) -> Result<()> {
@@ -151,23 +167,31 @@ impl ControlSlot {
         Ok(())
     }
 
+    pub fn publish_gate(
+        &mut self,
+        control: &PreparedControl,
+        observed: &connect_protocol::native_gates::GateObservation,
+    ) -> Result<()> {
+        control.require_gate(observed)?;
+        self.advance(control, observed.stream_revision)
+    }
+
     pub fn publish_selection(
         &mut self,
         control: &PreparedControl,
         observed: &SelectionObservation,
     ) -> Result<()> {
         control.require_selection(observed)?;
+        self.advance(control, observed.stream_revision)
+    }
+
+    fn advance(&mut self, control: &PreparedControl, next: u64) -> Result<()> {
         if !self.original(control) || !self.dispatched || self.resolved {
             return Err(Error::forbidden());
         }
         self.active
             .stream_revision
-            .compare_exchange(
-                self.revision,
-                observed.stream_revision,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(self.revision, next, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
         self.resolved = true;
         Ok(())
