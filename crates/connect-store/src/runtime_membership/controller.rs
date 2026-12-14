@@ -124,6 +124,25 @@ impl RuntimeControllerMembership {
             .then_some(role)
     }
 
+    /// A compatible writer can temporarily hide both endpoints. Wait for
+    /// its actual settlement rather than polling or requiring a role change.
+    /// Physical loss is terminal even for a waiter arriving after settlement.
+    pub async fn settled_telephone_role(&self, from_target: bool) -> Option<RuntimeTelephoneRole> {
+        let ends = self.telephone.as_ref()?;
+        loop {
+            if let Some(role) = self.telephone_role(from_target) {
+                return Some(role);
+            }
+            if ends.iter().any(|e| !e.physical.life.current()) {
+                return None;
+            }
+            if let Some(writer) = ends.iter().find_map(|e| e.physical.settlement()) {
+                writer.invalidated().await;
+            }
+            // A writer may have already finished between the two checks.
+        }
+    }
+
     pub fn telephone_role_current(&self, from_target: bool, role: &RuntimeTelephoneRole) -> bool {
         self.telephone.as_ref().is_some_and(|ends| {
             self.telephone_present() && role.exact(&ends[usize::from(!from_target)].physical)
