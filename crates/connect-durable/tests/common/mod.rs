@@ -50,6 +50,24 @@ pub fn open(path: &std::path::Path) -> Durable {
     Durable::open(path, metered()).expect("open")
 }
 
+/// Wait until the worker has drained the queue and is inside a lone
+/// transaction. Only then can a test enqueue a deterministic next group.
+/// A successful try_write by itself says nothing about which drain will
+/// include the following job.
+pub fn running_blocker(durable: &Durable) -> (std::sync::mpsc::Sender<()>, Pending<()>) {
+    let (enter, entered) = std::sync::mpsc::channel();
+    let (hold, release) = std::sync::mpsc::channel();
+    let blocker = durable
+        .try_write(move |_| {
+            enter.send(()).expect("notify test");
+            let _ = release.recv();
+            Ok(())
+        })
+        .expect("queue blocker");
+    entered.recv().expect("worker entered the blocker");
+    (hold, blocker)
+}
+
 /// The keys one test works with: a tenant and its principal (provisioned
 /// once per file), a fresh block per runtime keyspace (reserved at every
 /// fixture, as a restart does), and a conversation and session from them.

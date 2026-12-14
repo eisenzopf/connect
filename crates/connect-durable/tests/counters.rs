@@ -427,16 +427,7 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
     // appending. The survivors get dense sequences 3, 4, 5.
     // The blocker runs alone; the jobs are queued only once it is running,
     // so they drain together as the next group (no timing assumption).
-    let (started_tx, started) = std::sync::mpsc::channel::<()>();
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = started_tx.send(());
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
-    started.recv().expect("the blocker is running");
+    let (hold, blocker) = running_blocker(&durable);
     let jobs: Vec<_> = (0..6)
         .map(|n| {
             durable
@@ -471,16 +462,7 @@ async fn the_sequence_counter_is_restored_by_every_rollback() {
     let before = durable.counters();
     // The blocker runs alone; the jobs are queued only once it is running,
     // so they drain together as the next group (no timing assumption).
-    let (started_tx, started) = std::sync::mpsc::channel::<()>();
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = started_tx.send(());
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
-    started.recv().expect("the blocker is running");
+    let (hold, blocker) = running_blocker(&durable);
     let jobs: Vec<_> = (0..5)
         .map(|n| {
             let id = format!("group-{n}").into_bytes();

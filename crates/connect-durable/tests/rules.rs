@@ -1740,14 +1740,7 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
     let path = db("w1");
     let durable = std::sync::Arc::new(open(&path));
     let fx = fixture(&durable).await;
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    // Block the worker so the next jobs queue up and drain as one group.
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
+    let (hold, blocker) = running_blocker(&durable);
     let mut pending = Vec::new();
     for n in 0..10 {
         let id = format!("op-{n}").into_bytes();
@@ -1764,13 +1757,14 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
         pending.push((n, job));
     }
     hold.send(()).expect("release");
-    blocker.wait().await.expect("blocker");
+    assert_eq!(blocker.wait().await.expect("blocker").group, 1);
     let mut committed = 0;
     for (n, job) in pending {
         match job.wait().await {
             Ok(done) => {
                 assert!(n % 3 != 0);
-                assert!(done.group > 1, "drained as a group: {}", done.group);
+                // The other four jobs rolled back their savepoints.
+                assert_eq!(done.group, 6, "all six survivors commit together");
                 committed += 1;
             }
             Err(error) => {
@@ -1804,13 +1798,7 @@ async fn w2_a_group_stops_at_the_byte_cap_without_a_hold_timer() {
         .expect("open"),
     );
     let fx = fixture(&durable).await;
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
+    let (hold, blocker) = running_blocker(&durable);
     let jobs: Vec<_> = (0..4)
         .map(|n| {
             let id = format!("op-{n}").into_bytes();
@@ -1820,11 +1808,10 @@ async fn w2_a_group_stops_at_the_byte_cap_without_a_hold_timer() {
         })
         .collect();
     hold.send(()).expect("release");
-    blocker.wait().await.expect("blocker");
+    assert_eq!(blocker.wait().await.expect("blocker").group, 1);
     for job in jobs {
         // Each job exceeds the 1-byte cap, so each commits its transaction.
-        // The blocker (no bytes) may share the first transaction.
-        assert!(job.wait().await.expect("job").group <= 2);
+        assert_eq!(job.wait().await.expect("job").group, 1);
     }
 }
 
@@ -1878,31 +1865,12 @@ async fn w4_a_full_queue_refuses_try_write_instead_of_waiting() {
         },
     )
     .expect("open");
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let first = durable
-        .try_write(move |_tx| {
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("first");
-    let mut refused = false;
-    let mut queued = Vec::new();
-    for _ in 0..1000 {
-        match durable.try_write(|_tx| Ok(())) {
-            Ok(job) => queued.push(job),
-            Err(Error::Busy) => {
-                refused = true;
-                break;
-            }
-            Err(other) => panic!("{other:?}"),
-        }
-    }
-    assert!(refused, "a bounded queue refuses once full");
+    let (hold, blocker) = running_blocker(&durable);
+    let queued = durable.try_write(|_| Ok(())).expect("one queue slot");
+    assert!(matches!(durable.try_write(|_| Ok(())), Err(Error::Busy)));
     hold.send(()).expect("release");
-    first.wait().await.expect("first completes");
-    for job in queued {
-        job.wait().await.expect("queued completes");
-    }
+    assert_eq!(blocker.wait().await.expect("blocker").group, 1);
+    assert_eq!(queued.wait().await.expect("queued completes").group, 1);
 }
 
 // ---- mutation follow-ups: group cap, lone failure, checkpoint cadence,
@@ -1923,16 +1891,7 @@ async fn groups_of(n: usize, cap: usize) -> Vec<usize> {
         .expect("open"),
     );
     let fx = fixture(&durable).await;
-    let (started_tx, started) = std::sync::mpsc::channel::<()>();
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = started_tx.send(());
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
-    started.recv().expect("the blocker is running");
+    let (hold, blocker) = running_blocker(&durable);
     let jobs: Vec<_> = (0..n)
         .map(|_| {
             durable

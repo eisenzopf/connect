@@ -283,16 +283,7 @@ async fn group_sizes<F>(durable: &std::sync::Arc<Durable>, jobs: usize, job: F) 
 where
     F: Fn(usize) -> Box<dyn FnOnce(&mut Tx<'_>) -> Result<()> + Send> + Copy,
 {
-    let (started_tx, started) = std::sync::mpsc::channel::<()>();
-    let (hold, release) = std::sync::mpsc::channel::<()>();
-    let blocker = durable
-        .try_write(move |_tx| {
-            let _ = started_tx.send(());
-            let _ = release.recv();
-            Ok(())
-        })
-        .expect("blocker");
-    started.recv().expect("the blocker is running");
+    let (hold, blocker) = running_blocker(durable);
     let pending: Vec<_> = (0..jobs)
         .map(|n| {
             let body = job(n);
