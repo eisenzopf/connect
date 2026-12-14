@@ -1,7 +1,10 @@
 //! Owned WebRTC transport preparation for one durable Connection attempt.
 //! Actual RTC allocation requires the exact prior Core reservation.
 use connect_protocol::{provisioning::EndpointTransport, Error, Result};
-use connect_store::{NativeMediaOrigin, NativeMediaRead, NativeOfferLease, Store};
+use connect_service::canonical_webrtc::OfferWitness;
+#[cfg(test)]
+use connect_store::NativeOfferLease;
+use connect_store::{NativeMediaOrigin, NativeMediaRead, Store};
 use futures_util::{future::BoxFuture, FutureExt};
 use rvoip_webrtc::{canonical::WebRtcPhysicalBinding, peer::PeerRole, WebRtcConfig};
 use std::{
@@ -66,12 +69,12 @@ struct CloseGate {
 #[cfg(test)]
 type CloseGateSlot = Arc<std::sync::Mutex<Option<Arc<CloseGate>>>>;
 
-/// Owns the non-cloneable Store attempt, actual peer worker and host capacity.
+/// Owns the original physical reservation, peer worker and host capacity.
 /// No capture, media publication, Core route or remote success is inferred here.
 pub struct Peer {
     store: Arc<Store>,
     origin: Arc<NativeMediaOrigin>,
-    attempt: Arc<NativeOfferLease>,
+    attempt: Arc<OfferWitness>,
     stop: CancellationToken,
     state: watch::Receiver<State>,
     completion: Completion,
@@ -84,7 +87,7 @@ impl Peer {
     fn start_scoped(
         store: Arc<Store>,
         origin: Arc<NativeMediaOrigin>,
-        attempt: NativeOfferLease,
+        attempt: OfferWitness,
         config: WebRtcConfig,
         physical: &CancellationToken,
         binding: Arc<WebRtcPhysicalBinding>,
@@ -130,9 +133,8 @@ impl Peer {
             close_gate,
         }
     }
-    /// Read-only custody for the caller's later attributed readiness/cleanup.
-    /// It cannot be moved into a second peer or deserialized as another attempt.
-    pub fn original_attempt(&self) -> &NativeOfferLease {
+    /// Immutable attribution only. This witness cannot commit an operation.
+    pub fn original_attempt(&self) -> &OfferWitness {
         &self.attempt
     }
     /// Current backend snapshot only. Physical reply delivery still needs its
@@ -369,7 +371,7 @@ fn engine_error() -> Error {
 async fn worker(
     store: Arc<Store>,
     origin: Arc<NativeMediaOrigin>,
-    attempt: Arc<NativeOfferLease>,
+    attempt: Arc<OfferWitness>,
     config: WebRtcConfig,
     stop: CancellationToken,
     binding: Arc<WebRtcPhysicalBinding>,
@@ -384,7 +386,7 @@ async fn worker(
     let original_deadline = deadline;
     let deadline = deadline.min(lease_deadline);
     let result: Result<()> = async {
-        if origin.offer_record_id()!=attempt.record_id()||origin.connection_id()!=attempt.connection_id()||origin.runtime_connection_id()!=attempt.runtime_connection_id()||origin.generation()!=attempt.generation(){return Err(Error::forbidden());}
+        if !attempt.matches(&origin, &binding) {return Err(Error::forbidden());}
         if original_deadline<=Instant::now()||original_deadline>Instant::now()+Duration::from_secs(30){return Err(Error::new("invalid-request","WebRTC preparation requires a bounded original deadline"));}
         if stop.is_cancelled(){return Err(Error::new("cancelled","WebRTC preparation cancelled"));}
         if config.trickle_ice {return Err(Error::new("unsupported-media-profile","Canonical WebRTC preparation requires complete ICE in SDP"));}

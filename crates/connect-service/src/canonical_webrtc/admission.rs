@@ -139,6 +139,10 @@ impl Runtime {
             .clone();
         let attempt = owned.attempt.as_ref().ok_or_else(Error::forbidden)?.clone();
         let peer = owned.peer.as_ref().ok_or_else(Error::forbidden)?.clone();
+        let binding = owned.binding.as_ref().ok_or_else(Error::forbidden)?;
+        if !attempt.original_attempt().matches(&entry.origin, binding) {
+            return Err(Error::forbidden());
+        }
         // There is no original AuthorizedEnvelope, Store read or Core proposal
         // fence across the actual ICE/DTLS/primary-RTP wait. Dropping this wait
         // cannot discard the Backend's original SourceJob or its cleanup join.
@@ -158,7 +162,8 @@ impl Runtime {
             .map_err(denied)?;
         let store = self.media.store.clone();
         let origin = entry.origin.clone();
-        let owner = attempt.clone();
+        let lease = owned.lease.clone().ok_or_else(Error::forbidden)?;
+        let owner = lease.clone();
         let credential_for_read = credential.to_owned();
         let remaining = deadline
             .saturating_duration_since(Instant::now())
@@ -181,7 +186,7 @@ impl Runtime {
                         let proof = store.resume_native_offer_activation_authority(
                             &credential_for_read,
                             &origin,
-                            owner.original_attempt(),
+                            &owner,
                             &wait,
                         )?;
                         let read = store.native_media_read_with_peer(&origin, None, &proof)?;
@@ -246,7 +251,7 @@ impl Runtime {
             operation: if handoff_preparation {
                 entry.origin.offer_record_id().into()
             } else {
-                attempt.original_attempt().operation_id().into()
+                lease.operation_id().into()
             },
             correlation: owned.correlation.clone().ok_or_else(Error::forbidden)?,
             participant_revision: self
@@ -372,7 +377,7 @@ impl Runtime {
             // media preparation, participant mutation or SDP is repeated here.
             match self.media.store.complete_native_offer_with_peer(
                 credential,
-                attempt.original_attempt(),
+                &lease,
                 &invocation.proof,
                 &ready,
             ) {
@@ -432,7 +437,7 @@ impl Runtime {
             crate::canonical_media::source_binding_witness::emit(
                 &entry.origin,
                 &ready.bindings,
-                attempt.original_attempt().operation_id(),
+                lease.operation_id(),
                 crate::canonical_media::source_binding_witness::Phase::InitialReady,
             );
         }
