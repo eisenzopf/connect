@@ -43,6 +43,7 @@ pub(super) struct Started {
     pub(super) start: Arc<Start>,
     pub(super) controller: Arc<StreamController>,
     pub(super) lifecycle: PreparedReplacementLifecycle,
+    pub(super) accepted: Vec<String>,
     pub(super) observer: Option<Arc<data_writes::PendingObserver>>,
 }
 
@@ -275,6 +276,11 @@ impl Start {
         Ok(Arc::new(Started {
             start: self.clone(),
             controller,
+            accepted: outcome
+                .accepted
+                .iter()
+                .map(|s| s.as_str().to_owned())
+                .collect(),
             lifecycle,
             observer,
         }))

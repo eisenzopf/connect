@@ -32,6 +32,8 @@ mod owner_start_control;
 mod owner_continuation;
 mod owner_final_current;
 mod owner_cut;
+mod owner_turn;
+mod owner_observation;
 mod owner_program;
 mod owner_audio;
 mod owner_routes;
