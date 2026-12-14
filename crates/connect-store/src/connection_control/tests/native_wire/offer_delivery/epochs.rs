@@ -1,5 +1,6 @@
 use super::*;
 use connect_protocol::membership::{MemberView, MembershipAction, MembershipRequest};
+mod control_replay;
 
 fn member(f: &Fixture, index: usize) -> MemberView {
     f.store
