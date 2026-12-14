@@ -956,6 +956,7 @@ impl Store {
         // TEMP triggers belong to the SQLite connection. Enroll every writable Store
         // handle before exposing it, including handles opened before any Session is live.
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
+        authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
         authority_facts::install_triggers(&connection)?;
         // The TEMP triggers above issue connection-local DDL before an SQL

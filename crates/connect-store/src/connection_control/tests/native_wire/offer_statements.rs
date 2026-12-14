@@ -269,6 +269,12 @@ fn a_native_offer_stays_within_its_statement_budget() {
     }
     let counts = counted.expect("not counted: other tests kept writing; run this test alone");
     let (triggers, by_trigger, ran, ran_by) = trigger_bodies();
+    assert!(!by_trigger
+        .keys()
+        .any(|name| name.starts_with("connect_native_endpoint_")));
+    assert!(!ran_by
+        .keys()
+        .any(|name| name.starts_with("connect_native_endpoint_")));
     for (name, (fired, body)) in &by_trigger {
         let executed = ran_by.get(name).copied().unwrap_or(0);
         println!("trigger {fired:4} fired {body:5} statements {executed:5} executed {name}");

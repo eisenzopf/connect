@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 mod route_changes;
+pub(crate) use route_changes::install_endpoint_triggers;
 mod session_owner_changes;
 mod session_owner_commit;
 pub(crate) use session_owner_changes::install_session_owner_triggers;

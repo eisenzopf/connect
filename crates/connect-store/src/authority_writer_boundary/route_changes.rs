@@ -9,6 +9,29 @@ const INSERT_CHANGE_RTP: &str = "connect_store_pending_insert_rtp_change_v1";
 const INSERT_OUTCOME: &str = "connect_store_established_insert_outcome_v1";
 const MAX_CHANGES: usize = 16_384;
 
+/// The persistent route-change hook knows an endpoint ID, but a previously
+/// unverified endpoint has no entry to resolve its device from. Supply that
+/// tuple through the same callback, only when entering a native profile.
+/// AFTER avoids phantom changes on ignored inserts or upserts.
+pub(crate) fn install_endpoint_triggers(connection: &Connection) -> Result<()> {
+    let verified =
+        "NEW.verification_state='verified' AND NEW.transport IN ('quic','webtransport','webrtc')";
+    let stage =
+        format!("SELECT {CHANGE}('native-endpoint:' || NEW.transport, NEW.id, NEW.device_id);");
+    connection
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_insert
+         AFTER INSERT ON main.endpoints WHEN {verified}
+         BEGIN {stage} END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_native_endpoint_verify
+         AFTER UPDATE OF verification_state,device_id,transport,id ON main.endpoints
+         WHEN {verified} AND (OLD.verification_state!='verified' OR OLD.id IS NOT NEW.id
+         OR OLD.device_id IS NOT NEW.device_id OR OLD.transport IS NOT NEW.transport)
+         BEGIN {stage} END;"
+        ))
+        .map_err(|_| Error::storage())
+}
+
 impl State {
     pub(super) fn register_established_changes(
         self: &Arc<Self>,

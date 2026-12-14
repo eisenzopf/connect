@@ -1,6 +1,7 @@
 //! Verified device and endpoint facts. Bootstrap once, then suspend affected
 //! entries before commit and refresh only those keys under the existing
 //! writer. Runtime lookup never takes the Store connection.
+mod native;
 use crate::media_authorization::{established::Key, Registry};
 use crate::Store;
 use connect_protocol::{provisioning::EndpointTransport, Error, Result};
@@ -68,6 +69,7 @@ impl EndpointDirectory {
 #[derive(Default)]
 struct Entries {
     by_id: HashMap<String, Arc<VerifiedEndpoint>>,
+    native: native::Profiles,
     dependents: HashMap<Key, BTreeSet<String>>,
     suspended: HashMap<String, Arc<()>>,
 }
@@ -79,12 +81,15 @@ impl Entries {
                 .or_default()
                 .insert(value.id.clone());
         }
-        self.by_id.insert(value.id.clone(), Arc::new(value));
+        let value = Arc::new(value);
+        self.native.insert(&value);
+        self.by_id.insert(value.id.clone(), value);
     }
     fn remove(&mut self, id: &str) {
         let Some(value) = self.by_id.remove(id) else {
             return;
         };
+        self.native.remove(&value);
         for key in value.dependencies() {
             if let Some(ids) = self.dependents.get_mut(&key) {
                 ids.remove(id);
@@ -106,11 +111,16 @@ impl Index {
             return Ok(());
         };
         let mut affected = BTreeSet::new();
+        let mut entering = Vec::new();
         {
             let entries = entries.read().map_err(|_| Error::storage())?;
             for key in changes {
                 if let Some(id) = key.endpoint_id() {
                     affected.insert(id.to_owned());
+                }
+                if let Some((id, device, transport)) = key.native_endpoint() {
+                    affected.insert(id.to_owned());
+                    entering.push((id, device, transport));
                 }
                 if let Some(ids) = entries.dependents.get(key) {
                     affected.extend(ids.iter().cloned());
@@ -126,6 +136,9 @@ impl Index {
                 let ticket = Arc::new(());
                 entries.suspended.insert(id.clone(), ticket.clone());
                 pending.insert(id, ticket);
+            }
+            for (id, device, transport) in entering {
+                entries.native.suspend(id, device, transport);
             }
         }
         Ok(())
@@ -150,12 +163,17 @@ impl Index {
             {
                 continue;
             }
+            let Ok(next) = next else {
+                // Removing an unresolved member could make its sibling look
+                // unambiguous. Keep the suspension until an exact refresh.
+                tracing::error!("Endpoint refresh failed, authority withdrawn");
+                continue;
+            };
             entries.remove(&id);
             entries.suspended.remove(&id);
-            match next {
-                Ok(Some(value)) => entries.insert(value),
-                Ok(None) => {}
-                Err(_) => tracing::error!("Endpoint refresh failed, authority withdrawn"),
+            entries.native.release(&id);
+            if let Some(value) = next {
+                entries.insert(value);
             }
         }
     }

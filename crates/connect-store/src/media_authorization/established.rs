@@ -26,6 +26,14 @@ impl Key {
         (self.relation == "endpoint").then_some(&self.id)
     }
 
+    pub(crate) fn native_endpoint(&self) -> Option<(&str, &str, &str)> {
+        Some((
+            &self.id,
+            self.subject.as_deref()?,
+            self.relation.strip_prefix("native-endpoint:")?,
+        ))
+    }
+
     /// Facts a signed peer's credential binding is derived from.
     pub(crate) fn peer_binding(&self) -> bool {
         matches!(
