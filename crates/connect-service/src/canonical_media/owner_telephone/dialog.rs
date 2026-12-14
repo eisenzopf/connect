@@ -165,6 +165,16 @@ impl Dialog {
             .collect())
     }
 
+    pub(super) async fn capture(&self, line: &super::line::Line) -> Result<()> {
+        if !Arc::ptr_eq(&self.context, &line.context) || !line.current() {
+            return Err(Error::forbidden());
+        }
+        self.writer
+            .capture(line)
+            .await
+            .map_err(|_| Error::forbidden())
+    }
+
     pub(crate) fn establish(&self, line: &Arc<super::line::Line>) -> Result<()> {
         if !Arc::ptr_eq(&self.context, &line.context) {
             return Err(Error::forbidden());

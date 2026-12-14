@@ -122,10 +122,6 @@ impl Muted {
                 changed.as_mut().enable();
                 let duplex = preparation.has_duplex_io();
                 if Leg::ready_to_confirm(duplex, confirmed) {
-                    permit.current()?;
-                    if !self.audio.line.current() {
-                        return Err(Error::forbidden());
-                    }
                     break;
                 }
                 tokio::select! { biased;
@@ -152,6 +148,22 @@ impl Muted {
                         }
                     },
                 }
+            }
+            // Capture the confirmed dialog before publication. The same
+            // deadline and cancellation subscriptions bound the snapshot.
+            permit.current()?;
+            tokio::select! { biased;
+                _=permit.stop.cancelled()=>return Err(Error::forbidden()),
+                _=pair.cancel.cancelled()=>return Err(Error::forbidden()),
+                _=cancel.cancelled()=>return Err(Error::forbidden()),
+                _=&mut deadline=>return Err(Error::forbidden()),
+                _=&mut lost=>return Err(Error::forbidden()),
+                _=&mut retired=>return Err(Error::forbidden()),
+                result=dialog.capture(&self.audio.line)=>result?,
+            }
+            permit.current()?;
+            if !self.audio.line.current() {
+                return Err(Error::forbidden());
             }
         }
         Ok(Ready {

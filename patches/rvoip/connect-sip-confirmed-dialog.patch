@@ -1,0 +1,165 @@
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/dialog.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/dialog.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/dialog.rs
+@@ -0,0 +1,86 @@
++//! The host can compare an established request without obtaining the
++//! dialog handle or its private tags.
++use super::*;
++use crate::api::types::DialogIdentity;
++
++/// A comparison against the captured dialog is necessary for a re-INVITE.
++/// It cannot authorize any I/O. The host must still check active ownership.
++pub struct SipReplacementDialog {
++    context: Weak<Context>,
++    remote: Box<str>,
++}
++
++fn missing() -> RvoipError {
++    RvoipError::InvalidState("SIP replacement dialog unavailable")
++}
++
++impl SipDeviceReplacementContext {
++    /// Capture only after confirmation. The exact Session handle is checked
++    /// by the dialog adapter on both sides of the asynchronous snapshot.
++    pub async fn confirmed_dialog(
++        &self,
++        connection: &ConnectionId,
++        generation: u64,
++        call_id: &str,
++        local: &str,
++    ) -> CoreResult<SipReplacementDialog> {
++        let route = self
++            .attached_route(connection, generation)
++            .ok_or_else(missing)?;
++        let handle = route.lifecycle_handle().ok_or_else(missing)?;
++        let adapter = self.inner.adapter.upgrade().ok_or_else(missing)?;
++        let identity = adapter
++            .coordinator
++            .dialog_identity_exact(&handle)
++            .await
++            .map_err(|_| missing())?
++            .ok_or_else(missing)?;
++        self.bind_dialog(&route, connection, generation, identity, call_id, local)
++    }
++
++    pub(super) fn bind_dialog(
++        &self,
++        route: &Arc<SipOutboundRoute>,
++        connection: &ConnectionId,
++        generation: u64,
++        identity: DialogIdentity,
++        call_id: &str,
++        local: &str,
++    ) -> CoreResult<SipReplacementDialog> {
++        let current = self
++            .attached_route(connection, generation)
++            .ok_or_else(missing)?;
++        if !Arc::ptr_eq(route, &current)
++            || call_id.is_empty()
++            || local.is_empty()
++            || route.sip_call_id.as_ref() != call_id
++            || identity.call_id != call_id
++            || identity.local_tag.as_deref() != Some(local)
++        {
++            return Err(missing());
++        }
++        let remote = identity
++            .remote_tag
++            .filter(|tag| !tag.is_empty())
++            .ok_or_else(missing)?;
++        Ok(SipReplacementDialog {
++            context: Arc::downgrade(&self.inner),
++            remote: remote.into_boxed_str(),
++        })
++    }
++}
++
++impl SipReplacementDialog {
++    /// Require the exact original route, generation, context and remote tag.
++    pub fn matches(
++        &self,
++        context: &SipDeviceReplacementContext,
++        connection: &ConnectionId,
++        generation: u64,
++        remote: &str,
++    ) -> bool {
++        self.remote.as_ref() == remote
++            && self.context.ptr_eq(&Arc::downgrade(&context.inner))
++            && context.route_attached(connection, generation)
++    }
++}
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -62,6 +62,46 @@
+     assert!(route.replacement.set(inner.clone()).is_ok());
+     route.media_mapping_admitted.store(true, Ordering::Release);
+     (SipDeviceReplacementContext { inner }, route)
++}
++
++#[tokio::test]
++async fn replacement_dialog_requires_each_original_tag_and_the_same_route() {
++    use crate::api::types::DialogIdentity;
++    let (context, route) = local_route();
++    let (foreign, other) = local_route();
++    let id = &route.connection_id;
++    let generation = context.inner.pending.generation();
++    let call_id = route.sip_call_id.as_ref();
++    // A route without a captured Session handle cannot issue a proof.
++    assert!(context.confirmed_dialog(id, generation, call_id, "local").await.is_err());
++    let identity = || DialogIdentity {
++        call_id: call_id.to_owned(),
++        local_tag: Some("local".into()),
++        remote_tag: Some("remote".into()),
++    };
++    let bind = |route: &Arc<SipOutboundRoute>, identity| {
++        context.bind_dialog(route, id, generation, identity, call_id, "local")
++    };
++    assert!(bind(&other, identity()).is_err());
++    for changed in [
++        DialogIdentity { call_id: "unknown".into(), ..identity() },
++        DialogIdentity { local_tag: Some("changed".into()), ..identity() },
++        DialogIdentity { local_tag: None, ..identity() },
++        DialogIdentity { remote_tag: None, ..identity() },
++        DialogIdentity { remote_tag: Some(String::new()), ..identity() },
++    ] {
++        assert!(bind(&route, changed).is_err());
++    }
++    let dialog = bind(&route, identity()).unwrap();
++    assert!(dialog.matches(&context, id, generation, "remote"));
++    assert!(!dialog.matches(&context, id, generation, "changed"));
++    assert!(!dialog.matches(&context, id, generation + 1, "remote"));
++    assert!(!dialog.matches(&foreign, id, generation, "remote"));
++    other.cancel_route();
++    assert!(dialog.matches(&context, id, generation, "remote"));
++    route.cancel_route();
++    assert!(!dialog.matches(&context, id, generation, "remote"));
++    assert!(bind(&route, identity()).is_err());
+ }
+ 
+ #[tokio::test]
+diff --git a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+@@ -13,6 +13,8 @@
+ };
+ use tokio_util::sync::CancellationToken;
+ 
++mod dialog;
++pub use dialog::SipReplacementDialog;
+ mod final_route;
+ pub use final_route::{SipManagedRouteRole,SipManagedRouteScope,SipFinalRouteFailure,SipFinalRouteView,SipCurrentMediaRoute,SipManagedRouteResource};
+ 
+diff --git a/crates/sip/rvoip-sip/src/adapter.rs b/crates/sip/rvoip-sip/src/adapter.rs
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -53,7 +53,7 @@
+     SipInitialAnswer, SipInitialCallObservation, SipInitialParticipantContext,
+ };
+ mod device_replacement;
+-pub use device_replacement::{SipDeviceReplacementContext, SipDeviceReplacementSignal, SipManagedRouteRole,SipManagedRouteScope,SipFinalRouteFailure,SipFinalRouteView,SipCurrentMediaRoute,SipManagedRouteResource};
++pub use device_replacement::{SipReplacementDialog, SipDeviceReplacementContext, SipDeviceReplacementSignal, SipManagedRouteRole,SipManagedRouteScope,SipFinalRouteFailure,SipFinalRouteView,SipCurrentMediaRoute,SipManagedRouteResource};
+ 
+ const MAX_SIP_INBOUND_ALLOWLIST_HEADERS: usize = 32;
+ const MAX_PENDING_SIP_INBOUND_CONTEXTS: usize = 4_096;
