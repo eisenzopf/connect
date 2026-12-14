@@ -291,10 +291,12 @@ pub(super) fn record(
                     && entry.prepared.is_none()
                     && entry.selected.stream_revision.get() == out.expected_revision
                 {
-                    entry.known_revision = StreamRevision::try_from(
-                        entry.known_revision.get().max(out.stream_revision),
-                    )
-                    .map_err(|_| bad())?;
+                    entry.observe_revision(
+                        StreamRevision::try_from(
+                            entry.known_revision.get().max(out.stream_revision),
+                        )
+                        .map_err(|_| bad())?,
+                    );
                     entry.selected.stream_revision = entry.known_revision;
                 }
             }
@@ -349,7 +351,7 @@ pub(super) fn record(
     {
         return Ok(());
     }
-    entry.known_revision = StreamRevision::try_from(out.stream_revision).map_err(|_| bad())?;
+    entry.observe_revision(StreamRevision::try_from(out.stream_revision).map_err(|_| bad())?);
     if entry.prepared.is_none() {
         entry.selected.stream_revision = entry.known_revision;
     }

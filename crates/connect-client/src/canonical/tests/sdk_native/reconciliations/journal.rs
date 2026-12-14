@@ -1,8 +1,10 @@
 //! No dedicated hint or native callback: only a resumed durable operation fact.
 use super::*;
+mod blocked;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
     Normal,
+    PendingSelector,
     NoCapture,
     EqualNoCapture,
     Duplicate,
@@ -113,6 +115,7 @@ pub(super) async fn emit(
     signal: &Notify,
 ) {
     let mut queries = 0;
+    let mut parent_reads = 0;
     let mut permission_reads = 0;
     let mut late: Option<Envelope> = None;
     while let Some(request) = selections::maybe_read(reader).await {
@@ -123,7 +126,11 @@ pub(super) async fn emit(
                     signer,
                     &request,
                     true,
-                    "completed",
+                    if matches!(case, Case::PendingSelector) {
+                        "accepted"
+                    } else {
+                        "completed"
+                    },
                     super::Case::Route,
                     false,
                 )
@@ -146,6 +153,26 @@ pub(super) async fn emit(
             }
             "conversation.subscribe" => page(case, writer, reader, signer, &request).await,
             "operation.get" if request.original()["payload"]["operation_id"] == "selector" => {
+                if matches!(case, Case::PendingSelector) {
+                    assert_eq!(queries, 1);
+                    parent_reads += 1;
+                    if parent_reads == 1 {
+                        reply(
+                            writer,
+                            signer,
+                            &request,
+                            true,
+                            "accepted",
+                            super::Case::Route,
+                            false,
+                        )
+                        .await;
+                    } else {
+                        assert_eq!(parent_reads, 2);
+                        blocked::complete(writer, signer, &request).await;
+                    }
+                    continue;
+                }
                 reply(
                     writer,
                     signer,
@@ -181,12 +208,19 @@ pub(super) async fn emit(
                     current(case, 1, writer, signer, &previous).await;
                 }
                 current(case, queries, writer, signer, &request).await;
+                if matches!(case, Case::PendingSelector) {
+                    signal.notify_one();
+                }
             }
             _ => panic!(
                 "journal catch-up issued a mutation or native confirmation: {}",
                 request.kind()
             ),
         }
+    }
+    if matches!(case, Case::PendingSelector) {
+        assert_eq!(permission_reads, 1, "one authorization for this fact");
+        assert!((1..=2).contains(&parent_reads));
     }
     assert_eq!(
         queries,

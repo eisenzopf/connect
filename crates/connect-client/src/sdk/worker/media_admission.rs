@@ -136,6 +136,7 @@ mod tests {
             gates: Default::default(),
             selectors: Default::default(),
             reconciliation: None,
+            routing_waiters: Default::default(),
         };
         let inbox = media::Inbox::default();
         inbox.routes.publish(&key.connection_id, &entry);

@@ -413,7 +413,7 @@ impl<T> Operation<T> {
                 self.client.shared.retire_transition(key, &retired)?;
             }
             if selections::is_command(&key.command) {
-                self.client.shared.remember_selector(
+                let _selector = self.client.shared.remember_selector(
                     key,
                     raw_payload
                         .ok_or_else(|| Error::request(ErrorKind::Protocol, Some(key), false))?,

@@ -89,6 +89,7 @@ mod tests {
             gates: Default::default(),
             selectors: Default::default(),
             reconciliation: None,
+            routing_waiters: Default::default(),
             prepared: Some(codecs::Prepared {
                 key: key.clone(),
                 expected: 1,

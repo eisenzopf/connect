@@ -5,7 +5,7 @@ use crate::sdk::video_feedback::epochs::tests::{notice_value, selected};
 use serde_json::json;
 use std::net::UdpSocket;
 
-fn install(
+pub(super) fn install(
     cache: &mut NativeCache,
     inbox: &media::Inbox,
     id: &str,
@@ -36,6 +36,7 @@ fn install(
         gates: Default::default(),
         selectors: Default::default(),
         reconciliation: None,
+        routing_waiters: Default::default(),
     };
     inbox
         .install(
