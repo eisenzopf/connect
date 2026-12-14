@@ -30,6 +30,11 @@ fn a_second_route_committing_after_registration_keeps_the_exact_original_receipt
             )
             .unwrap();
         let batch = || f.store.session_invitation_batch(&record).unwrap().unwrap();
+        let live = f
+            .store
+            .session_invitation_delivery(&invite.session_id, &record)
+            .unwrap()
+            .unwrap();
         let checked = batch().resolve(&f.store).unwrap().remove(0);
         assert_eq!(checked, (claim.source.clone(), None));
         let resolution = || f.store.session_invitation_resolution(&checked.0).unwrap();
@@ -55,6 +60,16 @@ fn a_second_route_committing_after_registration_keeps_the_exact_original_receipt
             .unwrap();
         drop(proof);
         assert!(hint.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(
+            live.sources()[0].committed(),
+            Some(&SessionInvitationResolution::Decided(Box::new(
+                committed.clone()
+            )))
+        );
+        assert_eq!(
+            live.resolve(&f.store).unwrap(),
+            vec![(claim.source.clone(), Some(committed.clone()))]
+        );
         {
             let _busy = f.store.connection().unwrap();
             assert_eq!(

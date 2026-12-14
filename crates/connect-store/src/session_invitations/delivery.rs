@@ -47,6 +47,19 @@ impl SessionInvitationBatch {
         if !Arc::ptr_eq(&owner, &first.owner) || first.runtime != store.runtime_epoch {
             return Err(Error::forbidden());
         }
+        if first.registered.is_some() {
+            return Ok(self
+                .targets
+                .into_iter()
+                .map(|source| {
+                    let saved = match source.committed() {
+                        Some(SessionInvitationResolution::Decided(d)) => Some(d.as_ref().clone()),
+                        _ => None,
+                    };
+                    (source, saved)
+                })
+                .collect());
+        }
         let c = store.connection()?;
         let mut stmt = c
             .prepare(
@@ -93,6 +106,50 @@ impl SessionInvitationBatch {
 }
 
 impl Store {
+    /// Select only the complete live original from the activated Session.
+    /// Partial and terminal originals, and a cold start, use the durable
+    /// receipt. Neither route retains a grant for metadata or decision IO.
+    pub fn session_invitation_delivery(
+        &self,
+        session: &str,
+        record: &str,
+    ) -> Result<Option<SessionInvitationBatch>> {
+        let owner = self.require_runtime_owner()?;
+        if let Some(active) = owner.memberships.live_invitation(session, record) {
+            if active.targets.len() > MAX_TARGETS {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Invitation source capacity exceeded",
+                ));
+            }
+            let targets = active
+                .targets
+                .into_iter()
+                .map(|target| SessionInvitationSource {
+                    owner: owner.clone(),
+                    runtime: self.runtime_epoch.clone(),
+                    registered: Some(target.signal),
+                    source: target.source,
+                    participant: target.participant,
+                    identity: target.identity,
+                    epoch: target.epoch,
+                })
+                .collect();
+            return Ok(Some(SessionInvitationBatch {
+                offer: active.offer,
+                targets,
+            }));
+        }
+        let cold = self.session_invitation_batch(record)?;
+        if cold
+            .as_ref()
+            .is_some_and(|batch| batch.offer.session_id != session)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(cold)
+    }
+
     /// Recover the exact completed, member-issued invitation. A task,
     /// delegated operation or unrelated receipt never supplies a route.
     pub fn session_invitation_batch(&self, record: &str) -> Result<Option<SessionInvitationBatch>> {
@@ -137,6 +194,7 @@ impl Store {
             }
             targets.push(SessionInvitationSource {
                 owner: owner.clone(),
+                registered: None,
                 runtime: self.runtime_epoch.clone(),
                 source: row.get(0).map_err(|_| Error::storage())?,
                 participant: row.get(1).map_err(|_| Error::storage())?,

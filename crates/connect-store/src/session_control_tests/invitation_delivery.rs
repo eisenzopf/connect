@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(feature = "test-support")]
+#[path = "invitation_owner.rs"]
+mod owner;
+
 fn original(f: &Fixture) -> String {
     f.store
         .connection()

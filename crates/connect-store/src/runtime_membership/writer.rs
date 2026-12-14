@@ -166,7 +166,10 @@ impl Index {
             // Missing active entries fail closed. A failed read can never
             // install a partial audience or retain the prior generation.
             let installed = next.and_then(|value| match value {
-                Some(session) => entries.install(session, limits),
+                Some(session) => {
+                    session.install_invitation(&ticket);
+                    entries.install(session, limits)
+                }
                 None => Ok(()),
             });
             if let Some(prior) = previous {

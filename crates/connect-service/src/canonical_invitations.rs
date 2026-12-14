@@ -85,7 +85,10 @@ impl Service {
         watch: Option<&connect_store::SessionInvitationWatch>,
     ) -> Result<Box<connect_store::SessionInvitationDecisionOutcome>> {
         use connect_store::SessionInvitationResolution;
-        let receipt = if let Some(committed) = watch.and_then(|w| w.committed()) {
+        let receipt = if let Some(committed) = watch
+            .and_then(|w| w.committed())
+            .or_else(|| source.committed())
+        {
             Some(committed.clone())
         } else {
             // A cold replay or an unswitched writer has no live receipt.
