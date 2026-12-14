@@ -2,6 +2,8 @@
 //! Before exposure a dropped ticket proves no invocation took place. After
 //! exposure a missing observation is uncertain and cannot authorize retry.
 use super::*;
+#[cfg(test)]
+mod tests;
 use crate::{
     canonical_native_streams::{captured_projection, control::Armed},
     canonical_reconciliation_delivery::Listener,

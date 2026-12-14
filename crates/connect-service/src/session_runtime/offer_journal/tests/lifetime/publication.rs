@@ -1,6 +1,7 @@
 //! An actual signed preparation, writer and retained reader. Only the
 //! adapter observations are supplied by this test.
 use super::*;
+mod reconciliation;
 use crate::session_runtime::durable_sink::{DurableKeys, OperationKey};
 use connect_protocol::{
     native_streams::{Command, Intent, SelectionObservation},
