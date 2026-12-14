@@ -26,7 +26,7 @@ mod conversations;
 mod cursor;
 mod events;
 mod external_effects;
-pub use events::{SessionObservationActivity, SessionObservationSource};
+pub use events::{RuntimePublication, SessionObservationActivity, SessionObservationSource};
 mod credential_issuance;
 mod enrollment;
 pub use enrollment::{EnrollmentCredentialBinding, OwnedEnrollment};
@@ -159,7 +159,8 @@ pub use peer_authority::{
 };
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use peer_authority::{
-    RuntimeCredentialWitness, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeCredentialWitness, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness,
+    RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

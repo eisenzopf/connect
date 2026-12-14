@@ -121,6 +121,14 @@ pub(super) struct ActiveSuccessor {
 }
 
 impl NativeMediaOrigin {
+    /// Match the public observation to the immutable signed endpoint.
+    /// This does not confer a routing or publication grant.
+    pub fn runtime_successor_endpoint(&self, identity: &str, endpoint: &str, device: &str) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Runtime(active)
+            if active.endpoint.id == endpoint && active.endpoint.identity == identity
+               && active.endpoint.device == device && self.endpoint_id == endpoint)
+    }
+
     /// A negative fence for an owner-activated route. None denotes an
     /// ordinary Store-backed origin. A true result grants no media access.
     /// This path touches no file, SQLite handle or provisioning registry.

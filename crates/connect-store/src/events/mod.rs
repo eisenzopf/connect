@@ -2,6 +2,8 @@
 pub(crate) mod admission;
 mod connection_revision;
 mod journal;
+mod publications;
+pub use publications::RuntimePublication;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
 pub(crate) use journal::append_member_events;
@@ -30,6 +32,7 @@ const MAX_SNAPSHOTS: usize = 32;
 #[derive(Default)]
 pub(crate) struct Runtime {
     snapshots: Mutex<BTreeMap<String, snapshots::Cached>>,
+    publications: publications::Reader,
     snapshot_sequence: std::sync::atomic::AtomicU64,
     observations: Mutex<observations::Buffer>,
 }

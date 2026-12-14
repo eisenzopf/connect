@@ -11,6 +11,7 @@ pub(super) struct Cached {
     revision: u64,
     cursor: String,
     items: Vec<SnapshotItem>,
+    projected: Vec<usize>,
     bytes: usize,
 }
 #[derive(Serialize, Deserialize)]
@@ -63,7 +64,11 @@ pub(super) fn create_captured(
     store: &Store,
     captured: Captured,
 ) -> Result<SnapshotPage> {
-    let (revision, items, bytes, watermark) = captured;
+    let (revision, mut items, mut bytes, watermark, key) = captured;
+    let projected = store
+        .events
+        .publications
+        .merge(c, actor, key, cid, &mut items, &mut bytes)?;
     let id = format!("snap_{}", uuid::Uuid::new_v4());
     let sequence = store
         .events
@@ -87,6 +92,7 @@ pub(super) fn create_captured(
         revision,
         cursor: position(c, actor, cid, epoch, watermark)?,
         items,
+        projected,
         bytes,
     };
     // This invocation owns the frozen entry. Its first page must not depend
@@ -209,10 +215,19 @@ fn render_page(
         next: None,
         has_more: false,
     };
+    let visible_at = |index: usize| {
+        let item = &entry.items[index];
+        if let SnapshotItem::Connection(state) = item {
+            if entry.projected.binary_search(&index).is_ok() {
+                return publications::visible(c, actor, cid, state);
+            }
+        }
+        visible(c, actor, cid, item)
+    };
     let mut index = start;
     while index < entry.items.len() {
         let item = &entry.items[index];
-        if !just_captured && !visible(c, actor, cid, item)? {
+        if !just_captured && !visible_at(index)? {
             index += 1;
             continue;
         }
@@ -237,10 +252,7 @@ fn render_page(
         }
     }
     // Skip newly hidden items before deciding pagination. Do not reveal their count.
-    while !just_captured
-        && index < entry.items.len()
-        && !visible(c, actor, cid, &entry.items[index])?
-    {
+    while !just_captured && index < entry.items.len() && !visible_at(index)? {
         index += 1;
     }
     if index < entry.items.len() {
@@ -362,15 +374,15 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
     })?;
     Ok(captured.as_ref().clone())
 }
-type Captured = (u64, Vec<SnapshotItem>, usize, i64);
+type Captured = (u64, Vec<SnapshotItem>, usize, i64, i64);
 fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
-    let (revision, closed, policy): (u64, bool, String) = crate::authority_facts::one(
+    let (revision, closed, policy, key): (u64, bool, String, i64) = crate::authority_facts::one(
         c,
-        "SELECT revision,closed,policy FROM conversations WHERE id=?1",
+        "SELECT revision,closed,policy,conversation_k FROM conversations WHERE id=?1",
         params![cid],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let watermark = high_watermark(c)?;
     let mut items = vec![];
@@ -439,7 +451,7 @@ fn capture_rows(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
         }
         Ok(())
     })?;
-    Ok((revision, items, bytes, watermark))
+    Ok((revision, items, bytes, watermark, key))
 }
 /// Enumerate only the visible source-bearing facts, in snapshot order.
 /// Admission consumes their current authority footprint and source-byte budget
@@ -593,6 +605,7 @@ mod memory_diagnostic_tests {
                 revision: 2,
                 cursor: "cursor".into(),
                 items: vec![],
+                projected: vec![],
                 bytes: 123,
             },
         );
