@@ -1,0 +1,439 @@
+//! Acquire the declared scopes, recheck them, then issue one exact peer guard.
+use super::*;
+
+mod checks;
+pub(crate) use checks::checked;
+use checks::checked_for_admission;
+
+struct Checked {
+    credential_sources: credential_witness::Sources,
+    metadata: CredentialMetadata,
+    key: PeerSigningKey,
+    scopes: Vec<AuthorityScope>,
+    expires_at: i64,
+    membership: Option<crate::runtime_membership::Generation>,
+}
+
+impl Store {
+    /// Select the Session grant only at the production signed dispatcher.
+    /// A private preparation or an adapter still using the ledger must retain
+    /// its own independent checks through its original writer.
+    pub fn admit_session_offer_peer(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
+            if connection_projection::Issuer::session_route(self, intent)? {
+                return self.admit_peer_authority_scoped(
+                    request,
+                    wait,
+                    PeerAdmissionMode::SessionOffer,
+                );
+            }
+        }
+        self.admit_peer_authority(request, wait)
+    }
+
+    pub fn admit_peer_authority(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        // Only the original replacement-media admission opts into the existing
+        // bounded refusal-stage diagnostic. Clone the SAME wait/cancellation
+        // owner: no deadline, permission, retry or acquisition behavior changes.
+        let replacement_start = matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
+            if intent.offer["replacement_preparation"]["profile"].as_str()
+                == Some("connect-replacement-media-v1"));
+        let observed_wait = replacement_start.then(|| wait.clone().observe_projection());
+        self.admit_peer_authority_scoped(
+            request,
+            observed_wait.as_ref().unwrap_or(wait),
+            PeerAdmissionMode::Read,
+        )
+    }
+    pub(crate) fn admit_peer_authority_mode(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        mutation: bool,
+    ) -> Result<PeerAuthorityGuard> {
+        let mode = if mutation {
+            PeerAdmissionMode::Write
+        } else {
+            PeerAdmissionMode::Read
+        };
+        self.admit_peer_authority_scoped(request, wait, mode)
+    }
+    pub(crate) fn admit_native_offer_preflight_refusal_authority(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        self.admit_peer_authority_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::NativeOfferPreflightRefusal,
+        )
+    }
+    // These exact original replacement resource/readiness profiles reuse
+    // current source/retained Reads. Ready does not acquire a resource-Begin
+    // SQL permit; that separate constructor still accepts Allocate/Start only.
+    // Explicit mutation callers keep their actual Write mode.
+    pub(super) fn admit_peer_authority_scoped(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        mode: PeerAdmissionMode,
+    ) -> Result<PeerAuthorityGuard> {
+        self.admit_peer_scoped(request, wait, mode, None)
+    }
+    pub(super) fn admit_peer_scoped(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        mode: PeerAdmissionMode,
+        replacement: Option<runtime_replacement::Subject<'_>>,
+    ) -> Result<PeerAuthorityGuard> {
+        let replacement_resource = replacement.is_none()
+            && matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
+            if matches!(intent.offer["replacement_preparation"]["profile"].as_str(),
+                Some("connect-replacement-preparation-v1" | "connect-replacement-media-v1" | "connect-replacement-ready-v1" | "connect-replacement-public-video-ready-v1" | "connect-replacement-public-video-bridge-ready-v1")));
+        #[cfg(feature = "test-support")]
+        let observed_wait = self.peer_read_waits.wait(request, wait)?;
+        #[cfg(feature = "test-support")]
+        let wait = &observed_wait;
+        let current = |c: &Connection| -> Result<_> {
+            let Checked {
+                credential_sources,
+                metadata,
+                key,
+                mut scopes,
+                expires_at,
+                membership,
+            } = checked_for_admission(
+                self,
+                c,
+                request,
+                true,
+                replacement,
+                matches!(mode, PeerAdmissionMode::SessionOffer),
+            )?;
+            if replacement_resource {
+                let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+                    return Err(Error::forbidden());
+                };
+                let record = intent.offer["replacement_preparation"]["operation_record_id"]
+                    .as_str()
+                    .ok_or_else(Error::forbidden)?;
+                let (cid, _, _) = self.native_replacement_bookkeeping_scopes(c, record)?;
+                if !matches!(
+                    intent.offer["replacement_preparation"]["profile"].as_str(),
+                    Some(
+                        "connect-replacement-preparation-v1"
+                            | "connect-replacement-media-v1"
+                            | "connect-replacement-ready-v1"
+                            | "connect-replacement-public-video-ready-v1"
+                            | "connect-replacement-public-video-bridge-ready-v1"
+                    )
+                ) || cid != intent.conversation_id
+                {
+                    return Err(Error::forbidden());
+                }
+                scopes.extend(self.native_replacement_resource_begin_scopes(c, record)?);
+                if intent.offer["replacement_preparation"]["profile"]
+                    == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
+                {
+                    // This signed continuation records DecodedReady in the
+                    // same transaction. Hold its exact journal Record Read
+                    // alongside the original source/retained media Reads.
+                    scopes.push(AuthorityScope::record(record, AuthorityMode::Read)?);
+                }
+                scopes = AuthorityScope::merged(&scopes)?;
+            }
+            match mode {
+                PeerAdmissionMode::Read | PeerAdmissionMode::SessionOffer => {}
+                PeerAdmissionMode::Write => {
+                    scopes = scopes.iter().map(AuthorityScope::write_scope).collect();
+                }
+                PeerAdmissionMode::NativeOfferActivation => {
+                    let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+                        return Err(Error::forbidden());
+                    };
+                    // Readiness mutates this Connection. Conversation membership
+                    // and the other checked dependencies remain read-fenced.
+                    scopes.extend(native_offer_activation_scopes(intent)?);
+                }
+                PeerAdmissionMode::NativeOfferPreflightRefusal => {
+                    let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+                        return Err(Error::forbidden());
+                    };
+                    scopes.extend([
+                        AuthorityScope::conversation(
+                            &intent.conversation_id,
+                            AuthorityMode::Write,
+                        )?,
+                        AuthorityScope::connection(&intent.connection_id, AuthorityMode::Write)?,
+                    ]);
+                }
+            }
+            Ok(Checked {
+                credential_sources,
+                metadata,
+                key,
+                scopes,
+                expires_at,
+                membership,
+            })
+        };
+        let owner = self.require_runtime_owner()?;
+        let bounded_read = match (&mode, &request.command) {
+            _ if replacement.is_some() => Some("runtime-replacement"),
+            (
+                PeerAdmissionMode::NativeOfferPreflightRefusal,
+                PeerCommand::NativeConnectionOffer(_),
+            ) => Some("native-offer-preflight-refusal"),
+            (PeerAdmissionMode::Read, PeerCommand::Binding) => Some("binding"),
+            (
+                PeerAdmissionMode::Read,
+                PeerCommand::Operation(PeerOperationClaim {
+                    action: OperationAction::Get { .. },
+                    ..
+                }),
+            ) => Some("operation.get"),
+            _ => None,
+        };
+        let read_sql = || {
+            if replacement.is_some() {
+                return crate::transitions::OperationSql::snapshot(self, Some(wait));
+            }
+            if let (
+                Some("operation.get"),
+                PeerCommand::Operation(crate::PeerOperationClaim {
+                    action: OperationAction::Get { operation_id },
+                    ..
+                }),
+                Some(credential),
+            ) = (bounded_read, &request.command, request.credentials.last())
+            {
+                return crate::transitions::OperationSql::get_metadata(
+                    self,
+                    credential,
+                    operation_id,
+                    wait,
+                );
+            }
+            self.try_connection_with_wait(wait)
+                .map(crate::transitions::OperationSql::Command)
+        };
+        loop {
+            wait.check()?;
+            let guard = if let Some(command) = bounded_read {
+                let scopes = observe_peer_read_admission(command, "initial-metadata-sql", || {
+                    let c = read_sql()?;
+                    current(&c).map(|admission| admission.scopes)
+                })?;
+                observe_peer_read_admission(command, "file-authority", || {
+                    self.acquire_authority(&scopes, wait)
+                })?
+            } else {
+                // Plan once to learn which fences to hold, then check once more
+                // under them below. A plan that went stale in between retries.
+                let scopes = {
+                    let c = self.connection()?;
+                    current(&c).map(|admission| admission.scopes)?
+                };
+                self.acquire_authority(&scopes, wait)?
+            };
+            let c = match bounded_read {
+                Some(command) => {
+                    observe_peer_read_admission(command, "final-metadata-sql", read_sql)?
+                }
+                None => crate::transitions::OperationSql::Command(self.connection()?),
+            };
+            // Every fact below belongs to one committed state.
+            let admitted = crate::authority_facts::steady(&c, |tx| {
+                self.require_runtime_owner()?;
+                let Checked {
+                    credential_sources,
+                    metadata,
+                    key,
+                    scopes,
+                    expires_at,
+                    membership,
+                } = match bounded_read {
+                    Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
+                        let facts = current(tx)?;
+                        wait.check()?;
+                        Ok(facts)
+                    })?,
+                    None => current(tx)?,
+                };
+                if !self.authority_covers(&guard, &scopes) {
+                    return Ok(None);
+                }
+                let creation_id = match &request.command {
+                    PeerCommand::Conversation(PeerConversationCommand {
+                        operation:
+                            connect_protocol::Operation::Create {
+                                request_id,
+                                request: input,
+                            },
+                        candidate_cid: Some(candidate),
+                    }) => Some(
+                        crate::conversation_control::create_plan(
+                            tx,
+                            &metadata.actor,
+                            request_id,
+                            input,
+                            candidate,
+                            self,
+                        )?
+                        .0,
+                    ),
+                    _ => None,
+                };
+                if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
+                    // Unswitched adapters still own their public preparations.
+                    // Test that namespace once, under the final Connection fence.
+                    if replacement.is_none()
+                        && connection_projection::Issuer::session_route(self, intent)?
+                        && crate::connection_control::ledger_name_taken(tx, &intent.connection_id)?
+                    {
+                        return Err(Error::new(
+                            "conflict",
+                            "Connection name is already reserved",
+                        ));
+                    }
+                }
+                let native_cid = match &request.command {
+                    PeerCommand::NativeConnectionOffer(intent) => Some(&intent.conversation_id),
+                    PeerCommand::NativeStream(intent) => Some(&intent.conversation_id),
+                    _ => None,
+                };
+                let native_member = if let (Some(original), Some(_)) =
+                    (replacement.and_then(|r| r.original()), native_cid)
+                {
+                    // The signed target proved this exact epoch above.
+                    Some((original.participant.clone(), original.epoch))
+                } else if let (Some(runtime_replacement::Subject::Control(origin)), Some(_)) =
+                    (replacement, native_cid)
+                {
+                    Some((
+                        origin.participant_id().to_owned(),
+                        origin.membership_epoch(),
+                    ))
+                } else if let (Some(runtime_replacement::Subject::Offer(o)), Some(_)) =
+                    (replacement, native_cid)
+                {
+                    Some((o.participant.clone(), o.epoch))
+                } else if let Some(cid) = native_cid {
+                    let member =
+                        crate::audience::member(tx, &metadata.actor.identity_id, cid, true)?;
+                    Some((member.participant_id, member.membership_epoch))
+                } else {
+                    None
+                };
+                Ok(Some((
+                    metadata,
+                    key,
+                    expires_at,
+                    creation_id,
+                    native_member,
+                    membership,
+                    credential_sources.pin(&owner, expires_at)?,
+                )))
+            })?;
+            let Some((
+                metadata,
+                key,
+                expires_at,
+                creation_id,
+                native_member,
+                membership,
+                credential_witness,
+            )) = admitted
+            else {
+                drop(guard);
+                continue;
+            };
+            let offer_record = match replacement {
+                Some(runtime_replacement::Subject::Offer(o)) => Some(o.record.clone()),
+                Some(runtime_replacement::Subject::Control(origin)) => {
+                    Some(origin.offer_record_id().to_owned())
+                }
+                _ => None,
+            };
+            let control_audience = match replacement {
+                Some(runtime_replacement::Subject::Offer(o))
+                    if matches!(&request.command, PeerCommand::NativeStream(_)) =>
+                {
+                    o.audience.as_ref().map(Arc::downgrade)
+                }
+                _ => None,
+            };
+            let replacement = replacement.and_then(|r| r.original());
+            let successor = connection_media::SignedSuccessor::capture(
+                replacement,
+                request,
+                &metadata,
+                &key,
+                credential_witness.as_ref(),
+                &owner,
+                &guard,
+            )?;
+            let proof = PeerAuthorityGuard {
+                offer_issuer: connection_projection::Issuer::capture(request, &metadata, &key),
+                successor,
+                credential_witness,
+                membership,
+                replacement_record: replacement.map(|r| r.record.clone()),
+                offer_record,
+                control_audience,
+                native_member,
+                _owner: owner,
+                _scopes: guard,
+                metadata,
+                key,
+                expires_at,
+                request: request.clone(),
+                creation_id,
+            };
+            if !proof.current() {
+                return Err(Error::forbidden());
+            }
+            return Ok(proof);
+        }
+    }
+}
+
+fn observe_peer_read_admission<T>(
+    command: &'static str,
+    stage: &'static str,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if !tracing::enabled!(target: "connect_store::peer_admission", tracing::Level::DEBUG) {
+        return run();
+    }
+    static SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering;
+    let started = std::time::Instant::now();
+    let result = run();
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    if (elapsed_us >= 20_000 || result.is_err())
+        && SAMPLES
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 256).then_some(n + 1)
+            })
+            .is_ok()
+    {
+        let code = result
+            .as_ref()
+            .err()
+            .map_or("ok", |error| error.code.as_str());
+        tracing::debug!(target: "connect_store::peer_admission",
+            command, stage, elapsed_us, code, "Peer read admission stage");
+    }
+    result
+}
