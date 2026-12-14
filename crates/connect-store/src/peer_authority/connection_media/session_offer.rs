@@ -32,7 +32,7 @@ pub(super) struct Active {
     phase_changed: event_listener::Event,
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
-    control_held: std::sync::atomic::AtomicBool,
+    control_held: std::sync::Mutex<Option<Weak<OfferAudience>>>,
     audience: Arc<crate::OfferAudience>,
 }
 

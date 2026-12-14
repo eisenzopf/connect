@@ -152,9 +152,24 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             audience: Some(control.audience().clone()),
             ..original.clone()
         };
-        assert!(grant(&f, &request, Some(&subscription)).unwrap().is_some());
+        let resume = grant(&f, &request, Some(&subscription)).unwrap().unwrap();
+        assert!(control
+            .check_resumed(&f.store, &resume, &subscription)
+            .is_err());
         assert!(grant(&f, &signed, Some(&subscription)).is_err());
         let mut slot = control.reserve(&f.store, &proof).unwrap();
+        control
+            .check_resumed(&f.store, &resume, &subscription)
+            .unwrap();
+        assert!(control.check(&f.store, &resume).is_err());
+        assert!(control
+            .check_resumed(&f.store, &proof, &subscription)
+            .is_err());
+        let second = f.store.prepare_session_control(&proof).unwrap();
+        assert!(second
+            .check_resumed(&f.store, &resume, &subscription)
+            .is_err());
+        assert!(slot.dispatch(&second).is_err());
         assert!(slot.dispatch(&prepared).is_err());
         let mut receipt = connect_protocol::native_streams::SelectionObservation {
             command_type: command,
@@ -177,6 +192,10 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         receipt.connection_generation -= 1;
         slot.publish_selection(&control, &receipt).unwrap();
         assert!(slot.publish_selection(&control, &receipt).is_err());
+        drop(slot);
+        assert!(control
+            .check_resumed(&f.store, &resume, &subscription)
+            .is_err());
     }
     assert!(prepared.check(&f.store, &current).is_err(), "old revision");
     let updated = grant(&f, &changed, None).unwrap().unwrap();
