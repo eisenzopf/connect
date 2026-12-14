@@ -17,6 +17,20 @@ pub(super) enum NativeMediaAdmission {
         generation: u64,
     },
 }
+impl NativeMediaOrigin {
+    /// Exact historical attribution only. Never grants caller, signaling or
+    /// packet rights. Includes the issued attempt, effect and installation.
+    pub fn matches_original_offer(&self, lease: &crate::NativeOfferLease) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Offer(issued) if issued == &lease.media_binding())
+            && self.credential_epoch == 0
+            && self.rtp_credential_projection.is_none()
+            && self.offer_record_id() == lease.record_id()
+            && self.connection_id() == lease.connection_id()
+            && self.runtime_connection_id() == lease.runtime_connection_id()
+            && self.generation() == lease.generation()
+    }
+}
+
 impl NativeMediaAdmission {
     pub(super) fn record_id(&self) -> &str {
         match self {

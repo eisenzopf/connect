@@ -28,14 +28,16 @@ mod ice;
 pub(crate) use ice::ack_details as ice_ack_details;
 mod reserved_replacement;
 mod streams;
+mod witness;
 pub use reserved_replacement::ReservedReplacementVideo;
+pub use witness::OfferWitness;
 
-/// One original Store-issued attempt; the host must take custody synchronously.
+/// One original reservation. The host takes physical custody synchronously.
 /// It must not publish media or report operation success from SDP/DTLS alone.
 pub struct Preparation {
     pub store: Arc<Store>,
     pub origin: Arc<NativeMediaOrigin>,
-    pub attempt: NativeOfferLease,
+    pub attempt: OfferWitness,
     /// Immutable original offer/resource lifetime only. No domain reader may
     /// cross SDP, ICE or codec preparation; activation reacquires current Write.
     pub source: Arc<dyn ReplacementSource>,
@@ -74,7 +76,7 @@ pub trait ReplacementAttempt: Send + Sync {
 }
 #[async_trait]
 pub trait Attempt: Send + Sync {
-    fn original_attempt(&self) -> &NativeOfferLease;
+    fn original_attempt(&self) -> &OfferWitness;
     /// Release every retained originating reader after answer/refusal delivery.
     fn release_invocation(&self) {}
     /// Actual engine answer with selected stream codecs. The service checks the
@@ -221,7 +223,7 @@ impl ReplacementSource for InitialResourceSource {
 }
 #[derive(Default)]
 struct Owned {
-    lease: Option<NativeOfferLease>,
+    lease: Option<Arc<NativeOfferLease>>,
     attempt: Option<Arc<dyn Attempt>>,
     binding: Option<Arc<WebRtcPhysicalBinding>>,
     id: Option<ConnectionId>,
@@ -236,34 +238,20 @@ struct Owned {
 }
 impl Owned {
     fn lease(&self) -> Result<&NativeOfferLease> {
-        self.attempt
-            .as_ref()
-            .map(|a| a.original_attempt())
-            .or(self.lease.as_ref())
-            .ok_or_else(Error::storage)
+        self.lease.as_deref().ok_or_else(Error::storage)
     }
 }
 // Retirement retains only the original attempt identity after physical close.
 // A quarantined resource plan is single-owner Send state and must not be shared
 // merely to record an already observed retirement.
 struct Retired {
-    lease: Option<NativeOfferLease>,
-    attempt: Option<Arc<dyn Attempt>>,
+    lease: Arc<NativeOfferLease>,
     id: Option<ConnectionId>,
-}
-impl Retired {
-    fn lease(&self) -> Result<&NativeOfferLease> {
-        self.attempt
-            .as_ref()
-            .map(|attempt| attempt.original_attempt())
-            .or(self.lease.as_ref())
-            .ok_or_else(Error::storage)
-    }
 }
 struct Closed<'a>(&'a Retired);
 impl NativeOfferRuntimeObservation for Closed<'_> {
     fn observe(&self) -> Result<NativeOfferObservation> {
-        let a = self.0.lease()?;
+        let a = &self.0.lease;
         Ok(NativeOfferObservation::Retired {
             runtime_connection_id: a.runtime_connection_id().into(),
             generation: a.generation(),
@@ -385,13 +373,12 @@ impl Runtime {
                 self.media.remove_physical(id, &entry.physical_retirement);
             }
         }
-        if owned.lease().is_err() {
+        let Some(lease) = owned.lease.take() else {
             return Ok(());
-        }
+        };
         let retirement = owned.entry.as_ref().map(|e| e.physical_retirement.clone());
         let retired = Retired {
-            lease: owned.lease.take(),
-            attempt: owned.attempt.take(),
+            lease,
             id: owned.id.take(),
         };
         // Physical shutdown and absence were checked above. Drop any remaining
@@ -430,7 +417,7 @@ impl Runtime {
                 crate::runtime_retention::Kind::WebRtcRetirement,
                 move || {
                     store.settle_native_offer_cleanup_with_wait(
-                        owner.lease()?,
+                        &owner.lease,
                         &Closed(&owner),
                         &wait,
                     )
@@ -524,7 +511,7 @@ impl Runtime {
             });
         };
         // Retain the non-cloneable original lease before the first suspension.
-        owned.lease = Some(lease);
+        owned.lease = Some(Arc::new(lease));
         let remaining =
             (owned.lease()?.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         let deadline = Instant::now() + Duration::from_secs(remaining.min(30));
@@ -687,15 +674,19 @@ impl Runtime {
                 .map_err(|_| Error::forbidden())?,
         );
         owned.resource_source = Some(source.clone());
+        let witness = OfferWitness::issue(&origin, &binding, owned.lease()?)?;
         let attempt = host.start(Preparation {
             store: self.media.store.clone(),
-            origin,
-            attempt: owned.lease.take().ok_or_else(Error::storage)?,
+            origin: origin.clone(),
+            attempt: witness,
             source,
             physical: physical.lifetime.child_token(),
-            binding,
+            binding: binding.clone(),
             deadline,
         });
+        if !attempt.original_attempt().matches(&origin, &binding) {
+            return Err(Error::forbidden());
+        }
         owned.attempt = Some(attempt.clone());
         let answer = tokio::select! {
             biased;
