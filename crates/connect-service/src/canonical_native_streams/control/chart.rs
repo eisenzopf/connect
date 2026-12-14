@@ -9,6 +9,7 @@ fn intent_kind(wire: &Intent) -> Result<ControlIntent> {
     use ControlIntent::*;
     Ok(match wire.command {
         Command::End => End,
+        Command::Advertise => Advertise,
         Command::Subscribe => Subscribe,
         Command::Unsubscribe => Unsubscribe,
         Command::Update => match wire.payload["action"].as_str() {

@@ -2,9 +2,8 @@
 //! Only the adapter performs the effect. A retry sees the receipt.
 use super::*;
 use crate::{
-    canonical_media::streams::StreamInvocation,
-    canonical_native::Reply,
-    canonical_native_quality::{Invocation, Source},
+    canonical_media::streams::StreamInvocation, canonical_native::Reply,
+    canonical_native_quality::Invocation,
 };
 use connect_protocol::{native_gates::GateObservation, native_streams::CodecObservation};
 use connect_session_runtime::connection::OfferOutcome;
@@ -36,7 +35,7 @@ impl Target<'_> {
             Update::Quality(Invocation::prepare(
                 self.host,
                 a.clone(),
-                Source::Session(control),
+                metadata::Source::Session(control),
                 &self.physical,
                 self.deadline,
             )?)
