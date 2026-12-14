@@ -322,9 +322,80 @@ fn projection_advances_exactly_one_session_and_invalidates_a_stale_cut() {
         panic!("{effects:?}")
     };
     s.observe_ready(&id, &track, *generation);
-    s.project_topology("consultation", 18).unwrap();
-    assert_eq!(s.begin_cut(&id, 2), Err(CutRefusal::Changed));
+    let revoked = s.project_topology("consultation", 18).unwrap();
+    assert!(revoked.contains(&Effect::Settle {
+        original: id.clone(),
+        state: ReceiptState::Revoked
+    }));
+    assert_eq!(s.begin_cut(&id, 2), Err(CutRefusal::NotPreparing));
     assert_eq!(s.work().cut_attempts, 0);
     assert_eq!(s.issued_cut(&id), None);
-    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/prepare"));
+    assert_eq!(
+        s.move_transition(&id),
+        Some("ORCH-REPLACE/preparation-withdrawn")
+    );
+}
+
+#[test]
+fn physical_publication_advances_topology_once_without_rewriting_the_original() {
+    use connect_session_runtime::Withdrawal;
+    for (projected, lost) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut s, mut request) = fixture();
+        let id = request.original.clone();
+        let track = request.required[0].clone();
+        let participant = ParticipantId::new("alice").unwrap();
+        s.project_topology("conversation", 17).unwrap();
+        request.expected_revision = 17;
+        s.admit_replacement(request.clone()).unwrap();
+        let fx = s.reserved(&id);
+        let [Effect::Prepare { generation, .. }] = fx.as_slice() else {
+            panic!("{fx:?}")
+        };
+        s.observe_ready(&id, &track, *generation);
+        let plan = s.begin_cut(&id, 2).unwrap();
+        s.complete_cut(&plan.attempt, CutOutcome::Unpublished, 3)
+            .unwrap();
+        assert_eq!(s.topology_revision(), 17);
+        let attempt = s.begin_cut(&id, 4).unwrap().attempt;
+        if projected {
+            assert_eq!(
+                s.follow_store_cut(&plan.attempt),
+                Err(MoveError::StaleAttempt)
+            );
+            s.follow_store_cut(&attempt).unwrap();
+            s.project_topology("conversation", 18).unwrap();
+        }
+        if lost {
+            s.withdraw(&participant, Withdrawal::All, 10);
+        }
+        s.complete_cut(&attempt, CutOutcome::Published, 5).unwrap();
+        assert_eq!(s.topology_revision(), 18);
+        assert!(s.complete_cut(&attempt, CutOutcome::Published, 6).is_err());
+        assert_eq!(s.topology_revision(), 18);
+        if lost {
+            assert_eq!(s.receipt(&id).unwrap().state, ReceiptState::Revoked);
+        } else {
+            assert!(matches!(
+                s.admit_replacement(request.clone()),
+                Ok(AdmitOutcome::Replay(_))
+            ));
+            request.original = OriginalId::new("second-move").unwrap();
+            request.digest = "second-digest".into();
+            request.variant = MoveVariant::ReplaceAttachment {
+                participant,
+                old: ConnectionId::new("b").unwrap(),
+                new: ConnectionId::new("c").unwrap(),
+            };
+            assert_eq!(
+                s.admit_replacement(request.clone()),
+                Err(MoveError::StaleRevision)
+            );
+            assert!(s.attachment(request.variant.successor()).is_none());
+            request.expected_revision = 18;
+            assert!(matches!(
+                s.admit_replacement(request),
+                Ok(AdmitOutcome::Accepted(_))
+            ));
+        }
+    }
 }

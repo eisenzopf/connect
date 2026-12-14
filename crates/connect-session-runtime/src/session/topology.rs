@@ -1,5 +1,6 @@
 //! Admission, programmes and detachment of physical connections.
 use super::*;
+use connect_orchestration::typed::connection_selection::Guards;
 
 impl Session {
     /// The conversation is immutable for this Session incarnation.
@@ -16,7 +17,11 @@ impl Session {
     /// Project an authoritative topology change into this owner turn. A
     /// delayed projection cannot rebind the Session or roll its revision back.
     #[cfg(any(feature = "store-projection", test))]
-    pub fn project_topology(&mut self, conversation: &str, revision: u64) -> Result<(), MoveError> {
+    pub fn project_topology(
+        &mut self,
+        conversation: &str,
+        revision: u64,
+    ) -> Result<Vec<Effect>, MoveError> {
         if conversation.is_empty() || conversation.len() > crate::ids::MAX_ID_BYTES {
             return Err(MoveError::InvalidRequest);
         }
@@ -26,12 +31,44 @@ impl Session {
         {
             return Err(MoveError::NotPermitted);
         }
-        if revision < self.topology_revision {
+        if revision >= 9_007_199_254_740_991 {
+            return Err(MoveError::InvalidRequest);
+        }
+        if revision < self.topology_revision && (self.conversation.is_some() || self.next_cut != 0)
+        {
             return Err(MoveError::StaleRevision);
         }
         self.conversation.get_or_insert_with(|| conversation.into());
+        Ok(self.install_topology_revision(revision))
+    }
+
+    /// A caller's precondition lives through preparation. Once it becomes
+    /// stale, settle the old original in this turn. Already-issued cuts
+    /// must still learn their physical outcome and cannot be resubmitted.
+    pub(super) fn install_topology_revision(&mut self, revision: u64) -> Vec<Effect> {
+        if self.topology_revision == revision {
+            return Vec::new();
+        }
         self.topology_revision = revision;
-        Ok(())
+        let stale: BTreeSet<_> = self
+            .busy
+            .values()
+            .filter(|id| {
+                let m = &self.moves[*id];
+                matches!(m.flow.phase(), MovePhase::Reserving | MovePhase::Preparing)
+                    && !GuardValues {
+                        event_revision: Some(m.request.expected_revision),
+                        fact_revision: Some(revision),
+                        ..GuardValues::default()
+                    }
+                    .current_revision(Event::MovePublishRequest)
+            })
+            .cloned()
+            .collect();
+        stale
+            .iter()
+            .flat_map(|original| self.revoke_move(original))
+            .collect()
     }
 
     /// Admit a device attachment for a permitted participant. Its sending is

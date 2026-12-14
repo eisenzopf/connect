@@ -515,13 +515,13 @@ mod shadow {
         let carriers = Arc::new(ShadowCarriers::default());
         let (owner, slot) = projected_with(carriers.clone());
         let shadow = follow(&owner);
-        // The owner's intent record reaches the Store worker before the
-        // Store commits; that reply must not withdraw the followed move.
-        eventually("intent record carried", || {
-            carriers.durable.load(Ordering::Relaxed) >= 1
+        // The followed original already has a Store reservation. The
+        // ephemeral chart emits preparation directly, with no second intent.
+        eventually("candidate prepared without another reservation", || {
+            carriers.media.load(Ordering::Relaxed) >= 1
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(carriers.durable.load(Ordering::Relaxed), 0);
         assert_eq!(
             owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
             Some(MovePhase::Preparing)

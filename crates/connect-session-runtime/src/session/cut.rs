@@ -48,6 +48,9 @@ impl Session {
                 return Err(CutRefusal::NotReady);
             }
         }
+        if self.topology_revision >= 9_007_199_254_740_990 {
+            return Err(CutRefusal::Changed);
+        }
         let expired = guards.prepare_expired(Event::MovePreparationExpired);
         let route_generation = self
             .route_generation
@@ -123,6 +126,7 @@ impl Session {
             }
         }
         let m = self.moves.get_mut(original).expect("checked above");
+        m.projected_cut = false;
         m.plan = Some(plan.clone());
         self.scheduled.push(DeadlineChange::Disarm(
             original.clone(),
@@ -149,6 +153,20 @@ impl Session {
     /// action starts. Capture this token at that boundary, never on reply.
     pub fn issued_cut(&self, original: &OriginalId) -> Option<&CutAttempt> {
         self.moves.get(original)?.plan.as_ref().map(|p| &p.attempt)
+    }
+
+    /// The Store is the physical writer of this exact followed cut. Its
+    /// projection and its reply can arrive in either order.
+    #[cfg(feature = "store-projection")]
+    pub fn follow_store_cut(&mut self, attempt: &CutAttempt) -> Result<(), MoveError> {
+        if self.issued_cut(&attempt.original) != Some(attempt) {
+            return Err(MoveError::StaleAttempt);
+        }
+        self.moves
+            .get_mut(&attempt.original)
+            .expect("issued")
+            .projected_cut = true;
+        Ok(())
     }
 
     /// Feed the adapter's physical publication result back to its original.

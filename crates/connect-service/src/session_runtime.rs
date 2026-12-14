@@ -304,18 +304,19 @@ impl SessionRuntime {
             Err(error) => return Err(error.into()),
         };
         self.turn(slot, |s| {
-            if let Err(error) = s.project_topology(conversation, topology_revision) {
-                return (Err(error), Vec::new());
-            }
             if s.attachment(&connection)
                 .is_some_and(|a| a.participant != participant)
             {
                 return (Err(MoveError::WrongParticipant), Vec::new());
             }
-            let effects = match s.project_permit(&participant, membership_epoch) {
+            let mut effects = match s.project_topology(conversation, topology_revision) {
                 Ok(effects) => effects,
                 Err(refused) => return (Err(refused), Vec::new()),
             };
+            match s.project_permit(&participant, membership_epoch) {
+                Ok(more) => effects.extend(more),
+                Err(refused) => return (Err(refused), effects),
+            }
             match s.attach(connection, participant) {
                 Ok(_) | Err(MoveError::Conflict) => (Ok(()), effects),
                 Err(refused) => (Err(refused), effects),

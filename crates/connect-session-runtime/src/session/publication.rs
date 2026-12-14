@@ -28,6 +28,7 @@ impl Session {
         let successor = m.request.variant.successor();
         let plan = m.plan.as_ref().expect("a cut in flight carries its plan");
         let revoked = !self.connection_authorized(successor)
+            || (!self.may_send(successor) && !self.may_receive(successor))
             || (!plan.add_receivers.is_empty() && !self.may_receive(successor));
         let drain = m
             .request
@@ -74,14 +75,24 @@ impl Session {
                 MoveError::StaleAttempt
             }
         })?;
-        match step.effects {
+        // The physical publication changes topology exactly once, even if a
+        // subsequent withdrawal prevents the successor from serving.
+        let revision = if m.projected_cut {
+            self.topology_revision.max(m.request.expected_revision + 1)
+        } else {
+            self.topology_revision + 1
+        };
+        let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
-                return Ok(self.publish_revoked(original))
+                self.publish_revoked(original)
             }
-            [Command::NotifyOriginalPublication, Command::JournalSettleOriginalCut] => {}
+            [Command::NotifyOriginalPublication, Command::JournalSettleOriginalCut] => {
+                self.install_published(original, route_generation)
+            }
             _ => unreachable!("unbound publication effect"),
-        }
-        Ok(self.install_published(original, route_generation))
+        };
+        effects.extend(self.install_topology_revision(revision));
+        Ok(effects)
     }
 
     fn install_published(&mut self, original: &OriginalId, route_generation: u64) -> Vec<Effect> {
