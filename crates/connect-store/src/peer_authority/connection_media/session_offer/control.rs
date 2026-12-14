@@ -111,6 +111,14 @@ impl NativeMediaOrigin {
                 participant: self.participant_id(),
                 epoch: self.membership_epoch(),
                 subjects: active.audience.recipients(),
+                epochs: if matches!(
+                    intent(request)?.command,
+                    Command::Subscribe | Command::Unsubscribe
+                ) {
+                    Some(active.audience.original_memberships()?)
+                } else {
+                    None
+                },
             },
         )?;
         let mut scopes = active.scopes.to_vec();
@@ -176,7 +184,7 @@ impl Store {
             _ => return Err(Error::forbidden()),
         };
         let control = PreparedControl {
-            stream_revision: *active.stream_revision.get().ok_or_else(Error::forbidden)?,
+            stream_revision: active.revision()?,
             conversation: active.view.session.conversation_k,
             tenant: proof.metadata.tenant_id.clone(),
             owner: active.actor.identity_id.clone(),
@@ -252,7 +260,7 @@ impl PreparedControl {
             || intent(&proof.request)? != &self.wire
             || self.until <= crate::now()
             || self.until > proof.expires_at()
-            || active.stream_revision.get() != Some(&self.stream_revision)
+            || active.revision()? != self.stream_revision
             || !store.authority_covers(&proof._scopes, &active.scopes)
         {
             return Err(Error::forbidden());

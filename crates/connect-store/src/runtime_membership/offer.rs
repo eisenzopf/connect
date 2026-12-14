@@ -9,6 +9,7 @@ pub(crate) struct ConnectionScope<'a> {
     pub participant: &'a str,
     pub epoch: u64,
     pub subjects: &'a [String],
+    pub epochs: Option<&'a [(String, u64)]>,
 }
 
 impl Index {
@@ -30,6 +31,21 @@ impl Index {
                 participant: &offer.participant,
                 epoch: offer.epoch,
                 subjects,
+                epochs: if matches!(
+                    offer.command,
+                    crate::RuntimeConnectionCommand::Subscribe(_)
+                        | crate::RuntimeConnectionCommand::Unsubscribe(_)
+                ) {
+                    Some(
+                        offer
+                            .audience
+                            .as_ref()
+                            .and_then(|a| a.control_memberships())
+                            .ok_or_else(Error::forbidden)?,
+                    )
+                } else {
+                    None
+                },
             },
         )
     }
@@ -42,6 +58,20 @@ impl Index {
         self.resolve(scope.session, |session| {
             session.view.session.conversation_id == scope.conversation
                 && session.tenant == scope.tenant
+                && scope.epochs.is_none_or(|epochs| {
+                    scope.subjects.len() == epochs.len()
+                        && scope
+                            .subjects
+                            .iter()
+                            .zip(epochs)
+                            .all(|(identity, (id, epoch))| {
+                                session.original.get(id).is_some_and(|member| {
+                                    member.active
+                                        && member.identity == *identity
+                                        && member.epoch == *epoch
+                                })
+                            })
+                })
                 && session
                     .source
                     .as_deref()

@@ -56,16 +56,17 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         session_id: origin.session_id().into(),
         connection_id: origin.connection_id().into(),
         expected_revision: Some(1),
-        by_participant: Some(origin.participant_id().into()),
+        by_participant: None,
         payload: serde_json::json!({"reason_code":1000,"reason":"finished"}),
     };
     signed.command = PeerCommand::NativeStream(wire.clone());
     let mut changed = signed.clone();
     changed.command = PeerCommand::NativeStream(Intent {
         by_participant: Some(f.pids[0].clone()),
+        payload: serde_json::json!({"reason_code":1000,"reason":"finished","by_participant":f.pids[0]}),
         ..wire.clone()
     });
-    assert!(grant(&f, &changed, None).is_err());
+    assert!(matches!(grant(&f, &changed, None),Err(e) if e.code=="forbidden"));
     changed.command = PeerCommand::NativeStream(Intent {
         expected_revision: Some(2),
         ..wire.clone()
@@ -84,6 +85,9 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     assert!(Arc::ptr_eq(prepared.origin(), origin));
     assert!(stale_revision.check(&f.store, &current).is_err());
     assert!(prepared.expires_at() <= crate::now() + 30);
+    let held = prepared.reserve(&f.store, &current).unwrap();
+    assert!(matches!(prepared.reserve(&f.store,&current),Err(e) if e.code=="conflict"));
+    drop(held);
     let mut original = RuntimeOffer {
         command: RuntimeConnectionCommand::End(prepared.audience().request_digest()),
         tenant: prepared.tenant().into(),
@@ -134,7 +138,39 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         };
         assert!(grant(&f, &request, Some(&subscription)).unwrap().is_some());
         assert!(grant(&f, &signed, Some(&subscription)).is_err());
+        let mut slot = control.reserve(&f.store, &proof).unwrap();
+        assert!(slot.dispatch(&prepared).is_err());
+        let mut receipt = connect_protocol::native_streams::SelectionObservation {
+            command_type: command,
+            connection_id: wire.connection_id.clone(),
+            connection_generation: origin.generation(),
+            expected_revision: 1,
+            stream_revision: if command == Command::Unsubscribe {
+                2
+            } else {
+                1
+            },
+            resources_changed: false,
+            stream_bindings: None,
+        };
+        assert!(slot.publish_selection(&control, &receipt).is_err());
+        slot.dispatch(&control).unwrap();
+        assert!(slot.dispatch(&control).is_err());
+        receipt.connection_generation += 1;
+        assert!(slot.publish_selection(&control, &receipt).is_err());
+        receipt.connection_generation -= 1;
+        slot.publish_selection(&control, &receipt).unwrap();
+        assert!(slot.publish_selection(&control, &receipt).is_err());
     }
+    assert!(prepared.check(&f.store, &current).is_err(), "old revision");
+    let updated = grant(&f, &changed, None).unwrap().unwrap();
+    let two = f.store.prepare_session_control(&updated).unwrap();
+    assert_eq!(two.stream_revision(), 2);
+    let mut uncertain = two.reserve(&f.store, &updated).unwrap();
+    uncertain.dispatch(&two).unwrap();
+    drop(uncertain);
+    assert!(matches!(two.reserve(&f.store,&updated),Err(e) if e.code=="conflict"));
+    drop(updated);
     lease.retire();
     assert!(prepared.check(&f.store, &current).is_err());
     drop(current);

@@ -71,7 +71,7 @@ impl NativeMediaOrigin {
             device_id: active.view.device_id.clone(),
             generation: self.generation(),
             revision: 1,
-            stream_revision: Some(*active.stream_revision.get().ok_or_else(Error::storage)?),
+            stream_revision: Some(active.revision()?),
             state: "ready".into(),
             replaces: None,
         }))
