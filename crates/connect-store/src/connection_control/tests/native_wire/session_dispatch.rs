@@ -132,6 +132,9 @@ async fn exercise(changed: bool, activate: bool) {
         .unwrap();
     assert!(read.current());
     assert!(candidate.current());
+    // The service configures an observer for every negotiated offer, even
+    // audio-only. It must be possible while the legacy lane is unavailable.
+    f.store.native_data_writer(origin).unwrap();
     assert_eq!(read.target().connection.state, "preparing");
     let fresh = f.store.try_native_media_read(origin, None).unwrap();
     assert!(fresh.current());
@@ -225,6 +228,7 @@ async fn exercise(changed: bool, activate: bool) {
         let latest = speaker.packet_epoch();
         assert!(latest.current());
         lease.retire();
+        assert!(f.store.native_data_writer(origin).is_err());
         assert!(!stamp.current());
         assert!(f
             .store
