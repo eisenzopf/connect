@@ -4,7 +4,7 @@ use super::{durable, Arc, Open};
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{Error, Result};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     OnceLock, Weak,
 };
 use tokio_util::sync::CancellationToken;
@@ -16,6 +16,7 @@ pub(crate) struct State {
     issuer: String,
     operation: String,
     dispatched: AtomicUsize,
+    occupy: AtomicBool,
     record: OnceLock<String>,
     entered: CancellationToken,
     release: CancellationToken,
@@ -39,6 +40,12 @@ impl CatalogAckProbe {
 
     pub fn dispatches(&self) -> usize {
         self.0.dispatched.load(Ordering::Acquire)
+    }
+
+    // Occupy the actual Core lock only at this exact signed attempt.
+    // This probe does not also withhold a successful acknowledgement.
+    pub fn occupy_metadata_once(&self) {
+        self.0.occupy.store(true, Ordering::Release);
     }
 
     pub fn release(&self) {
@@ -73,14 +80,23 @@ impl crate::Service {
 
 impl Open {
     // Count dispatches at the adapter boundary even on an unexpected retry.
-    pub(crate) fn observe_catalog_call_for_test(&self, host: &Runtime) {
+    pub(crate) async fn observe_catalog_call_for_test<T>(
+        &self,
+        host: &Runtime,
+        attempt: impl std::future::Future<Output = T>,
+    ) -> T {
         let Some(probe) = host.catalog_probe.get().and_then(Weak::upgrade) else {
-            return;
+            return attempt.await;
         };
         if self.request.identity == probe.issuer && self.request.operation == probe.operation {
             probe.dispatched.fetch_add(1, Ordering::AcqRel);
+            if probe.occupy.swap(false, Ordering::AcqRel) {
+                return rvoip_core::staged_streams::test_support::with_catalog_contention(attempt)
+                    .await;
+            }
             let _ = self.attempt.catalog_probe.set(Arc::downgrade(&probe));
         }
+        attempt.await
     }
 
     pub(super) fn catalog_ack_for_test(

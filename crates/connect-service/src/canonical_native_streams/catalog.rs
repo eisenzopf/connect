@@ -44,9 +44,15 @@ impl Runtime {
             return armed.fail(self, refusal).await;
         }
         let store = self.media.store.clone();
+        let submit = || native.prepare_native_capabilities(&self.core, &id, &signed, &received);
+        #[cfg(not(feature = "test-support"))]
+        let submitted = submit();
         #[cfg(feature = "test-support")]
-        armed.open.observe_catalog_call_for_test(self);
-        let staged = match native.prepare_native_capabilities(&self.core, &id, &signed, &received) {
+        let submitted = armed
+            .open
+            .observe_catalog_call_for_test(self, async { submit() })
+            .await;
+        let staged = match submitted {
             Ok(observed) => observed,
             // All synchronous refusals precede the local adapter change.
             Err(NativeOfferError::Conflict) => {

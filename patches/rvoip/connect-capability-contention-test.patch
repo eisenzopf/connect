@@ -1,0 +1,38 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/test_support.rs b/crates/foundation/rvoip-core/src/staged_streams/test_support.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/test_support.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/test_support.rs
+@@ -112,3 +112,21 @@
+         call()
+     }
+ }
++
++// Occupy the managed lock once in this catalog invocation only. The
++// holder releases before the refused caller can first poll its signal.
++tokio::task_local! {
++    static OCCUPY_CATALOG: std::cell::Cell<bool>;
++}
++
++pub async fn with_catalog_contention<T>(attempt: impl std::future::Future<Output = T>) -> T {
++    OCCUPY_CATALOG.scope(std::cell::Cell::new(true), async {
++        let outcome = attempt.await;
++        assert!(!OCCUPY_CATALOG.with(std::cell::Cell::get), "missed declaration lock");
++        outcome
++    }).await
++}
++
++pub(crate) fn occupy_catalog() -> bool {
++    OCCUPY_CATALOG.try_with(|first| first.replace(false)).unwrap_or(false)
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/capability_disclosure.rs
+@@ -95,6 +95,9 @@
+         commit: impl FnOnce() -> T,
+     ) -> ControlResult<(T, NativeCapabilityDisclosure)> {
+         let runtime = self.participant_runtime(session)?;
++        #[cfg(feature = "test-support")]
++        let _occupied = crate::staged_streams::test_support::occupy_catalog()
++            .then(|| runtime.state.lock().unwrap_or_else(|p| p.into_inner()));
+         let state = runtime.state.try_lock().map_err(|_| busy())?;
+         let route = state
+             .routes

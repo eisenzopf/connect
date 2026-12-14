@@ -42,6 +42,9 @@ mod acknowledgement;
 mod activation;
 #[path = "behaviour/session_start_counter.rs"]
 mod activation_counter;
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_delivery_contention.rs"]
+mod contention;
 #[path = "support/canonical_native_connections/capability_quic/peer.rs"]
 mod peer;
 #[path = "behaviour/session_control_probes.rs"]
