@@ -318,18 +318,16 @@ impl Tx<'_> {
         source: Option<&OperationSource>,
     ) -> Result<Accept> {
         let source_bytes = source
-            .map(OperationSource::bound_bytes)
+            .map(|s| s.bound_bytes(intent.command))
             .transpose()?
             .unwrap_or_default();
-        let authority = source.and_then(|s| s.authority.as_ref());
+        let subjects = source.and_then(OperationSource::subjects);
+        let authority = source.and_then(OperationSource::replacement);
         let video = authority
             .and_then(|a| a.video.as_deref())
             .map(crate::VideoReservation::encode)
             .transpose()?;
         let source_bytes = source_bytes + video.as_ref().map_or(0, Vec::len);
-        if authority.is_some() && intent.command != Command::ConnectionReplace {
-            return Err(Error::Invalid("replacement authority on another command"));
-        }
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
         check_reserve(intent.command, intent.terminal_reserve)?;
@@ -370,9 +368,9 @@ impl Tx<'_> {
                 source.map(|s| s.session_id.as_str()),
                 source.and_then(|s| s.connection_id.as_deref()),
                 source.and_then(|s| s.expected_revision),
-                authority.map(|a| a.actor_participant_id.as_str()),
-                authority.map(|a| a.actor_epoch),
-                authority.map(|a| a.initiator_identity.as_str()),
+                subjects.map(|s|s.0),
+                subjects.map(|s|s.1),
+                subjects.map(|s|s.2),
                 authority.map(|a| a.retained_identity.as_str()),
                 authority.map(|a| a.retained_connection_id.as_str()),
                 authority.and_then(|a| a.candidate_connection_id.as_deref()),

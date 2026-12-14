@@ -60,7 +60,7 @@ pub(crate) fn replacement_source(
     record
         .source
         .as_deref()
-        .and_then(|source| source.authority.as_ref().map(|scope| (source, scope)))
+        .and_then(|source| source.replacement().map(|scope| (source, scope)))
         .ok_or(durable::Error::Invalid(
             "missing original replacement authority",
         ))
