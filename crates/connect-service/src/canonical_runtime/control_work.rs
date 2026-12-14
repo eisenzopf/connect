@@ -232,16 +232,23 @@ impl Runtime {
             Poll::Pending => Err(Error::storage()),
         }
     }
-    pub(crate) fn spawn_native_control(
-        self: &Arc<Self>,
-        worker: impl Future<Output = ()> + Send + 'static,
-    ) -> Result<()> {
-        let mut work = self.work.lock().map_err(|_| Error::storage())?;
+    /// Every admission site shares this set. A different peer may collect
+    /// a failed custodian before shutdown can observe it. Never acknowledge
+    /// that attempted retirement or erase the failed drain.
+    pub(crate) fn reap_control_work(&self, work: &mut tokio::task::JoinSet<()>) {
         while let Some(result) = work.try_join_next() {
             if result.is_err() {
                 self.retirement_failed.store(true, Ordering::Release);
             }
         }
+    }
+
+    pub(crate) fn spawn_native_control(
+        self: &Arc<Self>,
+        worker: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<()> {
+        let mut work = self.work.lock().map_err(|_| Error::storage())?;
+        self.reap_control_work(&mut work);
         if self.stop.is_cancelled()
             || work.len() >= self.media.store.limits().connections.saturating_mul(2)
         {
@@ -265,11 +272,7 @@ impl Runtime {
         // in an otherwise idle runtime. Pending controls keep their original
         // custody; neither observation nor cleanup may cancel or replace them.
         if let Ok(mut work) = self.work.try_lock() {
-            while let Some(result) = work.try_join_next() {
-                if result.is_err() {
-                    self.retirement_failed.store(true, Ordering::Release);
-                }
-            }
+            self.reap_control_work(&mut work);
         }
         if self.control_polls.failed.load(Ordering::Acquire) {
             self.retirement_failed.store(true, Ordering::Release);

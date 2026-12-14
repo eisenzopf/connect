@@ -185,7 +185,7 @@ impl crate::Service {
         {
             return;
         }
-        while work.try_join_next().is_some() {}
+        runtime.reap_control_work(&mut work);
         if work.len() >= self.store.limits().connections {
             return;
         }

@@ -58,7 +58,7 @@ impl Service {
         let Ok(mut work) = runtime.work.lock() else {
             return;
         };
-        while work.try_join_next().is_some() {}
+        runtime.reap_control_work(&mut work);
         if stop.is_cancelled() || work.len() >= self.store.limits().connections {
             return;
         }
@@ -115,7 +115,7 @@ impl Service {
                 let Ok(mut work) = runtime.work.lock() else {
                     return;
                 };
-                while work.try_join_next().is_some() {}
+                runtime.reap_control_work(&mut work);
                 if stop.is_cancelled() || work.len() >= service.store.limits().connections {
                     continue;
                 }

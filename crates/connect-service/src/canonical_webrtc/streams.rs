@@ -253,7 +253,7 @@ impl Runtime {
         let runtime = self.clone();
         {
             let mut work = self.work.lock().map_err(|_| Error::storage())?;
-            while work.try_join_next().is_some() {}
+            self.reap_control_work(&mut work);
             if self.stop.is_cancelled()
                 || work.len() >= self.media.store.limits().connections.saturating_mul(2)
             {

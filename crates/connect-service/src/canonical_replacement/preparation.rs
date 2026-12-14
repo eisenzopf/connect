@@ -222,7 +222,7 @@ impl Runtime {
             root.handle.cancel();
             return;
         };
-        while work.try_join_next().is_some() {}
+        self.reap_control_work(&mut work);
         let native_custody = matches!(
             &started.lifecycle,
             super::webrtc::ReplacementLifecycle::Native(_)

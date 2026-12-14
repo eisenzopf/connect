@@ -162,7 +162,7 @@ impl Runtime {
             jobs.remove(&record);
             return;
         };
-        while work.try_join_next().is_some() {}
+        self.reap_control_work(&mut work);
         let runtime = self.clone();
         let job = Job {
             runtime: Arc::downgrade(self),
