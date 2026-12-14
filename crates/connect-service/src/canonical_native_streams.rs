@@ -1,6 +1,7 @@
 //! Native controls retain exact wire intent and owned effect custody.
 mod subscription_resources;
 pub(crate) mod control;
+pub(crate) mod end;
 use connect_protocol::{
     native_streams::{Command, Intent},
     Error, Result,
@@ -344,6 +345,11 @@ impl Runtime {
         credential: String,
         tx: tokio::sync::oneshot::Sender<Result<crate::canonical_native::Reply>>,
     ) {
+        if a.envelope().kind()=="connection.end"
+            && proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
+            let _=tx.send(self.session_end(a,physical,&credential).await);
+            return;
+        }
         let native = match self.native_adapter(physical.binding.transport()) {
             Ok(native) => native,
             Err(error) => {

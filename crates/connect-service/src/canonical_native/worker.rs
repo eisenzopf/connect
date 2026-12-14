@@ -84,6 +84,15 @@ impl Runtime {
         }
 
         let succeeded = outcome.is_ok();
+        let end_custody = lease.as_ref().and_then(|offer| {
+            if !matches!(&offer.lease, Attempt::Session(_)) {
+                return None;
+            }
+            offer
+                .retirement
+                .clone()
+                .map(crate::canonical_native_streams::end::Custody)
+        });
         let _ = tx.send(outcome);
         // No idle original command/reader survives negotiation or durable commit.
         let Some(OfferCustody {
@@ -96,24 +105,52 @@ impl Runtime {
         };
         let id = ConnectionId::from_string(lease.runtime_id().to_owned());
         let mut cleanup_cutoff = None;
+        let mut explicit_end = None;
         if succeeded {
-            self.follow_native_offer(
-                &native,
-                &id,
-                &physical,
-                cancellation.as_ref(),
-                retirement_notice.as_ref(),
-            )
-            .await;
-            self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+            loop {
+                self.follow_native_offer(
+                    &native,
+                    &id,
+                    &physical,
+                    cancellation.as_ref(),
+                    retirement_notice.as_ref(),
+                )
+                .await;
+                self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+                let Some(mut claim) = end_custody.as_ref().and_then(|c| c.0.end.take()) else {
+                    break;
+                };
+                if !native.is_connection_live(&id)
+                    || cancellation
+                        .as_ref()
+                        .is_some_and(|stop| stop.is_cancelled())
+                    || claim.begin(&self, &physical).is_err()
+                {
+                    continue;
+                }
+                if self
+                    .core
+                    .end_connection(id.clone(), rvoip_core::adapter::EndReason::Normal)
+                    .await
+                    .is_ok()
+                {
+                    explicit_end = Some(claim);
+                    break;
+                }
+                // A rejected/ambiguous call never becomes a positive End
+                // receipt. Retain an existing live physical owner until
+                // an independent lifetime or shutdown signal.
+            }
         }
+        drop(end_custody);
         // Actual end is scoped to this Core route. An unconfirmed drain keeps
         // custody/quota; no other Connection or the physical peer is closed.
         let mut end_refusal_logged = false;
         let mut retirement_attempt = 0_u64;
         loop {
             self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
-            if native.is_connection_live(&id)
+            if explicit_end.is_none()
+                && native.is_connection_live(&id)
                 && retirement_notice.as_ref().is_some_and(|ours| {
                     self.media
                         .entry(&id)
@@ -164,6 +201,9 @@ impl Runtime {
                     operation.released(&self, fact.as_ref()).await?;
                     if let Some(notice) = &retirement_notice {
                         notice.committed();
+                    }
+                    if let (Some(claim), Some(fact)) = (explicit_end.take(), fact) {
+                        claim.released(fact);
                     }
                     break;
                 }
