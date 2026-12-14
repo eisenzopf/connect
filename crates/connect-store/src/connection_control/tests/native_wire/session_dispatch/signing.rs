@@ -18,9 +18,29 @@ fn check(f: &Fixture, request: &PeerAuthorityRequest, expected: Option<&str>) {
                 assert!(proof.current());
                 assert_eq!(proof.key_id(), request.key_id);
                 assert_eq!(proof.native_member().is_some(), !binding);
+                assert_eq!(proof.admitted_session_offer(), !binding);
             }
         }
     }
+}
+
+#[test]
+fn session_offer_routing_is_bound_to_the_admission_not_the_offer_fields() {
+    let f = Fixture::new();
+    let request = f.native_request_for(1, 600, "dispatch");
+    let admit = || {
+        f.store
+            .admit_session_offer_peer(&request, &AuthorityWait::new(Duration::from_secs(3)))
+            .unwrap()
+    };
+    let initial = admit();
+    assert!(!initial.admitted_session_offer());
+    drop(initial);
+    let writer = open(&f);
+    f.store.bind_session_writer(&writer).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    assert!(admit().admitted_session_offer());
+    assert!(!f.admit(&request).admitted_session_offer());
 }
 
 #[test]
