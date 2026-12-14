@@ -62,6 +62,7 @@ pub struct CanonicalRuntimeSnapshot {
     pub replacement_preparations: usize,
 }
 pub(crate) struct Runtime {
+    pub(crate) model: crate::RuntimeModel,
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
@@ -280,12 +281,14 @@ impl Runtime {
         Self::with_control_owners(
             store,
             Arc::new(crate::orchestration_owner::ControlOwners::default()),
+            crate::RuntimeModel::compiled(),
             false,
         )
     }
     pub(crate) fn with_control_owners(
         store: Arc<connect_store::Store>,
         control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+        model: crate::RuntimeModel,
         native_session_observe_owner: bool,
     ) -> Result<Arc<Self>> {
         let limits = store.limits();
@@ -369,6 +372,7 @@ impl Runtime {
         let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
             .map_err(|_| Error::storage())?;
         Ok(Arc::new(Self {
+            model,
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
             replacer: std::sync::OnceLock::new(),

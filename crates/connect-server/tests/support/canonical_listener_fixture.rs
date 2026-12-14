@@ -266,6 +266,7 @@ impl Fixture {
         let mut limits = old.limits;
         limits.connections = connections;
         let mut config = CanonicalServerConfig {
+            orchestration_model: None,
             ephemeral_bootstrap_directory: None,
             https: Vec::new(),
             webrtc: None,

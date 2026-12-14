@@ -143,6 +143,7 @@ pub(crate) fn open_and_recover(
 /// Start the Session owner with the replace path routed in. Call on the
 /// service's tokio runtime; re-holds are applied before the owner exists.
 pub(crate) fn start_owner(
+    model: crate::RuntimeModel,
     store: Arc<Store>,
     durable: Arc<durable::Durable>,
     rehold: &[connect_session_runtime::recovery::Rehold],
@@ -175,7 +176,7 @@ pub(crate) fn start_owner(
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),
     });
-    let owner = SessionRuntime::start(32, 1024, carriers, stop);
+    let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop);
     let replacer = Arc::new(Replacer::new(owner.clone(), replace));
     (owner, replacer)
 }
@@ -194,8 +195,13 @@ mod tests {
         assert!(recovered.closed.is_empty());
         assert!(recovered.rehold.is_empty());
         let stop = CancellationToken::new();
-        let (owner, replacer) =
-            start_owner(store.clone(), durable, &recovered.rehold, stop.clone());
+        let (owner, replacer) = start_owner(
+            crate::RuntimeModel::compiled(),
+            store.clone(),
+            durable,
+            &recovered.rehold,
+            stop.clone(),
+        );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));
         stop.cancel();
     }

@@ -250,6 +250,7 @@ impl Runtime {
                     .unwrap_or_else(|p| p.into_inner()),
             );
             let (owner, replacer) = crate::session_runtime::replace_wiring::start_owner(
+                self.model,
                 self.media.store.clone(),
                 self.durable.clone(),
                 &rehold,

@@ -24,11 +24,15 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod datagram_io;
+mod model;
 use datagram_io::DatagramIo;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanonicalServerConfig {
+    /// Chart distributed with this release. Embedded hosts may omit the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_model: Option<PathBuf>,
     #[serde(default)]
     pub network_profile: connect_protocol::native_network::NativeNetworkProfile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +98,11 @@ impl CanonicalServerConfig {
         ] {
             if p.is_relative() {
                 *p = path.parent().unwrap_or(Path::new(".")).join(&*p);
+            }
+        }
+        if let Some(chart) = &mut value.orchestration_model {
+            if chart.is_relative() {
+                *chart = path.parent().unwrap_or(Path::new(".")).join(&*chart);
             }
         }
         if let Some(directory) = &mut value.ephemeral_bootstrap_directory {
@@ -327,6 +336,7 @@ impl RunningCanonicalServer {
             "Message injection requires protected hosting configuration"
         );
         config.validate()?;
+        let chart = model::load(config.orchestration_model.as_deref()).await?;
         let webrtc_host = config
             .webrtc
             .as_ref()
@@ -416,7 +426,7 @@ impl RunningCanonicalServer {
         let service = Service::with_runtime(store.clone(), runtime);
         service.install_canonical_assurance(config.user_assurance.clone())?;
         service
-            .install_canonical_runtime_with_session_owner(config.native_session_observe_owner)?;
+            .install_canonical_runtime_with_model(chart, config.native_session_observe_owner)?;
         let media_diagnostics = service
             .canonical_runtime_media_diagnostics()
             .context("Canonical Core media diagnostics unavailable")?;

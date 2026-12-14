@@ -89,6 +89,7 @@ impl Host {
         let mut limits = old.limits;
         limits.connections = 16;
         let config = CanonicalServerConfig {
+            orchestration_model: None,
             ephemeral_bootstrap_directory: None,
             https: Vec::new(),
             webrtc: None,

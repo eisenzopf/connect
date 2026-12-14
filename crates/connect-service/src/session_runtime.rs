@@ -196,9 +196,19 @@ impl Projections {
 }
 
 impl SessionRuntime {
-    /// Create the owner and start its four lane workers and its timer on the
-    /// current tokio runtime. Workers stop when `stop` is cancelled.
+    #[cfg(test)]
     pub(crate) fn start(
+        shards: usize,
+        receipt_capacity: usize,
+        carriers: Arc<dyn Carriers>,
+        stop: CancellationToken,
+    ) -> Arc<Self> {
+        Self::with_model(crate::RuntimeModel::compiled(), shards, receipt_capacity, carriers, stop)
+    }
+
+    /// Start the lane workers and shard timers on the current Tokio runtime.
+    pub(crate) fn with_model(
+        model: crate::RuntimeModel,
         shards: usize,
         receipt_capacity: usize,
         carriers: Arc<dyn Carriers>,
@@ -209,7 +219,7 @@ impl SessionRuntime {
         let (store_tx, store_rx) = unbounded_channel();
         let (notice_tx, notice_rx) = unbounded_channel();
         let depths = Arc::new(Depths::default());
-        let runtime = Runtime::new(shards, receipt_capacity);
+        let runtime = Runtime::with_model(model, shards, receipt_capacity);
         let this = Arc::new(Self {
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
             runtime,

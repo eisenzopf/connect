@@ -26,6 +26,23 @@ file. Invalid/expired signing material is refused before installation recovery o
 binding. The signing-key deadline closes the endpoint and owned peers and marks
 the intake failed; changing keys requires an explicitly configured restart.
 
+### Session model at startup
+
+Fresh canonical installations place `connect.yaml` alongside `server.toml`.
+The `orchestration_model` path resolves relative to that TOML file. Before
+opening the installation, recovering operations or binding the listener, the
+server checks the file against the exact bytes that generated the typed
+orchestration tables. An unreadable or changed file stops startup. Distribute
+the chart and executable from the same build. Rule changes require rebuilding
+the typed tables, reviewing the resulting transitions and restarting.
+
+An embedded host can use `RuntimeModel::from_yaml` and
+`Service::install_canonical_runtime_with_model` to supply the same checked
+model. With no path configured, the server selects the embedded chart used by
+the library. `Service::canonical_runtime_model` exposes the installed release
+and SHA-256. This selection establishes model identity. Command coverage is
+tracked separately in the [migration plan](session-runtime-migration-plan.html).
+
 ### Native Session handoff ownership
 
 Set `native_session_observe_owner = true` in the protected server TOML to enroll

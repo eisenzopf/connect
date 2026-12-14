@@ -45,6 +45,7 @@ impl Harness {
         let signing = temp.path().join("canonical-server.der");
         std::fs::write(&signing, key.serialize_der()).unwrap();
         let server = RunningCanonicalServer::start(CanonicalServerConfig {
+            orchestration_model: None,
             ephemeral_bootstrap_directory: None,
             https: Vec::new(),
             webrtc: None,

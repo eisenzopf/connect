@@ -71,9 +71,10 @@ mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
 mod canonical_invitations;
 pub(crate) mod orchestration_owner;
-// Observation-only projection (RT-6 step 2); the decision moves in step 4.
 #[allow(dead_code)]
 mod session_runtime;
+pub use connect_orchestration::compiler::MODEL_YAML;
+pub use connect_session_runtime::RuntimeModel;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
 #[cfg(test)]
 mod canonical_session_decisions;
@@ -217,6 +218,18 @@ impl Service {
         &self,
         native_session_observe_owner: bool,
     ) -> Result<()> {
+        self.install_canonical_runtime_with_model(
+            RuntimeModel::compiled(),
+            native_session_observe_owner,
+        )
+    }
+
+    /// Install the chart validated at startup. All Sessions share one release.
+    pub fn install_canonical_runtime_with_model(
+        &self,
+        model: RuntimeModel,
+        native_session_observe_owner: bool,
+    ) -> Result<()> {
         if self.canonical_runtime.get().is_some() {
             return Err(Error::new(
                 "conflict",
@@ -226,6 +239,7 @@ impl Service {
         let runtime = canonical_runtime::Runtime::with_control_owners(
             self.store.clone(),
             self.control_owners.clone(),
+            model,
             native_session_observe_owner,
         )?;
         self.canonical_runtime
@@ -235,6 +249,11 @@ impl Service {
             runtime.ensure_session_codec_worker()?;
         }
         Ok(())
+    }
+
+    /// The immutable chart installed for live Session decisions.
+    pub fn canonical_runtime_model(&self) -> Option<RuntimeModel> {
+        self.canonical_runtime.get().map(|runtime| runtime.model)
     }
     /// Protected startup composition only. Registration creates no Endpoint,
     /// principal, route or Session grant. Public commands cannot call this hook.
