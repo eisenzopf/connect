@@ -2,6 +2,7 @@
 mod custody;
 mod refusal;
 mod retirement;
+mod target;
 mod transport;
 pub(crate) mod workers;
 use crate::{
@@ -324,40 +325,20 @@ impl Runtime {
         registration: Option<&workers::Registration>,
     ) -> Result<()> {
         let cancellation = registration.map(workers::Registration::cancellation);
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-preparation-v1"
-        {
-            let result = tokio::task::spawn_blocking(move || self.allocate_session_target(&a, &physical))
-                .await.map_err(|_| Error::storage()).and_then(|r| r);
-            let _ = tx.send(result);
-            return Ok(());
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-media-v1"
-        {
-            let original: OriginalWorker<'_, ()> =
-                Box::pin(self.session_target_worker(a, physical, tx));
-            return original.await;
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
-        {
-            let outcome=self.session_public_video_ready(&a,&physical);
-            let _ = tx.send(outcome);
-            return Ok(());
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == connect_protocol::webrtc_public_video_phase::READY_PROFILE
-        {
-            let outcome = self.session_public_video_ready(&a,&physical);
-            let _ = tx.send(outcome);
-            return Ok(());
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-ready-v1"
-        {
-            let outcome = self.session_target_ready(&a, &physical);
-            let _ = tx.send(outcome);
+        if let Some(marker)=a.envelope().original()["payload"].get("replacement_preparation"){
+            let outcome=match target::classify(marker){
+                Ok(target::Step::Allocate) => tokio::task::spawn_blocking(move || {
+                    self.allocate_session_target(&a, &physical)
+                }).await.map_err(|_|Error::storage()).and_then(|r|r),
+                Ok(target::Step::Media) => {
+                    let original:OriginalWorker<'_,()>=Box::pin(self.session_target_worker(a,physical,tx));
+                    return original.await;
+                }
+                Ok(target::Step::VideoReady)=>self.session_public_video_ready(&a,&physical),
+                Ok(target::Step::Ready)=>self.session_target_ready(&a,&physical),
+                Err(error)=>Err(error),
+            };
+            let _=tx.send(outcome);
             return Ok(());
         }
         if physical.binding.transport() == rvoip_core::Transport::WebSocket {
@@ -599,19 +580,6 @@ impl Runtime {
         registration: Option<&workers::Registration>,
         invocation_stop: &tokio_util::sync::CancellationToken,
     ) -> Result<Reply> {
-        if a.envelope().original()["payload"]
-            .get("replacement_preparation")
-            .is_some()
-        {
-            if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-                == "connect-replacement-media-v1"
-            {
-                return self.start_native_replacement(a, physical, credential).await;
-            }
-            return self
-                .allocate_native_replacement(a, physical, credential)
-                .await;
-        }
         let authority = a
             .authority::<StoreInvocationAuthority>()
             .ok_or_else(Error::forbidden)?;
