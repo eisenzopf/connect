@@ -166,6 +166,7 @@ pub(crate) struct SessionRuntime {
     /// with the attachment so a switched command authorizes from memory, and
     /// the public connection ID each runtime attachment answers to.
     owners: std::sync::Mutex<Projections>,
+    joins: terminal::Joins,
     publications: publications::Publications,
 }
 
@@ -239,6 +240,7 @@ impl SessionRuntime {
             agreement: Default::default(),
             status: Default::default(),
             owners: Default::default(),
+            joins: Default::default(),
             publications: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
@@ -390,7 +392,7 @@ impl SessionRuntime {
         if release {
             // A simultaneous terminal command can close the slot first.
             // Its generation check prevents either side touching a successor.
-            match self.close(slot) {
+            match self.retire_slot(slot, true) {
                 Ok(()) | Err(RuntimeError::Stale) => {}
                 Err(error) => return Err(error),
             }
@@ -484,6 +486,10 @@ impl SessionRuntime {
 
     /// End and remove a Session; its fences and settlements are routed.
     pub(crate) fn close(&self, slot: SlotRef) -> Result<(), RuntimeError> {
+        self.retire_slot(slot, false)
+    }
+
+    fn retire_slot(&self, slot: SlotRef, observed: bool) -> Result<(), RuntimeError> {
         let (effects, changed) = self.runtime.close_with_deadline(slot)?;
         self.owners
             .lock()
@@ -494,6 +500,7 @@ impl SessionRuntime {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
+        self.joins.retired(slot, observed);
         Ok(())
     }
 

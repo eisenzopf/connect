@@ -3,6 +3,33 @@
 //! owner until its physical result arrives. The writer keeps its own work.
 use super::*;
 use std::{collections::HashMap, sync::Mutex};
+use tokio::sync::oneshot;
+
+/// At most one live teardown waiter per exact slot generation. No
+/// registration survives the slot or follows a reusable public name.
+#[derive(Default)]
+pub(super) struct Joins(Mutex<HashMap<SlotRef, oneshot::Sender<()>>>);
+
+impl Joins {
+    pub(super) fn retired(&self, slot: SlotRef, observed: bool) {
+        let sender = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&slot);
+        if let Some(sender) = sender.filter(|_| observed) {
+            let _ = sender.send(());
+        }
+    }
+}
+
+pub(crate) struct Release(oneshot::Receiver<()>);
+
+impl Release {
+    pub(crate) async fn joined(self) -> Result<(), RuntimeError> {
+        self.0.await.map_err(|_| RuntimeError::Stale)
+    }
+}
 
 type Named = (SlotRef, OriginalId);
 
@@ -53,6 +80,32 @@ impl Drop for Ticket {
 }
 
 impl SessionRuntime {
+    /// Install the waiter in the same owner turn that withdraws routes.
+    /// A forced directory close drops it without confirming the physical
+    /// attempt. The original slot can only complete through can_release.
+    pub(crate) fn fence_and_join(
+        &self,
+        slot: SlotRef,
+        conversation: &str,
+    ) -> Result<Release, RuntimeError> {
+        self.turn(slot, |s| {
+            if s.conversation() != Some(conversation) {
+                return (Err(RuntimeError::Stale), Vec::new());
+            }
+            let effects = s.end();
+            if effects.is_empty() {
+                return (Err(RuntimeError::Stale), effects);
+            }
+            let (sender, receiver) = oneshot::channel();
+            self.joins
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(slot, sender);
+            (Ok(Release(receiver)), effects)
+        })?
+    }
+
     pub(crate) fn recovery_page(
         &self,
         cursor: connect_session_runtime::ResidentCursor,
