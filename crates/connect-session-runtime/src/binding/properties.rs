@@ -59,10 +59,15 @@ fn tenant(i: u64) -> TenantId {
 
 fn random_binding(r: &mut Rng, now: u64) -> Binding {
     // Small pools so subjects are shared and revocations hit several holders.
-    let tenant = tenant(r.below(2));
+    let t = r.below(2);
+    let i = r.below(4);
     Binding {
-        tenant,
-        identity: IdentityId::new(format!("i{}", r.below(4))).unwrap(),
+        tenant: tenant(t),
+        identity: IdentityId::new(format!("i{i}")).unwrap(),
+        keys: DurableKeys {
+            tenant: t as i64 + 1,
+            principal: i as i64 + 1,
+        },
         credential: CredentialId::new(format!("c{}", r.below(6))).unwrap(),
         key: KeyId::new(format!("k{}", r.below(6))).unwrap(),
         device: DeviceId::new(format!("d{}", r.below(5))).unwrap(),

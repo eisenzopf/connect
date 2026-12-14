@@ -8,6 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Create an identity with its connect-durable keys, assigned at creation.
+pub(crate) fn identity(store: &Store, alias: &str) -> Result<connect_protocol::Identity> {
+    let identity = store.create_identity(alias)?;
+    connect_service::provision_identity_durable_keys_offline(store, &identity.id)?;
+    Ok(identity)
+}
+
 pub fn private_directory(path: &Path) -> Result<()> {
     fs::create_dir(path).context("Create new private state directory")?;
     #[cfg(unix)]
@@ -77,7 +84,7 @@ fn initialize_profile(
         &directory.join("private-key.der"),
         &generated.signing_key.serialize_der(),
     )?;
-    let operator = store.create_identity("operator")?;
+    let operator = identity(&store, "operator")?;
     let expiry = chrono::Utc::now().timestamp() + 30 * 24 * 60 * 60;
     let key = store.issue(&operator.id, Scope::operator(), expiry)?;
     let config = |key: connect_store::IssuedCredential, identity_id: String| ClientConfig {
@@ -94,8 +101,8 @@ fn initialize_profile(
         toml::to_string_pretty(&config(key, operator.id))?.as_bytes(),
     )?;
     if example {
-        let app = store.create_identity("reviews")?;
-        let agent = store.create_identity("agent")?;
+        let app = identity(&store, "reviews")?;
+        let agent = identity(&store, "agent")?;
         let app_key = store.issue(&app.id, Scope::messaging(vec![agent.id.clone()]), expiry)?;
         let agent_key = store.issue(&agent.id, Scope::messaging(vec![app.id.clone()]), expiry)?;
         private_write(

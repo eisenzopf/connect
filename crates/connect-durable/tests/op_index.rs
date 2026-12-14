@@ -236,6 +236,7 @@ async fn accepts(path: &Path, ids: Ids, owners: &[PrincipalKey], meter: bool, fr
                     session: None,
                     terminal_reserve: Some(2),
                     expires_at: None,
+                    journal: None,
                 })
                 .map(accepted)
             })

@@ -1,0 +1,175 @@
+//! The submit is built from memory: the caller's binding and the owner's
+//! projection of attached connections. A command naming connections the
+//! owner does not hold, or holds for another identity, is refused.
+use super::*;
+use crate::session_runtime::durable_sink::Finish;
+use crate::session_runtime::{SessionRuntime, ShadowCarriers};
+use connect_protocol::transitions::TransitionCommand;
+use connect_session_runtime::{ParticipantId, SessionId, SessionKey, TenantId};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+fn c(s: &str) -> ConnectionId {
+    ConnectionId::new(s).unwrap()
+}
+
+fn key() -> SessionKey {
+    SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    }
+}
+
+fn caller() -> Caller {
+    Caller {
+        credential: "cred".into(),
+        identity: "idn-alice".into(),
+        tenant: "tnt".into(),
+        may_replace: true,
+        keys: Some(DurableKeys {
+            tenant: 3,
+            principal: 5,
+        }),
+        expires_at: Some(i64::MAX),
+    }
+}
+
+fn command(source: &str, retained: &str, candidate: Option<&str>) -> TransitionCommand {
+    let mut command: TransitionCommand = serde_json::from_value(serde_json::json!({
+        "operation_id": "op-1",
+        "conversation_id": "cnv",
+        "session_id": "ses",
+        "connection_id": source,
+        "expected_revision": 4,
+        "intent": {"type": "connection.replace", "retained_connid": retained,
+                   "endpoint_id": if candidate.is_none() { Some("ep-new") } else { None },
+                   "candidate_connid": candidate}
+    }))
+    .expect("command");
+    command.normalize().expect("normal");
+    command
+}
+
+/// alice on `rt-laptop` (public `conn-laptop`), bob on `rt-bob`.
+fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, Arc::new(ShadowCarriers::default()), stop.clone());
+    let alice = ParticipantId::new("alice").unwrap();
+    let bob = ParticipantId::new("bob").unwrap();
+    let slot = owner
+        .project_attach(key(), c("rt-laptop"), alice, 1)
+        .unwrap();
+    owner.project_attach(key(), c("rt-bob"), bob, 1).unwrap();
+    owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot);
+    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot);
+    (owner, slot, stop)
+}
+
+#[tokio::test]
+async fn the_submit_maps_public_connections_to_the_owners_attachments() {
+    let (owner, slot, stop) = owner();
+    let command = command("conn-laptop", "conn-bob", None);
+    let admitted = admission(&owner, &caller(), &command).unwrap();
+    assert_eq!(admitted.slot, slot);
+    let submit = &admitted.submit;
+    assert_eq!(submit.old, c("rt-laptop"));
+    assert_eq!(submit.participant.as_str(), "alice");
+    assert_ne!(submit.new, submit.old);
+    assert_eq!(submit.key.owner, "idn-alice");
+    assert_eq!(submit.key.operation, "op-1");
+    assert_eq!(submit.recipients, vec!["idn-alice".to_owned()]);
+    assert_eq!(submit.digest, digest(&command).unwrap());
+    assert_eq!(submit.digest.len(), 64);
+    assert_eq!(admitted.grant.participant_identity, "idn-alice");
+    // A retry names the same target.
+    assert_eq!(
+        admission(&owner, &caller(), &command).unwrap().submit.new,
+        submit.new
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn connections_the_owner_does_not_hold_are_refused() {
+    let (owner, slot, stop) = owner();
+    owner
+        .project_attach(
+            key(),
+            c("rt-tablet"),
+            ParticipantId::new("alice").unwrap(),
+            1,
+        )
+        .unwrap();
+    owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot);
+    for (source, retained) in [
+        ("conn-unknown", "conn-bob"),
+        ("conn-laptop", "conn-unknown"),
+        // Source and retained must be two different participants.
+        ("conn-laptop", "conn-tablet"),
+    ] {
+        let refused = admission(&owner, &caller(), &command(source, retained, None)).unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{source}/{retained}");
+    }
+    // An unprovisioned identity cannot submit.
+    let unprovisioned = Caller {
+        keys: None,
+        ..caller()
+    };
+    // Refused as forbidden; keys are never provisioned on the request path.
+    let refused = admission(
+        &owner,
+        &unprovisioned,
+        &command("conn-laptop", "conn-bob", None),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn moving_another_identitys_connection_is_refused_by_the_grant() {
+    // bob's connection as the source: the owner's identity for it is bob's,
+    // so Replacer::submit refuses (participant identity is not the caller).
+    let (owner, _slot, stop) = owner();
+    let admitted = admission(&owner, &caller(), &command("conn-bob", "conn-laptop", None)).unwrap();
+    assert_eq!(admitted.grant.participant_identity, "idn-bob");
+    assert_ne!(admitted.grant.identity, admitted.grant.participant_identity);
+    stop.cancel();
+}
+
+#[test]
+fn records_carry_the_state_and_a_cancel_reply_only_says_requested() {
+    let view = AcceptView {
+        record_id: "rec-1".into(),
+        created_at: 10,
+        expires_at: Some(20),
+        underlying: OperationState::Preparing,
+    };
+    let named = Named::default();
+    let pending = live_record("op-1", &named, &view, &ReplaceStatus::CancelRequested);
+    assert_eq!(pending.state, OperationState::Preparing);
+    assert!(pending.cancel_requested);
+    let reply = cancel_reply("op-cancel", &pending, 11);
+    assert_eq!(
+        reply.result,
+        Some(serde_json::json!({"disposition": "cancel_requested"}))
+    );
+    assert!(reply.problem.is_none());
+    let failed = stored_record(
+        "op-1",
+        &DurableRecord {
+            accepted: crate::session_runtime::durable_sink::AcceptedRef {
+                key: caller().key("op-1").unwrap(),
+                record_id: "rec-1".into(),
+            },
+            digest: "d".into(),
+            state: DurableState::Failed,
+            outcome: Some(Finish::Failed {
+                problem: connect_media::replace::FinishProblem::Expired,
+            }),
+            attempts: Vec::new(),
+        },
+    );
+    assert_eq!(failed.state, OperationState::Failed);
+    assert_eq!(failed.problem, Some(serde_json::json!({"code": "expired"})));
+}

@@ -163,6 +163,7 @@ pub fn intent(fx: Fixture, operation_id: &[u8]) -> AcceptIntent<'_> {
         session: Some(fx.session),
         terminal_reserve: Some(2),
         expires_at: None,
+        journal: None,
     }
 }
 

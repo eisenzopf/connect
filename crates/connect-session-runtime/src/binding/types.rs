@@ -97,12 +97,26 @@ impl Resources {
     }
 }
 
+/// The durable store's integer keys of the entry's tenant and identity,
+/// assigned once at provisioning (credential or identity creation) and
+/// carried here, so a command admitted under the binding writes them without
+/// looking either up. A refresh keeps them: it never changes the identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DurableKeys {
+    /// `tenant_k` of the binding's tenant.
+    pub tenant: i64,
+    /// `principal_k` of the binding's identity, within that tenant.
+    pub principal: i64,
+}
+
 /// The authority an entry was admitted under. Immutable except through
 /// [`super::BindingIndex::refresh`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     pub tenant: TenantId,
     pub identity: IdentityId,
+    /// Durable keys of `tenant` and `identity` (provisioning assigned them).
+    pub keys: DurableKeys,
     pub credential: CredentialId,
     pub key: KeyId,
     pub device: DeviceId,

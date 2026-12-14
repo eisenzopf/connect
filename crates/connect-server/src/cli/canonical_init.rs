@@ -167,7 +167,7 @@ fn populate(
         limits: Limits::default(),
     };
     server.validate()?;
-    let operator = store.create_identity("operator")?;
+    let operator = crate::cli::init::identity(&store, "operator")?;
     let admin = store.issue(&operator.id, Scope::operator(), expires.timestamp())?;
     let administrator = admin.id.clone();
     write_client(
@@ -180,8 +180,8 @@ fn populate(
         algorithm,
     )?;
     if example {
-        let reviews = store.create_identity("reviews")?;
-        let agent = store.create_identity("agent")?;
+        let reviews = crate::cli::init::identity(&store, "reviews")?;
+        let agent = crate::cli::init::identity(&store, "agent")?;
         let reviews_key = store.issue(
             &reviews.id,
             Scope::collaboration(vec![agent.id.clone()]),
@@ -263,7 +263,7 @@ pub(crate) fn prepare_ephemeral_operator(
     } else {
         SigningAlgorithm::EdDSA
     };
-    let operator = store.create_identity("operator")?;
+    let operator = crate::cli::init::identity(&store, "operator")?;
     let admin = store.issue(
         &operator.id,
         Scope::operator(),

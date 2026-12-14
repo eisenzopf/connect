@@ -2,9 +2,9 @@
 mod audience_metadata;
 mod control_work;
 mod guarded_media;
-mod role_scopes;
 #[cfg(test)]
 mod packet_observers;
+mod role_scopes;
 use crate::StoreInvocationAuthority;
 pub(crate) use audience_metadata::capture_audience_metadata;
 use connect_protocol::{Error, Result};
@@ -64,7 +64,8 @@ pub struct CanonicalRuntimeSnapshot {
 pub(crate) struct Runtime {
     pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
-    pub(crate) session_update_pilot: std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
+    pub(crate) session_update_pilot:
+        std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
     // Lifecycle custody only; media readers never take this mutex.
     pub(crate) media_authorization_watcher: Mutex<Option<connect_store::MediaAuthorizationWatcher>>,
@@ -78,6 +79,14 @@ pub(crate) struct Runtime {
     pub(crate) session_codec_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// RT-6: the in-process Session owner, observation only until step 4.
     pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
+    /// The process's one connect-durable handle (boundary entry 8), opened
+    /// and recovered while this runtime is built.
+    pub(crate) durable: Arc<connect_durable::Durable>,
+    /// Capacity start-up recovery holds again before the owner admits.
+    pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
+    /// Entry points of runtime-owned `connection.replace`.
+    pub(crate) replacer:
+        std::sync::OnceLock<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
     pub(crate) codec_origins: Mutex<
         std::collections::BTreeMap<
             String,
@@ -356,7 +365,13 @@ impl Runtime {
         });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
+        // Start-up recovery of runtime-owned operations, before any owner.
+        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
+            .map_err(|_| Error::storage())?;
         Ok(Arc::new(Self {
+            durable,
+            replace_rehold: Mutex::new(recovered.rehold),
+            replacer: std::sync::OnceLock::new(),
             native_session_observe_owner,
             #[cfg(feature = "test-support")]
             session_update_pilot: std::sync::OnceLock::new(),

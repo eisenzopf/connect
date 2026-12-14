@@ -16,10 +16,6 @@
 //! them (`Close::Interrupted`, `Close::Unknown`). A live deadline is a
 //! finish with durable `Expired`, from Accepted or Committing.
 
-// Consumed by the replace durable binding; until it is wired on this
-// branch, only the tests below call it.
-#![allow(dead_code)]
-
 use connect_durable as durable;
 use connect_media::replace::{FinishOutcome, FinishProblem, StoredFailure};
 
@@ -189,6 +185,7 @@ mod tests {
             session: None,
             terminal_reserve: Some(2),
             expires_at: None,
+            journal: None,
         }
     }
 

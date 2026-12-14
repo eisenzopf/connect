@@ -79,6 +79,8 @@ fn one_writer_module_per_table() {
         ("durable_invitations", "membership.rs"),
         ("durable_operations", "operations.rs"),
         ("durable_operation_outcomes", "operations.rs"),
+        ("durable_owed_journal", "operations.rs"),
+        ("durable_journal_conversations", "operations.rs"),
         ("durable_operation_purges", "operations.rs"),
         ("durable_tenant_purges", "operations.rs"),
         ("durable_journal_periods", "journal.rs"),

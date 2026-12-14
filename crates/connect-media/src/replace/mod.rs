@@ -61,6 +61,8 @@ pub mod media_path;
 pub mod preparation;
 /// C3: allocation, start and readiness.
 pub mod target;
+/// E-b/E-a: the rvoip facts the C3 target path asks for (E-a implements).
+pub mod target_control;
 /// C4: telephone replacement.
 pub mod telephone;
 
@@ -71,9 +73,12 @@ pub use control::{
     Revisions,
 };
 pub use effect::{
-    EndpointSignal, FinishOutcome, FinishProblem, MediaEffect, MediaReports, OwnerEvent,
+    Begun, EndpointSignal, FinishOutcome, FinishProblem, MediaEffect, MediaReports, OwnerEvent,
     OwnerEvents, StoredFailure,
 };
 pub use lease::{Lease, LeaseKind, LiveGenerations};
-pub use live::{CurrentMembership, LiveRefusal, ReplaceLive};
+pub use live::{
+    CurrentMembership, LiveRefusal, OwnerConnection, OwnerScope, OwnerSnapshot, ReplaceContext,
+    ReplaceLive, TargetEndpoint, TargetSide,
+};
 pub use media::ReplaceMedia;

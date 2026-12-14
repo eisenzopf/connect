@@ -991,7 +991,9 @@
         "kind",
         "display_name",
         "revoked",
-        "revision"
+        "revision",
+        "durable_tenant_k",
+        "durable_principal_k"
       ]
     },
     "identity_subjects": {

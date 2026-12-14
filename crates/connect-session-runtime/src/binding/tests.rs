@@ -40,6 +40,10 @@ fn binding(identity: &str, credential: &str, key: &str, device: &str, until: u64
     Binding {
         tenant: tenant(),
         identity: IdentityId::new(identity).unwrap(),
+        keys: DurableKeys {
+            tenant: 1,
+            principal: identity.len() as i64,
+        },
         credential: CredentialId::new(credential).unwrap(),
         key: KeyId::new(key).unwrap(),
         device: DeviceId::new(device).unwrap(),
@@ -852,4 +856,24 @@ fn a_stale_deadline_never_cuts_a_live_lease() {
     let (fences, _) = ix.expire(500);
     assert_eq!(fenced(&fences), vec![conn("s", "a")]);
     assert_eq!(fences[0].cause, FenceCause::Expired { at: 500 });
+}
+
+#[test]
+fn the_binding_carries_the_provisioned_durable_keys_across_a_refresh() {
+    let mut ix = BindingIndex::new();
+    let bound = binding("alice", "old", "k1", "d1", 100);
+    let keys = bound.keys;
+    ix.bind(conn("s1", "a"), bound, 0).unwrap();
+    assert_eq!(ix.get(&conn("s1", "a")).map(|b| b.keys), Some(keys));
+    let refresh = Refresh {
+        credential: CredentialId::new("new").unwrap(),
+        key: KeyId::new("k2").unwrap(),
+        device: DeviceId::new("d2").unwrap(),
+        source_expires_at: 400,
+        epoch: 1,
+    };
+    ix.refresh(&conn("s1", "a"), refresh, 50).unwrap();
+    // Same identity, same keys: admission under the refreshed entry still
+    // writes them without a lookup.
+    assert_eq!(ix.get(&conn("s1", "a")).map(|b| b.keys), Some(keys));
 }

@@ -842,3 +842,29 @@ mod transfer {
         );
     }
 }
+
+#[tokio::test]
+async fn the_attachment_projection_carries_the_identity_until_detach() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = owner
+        .project_attach(key("s5"), c("laptop"), p("alice"), 1)
+        .unwrap();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot);
+    // A switched command reads the identity from memory, not the Store.
+    assert_eq!(owner.owner_of(&c("laptop")).as_deref(), Some("idn-alice"));
+    assert_eq!(owner.owner_of(&c("phone")), None);
+    let attached = owner.attached("conn-laptop").unwrap();
+    assert_eq!(attached.runtime, c("laptop"));
+    assert_eq!(attached.slot, slot);
+    assert!(owner.attached("conn-phone").is_none());
+    owner.project_detach(slot, &c("laptop")).unwrap();
+    assert_eq!(
+        owner.owner_of(&c("laptop")),
+        None,
+        "gone with the attachment"
+    );
+    assert!(owner.attached("conn-laptop").is_none(), "public ID too");
+    stop.cancel();
+}

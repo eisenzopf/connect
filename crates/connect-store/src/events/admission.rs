@@ -321,7 +321,20 @@ pub(crate) fn event_scopes(
                     ..
                 } => identity(&mut scopes, id)?,
                 JournalData::Operation { operation_id, .. } => {
-                    operation(c, actor, operation_id, &mut scopes)?
+                    // A runtime-owned command (boundary entry 6) lives in
+                    // connect-durable: it has no connect-store sources to
+                    // fence, and its entry is already limited to its
+                    // recipient.
+                    let runtime: bool = c
+                        .query_row(
+                            "SELECT COALESCE(json_extract(data_json,?2),0) FROM journal WHERE id=?1",
+                            params![event.event_id, format!("$.{}", crate::runtime_journal::MARKER)],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| Error::storage())?;
+                    if !runtime {
+                        operation(c, actor, operation_id, &mut scopes)?
+                    }
                 }
                 _ => (),
             }

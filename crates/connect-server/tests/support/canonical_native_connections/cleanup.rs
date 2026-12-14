@@ -9,9 +9,8 @@ async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_
     let identity = scene
         .f
         .server
-        .store
-        .create_identity("cleanup-probe")
-        .unwrap()
+        .durable_identity("cleanup-probe")
+        .await
         .id;
     let config = party_with_capabilities(&scene.f, &identity, 108, false, vec!["audio".into()]);
     let mut probe = CanonicalClient::open(config).await.unwrap();
@@ -451,16 +450,20 @@ async fn production_native_packet_observer_wal_handles_retire_while_server_stays
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_concurrent_physical_admissions_survive_cold_open_and_reopen() {
     let f = Fixture::with_native_end_scope("EdDSA", 12).await;
-    let configs: Vec<_> = (0..4)
-        .map(|index| {
-            let identity = f
-                .server
-                .store
-                .create_identity(&format!("packet-open-{index}"))
-                .unwrap();
-            party_with_capabilities(&f, &identity.id, 200 + index, false, vec!["audio".into()])
-        })
-        .collect();
+    let mut configs = Vec::new();
+    for index in 0..4 {
+        let identity = f
+            .server
+            .durable_identity(&format!("packet-open-{index}"))
+            .await;
+        configs.push(party_with_capabilities(
+            &f,
+            &identity.id,
+            200 + index,
+            false,
+            vec!["audio".into()],
+        ));
+    }
     let mut outcomes = Vec::new();
     let mut retired = Vec::new();
     for _round in 0..2 {

@@ -159,8 +159,9 @@ pub fn initialize(directory: &Path, bind: SocketAddr) -> Result<SetupState> {
     init::initialize_quiet(&staging, false, bind)?;
     let server = crate::config::ServerConfig::load(&staging.join("server.toml"))?;
     let store = Store::open_administration(&server.database, server.limits)?;
-    let human = store.create_identity("human")?;
-    let agent = store.create_identity("agent")?;
+    // Fresh staging installation, no server running: keys at creation.
+    let human = crate::cli::init::identity(&store, "human")?;
+    let agent = crate::cli::init::identity(&store, "agent")?;
     for (alias, identity, peer) in [("human", &human, &agent), ("agent", &agent, &human)] {
         let key = store.issue(
             &identity.id,

@@ -52,6 +52,106 @@ pub struct ReplaceContext {
     pub target_capabilities: Vec<String>,
     pub target_secret_ref: Option<String>,
     pub target_route_owner_id: String,
+    /// Private: outside this crate a context is made only by
+    /// [`ReplaceContext::of`], never by a literal.
+    pub(crate) sealed: (),
+}
+
+/// One connection of a replace as the Session owner holds it: the public ID
+/// the registry projected and the attachment's current generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerConnection {
+    pub connection_id: String,
+    pub runtime_connection_id: String,
+    pub generation: u64,
+}
+
+/// The owner-held half of [`ReplaceContext`]: the moving participant, its
+/// current membership and the source and retained attachments, read from
+/// the Session owner at snapshot time. Never taken from a request or from a
+/// Store replacement row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerScope {
+    pub operation_record_id: String,
+    pub conversation_id: String,
+    pub session_id: String,
+    pub participant_id: String,
+    pub identity_id: String,
+    pub membership_epoch: u64,
+    /// The presence role the participant holds now.
+    pub role: String,
+    pub source: OwnerConnection,
+    pub retained: OwnerConnection,
+    pub candidate_connection_id: Option<String>,
+}
+
+/// The target endpoint half of [`ReplaceContext`]: what the signed target
+/// device proved about itself when it allocated (its own authenticated
+/// endpoint binding). The owner records it once; until then the context is
+/// absent and every path that needs it answers `Missing`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetEndpoint {
+    pub endpoint_id: String,
+    pub endpoint_revision: u64,
+    pub device_id: String,
+    pub device_kind: String,
+    pub device_platform: String,
+    pub transport: EndpointTransport,
+    pub address: String,
+    pub capabilities: Vec<String>,
+    pub secret_ref: Option<String>,
+    pub route_owner_id: String,
+}
+
+impl ReplaceContext {
+    /// The context from the owner's scope and the bound target endpoint:
+    /// the only constructor outside this crate, and it takes connect-media
+    /// types only. A struct literal does not compile outside the crate:
+    ///
+    /// ```compile_fail
+    /// use connect_media::replace::ReplaceContext;
+    /// fn edit(context: ReplaceContext) -> ReplaceContext {
+    ///     ReplaceContext { role: "speaker".into(), ..context }
+    /// }
+    /// ```
+    ///
+    /// Nor does a raw JSON row:
+    ///
+    /// ```compile_fail
+    /// use connect_media::replace::{ReplaceContext, TargetEndpoint};
+    /// fn from_row(row: &serde_json::Value, target: &TargetEndpoint) -> ReplaceContext {
+    ///     ReplaceContext::of(row, target)
+    /// }
+    /// ```
+    pub fn of(scope: &OwnerScope, target: &TargetEndpoint) -> Self {
+        Self {
+            operation_record_id: scope.operation_record_id.clone(),
+            conversation_id: scope.conversation_id.clone(),
+            session_id: scope.session_id.clone(),
+            participant_id: scope.participant_id.clone(),
+            identity_id: scope.identity_id.clone(),
+            membership_epoch: scope.membership_epoch,
+            role: scope.role.clone(),
+            source_connection_id: scope.source.connection_id.clone(),
+            source_runtime_connection_id: scope.source.runtime_connection_id.clone(),
+            source_generation: scope.source.generation,
+            retained_connection_id: scope.retained.connection_id.clone(),
+            retained_runtime_connection_id: scope.retained.runtime_connection_id.clone(),
+            retained_generation: scope.retained.generation,
+            candidate_connection_id: scope.candidate_connection_id.clone(),
+            target_endpoint_id: target.endpoint_id.clone(),
+            target_endpoint_revision: target.endpoint_revision,
+            target_device_id: target.device_id.clone(),
+            target_device_kind: target.device_kind.clone(),
+            target_device_platform: target.device_platform.clone(),
+            target_transport: target.transport.clone(),
+            target_address: target.address.clone(),
+            target_capabilities: target.capabilities.clone(),
+            target_secret_ref: target.secret_ref.clone(),
+            target_route_owner_id: target.route_owner_id.clone(),
+            sealed: (),
+        }
+    }
 }
 
 /// Was `NativeReplacementCandidate`.
@@ -381,7 +481,42 @@ pub struct ReadyInputs {
 }
 
 /// Everything the media path reads, as one owner-filled snapshot.
-#[derive(Clone, Default)]
+///
+/// Every field is a connect-media, connect-protocol or session-runtime
+/// value. This crate cannot name a Store type at all (connect-store is not
+/// a dependency), so neither the snapshot nor its constructors can hold one:
+///
+/// ```compile_fail
+/// // connect-store is not a dependency of connect-media.
+/// let _ = std::any::type_name::<connect_store::NativeReplacementContext>();
+/// ```
+///
+/// Outside this crate the only constructor is [`ReplaceLive::assemble`],
+/// from an [`OwnerSnapshot`]. There is no `Default`:
+///
+/// ```compile_fail
+/// let _ = connect_media::replace::ReplaceLive::default();
+/// ```
+///
+/// and no struct literal, not even one that updates an assembled snapshot:
+///
+/// ```compile_fail
+/// use connect_media::replace::{OwnerSnapshot, ReplaceLive};
+/// let live = ReplaceLive::assemble(OwnerSnapshot::default());
+/// let _ = ReplaceLive { original: "op".into(), ..live };
+/// ```
+///
+/// ```
+/// use connect_media::replace::{OwnerSnapshot, ReplaceLive};
+/// let live = ReplaceLive::assemble(OwnerSnapshot {
+///     original: "op".into(),
+///     ..OwnerSnapshot::default()
+/// });
+/// assert_eq!(live.original, "op");
+/// assert!(live.context.is_none());
+/// ```
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub struct ReplaceLive {
     /// The replace's original operation ID.
     pub original: String,
@@ -412,6 +547,36 @@ pub struct ReplaceLive {
     /// The moving participant's membership as the owner holds it now, not
     /// as it was at admission ([`ReplaceContext::membership_epoch`]).
     pub membership: Option<CurrentMembership>,
+    /// Private: built only by [`ReplaceLive::assemble`] outside this crate.
+    pub(crate) sealed: (),
+}
+
+/// The target side the owner holds once a signed target allocated
+/// (connect-service E-b): preparation, allocation, start and readiness
+/// inputs, all connect-media values.
+#[derive(Clone)]
+pub struct TargetSide {
+    pub preparation: Arc<Preparation>,
+    pub allocation: Arc<Allocation>,
+    pub start: Option<Arc<TargetMedia>>,
+    pub ready: ReadyInputs,
+}
+
+/// Everything the owner hands [`ReplaceLive::assemble`]: owner memory and
+/// connect-media values only. The context is derived here from the owner's
+/// scope and the bound target ([`ReplaceContext::of`]), never supplied.
+#[derive(Clone, Default)]
+pub struct OwnerSnapshot {
+    pub original: String,
+    pub revision: u64,
+    pub leases: BTreeMap<(LeaseKind, String), u64>,
+    pub origin: Option<ReplaceOrigin>,
+    pub credential: Option<LiveCredential>,
+    pub scope: Option<OwnerScope>,
+    pub target: Option<TargetEndpoint>,
+    pub membership: Option<CurrentMembership>,
+    pub route: Option<LiveRoute>,
+    pub target_side: Option<TargetSide>,
 }
 
 /// The participant's current membership (was `current_member` plus
@@ -420,13 +585,53 @@ pub struct ReplaceLive {
 pub struct CurrentMembership {
     pub participant_id: String,
     pub membership_epoch: u64,
-    /// The presence role the participant holds now.
-    pub presence: String,
+    /// The Session role the participant holds now, for example
+    /// `observer`: the owner's membership state, never the request and
+    /// never whether the device is attached.
+    pub role: String,
+    /// The incumbent attachment is still active (the appearance is current).
+    pub present: bool,
     /// Still a current member of the conversation.
     pub current: bool,
 }
 
 impl ReplaceLive {
+    /// The snapshot from what the owner holds: the one constructor outside
+    /// this crate.
+    pub fn assemble(owner: OwnerSnapshot) -> Self {
+        let context = owner
+            .scope
+            .as_ref()
+            .zip(owner.target.as_ref())
+            .map(|(scope, target)| ReplaceContext::of(scope, target));
+        let side = owner.target_side;
+        Self {
+            original: owner.original,
+            revision: owner.revision,
+            leases: owner.leases,
+            preflight_unstarted: false,
+            origin: owner.origin,
+            context,
+            candidate: None,
+            credential: owner.credential,
+            preparation: side.as_ref().map(|s| s.preparation.clone()),
+            scene: SceneReads::default(),
+            media: None,
+            receiver_epoch: None,
+            allocation: side.as_ref().map(|s| s.allocation.clone()),
+            start: side.as_ref().and_then(|s| s.start.clone()),
+            media_origin: None,
+            ready: side.map(|s| s.ready),
+            telephone_scene: None,
+            telephone_origin: None,
+            telephone_replacement: None,
+            telephone_media: None,
+            route: owner.route,
+            membership: owner.membership,
+            sealed: (),
+        }
+    }
+
     /// The participant's membership if it is still current at `epoch`:
     /// Missing when the owner has not filled it, Forbidden when the
     /// participant left, is another participant, or its epoch moved.
@@ -516,7 +721,8 @@ mod tests {
         let member = CurrentMembership {
             participant_id: "alice".into(),
             membership_epoch: 2,
-            presence: "speaker".into(),
+            role: "speaker".into(),
+            present: true,
             current: true,
         };
         live.membership = Some(member.clone());

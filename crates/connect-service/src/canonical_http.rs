@@ -43,7 +43,7 @@ impl Service {
                 return Err(Error::forbidden());
             }
             CanonicalHandler::new(self.clone())
-                .execute_command(&request, credential, None, None)
+                .execute_command(&request, credential, None, None, Some(&binding))
                 .await
         };
         let mut frames = match execute.await {

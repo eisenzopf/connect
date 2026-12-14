@@ -307,8 +307,8 @@ impl Fixture {
         let (client_identity, peer, admin) = if ephemeral {
             let bootstrap =
                 CanonicalClientConfig::load(&server.ephemeral_operator_config().unwrap()).unwrap();
-            let client = server.store.create_identity("reviews").unwrap();
-            let peer = server.store.create_identity("agent").unwrap();
+            let client = server.durable_identity("reviews").await;
+            let peer = server.durable_identity("agent").await;
             let peer_key = server
                 .store
                 .issue(
@@ -452,5 +452,22 @@ pub(super) fn canonical_http_config(
         credential: f.client.credential.clone(),
         expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
         timeout_ms: 10_000,
+    }
+}
+
+/// The one fixture path for identities created straight through the Store:
+/// create, then assign connect-durable keys with the real provisioning
+/// function, as identity creation does in the product.
+pub(super) trait DurableIdentity {
+    async fn durable_identity(&self, alias: &str) -> connect_protocol::Identity;
+}
+impl DurableIdentity for RunningCanonicalServer {
+    async fn durable_identity(&self, alias: &str) -> connect_protocol::Identity {
+        let identity = self.store.create_identity(alias).unwrap();
+        self.service
+            .provision_identity_durable_keys(&identity.id)
+            .await
+            .unwrap();
+        identity
     }
 }

@@ -80,7 +80,7 @@ pub(super) async fn finish(
     // Catch only to join the original owners before reporting the same panic.
     // No failure is converted to a successful verdict, retry, or wider budget.
     let verdict = AssertUnwindSafe(async {
-        let identity = f.server.store.create_identity("private-retirement-control-probe").unwrap().id;
+        let identity = f.server.durable_identity("private-retirement-control-probe").await.id;
         let control_config = party_with_capabilities(&f, &identity, 487, false, vec!["audio".into()]);
         independent = Some(CanonicalClient::open(control_config).await.unwrap());
         alive(independent.as_mut().unwrap(), cutoff).await;

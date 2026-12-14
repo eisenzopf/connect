@@ -140,18 +140,22 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     config.endpoint = server.http_address.unwrap();
     let actor = server.store.authenticate(&config.credential).unwrap();
     let mut client = CanonicalHttpClient::open(config).await.unwrap();
-    let read = || {
+    // Ruling B: the recovered replace is read through the one operation
+    // dispatch (connect-durable), not from the Store.
+    let read = || async {
         server
-            .store
-            .execute_operation_action(
+            .service
+            .replace_operation_for_test(
                 &actor.credential_id,
                 OperationAction::Get {
                     operation_id: captured.command.operation_id.clone(),
                 },
             )
+            .await
             .unwrap()
+            .expect("the replace is a runtime operation")
     };
-    let record = read();
+    let record = read().await;
     assert_eq!(record.state, OperationState::Completed);
     assert_eq!(
         serde_json::to_value(&record.effects).unwrap(),
@@ -181,7 +185,7 @@ async fn production_sigkill_captured_replacement_recovers_stopped_without_ready_
     // another physical peer or repeat any once-only replacement effect.
     let replay = client.transition(captured.command.clone()).await.unwrap();
     assert_eq!(serde_json::to_value(replay).unwrap()["result"], *result);
-    assert_eq!(read(), record);
+    assert_eq!(read().await, record);
     let runtime = server.service.canonical_runtime_snapshot().unwrap();
     assert_eq!(runtime.physical_peers, 0);
     assert_eq!(runtime.connections, 0);

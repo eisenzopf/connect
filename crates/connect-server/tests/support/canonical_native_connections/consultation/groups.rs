@@ -268,6 +268,23 @@ async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, sourc
 async fn status(f: &Fixture, key: &str, operation: &str) -> OperationRecord {
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
+        // Ruling B: a runtime connection.replace lives in owner memory and
+        // connect-durable, not the Store; read it through the one operation
+        // dispatch. Other operations still answer from the Store.
+        if let Some(record) = f
+            .server
+            .service
+            .replace_operation_for_test(
+                key,
+                OperationAction::Get {
+                    operation_id: operation.to_owned(),
+                },
+            )
+            .await
+            .expect("replace operation observation")
+        {
+            return record;
+        }
         let store = f.server.store.clone();
         let key = key.to_owned();
         let operation = operation.to_owned();
