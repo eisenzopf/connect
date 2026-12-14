@@ -200,9 +200,58 @@ async fn a_crash_after_begin_leaves_a_single_unknown_original() {
         .value;
     assert_eq!(unknown.state, OperationState::Unknown);
     assert_eq!(unknown.source.as_deref(), Some(&source()));
+    let version = unknown.revision;
+    let unconfirmed = d
+        .write(move |tx| {
+            // Ignoring an error inside the write must not commit the UPDATE.
+            let _ = tx.reconcile_operation(op, version, Outcome::Succeeded(Some(b"unconfirmed")));
+            Ok(())
+        })
+        .await;
+    assert!(matches!(unconfirmed, Err(Error::Conflict(_))));
     let retry = d
         .write(move |tx| tx.accept_with_source(request(fx), Some(&source())))
         .await
         .unwrap();
     assert!(matches!(retry.value,Accept::Replay(saved) if saved==unknown));
+}
+
+#[tokio::test]
+async fn an_unclaimed_dispatch_dies_with_its_terminal_operation() {
+    let d = open(&db("session-end-close"));
+    let (handle, effect) = begin(&d, fixture(&d).await).await;
+    let (op, rev) = (handle.op(), handle.revision());
+    d.write(move |tx| tx.close_operation(op, OperationState::Committing, rev, Close::Unknown))
+        .await
+        .unwrap();
+    assert!(d.control_signal(&handle, effect).is_err());
+}
+
+#[tokio::test]
+async fn a_single_job_cannot_issue_a_finished_dispatch_and_rollback_does_not_close_it() {
+    let d = open(&db("session-end-same-job"));
+    let fx = fixture(&d).await;
+    let (handle, effect) = d
+        .write(move |tx| {
+            let original = accepted(tx.accept_with_source(request(fx), Some(&source()))?);
+            let (handle, effect) = tx.begin_effect_kept(&original, device())?;
+            tx.finish_kept(&handle, Outcome::Cancelled(None))?;
+            Ok((handle, effect))
+        })
+        .await
+        .unwrap()
+        .value;
+    assert!(d.control_signal(&handle, effect).is_err());
+
+    let d = open(&db("session-end-rollback"));
+    let (h, effect) = begin(&d, fixture(&d).await).await;
+    let copy = h.clone();
+    let failure = d
+        .write(move |tx| {
+            tx.finish_kept(&copy, Outcome::Cancelled(None))?;
+            Err::<(), _>(Error::Storage)
+        })
+        .await;
+    assert!(matches!(failure, Err(Error::Storage)));
+    assert!(d.control_signal(&h, effect).is_ok());
 }
