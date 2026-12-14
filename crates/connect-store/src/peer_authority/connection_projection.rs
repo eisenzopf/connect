@@ -66,11 +66,11 @@ pub struct OfferAudience {
 }
 
 impl OfferAudience {
-    pub(super) fn end(&self, operation: &str, digest: [u8; 32]) -> Arc<Self> {
+    pub(super) fn control(&self, operation: &str, digest: [u8; 32], command: RuntimeConnectionCommand) -> Arc<Self> {
         // A child operation inherits its parent's exact read ceiling.
         // Only the parent may emit a public Connection event.
         Arc::new(Self {
-            command: RuntimeConnectionCommand::End(digest),
+            command,
             installation: self.installation.clone(),
             owner: self.owner.clone(),
             operation: operation.to_owned(),

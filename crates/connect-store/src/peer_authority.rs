@@ -17,7 +17,7 @@ pub(crate) use connection_media::EstablishedSipPeer;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
-pub use connection_media::{NativeSessionOwner, NativeSessionReservation, PreparedEnd, RuntimeCandidate, SessionOfferLease};
+pub use connection_media::{NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionOfferLease};
 pub use credential_witness::RuntimeCredentialWitness;
 pub(crate) mod connection_projection;
 
@@ -1190,7 +1190,7 @@ impl Store {
                 {
                     // The signed target proved this exact epoch above.
                     Some((original.participant.clone(), original.epoch))
-                } else if let (Some(runtime_replacement::Subject::End(origin)),Some(_)) = (replacement,native_cid) {
+                } else if let (Some(runtime_replacement::Subject::Control(origin)),Some(_)) = (replacement,native_cid) {
                     Some((origin.participant_id().to_owned(),origin.membership_epoch()))
                 } else if let (Some(runtime_replacement::Subject::Offer(o)),Some(_)) = (replacement,native_cid) {
                     Some((o.participant.clone(),o.epoch))
@@ -1226,7 +1226,7 @@ impl Store {
             };
             let offer_record = match replacement {
                 Some(runtime_replacement::Subject::Offer(o)) => Some(o.record.clone()),
-                Some(runtime_replacement::Subject::End(origin)) => Some(origin.offer_record_id().to_owned()),
+                Some(runtime_replacement::Subject::Control(origin)) => Some(origin.offer_record_id().to_owned()),
                 _ => None,
             };
             let replacement = replacement.and_then(|r| r.original());

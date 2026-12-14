@@ -27,6 +27,67 @@ fn original(fx: Fixture) -> AcceptIntent<'static> {
 }
 
 #[tokio::test]
+async fn subscribe_and_unsubscribe_may_not_exchange_authority() {
+    let path = db("subscription-scope");
+    let d = open(&path);
+    let fx = fixture(&d).await;
+    for (command, operation_id) in [
+        (Command::StreamSubscribe, b"subscribe".as_slice()),
+        (Command::StreamUnsubscribe, b"unsubscribe".as_slice()),
+    ] {
+        let request = AcceptIntent {
+            command,
+            operation_id,
+            terminal_reserve: None,
+            ..original(fx)
+        };
+        for (tag, authority) in [
+            (
+                Command::StreamSubscribe,
+                OperationAuthority::Subscribe(source(5).offer().unwrap().clone()),
+            ),
+            (
+                Command::StreamUnsubscribe,
+                OperationAuthority::Unsubscribe(source(5).offer().unwrap().clone()),
+            ),
+            (
+                Command::ConnectionEnd,
+                OperationAuthority::End(source(5).offer().unwrap().clone()),
+            ),
+        ] {
+            let scope = OperationSource {
+                authority: Some(authority),
+                ..source(5)
+            };
+            let result = d
+                .write(move |tx| tx.accept_with_source(request, Some(&scope)))
+                .await;
+            if tag != command {
+                assert!(matches!(result, Err(Error::Invalid(_))));
+                continue;
+            }
+            let created = result.unwrap();
+            assert_eq!(created.cost.data_statements(), 1);
+            let key = accepted(created.value).op();
+            let row = d
+                .read(move |r| r.operation_by_key(key))
+                .await
+                .unwrap()
+                .value
+                .unwrap();
+            let saved = row.source.unwrap();
+            assert!(
+                saved.offer().is_none() && saved.end().is_none() && saved.replacement().is_none()
+            );
+            for action in [Command::StreamSubscribe, Command::StreamUnsubscribe] {
+                assert_eq!(saved.control(action).is_some(), action == command);
+            }
+        }
+    }
+    d.close();
+}
+
+#[tokio::test]
 async fn end_receipt_is_not_an_offer_grant_and_restarts_without_its_parent() {
     let path = db("end-source");
     let d = open(&path);

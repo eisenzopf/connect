@@ -9,7 +9,7 @@ fn grant(
     request: &crate::PeerAuthorityRequest,
     retained: Option<&RuntimeOffer>,
 ) -> crate::Result<Option<crate::PeerAuthorityGuard>> {
-    f.store.admit_session_end_peer(
+    f.store.admit_session_control_peer(
         request,
         &AuthorityWait::new(Duration::from_secs(1)),
         retained,
@@ -23,6 +23,11 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     let mut scope = Scope::collaboration(vec!["*".into()]);
     if !scope.operations.iter().any(|s| s == "connection.end") {
         scope.operations.push("connection.end".into());
+    }
+    for operation in ["stream.subscribe", "stream.unsubscribe"] {
+        if !scope.operations.iter().any(|op| op == operation) {
+            scope.operations.push(operation.into());
+        }
     }
     f.keys[1] = f
         .store
@@ -66,7 +71,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         ..wire.clone()
     });
     let proof = grant(&f, &changed, None).unwrap().unwrap();
-    let stale_revision = f.store.prepare_session_end(&proof).unwrap();
+    let stale_revision = f.store.prepare_session_control(&proof).unwrap();
     assert!(
         !stale_revision.revision_matches(),
         "conflict after acceptance"
@@ -74,7 +79,7 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     drop(proof);
     let current = grant(&f, &signed, None).unwrap().unwrap();
     assert_eq!(current.offer_record(), Some(origin.offer_record_id()));
-    let prepared = f.store.prepare_session_end(&current).unwrap();
+    let prepared = f.store.prepare_session_control(&current).unwrap();
     assert!(prepared.revision_matches());
     assert!(Arc::ptr_eq(prepared.origin(), origin));
     assert!(stale_revision.check(&f.store, &current).is_err());
@@ -94,13 +99,49 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         accepted_revision: 1,
         audience: Some(prepared.audience().clone()),
     };
+    for (command, payload) in [
+        (
+            Command::Subscribe,
+            serde_json::json!({"subscriptions":[{"strm_id":"guest-audio"}]}),
+        ),
+        (
+            Command::Unsubscribe,
+            serde_json::json!({"strm_ids":["guest-audio"]}),
+        ),
+    ] {
+        let mut request = signed.clone();
+        let input = Intent {
+            command,
+            payload,
+            ..wire.clone()
+        };
+        request.command = PeerCommand::NativeStream(input.clone());
+        let proof = grant(&f, &request, None).unwrap().unwrap();
+        let control = f.store.prepare_session_control(&proof).unwrap();
+        assert_eq!(control.intent(), &input);
+        assert!(control.revision_matches());
+        assert!(control.check(&f.store, &current).is_err());
+        assert!(grant(&f, &request, Some(&original)).is_err());
+        let hash = control.audience().request_digest();
+        let subscription = RuntimeOffer {
+            command: if command == Command::Subscribe {
+                RuntimeConnectionCommand::Subscribe(hash)
+            } else {
+                RuntimeConnectionCommand::Unsubscribe(hash)
+            },
+            audience: Some(control.audience().clone()),
+            ..original.clone()
+        };
+        assert!(grant(&f, &request, Some(&subscription)).unwrap().is_some());
+        assert!(grant(&f, &signed, Some(&subscription)).is_err());
+    }
     lease.retire();
     assert!(prepared.check(&f.store, &current).is_err());
     drop(current);
     assert!(grant(&f, &signed, None).unwrap().is_none());
     let replay = grant(&f, &signed, Some(&original)).unwrap().unwrap();
     assert_eq!(replay.offer_record(), Some("end-only"));
-    assert!(f.store.prepare_session_end(&replay).is_err());
+    assert!(f.store.prepare_session_control(&replay).is_err());
     drop(replay);
     assert!(matches!(grant(&f,&changed,Some(&original)),Err(e) if e.code=="conflict"));
     original.command = RuntimeConnectionCommand::Offer;
@@ -109,5 +150,5 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     scope.operations.retain(|s| s != "connection.end");
     signed.credentials[0] = f.store.issue(&actor, scope, crate::now() + 600).unwrap().id;
     assert!(grant(&f, &signed, Some(&original)).is_err());
-    db.close();
+    drop(db);
 }

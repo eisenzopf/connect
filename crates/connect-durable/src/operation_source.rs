@@ -18,6 +18,8 @@ pub struct OperationSource {
 pub enum OperationAuthority {
     Offer(OfferAuthority),
     End(OfferAuthority),
+    Subscribe(OfferAuthority),
+    Unsubscribe(OfferAuthority),
     Replacement(ReplacementAuthority),
 }
 
@@ -91,21 +93,27 @@ impl OperationSource {
     pub fn replacement(&self) -> Option<&ReplacementAuthority> {
         match self.authority.as_ref()? {
             OperationAuthority::Replacement(a) => Some(a),
-            OperationAuthority::Offer(_) | OperationAuthority::End(_) => None,
+            _ => None,
         }
     }
 
     pub fn offer(&self) -> Option<&OfferAuthority> {
         match self.authority.as_ref()? {
             OperationAuthority::Offer(a) => Some(a),
-            OperationAuthority::End(_) | OperationAuthority::Replacement(_) => None,
+            _ => None,
         }
     }
 
     pub fn end(&self) -> Option<&OfferAuthority> {
-        match self.authority.as_ref()? {
-            OperationAuthority::End(a) => Some(a),
-            OperationAuthority::Offer(_) | OperationAuthority::Replacement(_) => None,
+        self.control(Command::ConnectionEnd)
+    }
+
+    pub fn control(&self, command: Command) -> Option<&OfferAuthority> {
+        match (command, self.authority.as_ref()?) {
+            (Command::ConnectionEnd, OperationAuthority::End(a))
+            | (Command::StreamSubscribe, OperationAuthority::Subscribe(a))
+            | (Command::StreamUnsubscribe, OperationAuthority::Unsubscribe(a)) => Some(a),
+            _ => None,
         }
     }
 
@@ -116,7 +124,10 @@ impl OperationSource {
                 a.actor_epoch,
                 &a.initiator_identity,
             ),
-            OperationAuthority::Offer(a) | OperationAuthority::End(a) => (
+            OperationAuthority::Offer(a)
+            | OperationAuthority::End(a)
+            | OperationAuthority::Subscribe(a)
+            | OperationAuthority::Unsubscribe(a) => (
                 &a.actor_participant_id,
                 a.actor_epoch,
                 &a.initiator_identity,
@@ -135,13 +146,20 @@ impl OperationSource {
             + self.conversation_id.len()
             + self.session_id.len()
             + self.connection_id.as_ref().map_or(0, String::len);
-        if let Some(a) = self.offer().or_else(|| self.end()) {
-            let expected = if self.end().is_some() {
-                Command::ConnectionEnd
+        if matches!(
+            command,
+            Command::ConnectionOffer
+                | Command::ConnectionEnd
+                | Command::StreamSubscribe
+                | Command::StreamUnsubscribe
+        ) {
+            let a = if command == Command::ConnectionOffer {
+                self.offer()
             } else {
-                Command::ConnectionOffer
-            };
-            if command != expected || self.connection_id.is_none() {
+                self.control(command)
+            }
+            .ok_or(Error::Invalid("missing native connection authority"))?;
+            if self.connection_id.is_none() {
                 return Err(Error::Invalid("native connection authority scope"));
             }
             check::id(&a.actor_participant_id, "actor_participant_id")?;
@@ -150,8 +168,8 @@ impl OperationSource {
                 return Err(Error::Invalid("actor_epoch"));
             }
             bytes += 8 + a.actor_participant_id.len() + a.initiator_identity.len();
-        } else if matches!(command, Command::ConnectionOffer | Command::ConnectionEnd) {
-            return Err(Error::Invalid("missing native connection authority"));
+        } else if self.authority.is_some() && self.replacement().is_none() {
+            return Err(Error::Invalid("native authority on another command"));
         }
         if let Some(a) = self.replacement() {
             if command != Command::ConnectionReplace {
@@ -183,7 +201,10 @@ impl OperationSource {
         let connection_id = r.get::<_, Option<String>>(9)?;
         let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(12)? {
             match command {
-                Command::ConnectionOffer | Command::ConnectionEnd => {
+                Command::ConnectionOffer
+                | Command::ConnectionEnd
+                | Command::StreamSubscribe
+                | Command::StreamUnsubscribe => {
                     for col in 15..=19 {
                         if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                             return Err(rusqlite::Error::InvalidQuery);
@@ -194,10 +215,12 @@ impl OperationSource {
                         actor_epoch: r.get(13)?,
                         initiator_identity: r.get(14)?,
                     };
-                    Some(if command == Command::ConnectionEnd {
-                        OperationAuthority::End(scope)
-                    } else {
-                        OperationAuthority::Offer(scope)
+                    Some(match command {
+                        Command::ConnectionOffer => OperationAuthority::Offer(scope),
+                        Command::ConnectionEnd => OperationAuthority::End(scope),
+                        Command::StreamSubscribe => OperationAuthority::Subscribe(scope),
+                        Command::StreamUnsubscribe => OperationAuthority::Unsubscribe(scope),
+                        _ => return Err(rusqlite::Error::InvalidQuery),
                     })
                 }
                 Command::ConnectionReplace => {
