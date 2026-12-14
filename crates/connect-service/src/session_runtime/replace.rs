@@ -1513,23 +1513,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         revision: u64,
         role: &str,
     ) {
-        if !self
-            .owner
-            .project_role_revision(connection, conversation, revision, role)
-        {
-            return;
-        }
-        let moving = self.carriers.lock().moving(connection);
-        for (original, slot, participant) in moving {
-            self.carriers.deliver(
-                slot,
-                OwnerEvent::RoleChanged {
-                    original: original.as_str().to_owned(),
-                    participant: participant.as_str().to_owned(),
-                    role: role.to_owned(),
-                },
-            );
-        }
+        self.role_changed_at(connection, conversation, revision, role, None);
     }
 
     /// The target device left or lost its authority before or after the cut.

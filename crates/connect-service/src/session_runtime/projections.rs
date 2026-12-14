@@ -202,16 +202,6 @@ impl SessionRuntime {
 
     /// Route a role observation to the Session that owns the runtime ID.
     /// Release the index lock before entering its shard.
-    pub(super) fn project_role_revision(
-        &self,
-        connection: &ConnectionId,
-        conversation: &str,
-        revision: u64,
-        role: &str,
-    ) -> bool {
-        self.project_role_revision_at(connection, conversation, revision, role, None)
-    }
-
     pub(super) fn project_role_revision_at(
         &self,
         connection: &ConnectionId,
