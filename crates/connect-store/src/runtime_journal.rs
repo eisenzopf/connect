@@ -64,6 +64,9 @@ pub struct RuntimeJournalEntry {
 }
 
 impl RuntimeJournalEntry {
+    /// Maximum number of rows in one ordered Store journal INSERT.
+    pub const WRITE_BATCH: usize = crate::events::JOURNAL_WRITE_BATCH;
+
     /// Payload bound for the durable group's byte cap. Includes fixed
     /// column bindings and the operation marker inserted by the writer.
     pub fn bound_bytes(&self) -> usize {

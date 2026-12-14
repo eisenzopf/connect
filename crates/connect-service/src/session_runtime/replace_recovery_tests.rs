@@ -594,3 +594,6 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
 
 #[path = "replace_recovery_scope_tests.rs"]
 mod owner_scope;
+
+#[path = "replace_recovery_batch_tests.rs"]
+mod batch;

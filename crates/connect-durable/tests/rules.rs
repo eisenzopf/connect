@@ -2342,7 +2342,7 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
     let (mut handle, first) = durable
         .write(move |tx| tx.begin_effect_kept(&handle, effect()))
         .await
-        .unwrap()
+        .expect("record first effect")
         .value;
     let done = durable
         .write(move |tx| {
@@ -2351,7 +2351,7 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
             Ok(handle)
         })
         .await
-        .unwrap()
+        .expect("complete original")
         .value;
     handle = done;
     let stale = durable
@@ -2360,7 +2360,10 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
     assert_eq!(count(&path, "durable_external_effects"), 1);
     assert_eq!(
-        stored(&durable, fx, b"op-1").await.unwrap().state,
+        stored(&durable, fx, b"op-1")
+            .await
+            .expect("original remains")
+            .state,
         OperationState::Succeeded
     );
 }
@@ -2382,13 +2385,16 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
     assert!(matches!(aborted, Err(Error::Storage)));
     assert_eq!(count(&path, "durable_external_effects"), 0);
     assert_eq!(
-        stored(&durable, fx, b"op-1").await.unwrap().state,
+        stored(&durable, fx, b"op-1")
+            .await
+            .expect("accepted operation remains")
+            .state,
         OperationState::Accepted
     );
     let (next, _) = durable
         .write(move |tx| tx.begin_effect_kept(&handle, effect()))
         .await
-        .unwrap()
+        .expect("retry original begin")
         .value;
     assert_eq!(next.revision(), 2);
     assert_eq!(count(&path, "durable_external_effects"), 1);

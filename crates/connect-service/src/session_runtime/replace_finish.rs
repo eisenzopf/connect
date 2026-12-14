@@ -116,17 +116,19 @@ pub(crate) fn problem(record: &durable::OperationRecord) -> Option<FinishProblem
         return None;
     }
     let stored = stored_failure(record.code?)?;
-    let from_payload = record
-        .outcome
-        .as_deref()
-        .and_then(|p| serde_json::from_slice::<serde_json::Value>(p).ok())
-        .and_then(|v| v["problem"].as_str().and_then(FinishProblem::from_code));
-    match from_payload {
-        // A payload problem must agree with the stored code.
-        Some(problem) if problem.stored_failure() == stored => Some(problem),
-        Some(_) => None,
-        None => Some(stored.problem()),
+    let Some(payload) = record.outcome.as_deref() else {
+        return Some(stored.problem());
+    };
+    // A present payload refines the stored code. Invalid or contradictory
+    // bytes cannot be projected as a different, generic failure.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Detail {
+        problem: String,
     }
+    let detail = serde_json::from_slice::<Detail>(payload).ok()?;
+    let problem = FinishProblem::from_code(&detail.problem)?;
+    (problem.stored_failure() == stored).then_some(problem)
 }
 
 #[cfg(test)]

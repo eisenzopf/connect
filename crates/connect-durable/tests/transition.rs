@@ -157,7 +157,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
     assert_eq!(Some(done.updated_at), done.finished_at);
     assert!(done.updated_at >= created);
     assert_eq!(done.expires_at, Some(1_915_379_200_999));
-    assert_eq!(done.source.as_ref(), Some(&source));
+    assert_eq!(done.source.as_deref(), Some(&source));
     durable.close();
 
     let durable = open(&path);
@@ -211,7 +211,9 @@ async fn another_installation_or_secret_cannot_reinterpret_an_existing_operation
     let id = durable.ids().encode(handle.op());
     let counters = durable.counters();
     durable.close();
-    let binding = installation_fingerprint(&path).unwrap().unwrap();
+    let binding = installation_fingerprint(&path)
+        .expect("read bound secret")
+        .expect("existing fingerprint");
     for config in [
         Config {
             installation_id: [21; 16],
@@ -227,20 +229,20 @@ async fn another_installation_or_secret_cannot_reinterpret_an_existing_operation
             refused,
             Err(Error::Invalid("installation does not match durable state"))
         ));
-        assert_eq!(installation_fingerprint(&path).unwrap(), Some(binding));
+        assert_eq!(
+            installation_fingerprint(&path).expect("read original fingerprint"),
+            Some(binding)
+        );
     }
     let durable = open(&path);
     assert_eq!(durable.ids().encode(handle.op()), id);
     assert_eq!(durable.counters(), counters);
-    assert_eq!(
-        durable
-            .read(move |r| r.principal_id(fx.owner))
-            .await
-            .expect("mapped owner")
-            .value
-            .is_some(),
-        true
-    );
+    assert!(durable
+        .read(move |r| r.principal_id(fx.owner))
+        .await
+        .expect("mapped owner")
+        .value
+        .is_some());
 }
 
 #[test]
@@ -273,19 +275,19 @@ async fn large_journal_entries_stop_the_group_at_the_actual_binding_size() {
         ..metered()
     };
     let db_path = db("group-body");
-    let worker = Durable::open(&db_path, config).unwrap();
+    let worker = Durable::open(&db_path, config).expect("open metered worker");
     let (release, blocker) = running_blocker(&worker);
     let jobs: Vec<_> = (0..4)
         .map(|_| {
             worker
                 .try_write(|tx| tx.append_transition_journal(&[vec![8u8; 4096]]))
-                .unwrap()
+                .expect("enqueue large entry")
         })
         .collect();
-    release.send(()).unwrap();
-    assert_eq!(blocker.wait().await.unwrap().group, 1);
+    release.send(()).expect("release worker");
+    assert_eq!(blocker.wait().await.expect("blocker committed").group, 1);
     for job in jobs {
-        assert_eq!(job.wait().await.unwrap().group, 1);
+        assert_eq!(job.wait().await.expect("large entry committed").group, 1);
     }
     assert_eq!(count(&db_path, "events"), 4);
 }
@@ -320,7 +322,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
     };
     for variant in 0..5 {
         let mut invalid = source.clone();
-        let scope = invalid.authority.as_mut().unwrap();
+        let scope = invalid.authority.as_mut().expect("original scope");
         match variant {
             0 => scope.actor_epoch = 0,
             1 => scope.actor_participant_id.clear(),
@@ -341,10 +343,14 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
                 .map(accepted)
         })
         .await
-        .unwrap();
+        .expect("accept with authority");
     assert_eq!(operation.cost.data_statements(), 1);
     let mut changed = source.clone();
-    changed.authority.as_mut().unwrap().actor_epoch += 1;
+    changed
+        .authority
+        .as_mut()
+        .expect("stored authority")
+        .actor_epoch += 1;
     let replay = durable
         .write(move |tx| tx.accept_with_source(intent(fx, b"bound"), Some(&changed)))
         .await;
@@ -352,15 +358,15 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
     let stored = durable
         .read(move |reads| reads.operation(fx.owner, b"bound"))
         .await
-        .unwrap()
+        .expect("read accepted source")
         .value
-        .unwrap();
-    assert_eq!(stored.source.as_ref(), Some(&source));
+        .expect("accepted record");
+    assert_eq!(stored.source.as_deref(), Some(&source));
     let key = stored.op;
     // Corrupt a test copy directly. The ordinary reader and the startup
     // projection must both fail rather than treating partial authority as
     // the absence of authority.
-    let db = Connection::open(&path).unwrap();
+    let db = Connection::open(&path).expect("open corruptible copy");
     for (malform, restore) in [
         ("command=1", "command=2"),
         ("accepted_revision=0", "accepted_revision=1"),
@@ -380,7 +386,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
                     &format!("UPDATE durable_operations SET {columns} WHERE op_k=?1"),
                     [key.get()],
                 )
-                .unwrap(),
+                .expect("change one source field"),
                 1,
             );
         };
@@ -404,7 +410,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
             durable
                 .read(move |r| r.operation_by_key(key))
                 .await
-                .unwrap()
+                .expect("read restored source")
                 .value
                 .as_ref(),
             Some(&stored)
@@ -416,13 +422,16 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
 fn recovery_reads_the_ordered_open_index_without_a_temporary_sort() {
     let path = db("recovery-index");
     open(&path).close();
-    let c = Connection::open(&path).unwrap();
-    let mut plan=c.prepare("EXPLAIN QUERY PLAN SELECT * FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k").unwrap();
+    let c = Connection::open(&path).expect("open index fixture");
+    let mut plan = c.prepare(
+        "EXPLAIN QUERY PLAN SELECT * FROM durable_operations o INDEXED BY durable_operations_open
+         WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k",
+    ).expect("explain recovery query");
     let details = plan
         .query_map([], |row| row.get::<_, String>(3))
-        .unwrap()
+        .expect("read plan")
         .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
+        .expect("collect plan");
     assert!(
         details
             .iter()

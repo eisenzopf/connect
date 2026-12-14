@@ -7,6 +7,8 @@
 //! operation ending Unknown still owes (an Interrupted close-out is a
 //! finished failure and holds nothing). Nothing is resent.
 //! This is the only place durable records inform the replace path.
+#[path = "replace_recovery_journal.rs"]
+mod closeouts;
 use super::durable_binding::JournalWriter;
 use super::durable_sink::replacement_id;
 use connect_durable as durable;
@@ -80,11 +82,21 @@ pub(crate) async fn recover_unfinished(
     journal: Arc<dyn JournalWriter>,
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
+    recover_with_cost(durable, journal, now_ms)
+        .await
+        .map(|(recovered, _)| recovered)
+}
+
+async fn recover_with_cost(
+    durable: &durable::Durable,
+    journal: Arc<dyn JournalWriter>,
+    now_ms: u64,
+) -> Result<(Recovered, durable::Cost), durable::Error> {
     let current_epoch = durable.owner_epoch();
     let current = current_epoch.to_string();
     let ids = durable.ids().clone();
     let mut unit = journal.unit(0).map_err(|_| durable::Error::Storage)?;
-    let recovered = durable
+    durable
         .write(move |tx| {
             let (operations, effects) = {
                 let reads = tx.reads();
@@ -168,35 +180,14 @@ pub(crate) async fn recover_unfinished(
                     OperationClose::Unknown => durable::Close::Unknown,
                 };
                 let done = tx.close_operation(record.op, record.state, record.revision, close)?;
-                // No close-out can commit without its owner-visible journal
-                // fact. An incomplete mapping aborts the whole recovery job.
-                let address = done
-                    .journal
-                    .ok_or(durable::Error::Invalid("missing journal conversation key"))?;
-                let conversation = journal
-                    .conversation_in(tx, address)?
-                    .ok_or(durable::Error::Invalid("unresolved journal conversation"))?;
-                if done
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| source.conversation_id != conversation)
-                {
-                    return Err(durable::Error::Invalid(
-                        "journal conversation differs from accepted source",
-                    ));
-                }
-                let recipient = tx
-                    .reads()
-                    .principal_id(done.owner)?
-                    .ok_or(durable::Error::Invalid("unresolved journal principal"))?;
-                let entry = super::durable_binding::closeout_entry(
-                    &done,
-                    &ids.encode(done.op),
-                    &recipient,
-                    &conversation,
-                );
-                journal.append_in(tx, std::slice::from_ref(&entry))?;
                 closed.push(done);
+            }
+            // A failed lookup or a later batch failure aborts the entire
+            // job. Keep the Store change guard in the job until COMMIT,
+            // including when the original caller stops awaiting the result.
+            closeouts::append(tx, journal.as_ref(), &ids, &closed)?;
+            if let Some(unit) = unit.as_mut() {
+                unit.appended(closed.len());
             }
             let mut closed_effects = 0;
             for decision in &plan.effects {
@@ -214,20 +205,18 @@ pub(crate) async fn recover_unfinished(
                 tx.close_effect_unknown(effect.effect, effect.owner_epoch)?;
                 closed_effects += 1;
             }
-            Ok(Recovered {
-                closed,
-                effects: closed_effects,
-                rehold: plan.rehold,
-                teardown,
-            })
+            Ok((
+                Recovered {
+                    closed,
+                    effects: closed_effects,
+                    rehold: plan.rehold,
+                    teardown,
+                },
+                unit,
+            ))
         })
         .await
-        .map(|done| done.value);
-    if let (Some(unit), Ok(recovered)) = (unit.as_mut(), &recovered) {
-        unit.appended(recovered.closed.len());
-    }
-    drop(unit);
-    recovered
+        .map(|done| (done.value.0, done.cost))
 }
 
 #[cfg(test)]

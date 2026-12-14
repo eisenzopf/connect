@@ -59,40 +59,52 @@ pub(super) fn record_of(
     record: &durable::OperationRecord,
     key: &OperationKey,
     record_id: &str,
-) -> DurableRecord {
-    use durable::OperationState as S;
-    let (state, outcome) = match record.state {
+) -> durable::Result<DurableRecord> {
+    use durable::Status as S;
+    if record.command != durable::Command::ConnectionReplace
+        || record.owner != owner_key(key)
+        || record.operation_id != key.operation.as_bytes()
+    {
+        return Err(durable::Error::Invalid("replacement operation key"));
+    }
+    let status = record.status()?;
+    if record.outcome.is_some() && !matches!(status, S::Succeeded | S::Failed(_)) {
+        return Err(durable::Error::Invalid("unexpected replacement payload"));
+    }
+    let (state, outcome) = match status {
         S::Accepted => (DurableState::Accepted, None),
         S::Committing => (DurableState::Committing, None),
-        S::Succeeded => (
-            DurableState::Completed,
-            Some(Finish::Completed {
-                result_json: record
-                    .outcome
-                    .as_deref()
-                    .and_then(|p| std::str::from_utf8(p).ok())
-                    .unwrap_or("{}")
-                    .to_owned(),
-            }),
-        ),
-        S::Cancelled => (DurableState::Cancelled, Some(Finish::Cancelled)),
-        S::Failed => match replace_finish::problem(record) {
-            Some(problem) => (DurableState::Failed, Some(Finish::Failed { problem })),
-            // Interrupted: restart close-out, never a live finish. A
-            // payload that disagrees with its stored code reads as refused.
-            None if record.code == Some(durable::FailureCode::Interrupted) => {
-                (DurableState::Failed, Some(Finish::Interrupted))
+        S::Succeeded => {
+            // A committed replacement always carries its result object.
+            // Never manufacture a successful response from a damaged row.
+            let payload = record
+                .outcome
+                .as_deref()
+                .and_then(|p| std::str::from_utf8(p).ok())
+                .ok_or(durable::Error::Invalid("missing replacement result"))?;
+            if !matches!(
+                serde_json::from_str(payload),
+                Ok(serde_json::Value::Object(_))
+            ) {
+                return Err(durable::Error::Invalid("invalid replacement result"));
             }
-            None => (
-                DurableState::Failed,
-                Some(Finish::Failed {
-                    problem: connect_media::replace::FinishProblem::Refused,
+            (
+                DurableState::Completed,
+                Some(Finish::Completed {
+                    result_json: payload.to_owned(),
                 }),
-            ),
-        },
+            )
+        }
+        S::Cancelled => (DurableState::Cancelled, Some(Finish::Cancelled)),
+        S::Interrupted => (DurableState::Failed, Some(Finish::Interrupted)),
+        S::Failed(_) | S::Expired => {
+            let problem = replace_finish::problem(record)
+                .ok_or(durable::Error::Invalid("invalid replacement failure"))?;
+            (DurableState::Failed, Some(Finish::Failed { problem }))
+        }
         S::Unknown => (DurableState::Unknown, Some(Finish::Unknown)),
     };
-    DurableRecord {
+    Ok(DurableRecord {
         accepted: AcceptedRef {
             key: key.clone(),
             record_id: record_id.to_owned(),
@@ -111,6 +123,19 @@ pub(super) fn record_of(
         state,
         outcome,
         attempts: Vec::new(),
+    })
+}
+
+/// Normalize once for both the write and a retry after an uncertain
+/// acknowledgement. A sent attempt can have applied despite a deadline or
+/// interruption. Only a proven teardown can make its expiry definitive.
+pub(super) fn terminal(outcome: &Finish, begun: bool) -> &Finish {
+    use connect_media::replace::FinishProblem::{Expired, Uncertain};
+    match (outcome, begun) {
+        (Finish::Failed { problem: Expired } | Finish::Interrupted, true) => &Finish::Unknown,
+        (Finish::Unknown, false) => &Finish::Failed { problem: Uncertain },
+        (Finish::ExpiredAfterTeardown, _) => &Finish::Failed { problem: Expired },
+        _ => outcome,
     }
 }
 
@@ -127,34 +152,17 @@ pub(super) fn finish_in(
 ) -> durable::Result<durable::OperationRecord> {
     use connect_media::replace::FinishOutcome;
     use durable::{Close, OperationState as S};
-    let media = match outcome {
+    let media = match terminal(outcome, begun) {
         Finish::Completed { result_json } => FinishOutcome::Committed {
             result_json: result_json.clone(),
         },
-        // Committing + deadline: once the INVITE or cut was sent, the far
-        // side may have applied it even though the deadline passed, so the
-        // honest record is Unknown (reconciled later; never claims nothing
-        // happened). Only when C4 proved by its teardown that nothing took
-        // effect does the path finish ExpiredAfterTeardown, stored
-        // Failed/expired. Before any attempt (Accepted) nothing was sent,
-        // so a deadline is plainly Failed/expired.
-        Finish::Failed {
-            problem: connect_media::replace::FinishProblem::Expired,
-        } if begun => FinishOutcome::Unknown,
         Finish::Failed { problem } => FinishOutcome::Failed {
             stage: String::new(),
             problem: *problem,
         },
-        Finish::ExpiredAfterTeardown => FinishOutcome::Failed {
-            stage: String::new(),
-            problem: connect_media::replace::FinishProblem::Expired,
-        },
+        Finish::ExpiredAfterTeardown => return Err(durable::Error::Invalid("unnormalized expiry")),
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
-        // The close-out start-up recovery writes: Interrupted from Accepted
-        // leaves the operation ID retryable. Once an attempt was sent its
-        // effect is uncertain, so it closes Unknown.
-        Finish::Interrupted if begun => FinishOutcome::Unknown,
         Finish::Interrupted => {
             return tx.close_operation(
                 handle.op(),
@@ -166,22 +174,12 @@ pub(super) fn finish_in(
     };
     match replace_finish::StoredFinish::of(&media) {
         Ok(stored) => tx.finish_kept(handle, stored.outcome()),
-        Err(replace_finish::CloseOut::Unknown) if begun => tx.close_operation(
+        Err(replace_finish::CloseOut::Unknown) => tx.close_operation(
             handle.op(),
             S::Committing,
             handle.revision(),
             Close::Unknown,
         ),
-        // Nothing was sent, so nothing can have applied: a definite failure
-        // whose cause is uncertain.
-        Err(replace_finish::CloseOut::Unknown) => {
-            let failed = replace_finish::StoredFinish::of(&FinishOutcome::Failed {
-                stage: String::new(),
-                problem: connect_media::replace::FinishProblem::Uncertain,
-            })
-            .map_err(|_| durable::Error::Invalid("uncertain finish"))?;
-            tx.finish_kept(handle, failed.outcome())
-        }
         Err(replace_finish::CloseOut::Interrupted) => Err(durable::Error::Invalid(
             "interrupted is written only by close-out",
         )),
