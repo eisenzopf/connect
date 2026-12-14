@@ -1,0 +1,89 @@
+//! A terminal result may advance only the same physical owner, command,
+//! enrollment and stream revision that were reserved before dispatch.
+use super::*;
+use connect_protocol::native_streams::QualityObservation;
+
+impl PreparedControl {
+    fn next_revision(&self, row: &durable::OperationRecord) -> Result<u64> {
+        let wire = self.intent();
+        let original = self.reference()?;
+        let ceiling = self.audience();
+        let seal = crate::ControlBinding::new(original, ceiling.request_digest())?.seal(
+            wire.command.name(),
+            &wire.operation_id,
+            ceiling.recipients(),
+            ceiling.control_memberships(),
+        )?;
+        let source = row.source.as_ref().ok_or_else(Error::forbidden)?;
+        let actor = source.control(row.command).ok_or_else(Error::forbidden)?;
+        if row.digest != seal
+            || row.operation_id != wire.operation_id.as_bytes()
+            || (row.owner.tenant().get(), row.owner.get()) != self.keys()
+            || row.journal != Some(self.conversation_key())
+            || source.session_id != wire.session_id
+            || source.conversation_id != wire.conversation_id
+            || source.connection_id.as_deref() != Some(wire.connection_id.as_str())
+            || source.expected_revision != Some(self.stream_revision())
+            || wire.expected_revision != source.expected_revision
+            || actor.actor_participant_id != self.origin().participant_id()
+            || actor.actor_epoch != self.origin().membership_epoch()
+            || actor.initiator_identity != self.owner()
+        {
+            return Err(Error::forbidden());
+        }
+        let bytes = row.outcome.as_deref().ok_or_else(Error::forbidden)?;
+        match (wire.command, row.command) {
+            (Command::Subscribe, durable::Command::StreamSubscribe)
+            | (Command::Unsubscribe, durable::Command::StreamUnsubscribe) => {
+                let observed: SelectionObservation =
+                    serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
+                self.require_selection(&observed)?;
+                Ok(observed.stream_revision)
+            }
+            (Command::Update, durable::Command::ConnectionUpdate) => {
+                if wire.quality_interval_ms().is_none() {
+                    let observed: connect_protocol::native_gates::GateObservation =
+                        serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
+                    self.require_gate(&observed)?;
+                    return Ok(observed.stream_revision);
+                }
+                let observed: QualityObservation =
+                    serde_json::from_slice(bytes).map_err(|_| Error::forbidden())?;
+                observed.validate()?;
+                if observed.connection_id != wire.connection_id
+                    || observed.connection_generation != self.origin().generation()
+                    || observed.stream_revision != self.stream_revision()
+                    || wire.quality_interval_ms() != Some(observed.quality_interval_ms)
+                {
+                    return Err(Error::forbidden());
+                }
+                Ok(observed.stream_revision)
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+}
+
+impl ControlSlot {
+    /// No SQL or asynchronous work is allowed between publishing the
+    /// revision and making a successful operation observation visible.
+    pub fn publish(
+        &mut self,
+        control: &PreparedControl,
+        proof: &mut durable::ControlPublication,
+        row: &durable::OperationRecord,
+    ) -> Result<()> {
+        let signal = self.dispatched.as_ref().ok_or_else(Error::forbidden)?;
+        if !self.original(control) || self.resolved {
+            return Err(Error::forbidden());
+        }
+        let revision = control.next_revision(row)?;
+        proof.consume(signal, row).map_err(|_| Error::forbidden())?;
+        self.active
+            .stream_revision
+            .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::forbidden())?;
+        self.resolved = true;
+        Ok(())
+    }
+}

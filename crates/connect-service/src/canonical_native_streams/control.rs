@@ -11,10 +11,7 @@ use crate::{
     },
 };
 use connect_durable as durable;
-use connect_protocol::{
-    native_streams::SelectionObservation,
-    transitions::{OperationAction, OperationRecord},
-};
+use connect_protocol::transitions::{OperationAction, OperationRecord};
 use connect_session_runtime::connection::OfferOutcome;
 use connect_store::{ControlSlot, PeerOperationClaim, PreparedControl};
 use tokio_util::sync::CancellationToken;
@@ -132,7 +129,8 @@ impl Armed {
     }
 
     pub(crate) fn committing(&mut self) -> Result<()> {
-        self.slot.dispatch(&self.prepared)?;
+        let (handle, effect) = self.open.begun()?;
+        self.slot.dispatch(&self.prepared, handle, effect)?;
         if let Err(error) = self.registered.committing() {
             self.slot.no_effect();
             return Err(error);
@@ -146,31 +144,12 @@ impl Armed {
         pending: Pending<durable::OperationRecord>,
     ) -> Result<Reply> {
         let committed = finish_journal(runtime, &self.open, pending).await?;
-        self.registered.publish(committed)?;
+        self.registered
+            .publish_control(committed, &self.prepared, &mut self.slot)?;
         let result = self
             .registered
             .status(&query(&self.prepared.intent().operation_id))?;
         match result.state {
-            OperationState::Completed if self.prepared.intent().quality_interval_ms().is_some() => {
-                let interval = result
-                    .result
-                    .as_ref()
-                    .and_then(|value| value["quality_interval_ms"].as_u64())
-                    .ok_or_else(Error::storage)?;
-                self.slot.confirm_quality(&self.prepared, interval)?;
-            }
-            OperationState::Completed if self.prepared.intent().command == Command::Update => {
-                let gates =
-                    serde_json::from_value(result.result.clone().ok_or_else(Error::storage)?)
-                        .map_err(|_| Error::storage())?;
-                self.slot.publish_gate(&self.prepared, &gates)?;
-            }
-            OperationState::Completed if self.prepared.intent().command != Command::End => {
-                let observed: SelectionObservation =
-                    serde_json::from_value(result.result.clone().ok_or_else(Error::storage)?)
-                        .map_err(|_| Error::storage())?;
-                self.slot.publish_selection(&self.prepared, &observed)?;
-            }
             OperationState::Cancelled | OperationState::Failed => self.slot.no_effect(),
             OperationState::Completed | OperationState::Unknown => {}
             _ => return Err(Error::storage()),

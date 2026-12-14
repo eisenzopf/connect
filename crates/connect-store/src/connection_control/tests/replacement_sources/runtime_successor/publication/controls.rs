@@ -1,6 +1,7 @@
 //! Real signed target, durable acceptance and published receipt. The media
 //! observations here are controlled at the adapter seam.
 use super::*;
+use crate::connection_control::tests::control_receipt::Attempt;
 use crate::{AuthorityWait, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
 
@@ -85,10 +86,11 @@ async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference
     assert_eq!(control.reference().unwrap(), expected);
     assert!(control.audience().control_memberships().is_none());
     let mut slot = control.reserve(&s.f.store, &proof).unwrap();
+    let issued = Attempt::begin(&_writer, &control).await;
     assert_eq!(origin.successor_stream_revision(), Some(5));
     origin.retire_runtime_successor();
     assert_eq!(origin.successor_stream_revision(), None);
-    assert!(slot.dispatch(&control).is_err());
+    assert!(issued.dispatch(&mut slot, &control).is_err());
     assert!(control.check(&s.f.store, &proof).is_err());
     assert_eq!(control.reference().unwrap(), expected);
     drop(proof);
@@ -132,7 +134,8 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
             );
         }
         let mut slot = control.reserve(store, &proof).unwrap();
-        slot.dispatch(&control).unwrap();
+        let issued = Attempt::begin(&_writer, &control).await;
+        issued.dispatch(&mut slot, &control).unwrap();
         let mut observed = SelectionObservation {
             command_type: command,
             connection_id: s.connection.connection_id.clone(),
@@ -146,9 +149,15 @@ async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
             resources_changed: false,
             stream_bindings: None,
         };
-        assert!(slot.publish_selection(&control, &observed).is_err());
         observed.connection_generation = 2;
-        slot.publish_selection(&control, &observed).unwrap();
+        let (row, mut receipt) = issued.finish(&observed, false).await;
+        let mut altered = row.clone();
+        observed.connection_generation = 1;
+        altered.outcome = Some(serde_json::to_vec(&observed).unwrap());
+        assert!(slot.publish(&control, &mut receipt, &altered).is_err());
+        assert_eq!(origin.successor_stream_revision(), Some(5));
+        slot.publish(&control, &mut receipt, &row).unwrap();
+        assert!(slot.publish(&control, &mut receipt, &row).is_err());
     }
     let end = grant(&s, &request(&s, Command::End)).unwrap().unwrap();
     let stale = s.f.store.prepare_session_control(&end).unwrap();

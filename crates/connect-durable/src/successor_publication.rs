@@ -41,15 +41,7 @@ impl Tx<'_> {
         handle: &Accepted,
         record: OperationRecord,
     ) -> Result<SuccessorPublication> {
-        self.require_issuance(handle)?;
-        if handle.writer != self.keys.writer
-            || handle.epoch != self.epoch
-            || !handle.committing
-            || handle.op() != record.op
-            || record.command != Command::ConnectionReplace
-            || record.state != OperationState::Succeeded
-            || record.outcome.as_ref().is_none_or(Vec::is_empty)
-            || record.journal.is_none()
+        if record.command != Command::ConnectionReplace
             || !matches!(
                 record
                     .source
@@ -58,9 +50,36 @@ impl Tx<'_> {
                     .and_then(|a| a.transport),
                 Some(ReplacementTransport::Native | ReplacementTransport::Webrtc)
             )
-            || !self.finished.contains(&record)
         {
             return Err(Error::Conflict("unmatched successor operation"));
+        }
+        self.take_confirmed_device(handle, &record)?;
+        Ok(SuccessorPublication {
+            job: self.issue(),
+            writer: handle.writer,
+            record,
+        })
+    }
+
+    /// Only non-offer operations may consume a terminal signal directly.
+    /// Keep the immutable finish available to the commit worker.
+    pub(crate) fn take_confirmed_device(
+        &mut self,
+        handle: &Accepted,
+        record: &OperationRecord,
+    ) -> Result<()> {
+        self.require_issuance(handle)?;
+        if handle.writer != self.keys.writer
+            || handle.epoch != self.epoch
+            || !handle.committing
+            || handle.offer.is_some()
+            || handle.op() != record.op
+            || record.state != OperationState::Succeeded
+            || record.outcome.as_ref().is_none_or(Vec::is_empty)
+            || record.journal.is_none()
+            || !self.finished.contains(record)
+        {
+            return Err(Error::Conflict("unmatched device operation"));
         }
         let index = self
             .offer_changes
@@ -69,14 +88,8 @@ impl Tx<'_> {
                 matches!(entry, Change::End(op, effect, true)
                 if *op == record.op && Some(*effect) == handle.device_signal)
             })
-            .ok_or(Error::Conflict("unconfirmed successor effect"))?;
-        // Only a replacement can consume this notice. The offer dispatcher
-        // subscribes exclusively to ConnectionOffer operations.
+            .ok_or(Error::Conflict("unconfirmed device effect"))?;
         self.offer_changes.remove(index);
-        Ok(SuccessorPublication {
-            job: self.issue(),
-            writer: handle.writer,
-            record,
-        })
+        Ok(())
     }
 }

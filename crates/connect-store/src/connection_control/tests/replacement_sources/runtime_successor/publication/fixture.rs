@@ -6,6 +6,7 @@ fn open(s: &Scene) -> Arc<d::Durable> {
         d::Durable::open(
             s.f.store.path(),
             d::Config {
+                meter: true,
                 installation_id: [8; 16],
                 id_secret: [4; 32],
                 owner_epoch: 1,

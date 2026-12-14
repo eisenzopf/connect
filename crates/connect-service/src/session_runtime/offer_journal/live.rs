@@ -144,7 +144,28 @@ impl Registered {
     }
 
     pub(crate) fn publish(&self, committed: super::durable::OperationRecord) -> Result<()> {
-        if self.inner.committed.get() != Some(&committed) {
+        self.publish_inner(committed, None)
+    }
+
+    pub(crate) fn publish_control(
+        &self,
+        committed: super::durable::OperationRecord,
+        plan: &connect_store::PreparedControl,
+        slot: &mut connect_store::ControlSlot,
+    ) -> Result<()> {
+        self.publish_inner(committed, Some((plan, slot)))
+    }
+
+    fn publish_inner(
+        &self,
+        committed: super::durable::OperationRecord,
+        control: Option<(
+            &connect_store::PreparedControl,
+            &mut connect_store::ControlSlot,
+        )>,
+    ) -> Result<()> {
+        let expected = self.inner.committed.get().ok_or_else(Error::forbidden)?;
+        if expected != &committed {
             return Err(Error::forbidden());
         }
         let observation = Observation::projected(
@@ -170,6 +191,35 @@ impl Registered {
                     || current.state != OperationState::Committing))
         {
             return Err(Error::forbidden());
+        }
+        if done.state == OperationState::Completed
+            && matches!(
+                expected.command,
+                super::durable::Command::ConnectionUpdate
+                    | super::durable::Command::StreamSubscribe
+                    | super::durable::Command::StreamUnsubscribe
+            )
+        {
+            let (plan, slot) = control.ok_or_else(Error::forbidden)?;
+            if self
+                .inner
+                .scope
+                .audience
+                .as_ref()
+                .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
+            {
+                return Err(Error::forbidden());
+            }
+            // Keep operations.get and late cancel behind the revision CAS.
+            // An absent proof or wrong physical leaves the original pending.
+            let mut proof = self
+                .inner
+                .attempt
+                .control
+                .lock()
+                .map_err(|_| Error::storage())?;
+            slot.publish(plan, proof.as_mut().ok_or_else(Error::forbidden)?, expected)?;
+            proof.take();
         }
         *current = *done;
         Ok(())
