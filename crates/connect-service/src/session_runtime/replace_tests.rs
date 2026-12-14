@@ -57,6 +57,20 @@ impl Sink {
         self.memory.writes()
     }
 }
+impl observation::Lookup for Sink {
+    fn lookup(
+        &self,
+        key: &OperationKey,
+    ) -> connect_protocol::Result<Option<observation::RuntimeObservation>> {
+        self.stored(key)
+            .map_err(|_| connect_protocol::Error::storage())?
+            .map(|record| {
+                observation::ReplacementObservation::stored(key, record)
+                    .map(observation::RuntimeObservation::Replacement)
+            })
+            .transpose()
+    }
+}
 impl DurableSink for Sink {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
         self.reads.fetch_add(1, Ordering::Relaxed);

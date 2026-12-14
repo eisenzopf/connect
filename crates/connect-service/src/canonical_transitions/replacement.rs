@@ -5,7 +5,7 @@ use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::peer_authority::Grant;
 use crate::session_runtime::{
-    replace::observation::ReplacementObservation,
+    replace::observation::{ReplacementObservation, RuntimeObservation},
     replace_submit::{Admission, Caller},
     replace_wiring::ServiceReplacer,
 };
@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 pub(crate) enum CommandSource {
     Replay(ReplacementObservation),
-    Status(ReplacementObservation),
+    Status(RuntimeObservation),
     Controller(RuntimeController),
 }
 
