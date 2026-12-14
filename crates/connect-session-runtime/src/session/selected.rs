@@ -5,7 +5,22 @@ use super::*;
 use std::sync::Arc;
 use std::sync::Weak;
 
-type Pair = [Weak<dyn Send + Sync>; 2];
+/// Host-side read of one immutable authority generation. Implementations
+/// must be wait-free, retain no SQL or scoped readers and rely solely on
+/// their published lifetime, expiry and revocation metadata.
+pub trait ProjectionEpoch: Send + Sync {
+    fn projection_current(&self) -> bool;
+}
+
+type Pair = [Weak<dyn ProjectionEpoch>; 2];
+
+fn active(pair: &Pair) -> bool {
+    pair.iter().all(|epoch| {
+        epoch
+            .upgrade()
+            .is_some_and(|grant| grant.projection_current())
+    })
+}
 
 pub(super) struct EdgeVersion {
     number: u64,
@@ -21,9 +36,7 @@ impl EdgeVersion {
     }
 
     fn current(&self) -> bool {
-        self.physical
-            .as_ref()
-            .is_none_or(|pair| pair.iter().all(|p| p.strong_count() != 0))
+        self.physical.as_ref().is_none_or(active)
     }
 }
 
@@ -39,7 +52,7 @@ pub struct ProjectedEdge {
 
 #[cfg(any(test, feature = "store-projection"))]
 impl ProjectedEdge {
-    pub fn new<T: Send + Sync + 'static>(
+    pub fn new<T: ProjectionEpoch + 'static>(
         edge: Edge,
         source_generation: u64,
         receiver_generation: u64,
@@ -51,8 +64,8 @@ impl ProjectedEdge {
             source_generation,
             receiver_generation,
             physical: [
-                Arc::downgrade(publisher) as Weak<dyn Send + Sync>,
-                Arc::downgrade(receiver) as Weak<dyn Send + Sync>,
+                Arc::downgrade(publisher) as Weak<dyn ProjectionEpoch>,
+                Arc::downgrade(receiver) as Weak<dyn ProjectionEpoch>,
             ],
         }
     }
@@ -118,7 +131,7 @@ impl Session {
                 || !exact(&edge.receiver, item.receiver_generation)
                 || !self.route_permitted(&edge.source, &edge.receiver)
                 || !self.floor_admits(&edge.source, &edge.receiver)
-                || item.physical.iter().any(|p| p.strong_count() == 0)
+                || !active(&item.physical)
             {
                 return Err(MoveError::NotPermitted);
             }

@@ -1,9 +1,22 @@
 use super::*;
-use std::sync::Arc;
-struct Pair(Arc<()>, Arc<()>);
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+impl ProjectionEpoch for AtomicBool {
+    fn projection_current(&self) -> bool {
+        self.load(Ordering::Acquire)
+    }
+}
+
+struct Pair(Arc<AtomicBool>, Arc<AtomicBool>);
 impl Pair {
     fn fresh() -> Self {
-        Self(Arc::new(()), Arc::new(()))
+        Self(
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(true)),
+        )
     }
     fn edge(&self, s: &Session, source: &str, receiver: &str) -> ProjectedEdge {
         self.stamped(s, source, receiver, 0)
@@ -39,12 +52,14 @@ fn exact_direction_and_generation_survive_only_an_unchanged_selection() {
     assert!(apply(&mut s, &pair).is_empty());
     assert_eq!(s.route_generation(), version);
     assert_eq!(current(&s), Some(initial));
-    let old_receiver = std::mem::replace(&mut pair.1, Arc::new(()));
+    pair.1.store(false, Ordering::Release);
+    assert_eq!(current(&s), None, "held, revoked receiver cannot grant");
+    let old_receiver = std::mem::replace(&mut pair.1, Arc::new(AtomicBool::new(true)));
     apply(&mut s, &pair);
     let new_receiver = current(&s).unwrap();
     assert_ne!(new_receiver, initial);
     drop(old_receiver);
-    pair.0 = Arc::new(());
+    pair.0 = Arc::new(AtomicBool::new(true));
     assert_eq!(
         current(&s),
         None,

@@ -44,5 +44,5 @@ pub use routes::{RouteTable, RouteView};
 pub use session::ProjectedEdge;
 pub use session::{
     AdmitOutcome, Attachment, AttachmentState, Direction, Edge, Effect, Floor, MoveError, Permit,
-    Session, SessionWork, TrackKey, Withdrawal,
+    ProjectionEpoch, Session, SessionWork, TrackKey, Withdrawal,
 };
