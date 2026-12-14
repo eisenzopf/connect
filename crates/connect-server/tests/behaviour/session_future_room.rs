@@ -94,7 +94,7 @@ pub(super) async fn open_with(
     (publisher, sending, subscriber, receiving, config)
 }
 
-async fn offer(
+pub(super) async fn offer(
     session: &sdk::Session,
     id: &str,
     streams: NonEmpty<sdk::OfferedStream>,

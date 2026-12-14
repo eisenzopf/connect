@@ -19,7 +19,12 @@ async fn advertise(
         "payload":{"by_participant":participant.participant_id.as_str(),"trigger":"endpoint-change",
                    "capabilities":descriptor}
     })).unwrap();
-    let replies = raw.request(request, options()).await.unwrap();
+    let replies = raw.request(request, options()).await.unwrap_or_else(|e| {
+        panic!(
+            "{id} lost catalog reply. {:?} {:?} {:?}",
+            e.kind, e.certainty, e.problem
+        )
+    });
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0].kind(), "operation.updated");
     assert_eq!(replies[1].kind(), "ack");
@@ -48,23 +53,33 @@ async fn advertise(
 async fn signed_sdk_owns_catalog_replies_while_delivering_both_joins_and_start() {
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
     let (host, sending, guest, receiving, _) = room::open_with(&f, &["capability.advertise"]).await;
-    let (source, target, publisher) = room::peers(&sending, &receiving).await;
+    // Joining is evidence of actual ingress. Give each participant a
+    // sender and an explicitly subscribed receiver, as in the direct peer case.
+    let voice = |id| one(stream(id, Medium::Audio, Direction::Sendrecv, "g.711-mu"));
+    let source = room::offer(&sending, "audio-source", voice("voice")).await;
+    let target = room::offer(&receiving, "monitor", voice("monitor-audio")).await;
+    let publisher = source.refresh(options()).await.unwrap();
     let listener = target.refresh(options()).await.unwrap();
-    let selected = target
-        .subscribe(
-            one(StreamSelector::Participant {
-                participant_id: publisher.participant_id.clone(),
-                kinds: None,
-            }),
-            revision(1),
-            mutation("select-catalog-sender"),
-        )
-        .await
-        .unwrap()
-        .wait(options())
-        .await
-        .unwrap();
-    assert_eq!(selected.value.stream_revision, revision(2));
+    for (connection, peer, id) in [
+        (&target, &publisher, "select-catalog-sender"),
+        (&source, &listener, "select-monitor-sender"),
+    ] {
+        let selected = connection
+            .subscribe(
+                one(StreamSelector::Participant {
+                    participant_id: peer.participant_id.clone(),
+                    kinds: None,
+                }),
+                revision(1),
+                mutation(id),
+            )
+            .await
+            .unwrap()
+            .wait(options())
+            .await
+            .unwrap();
+        assert_eq!(selected.value.stream_revision, revision(2));
+    }
     let mut events = host
         .conversation_by_id(source.conversation_id().clone())
         .events(None, options());
@@ -78,12 +93,15 @@ async fn signed_sdk_owns_catalog_replies_while_delivering_both_joins_and_start()
         .unwrap()
         .streams
         .into_iter()
-        .find(|s| s.medium == Medium::Audio && s.direction == Direction::Recvonly)
+        .find(|s| s.medium == Medium::Audio && s.direction == Direction::Sendrecv)
         .unwrap();
     let output = target.stream_by_id(monitor.id);
     let clock = Instant::now();
-    let ((), withdrawn) = tokio::join!(
+    let reverse = f.temp.path().join("monitor");
+    std::fs::create_dir(&reverse).unwrap();
+    let ((), (), withdrawn) = tokio::join!(
         audio_only(voice.clone(), output.clone(), 0, clock, f.temp.path()),
+        audio_only(output.clone(), voice.clone(), 0, clock, &reverse),
         advertise(&guest, &target, &listener, "sdk-withdraw", json!({}))
     );
     assert_ne!(before, withdrawn);
@@ -138,7 +156,11 @@ async fn signed_sdk_owns_catalog_replies_while_delivering_both_joins_and_start()
         revision(2)
     );
     drain(&output).await;
-    audio_only(voice, output, 100, clock, f.temp.path()).await;
+    drain(&voice).await;
+    tokio::join!(
+        audio_only(voice.clone(), output.clone(), 100, clock, f.temp.path()),
+        audio_only(output, voice, 100, clock, &reverse)
+    );
     assert_eq!(sending.refresh(options()).await.unwrap().state, "active");
     events.close().await.unwrap();
     host.close(options()).await.unwrap();
