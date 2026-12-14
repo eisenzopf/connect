@@ -419,6 +419,7 @@ pub fn settle_allocation(
 pub struct StartOffer<'a> {
     pub intent: &'a OfferIntent,
     pub physical: Physical,
+    pub webrtc_host: bool,
     pub now: i64,
     /// The original reservation's deadline.
     pub deadline: i64,
@@ -460,6 +461,17 @@ pub fn begin_start(
             ))
         }
     }
+    // WebRTC media uses the allocated WebSocket for signed control.
+    // The adapter's WebRtc transport is not a second physical arrival.
+    let target = ReplaceLive::need(&live.start, "start")?;
+    if target.source.context.target_transport != target.target.endpoint_transport {
+        return Err(Refusal::forbidden());
+    }
+    check_target_transport(
+        &target.target.endpoint_transport,
+        offer.physical,
+        offer.webrtc_host,
+    )?;
     match &state.start {
         Some(Phase::Done { intent, .. }) if intent == offer.intent => return Ok(StartStep::Replay),
         Some(Phase::Done { .. }) => {
@@ -477,11 +489,7 @@ pub fn begin_start(
         }
         None => {}
     }
-    let target = ReplaceLive::need(&live.start, "start")?;
     let credential = ReplaceLive::need(&live.credential, "credential")?;
-    if core_transport(&target.target.endpoint_transport)? != offer.physical.transport {
-        return Err(Refusal::forbidden());
-    }
     let until = start_until(
         offer.deadline,
         offer.now,

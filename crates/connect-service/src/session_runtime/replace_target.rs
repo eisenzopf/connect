@@ -582,6 +582,12 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     "Signed target must allocate the original reservation first",
                 )
             })?;
+            if target.allocated != Some((arrival.physical, arrival.webrtc))
+                || arrival.webrtc.is_some()
+                    != (arrival.physical.transport == PhysicalTransport::WebSocket)
+            {
+                return Err(Refusal::forbidden());
+            }
             if target.start.is_none() {
                 target.start = Some(Arc::new(TargetMedia {
                     source: target.preparation.clone(),
@@ -594,6 +600,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let offer = StartOffer {
             intent: &arrival.intent,
             physical: arrival.physical,
+            webrtc_host: arrival.webrtc_host,
             now: arrival.now,
             deadline,
         };

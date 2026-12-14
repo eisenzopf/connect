@@ -740,6 +740,7 @@ fn start_offer(intent: &OfferIntent) -> StartOffer<'_> {
     StartOffer {
         intent,
         physical: QUIC,
+        webrtc_host: false,
         now: NOW,
         deadline: DEADLINE,
     }
@@ -754,6 +755,85 @@ fn start_begun(step: StartStep) -> (Lease, i64, Vec<MediaEffect>) {
         } => (lease, until, effects),
         other => panic!("expected a begun start, got {other:?}"),
     }
+}
+
+#[test]
+fn an_allocated_webrtc_target_starts_on_the_same_websocket_only() {
+    let mut owner = LiveGenerations::default();
+    let mut state = TargetState::default();
+    let mut initial = intent("t-1");
+    initial.offer = serde_json::json!({"substrate":"websocket+webrtc"});
+    let ws = Physical {
+        id: 7,
+        transport: PhysicalTransport::WebSocket,
+        native_media: false,
+    };
+    let snapshot = |owner: &LiveGenerations| {
+        let prepared = preparation(EndpointTransport::Webrtc);
+        ReplaceLive {
+            start: Some(Arc::new(TargetMedia {
+                source: prepared.clone(),
+                target: connection("phone", 5, EndpointTransport::Webrtc),
+                expires_at: DEADLINE + 60,
+            })),
+            allocation: Some(Arc::new(Allocation {
+                source: prepared.clone(),
+                target: session(),
+                target_intent: None,
+            })),
+            preparation: Some(prepared),
+            ..live(owner)
+        }
+    };
+    let allocate = TargetOffer {
+        physical: ws,
+        webrtc_host: true,
+        ..offer(&initial)
+    };
+    let before = snapshot(&owner);
+    let (lease, _) = begun(
+        begin_allocation(&mut state, &mut owner, &before, &allocate).expect("WebRTC allocation"),
+    );
+    complete_allocation(
+        &mut state,
+        &owner,
+        &snapshot(&owner),
+        &lease,
+        ws,
+        &FakeParticipantControl::default(),
+        || LIVE_OBSERVED,
+    )
+    .expect("original physical");
+    let target = snapshot(&owner);
+    let start = StartOffer {
+        physical: ws,
+        webrtc_host: true,
+        ..start_offer(&initial)
+    };
+    for foreign in [
+        StartOffer {
+            physical: Physical { id: 8, ..ws },
+            ..start.clone()
+        },
+        StartOffer {
+            physical: Physical {
+                transport: PhysicalTransport::WebRtc,
+                ..ws
+            },
+            ..start.clone()
+        },
+        StartOffer {
+            webrtc_host: false,
+            ..start.clone()
+        },
+    ] {
+        assert!(begin_start(&mut state, &mut owner, &target, &foreign).is_err());
+        assert!(state.start.is_none());
+    }
+    assert!(matches!(
+        begin_start(&mut state, &mut owner, &target, &start),
+        Ok(StartStep::Begun { .. })
+    ));
 }
 
 #[test]
