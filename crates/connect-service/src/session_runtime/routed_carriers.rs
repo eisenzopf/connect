@@ -58,10 +58,15 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for RoutedCarriers<S, M> {
         }
     }
 
-    fn durable(&self, slot: SlotRef, effect: &Effect) -> DurableOutcome {
+    fn durable(
+        &self,
+        slot: SlotRef,
+        effect: &Effect,
+        ticket: &mut Option<super::terminal::Ticket>,
+    ) -> DurableOutcome {
         match self.routed(effect) {
-            Some(true) => self.replace.durable(slot, effect),
-            _ => self.shadow.durable(slot, effect),
+            Some(true) => self.replace.durable(slot, effect, ticket),
+            _ => self.shadow.durable(slot, effect, ticket),
         }
     }
 

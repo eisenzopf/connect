@@ -79,7 +79,12 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         self.runtime.spawn_blocking(send);
     }
 
-    fn durable(&self, slot: SlotRef, effect: &Effect) -> DurableOutcome {
+    fn durable(
+        &self,
+        slot: SlotRef,
+        effect: &Effect,
+        ticket: &mut Option<crate::session_runtime::terminal::Ticket>,
+    ) -> DurableOutcome {
         match effect {
             Effect::RecordIntent { original, digest } => {
                 let Some((record, reservation)) = self.lock().get(original).and_then(|entry| {
@@ -124,18 +129,28 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     Err(DurableError::Unknown) => DurableOutcome::Unknown,
                 }
             }
-            Effect::Settle { original, state } => {
-                let result = self
-                    .lock()
-                    .get(original)
-                    .filter(|l| l.slot == slot)
-                    .map(|l| l.result_json.get().cloned());
-                let Some(result) = result else {
-                    return DurableOutcome::Refused;
+            Effect::Settle { original, .. }
+            | Effect::Reconcile {
+                attempt: CutAttempt { original, .. },
+            } => {
+                let decision = {
+                    let mut live = self.lock();
+                    let Some(entry) = live.get_mut(original) else {
+                        return DurableOutcome::Refused;
+                    };
+                    let finish = match effect {
+                        Effect::Settle { state, .. } => {
+                            finish_for(state, entry.result_json.get().cloned())
+                        }
+                        _ => Finish::Unknown,
+                    };
+                    entry.decide(slot, original, effect, finish, ticket)
                 };
-                self.finish(original, finish_for(state, result))
+                match decision {
+                    Ok(finish) => self.finish(original, finish),
+                    Err(outcome) => outcome,
+                }
             }
-            Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),
             // The finish carries every outcome; a reservation has nothing
             // else to release.
             _ => DurableOutcome::Committed,

@@ -15,6 +15,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 // Never accepted: nothing durable to finish.
                 return DurableOutcome::Committed;
             };
+            if entry
+                .telephone
+                .as_ref()
+                .is_some_and(|call| !call.permits_finish(&outcome))
+            {
+                // Media callbacks cannot bypass the owner's settlement gate.
+                return DurableOutcome::Deferred;
+            }
             if entry.finishing {
                 return DurableOutcome::Unknown;
             }
@@ -66,6 +74,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                     entry.finishing = false;
                     entry.owed = None;
                     entry.finished = Some(record);
+                    // Release the original settlement ticket only after commit.
+                    entry.telephone = None;
                 }
                 drop(live);
                 self.release_terminal(original);

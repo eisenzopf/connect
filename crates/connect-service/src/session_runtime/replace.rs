@@ -18,6 +18,7 @@ mod operations;
 mod retention;
 mod settlement;
 mod snapshot;
+mod telephone;
 
 use effects::effect_original;
 use settlement::finish_for;
@@ -195,6 +196,7 @@ pub(crate) enum ReplaceStatus {
 }
 
 struct Live {
+    telephone: Option<Box<telephone::Settlement>>,
     record: AcceptRecord,
     reservation: Option<Reservation>,
     credential: String,
