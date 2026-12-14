@@ -22,28 +22,7 @@ fn member(
     let identity: Option<String> = crate::authority_facts::participant_identity(c, cid, pid)?;
     crate::audience::member(c, &identity.ok_or_else(Error::forbidden)?, cid, true)
 }
-// Resolve only current members of this explicit Conversation. Preserve the
-// original requested references in the receipt/digest; resolution grants no join.
-fn invite_targets(
-    c: &Connection,
-    store: &Store,
-    cid: &str,
-    references: &[String],
-) -> Result<Vec<connect_protocol::membership::MemberView>> {
-    let mut targets = Vec::new();
-    let mut seen = BTreeSet::new();
-    for reference in references {
-        let target = crate::session_gateways::resolve(c, store, cid, reference)?;
-        if !seen.insert(target.participant_id.clone()) {
-            return Err(Error::new(
-                "invalid-request",
-                "Repeated Session invitation target",
-            ));
-        }
-        targets.push(target);
-    }
-    Ok(targets)
-}
+mod invite;
 fn owner(c: &Connection, cid: &str, sid: &str) -> Result<String> {
     crate::audience::source_owner(c, cid, ContentKind::Session, sid)?.ok_or_else(Error::forbidden)
 }
@@ -141,7 +120,7 @@ pub(crate) fn resources(
                     ));
                 }
             }
-            for target in invite_targets(c, store, &r.conversation_id, participants)? {
+            for target in invite::targets(c, store, &r.conversation_id, participants)? {
                 if target.participant_id == own.participant_id {
                     return Err(Error::forbidden());
                 }
@@ -185,9 +164,8 @@ pub(crate) fn resources(
     }
     Ok(identities.into_iter().collect())
 }
-fn caps(c: &Connection, r: &Request) -> Result<Value> {
-    let raw:Option<String>=c.query_row("SELECT capabilities_json FROM session_control WHERE session_id=?1 AND conversation_id=?2",params![r.session_id,r.conversation_id],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
-    serde_json::from_str(&raw.ok_or_else(unsupported)?).map_err(|_| Error::storage())
+fn offered(session: &SessionView) -> Result<&Value> {
+    session.capabilities_offer.as_ref().ok_or_else(unsupported)
 }
 fn codecs<'a>(value: &'a Value, kind: &str) -> Vec<&'a str> {
     value
@@ -212,14 +190,6 @@ pub(crate) fn supports(offer: &Value, answer: &Value, kinds: &[String]) -> bool 
             .iter()
             .any(|codec| supported_codec(kind, codec) && codecs(offer, kind).contains(codec))
     })
-}
-fn media_json(c: &Connection, sid: &str) -> Result<Vec<String>> {
-    let raw: String = c
-        .query_row("SELECT media FROM sessions WHERE id=?1", [sid], |row| {
-            row.get(0)
-        })
-        .map_err(|_| Error::storage())?;
-    serde_json::from_str(&raw).map_err(|_| Error::storage())
 }
 pub(crate) fn view(c: &Connection, cid: &str, sid: &str) -> Result<SessionView> {
     Ok(projection(c, cid, sid)?.session)
@@ -286,104 +256,15 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
         return Err(conflict());
     }
     match &r.action {
-        Action::Invite {
-            participants,
-            medium,
-            intent,
-            capabilities,
-        } => {
-            let kinds = media(medium)?;
-            if !supports(capabilities, capabilities, &kinds) {
-                return Err(unsupported());
-            }
-            let targets = invite_targets(c, store, &r.conversation_id, participants)?;
-            for target in &targets {
-                if appearance(c, r, &target.participant_id, target.membership_epoch)?
-                    .is_some_and(|s| !matches!(s.as_str(), "left" | "removed"))
-                {
-                    return Err(conflict());
-                }
-            }
-            let count:u64=c.query_row("SELECT COUNT(*) FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 WHERE sp.session_id=?1 AND sp.state NOT IN ('left','removed')",[&r.session_id],|row|row.get(0)).map_err(|_|Error::storage())?;
-            if count + targets.len() as u64 + u64::from(new) > store.limits.participants as u64 {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Session Participant capacity exceeded",
-                ));
-            }
-            if new {
-                let sessions: u64 = c
-                    .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
-                    .map_err(|_| Error::storage())?;
-                if sessions >= store.limits.sessions {
-                    return Err(Error::new("capacity-exceeded", "Session capacity exceeded"));
-                }
-                // A solo intent has no pending remote acceptance. Accepted
-                // capability intent remains distinct from actual media flow.
-                let participant = targets
-                    .first()
-                    .map_or(actor.identity_id.as_str(), |t| t.identity_id.as_str());
-                let state = if targets.is_empty() {
-                    "accepted"
-                } else {
-                    "invited"
-                };
-                c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at,audience_mode) VALUES(?1,?2,?3,?4,?7,?5,?6,?6,'explicit')",params![r.session_id,r.conversation_id,actor.identity_id,participant,serde_json::to_string(&kinds).map_err(|_|Error::storage())?,crate::now(),state]).map_err(|error|if matches!(error,rusqlite::Error::SqliteFailure(ref code,_) if code.code==rusqlite::ErrorCode::ConstraintViolation){conflict()}else{Error::storage()})?;
-                crate::session_invitations::insert_presence(
-                    c,
-                    r,
-                    std::slice::from_ref(&own),
-                    "present",
-                )?;
-                set_caps(
-                    c,
-                    r,
-                    &own.participant_id,
-                    own.membership_epoch,
-                    capabilities,
-                )?;
-                c.execute("INSERT INTO session_control(session_id,conversation_id,creator_participant_id,creator_membership_epoch,intent,capabilities_json) VALUES(?1,?2,?3,?4,?5,?6)",params![r.session_id,r.conversation_id,own.participant_id,own.membership_epoch,intent,crate::provisioning::canonical_json(capabilities)?]).map_err(|_|Error::storage())?;
-                c.execute("INSERT INTO main_sessions VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET session_id=excluded.session_id WHERE EXISTS(SELECT 1 FROM sessions s WHERE s.id=main_sessions.session_id AND s.state IN ('ended','rejected','cancelled','failed'))",params![r.conversation_id,r.session_id]).map_err(|_|Error::storage())?;
-            } else {
-                let (old_intent, old_caps): (String, String) = c
-                    .query_row(
-                        "SELECT intent,capabilities_json FROM session_control WHERE session_id=?1",
-                        [&r.session_id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(|_| Error::storage())?
-                    .ok_or_else(unsupported)?;
-                if old_intent != *intent
-                    || media_json(c, &r.session_id)? != kinds
-                    || serde_json::from_str::<Value>(&old_caps).map_err(|_| Error::storage())?
-                        != *capabilities
-                {
-                    return Err(conflict());
-                }
-            }
-            if !targets.is_empty() {
-                crate::session_invitations::insert_presence(c, r, &targets, "invited")?;
-                crate::session_invitations::freeze(
-                    c,
-                    store,
-                    actor,
-                    r,
-                    &own,
-                    &targets,
-                    medium,
-                    intent,
-                    capabilities,
-                )?;
-            }
-        }
+        Action::Invite { .. } => invite::apply(c, actor, r, store, &own, old.as_ref())?,
         Action::Accept { capabilities } => {
             if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
                 != Some("invited")
             {
                 return Err(conflict());
             }
-            if !supports(&caps(c, r)?, capabilities, &media_json(c, &r.session_id)?) {
+            let view = old.as_ref().ok_or_else(unsupported)?;
+            if !supports(offered(view)?, capabilities, &view.media) {
                 return Err(unsupported());
             }
             c.execute("UPDATE session_participants SET state='present' WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![r.session_id,own.participant_id,own.membership_epoch]).map_err(|_|Error::storage())?;
@@ -458,15 +339,21 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
             }
             let answer:String=c.query_row("SELECT capabilities_json FROM session_presence_capabilities WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![r.session_id,own.participant_id,own.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(unsupported)?;
             let answer: Value = serde_json::from_str(&answer).map_err(|_| Error::storage())?;
-            let offer = caps(c, r)?;
+            let offer = offered(old.as_ref().ok_or_else(unsupported)?)?;
             if media
                 .iter()
-                .any(|kind| !supports(&offer, &answer, std::slice::from_ref(kind)))
+                .any(|kind| !supports(offer, &answer, std::slice::from_ref(kind)))
             {
                 return Err(unsupported());
             }
             require_additive_native_media(c, r, store)?;
-            let mut kinds: BTreeSet<_> = media_json(c, &r.session_id)?.into_iter().collect();
+            let mut kinds: BTreeSet<_> = old
+                .as_ref()
+                .ok_or_else(unsupported)?
+                .media
+                .iter()
+                .cloned()
+                .collect();
             kinds.extend(media.iter().cloned());
             c.execute(
                 "UPDATE sessions SET media=?2 WHERE id=?1",
@@ -478,10 +365,10 @@ pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -
             .map_err(|_| Error::storage())?;
         }
         Action::Renegotiate { codec_preferences } => {
-            let offer = caps(c, r)?;
+            let offer = offered(old.as_ref().ok_or_else(unsupported)?)?;
             if codec_preferences.iter().any(|codec| {
                 !["audio", "video", "screen", "data"].iter().any(|kind| {
-                    supported_codec(kind, codec) && codecs(&offer, kind).contains(&codec.as_str())
+                    supported_codec(kind, codec) && codecs(offer, kind).contains(&codec.as_str())
                 })
             }) {
                 return Err(unsupported());
