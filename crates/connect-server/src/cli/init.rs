@@ -61,12 +61,37 @@ fn initialize_profile(
     if directory.exists() {
         let config = ServerConfig::load(&directory.join("server.toml"))
             .context("Existing directory is not a complete installation; select a new directory")?;
-        Store::open_administration(&config.database, config.limits)?.integrity_check()?;
+        let store = Store::open_administration(&config.database, config.limits)?;
+        verify_existing(&store, &config.database)?;
         if print_status {
             println!("Existing installation preserved: {}", directory.display());
         }
         return Ok(());
     }
+    initialize_fresh(directory, example, connected_app, bind, print_status)?;
+    Ok(())
+}
+
+/// Validate existing state without provisioning a missing key or principal.
+pub(super) fn verify_existing(store: &Store, database: &Path) -> Result<()> {
+    store.integrity_check()?;
+    store.verify_durable_bindings()?;
+    anyhow::ensure!(
+        connect_service::durable_installation_for_backup(database)?.is_some(),
+        "Missing durable installation binding"
+    );
+    Ok(())
+}
+
+/// Keep the new installation's one writer until the profile has provisioned
+/// every identity. Reopening for administration cannot authorize that writer.
+pub(super) fn initialize_fresh(
+    directory: &Path,
+    example: bool,
+    connected_app: bool,
+    bind: std::net::SocketAddr,
+    print_status: bool,
+) -> Result<Store> {
     if !bind.ip().is_loopback() {
         bail!("Initialization requires a loopback address")
     }
@@ -135,7 +160,7 @@ fn initialize_profile(
     if print_status {
         println!("Initialized local installation: {}", directory.display());
     }
-    Ok(())
+    Ok(store)
 }
 
 /// Explicit maintenance writes preserve file protection and replace one config

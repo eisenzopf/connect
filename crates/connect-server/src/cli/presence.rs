@@ -2,7 +2,7 @@
 use super::init;
 use connect_client::ClientConfig;
 use connect_protocol::{Operation, Outcome};
-use connect_store::{Route, Scope, Store};
+use connect_store::{Route, Scope};
 use std::{net::SocketAddr, path::Path};
 pub fn initialize(
     directory: &Path,
@@ -23,9 +23,8 @@ pub fn initialize(
         human_number.is_some() == connect_number.is_some(),
         "Set both human and Connect SMS numbers, or neither"
     );
-    init::initialize(directory, false, bind)?;
+    let store = init::initialize_fresh(directory, false, false, bind, true)?;
     let server = crate::config::ServerConfig::load(&directory.join("server.toml"))?;
-    let store = Store::open_administration(&server.database, server.limits)?;
     let operator = ClientConfig::load(&directory.join("operator.toml"))?;
     let authority = store.authenticate(&operator.credential)?;
     // The installation was initialized just above; no server holds it, so

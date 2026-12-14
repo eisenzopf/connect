@@ -114,3 +114,69 @@ fn local_recovery_also_preserves_the_installation_binding() {
     recovery::restore(&backup, &restored, bind, None).unwrap();
     same_private_file(&source, &restored);
 }
+
+#[test]
+fn first_run_preserves_all_three_mappings_and_refuses_missing_installation_material() {
+    use connect_server::cli::first_run;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("first-run");
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let first = first_run::initialize(&source, bind).unwrap();
+    let mappings = || {
+        let store =
+            Store::open_administration(&source.join("state.sqlite3"), Default::default()).unwrap();
+        store.verify_durable_bindings().unwrap();
+        ["operator", "human", "agent"].map(|name| {
+            let config =
+                connect_client::ClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
+            store
+                .identity_durable_keys(&config.identity_id)
+                .unwrap()
+                .keys
+                .unwrap()
+        })
+    };
+    let before = mappings();
+    assert!(before.iter().all(|pair| pair.0 == before[0].0));
+    let principals = before
+        .map(|pair| pair.1)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(principals.len(), 3);
+    assert_eq!(first_run::initialize(&source, bind).unwrap(), first);
+    assert_eq!(mappings(), before);
+    fs::remove_file(source.join(KEY)).unwrap();
+    assert!(first_run::inspect(&source).is_err());
+    assert!(first_run::initialize(&source, bind).is_err());
+    assert!(init::initialize_quiet(&source, false, bind).is_err());
+    assert!(!source.join(KEY).exists());
+    assert_eq!(mappings(), before);
+}
+
+#[test]
+fn presence_assigns_distinct_local_identities_during_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("presence");
+    connect_server::cli::presence::initialize(
+        &source,
+        "127.0.0.1:4744".parse().unwrap(),
+        "00000000-0000-4000-8000-000000000001",
+        None,
+        None,
+    )
+    .unwrap();
+    let store =
+        Store::open_administration(&source.join("state.sqlite3"), Default::default()).unwrap();
+    store.verify_durable_bindings().unwrap();
+    let keys = ["human", "assistant"].map(|name| {
+        let config =
+            connect_client::ClientConfig::load(&source.join(format!("{name}.toml"))).unwrap();
+        store
+            .identity_durable_keys(&config.identity_id)
+            .unwrap()
+            .keys
+            .unwrap()
+    });
+    assert_eq!(keys[0].0, keys[1].0);
+    assert_ne!(keys[0].1, keys[1].1);
+}
