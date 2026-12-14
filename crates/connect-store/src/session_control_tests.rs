@@ -5,6 +5,9 @@ use connect_protocol::{
 };
 use serde_json::json;
 
+#[path = "session_control_tests/invitation_wake.rs"]
+mod invitation_wake;
+
 struct Fixture {
     dir: tempfile::TempDir,
     store: Store,

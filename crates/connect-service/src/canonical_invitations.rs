@@ -201,6 +201,8 @@ impl Service {
         deadline: tokio::time::Instant,
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<VerifiedRouteReply> {
+        let sid = request.scope(rvoip_uctp::v2::Scope::Session)
+            .ok_or_else(Error::forbidden)?.to_owned();
         let submitted = route
             .begin_request(request, deadline)
             .await
@@ -208,21 +210,29 @@ impl Service {
         let request_id = submitted.envelope_id().as_str().to_owned();
         let observed = submitted.wait_reply();
         tokio::pin!(observed);
-        let mut tick = tokio::time::interval(Duration::from_millis(100));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut commits = self.commits.waiter(&self.store);
+        let mut checked_absent = false;
         loop {
+            // Active invitations wait on their own installed Session. A
+            // missing projection needs an immediate authoritative check
+            // (including cancellation before this route started waiting).
+            // Only repeated absence uses the legacy recovery clock.
+            let hint = source.cancellation_hint(&sid);
+            let absent = hint.is_none();
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Err(Error::forbidden()),
                 reply = &mut observed => return reply.map_err(|_| Error::forbidden()),
-                _ = self.changed.notified() => (),
-                _ = tick.tick() => (),
+                _ = async {
+                    match hint {
+                        Some(change) => change.await,
+                        None if checked_absent => tokio::time::sleep(Duration::from_secs(1)).await,
+                        None => (),
+                    }
+                } => (),
             }
-            // The cancellation is a committed row.
-            if !commits.due() {
-                continue;
-            }
+            checked_absent = absent;
+            // Read under the original source after the writer releases.
+            // A rollback, role change or hint alone can never send cancel.
             if self
                 .send_invitation_cancellation(route, source, &request_id)
                 .await?
