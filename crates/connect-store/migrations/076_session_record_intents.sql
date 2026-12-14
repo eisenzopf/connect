@@ -10,7 +10,6 @@ CREATE TABLE session_record_intents (
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','ready')),
  snapshot_json TEXT CHECK(snapshot_json IS NULL OR (json_valid(snapshot_json) AND length(snapshot_json)<=1048576)),
  CHECK((state='pending' AND snapshot_json IS NOT NULL) OR (state='ready' AND snapshot_json IS NULL)),
- FOREIGN KEY(session_id,conversation_id) REFERENCES sessions(id,conversation_id),
  FOREIGN KEY(conversation_id,tenant_id) REFERENCES conversations(id,tenant_id)
 );
 CREATE TABLE session_record_audiences (

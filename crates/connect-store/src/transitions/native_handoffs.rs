@@ -526,7 +526,12 @@ impl Store {
                 .ok_or_else(Error::storage)?;
             (incoming.to_owned(), Vec::new())
         } else {
-            let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations room ON room.id=s.conversation_id AND room.closed=0 WHERE s.id=?1 AND s.conversation_id=?2 AND s.topology_revision=?3 AND s.state IN ('accepted','ready','active')) AND NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?4 AND p.participant_id IS NULL)",params![request.session_id,request.conversation_id,request.expected_revision,receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let active = crate::runtime_membership::adapters::ready(
+                &tx,
+                &request.conversation_id,
+                &request.session_id,
+            )?;
+            let current=active.session.topology_revision==request.expected_revision && tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
             if !current {
                 return Ok(None);
             }
@@ -534,7 +539,13 @@ impl Store {
                 (source_participant, &role["outgoing_epoch"]),
                 (target_participant, &role["incoming_epoch"]),
             ] {
-                let present:bool=crate::authority_facts::one(&tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,pid,epoch.as_u64().ok_or_else(Error::storage)?], |r|r.get(0))?;
+                let present = crate::runtime_membership::adapters::present(
+                    &tx,
+                    &request.session_id,
+                    pid,
+                    epoch.as_u64().ok_or_else(Error::storage)?,
+                )?
+                .is_some();
                 if !present {
                     return Ok(None);
                 }
@@ -608,11 +619,14 @@ impl Store {
             return Err(conflict());
         }
         let incoming_role = role["incoming_role"].as_str().ok_or_else(Error::storage)?;
-        let incoming_rows = tx.execute("UPDATE session_participants SET role=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![request.session_id,target_participant,role["incoming_epoch"].as_u64().ok_or_else(Error::storage)?,incoming_role]).map_err(|_|Error::storage())?;
-        let outgoing_rows = tx.execute("UPDATE session_participants SET role='observer',state=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![request.session_id,source_participant,role["outgoing_epoch"].as_u64().ok_or_else(Error::storage)?,if *outgoing==OutgoingDisposition::Observe{"present"}else{"left"}]).map_err(|_|Error::storage())?;
-        if incoming_rows != 1 || outgoing_rows != 1 {
-            return Ok(None);
-        }
+        let handoff = crate::ConfirmedHandoff {
+            incoming: target_participant.clone(),
+            epoch: role["incoming_epoch"].as_u64().ok_or_else(Error::storage)?,
+            role: incoming_role.into(),
+            outgoing: source_participant.clone(),
+            prior_epoch: role["outgoing_epoch"].as_u64().ok_or_else(Error::storage)?,
+            leave: *outgoing == OutgoingDisposition::Leave,
+        };
         let conversation_revision = if *role_scope == RoleScope::Conversation {
             tx.execute("UPDATE participants SET role=CASE WHEN participant_id=?2 THEN ?4 ELSE 'observer' END WHERE conversation_id=?1 AND participant_id IN (?2,?3)",params![request.conversation_id,target_participant,source_participant,incoming_role]).map_err(|_|Error::storage())?;
             tx.execute(
@@ -639,10 +653,13 @@ impl Store {
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        let session_rows = tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![request.session_id,revision,crate::now(),request.expected_revision]).map_err(|_|Error::storage())?;
-        if session_rows != 1 {
-            return Ok(None);
-        }
+        let pending = self.stage_confirmed_topology(
+            &tx,
+            &row.record,
+            &row.owner,
+            request.expected_revision,
+            Some(handoff),
+        )?;
         for id in &retired {
             tx.execute("UPDATE connections SET state='retiring',revision=revision+1 WHERE id=?1 AND state IN ('ready','active') AND revision<9007199254740990",params![id]).map_err(|_|Error::storage())?;
         }
@@ -665,8 +682,6 @@ impl Store {
         .map_err(|_| Error::storage())?;
         touch(&tx, &receipt.record, self)?;
         workers::invalidate(&tx, &receipt.record)?;
-        let session =
-            crate::session_control::view(&tx, &request.conversation_id, &request.session_id)?;
         crate::session_control::emit_transition(
             &tx,
             &row.owner,
@@ -674,7 +689,7 @@ impl Store {
             &request.conversation_id,
             &request.session_id,
             "session.handoff",
-            &session,
+            &pending.session,
             self,
         )?;
         if !owner.current() {
@@ -682,6 +697,7 @@ impl Store {
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
         tx.commit().map_err(|_| Error::storage())?;
+        pending.committed()?;
         Ok(Some(result))
     }
 }

@@ -21,6 +21,13 @@ mod packets;
 mod published;
 pub(crate) mod route_enrollment;
 use published::Published;
+mod owner_allocation;
+pub(crate) mod owner_move;
+mod owner_projection;
+mod owner_revocation;
+mod owner_start;
+pub(crate) mod owner_telephone;
+mod owner_webrtc;
 pub(crate) mod preparation;
 #[cfg(feature = "test-support")]
 pub(crate) mod preparation_custody_fixture;
@@ -29,31 +36,24 @@ pub(crate) mod public_continuation;
 mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
-pub(crate) mod owner_move;
-pub(crate) mod owner_telephone;
-mod owner_revocation;
-mod owner_allocation;
-mod owner_projection;
-mod owner_start;
-mod owner_webrtc;
 pub(crate) use owner_webrtc::ReadyReceipt;
-pub(crate) mod owner_video;
-mod owner_start_control;
-mod owner_continuation;
-mod owner_final_current;
-mod owner_cut;
 mod owner_adoption;
-mod owner_custody;
-mod owner_execution;
-mod owner_retirement;
-mod owner_turn;
-mod owner_observation;
-mod owner_program;
 mod owner_audio;
-mod owner_routes;
+mod owner_continuation;
+mod owner_custody;
+mod owner_cut;
+mod owner_execution;
+mod owner_final_current;
+mod owner_observation;
 mod owner_packets;
-mod owner_targets;
+mod owner_program;
 mod owner_ready;
+mod owner_retirement;
+mod owner_routes;
+mod owner_start_control;
+mod owner_targets;
+mod owner_turn;
+pub(crate) mod owner_video;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod sip_installed;
@@ -1009,7 +1009,12 @@ impl Policy {
     }
     /// Called after the sealed public observation commits, never for a
     /// private preparation. A late callback cannot join a replacement slot.
-    pub(crate) fn project_public_flow(&self, connection: &Connection) {
+    pub(crate) fn project_public_flow(
+        &self,
+        connection: &Connection,
+        expires: i64,
+        fact: connect_store::NativeConnectionFlowFact,
+    ) {
         let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -1021,13 +1026,39 @@ impl Policy {
         ) else {
             return;
         };
+        // Only the physical binding identifies the predecessor. Prepared
+        // metadata alone cannot prove that a replacement happened.
+        let replaces = connection.binding.snapshot().ok().and_then(|slot| {
+            slot.as_ref()
+                .as_ref()?
+                .replaces()
+                .map(|old| old.as_str().to_owned())
+        });
         if !matches!(
             owner.turn(slot, |s| {
-                let result = if s.conversation() == Some(origin.conversation_id()) {
+                let result = if s.conversation() != Some(origin.conversation_id())
+                    || expires <= chrono::Utc::now().timestamp()
+                {
+                    false
+                } else if s.has_membership_owner() {
+                    s.attachment(&id).is_some_and(|a| {
+                        a.participant == participant
+                            && a.membership_epoch == origin.membership_epoch()
+                    }) && s.member_public_flow(&id, generation).is_ok()
+                        && owner.membership.get().is_some_and(|writer| {
+                            writer.delivery.observed(
+                                origin,
+                                generation,
+                                connection.original_view.endpoint_transport.as_str(),
+                                replaces,
+                                expires,
+                                fact,
+                            );
+                            true
+                        })
+                } else {
                     s.public_flow(&id, &participant, origin.membership_epoch(), generation)
                         .is_ok()
-                } else {
-                    false
                 };
                 (result, vec![])
             }),
@@ -1046,7 +1077,13 @@ impl Policy {
         ) else {
             return;
         };
-        let _ = owner.project_disconnect(slot, &id, generation);
+        if owner.project_disconnect(slot, &id, generation).is_ok() {
+            if let Some(writer) = owner.membership.get() {
+                writer
+                    .delivery
+                    .disconnected(connection.origin.session_id(), &id, generation);
+            }
+        }
     }
     pub(crate) fn origin(&self, id: &ConnectionId) -> Option<Arc<NativeMediaOrigin>> {
         self.entries
@@ -1213,13 +1250,10 @@ impl Policy {
         source: Option<&NativeMediaOrigin>,
     ) -> ControlResult<Arc<NativeMediaRead>> {
         let a = &i.authorized;
-        let proof = i
-            .resumed
-            .as_deref()
-            .or_else(|| {
-                a.authority::<StoreInvocationAuthority>()
-                    .and_then(|a| a.peer_guard())
-            });
+        let proof = i.resumed.as_deref().or_else(|| {
+            a.authority::<StoreInvocationAuthority>()
+                .and_then(|a| a.peer_guard())
+        });
         if !i
             .connection
             .domain
@@ -1426,8 +1460,8 @@ impl MediaPolicy for Policy {
         original: &rvoip_core::staged_streams::old_video_freeze::OldVideoRestoreScope,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<MediaControl> {
-        if let Some(i)=held.downcast_ref::<owner_video::cleanup::Restore>() {
-            return i.control(self,scope,original);
+        if let Some(i) = held.downcast_ref::<owner_video::cleanup::Restore>() {
+            return i.control(self, scope, original);
         }
         let invocation = held
             .downcast_ref::<crate::canonical_replacement::discard::RestoreInvocation>()
@@ -1443,8 +1477,8 @@ impl MediaPolicy for Policy {
         original: &rvoip_core::staged_streams::public_video_reservation::PublicVideoReservationPreparation,
         held: &(dyn Any + Send + Sync),
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(invocation)=held.downcast_ref::<owner_continuation::Invocation>() {
-            return invocation.reserve_video(self,scope,original);
+        if let Some(invocation) = held.downcast_ref::<owner_continuation::Invocation>() {
+            return invocation.reserve_video(self, scope, original);
         }
         let invocation = held
             .downcast_ref::<crate::canonical_replacement::continuation::Invocation>()
@@ -1460,8 +1494,8 @@ impl MediaPolicy for Policy {
         warm: &rvoip_core::staged_streams::direct_subscriptions::PostCutPublicVideoScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(staged)=self.staged_targets.get(scope.connection)? {
-            return staged.bind_warm(scope,warm,held);
+        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+            return staged.bind_warm(scope, warm, held);
         }
         if let Some(held) = held {
             let invocation = held
@@ -1484,8 +1518,8 @@ impl MediaPolicy for Policy {
         bridge: &rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(staged)=self.staged_targets.get(scope.connection)? {
-            return staged.bind_bridge(scope,bridge,held);
+        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+            return staged.bind_bridge(scope, bridge, held);
         }
         if let Some(held) = held {
             let invocation = held

@@ -203,7 +203,7 @@ pub(crate) fn create(
         ));
     }
     let opened_at = crate::now();
-    c.execute("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at) VALUES(?1,?2,?3,?4,?5,?6)",params![id,request.tenant_id,request.policy.as_str(),request.idle_close_secs,request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,opened_at]).map_err(|_|Error::storage())?;
+    c.execute("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at,creator_identity) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,request.tenant_id,request.policy.as_str(),request.idle_close_secs,request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,opened_at,actor.identity_id]).map_err(|_|Error::storage())?;
     if request.policy == ConversationPolicy::Ephemeral {
         let idle = request
             .idle_close_secs

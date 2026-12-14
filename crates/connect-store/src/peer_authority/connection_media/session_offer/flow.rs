@@ -115,45 +115,17 @@ impl Active {
         if self.revision()? != fact.stream_revision {
             return Err(Error::new("authority-busy", "Stream revision changed"));
         }
-        if let Some(first) = self.first_flow.get() {
-            return Ok(first.as_ref().clone());
-        }
-        // Serialize the first observation with other lifecycle producers.
-        // Advisory replay never waits on the writer or repeats the journal.
-        let mut writer = store.try_connection()?;
-        if let Some(first) = self.first_flow.get() {
-            return Ok(first.as_ref().clone());
-        }
-        let tx = writer
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        // This slot records only the physical observation. The Session
+        // owner consumes its stable value and journals the lifecycle change.
+        // Retrying a failed append must return the same observation.
         let audience = self.audience.offer().ok_or_else(Error::forbidden)?;
         if !audience.addressed_to(&target.session.actor) || !read.current() {
             return Err(Error::forbidden());
         }
-        let appearance = read.owner.session_offers.appearance(origin)?;
-        crate::session_lifecycle::activate_observed(&tx, store, origin, &fact)?;
-        crate::session_participant_lifecycle::session_joined(
-            &tx,
-            store,
-            origin,
-            &fact,
-            target,
-            audience,
-            (appearance.id(), appearance.joined()),
-        )?;
-        crate::session_reconnect::connected(&tx, origin.session_id())?;
-        if !read.current() || self.revision()? != fact.stream_revision {
-            return Err(Error::new(
-                "authority-busy",
-                "Flow changed during observation",
-            ));
+        let first = self.first_flow.get_or_init(|| Box::new(fact));
+        if !read.current() || self.phase.load(Ordering::Acquire) != READY {
+            return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
-        appearance.committed();
-        self.first_flow
-            .set(Box::new(fact.clone()))
-            .map_err(|_| Error::storage())?;
-        Ok(fact)
+        Ok(first.as_ref().clone())
     }
 }

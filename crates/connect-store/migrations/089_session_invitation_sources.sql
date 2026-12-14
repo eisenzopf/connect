@@ -15,7 +15,6 @@ CREATE TABLE session_invitation_sources (
  created_at INTEGER NOT NULL CHECK(created_at>0),
  UNIQUE(tenant_id,owner_id,operation_id),
  FOREIGN KEY(tenant_id,owner_id,operation_id) REFERENCES operations(tenant_id,owner_id,operation_id) DEFERRABLE INITIALLY DEFERRED,
- FOREIGN KEY(session_id,conversation_id) REFERENCES sessions(id,conversation_id),
  FOREIGN KEY(conversation_id,tenant_id) REFERENCES conversations(id,tenant_id)
 );
 -- Retain one immutable entry for each original target. The explicit integer
@@ -27,8 +26,7 @@ CREATE TABLE session_invitation_targets (
  participant_id TEXT NOT NULL REFERENCES participants(participant_id),
  identity_id TEXT NOT NULL REFERENCES identities(id),
  membership_epoch INTEGER NOT NULL CHECK(membership_epoch BETWEEN 1 AND 9007199254740991),
- UNIQUE(source_id,participant_id),
- FOREIGN KEY(session_id,participant_id,membership_epoch) REFERENCES session_participants(session_id,participant_id,membership_epoch)
+ UNIQUE(source_id,participant_id)
 );
 CREATE TRIGGER session_invitation_source_binding BEFORE INSERT ON session_invitation_sources
  WHEN NOT EXISTS(SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id

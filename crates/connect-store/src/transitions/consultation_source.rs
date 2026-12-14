@@ -53,6 +53,15 @@ impl NativeConsultationOrigin {
         store: &Store,
         c: &Connection,
     ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
+        self.require_at(store, c, None)
+    }
+
+    fn require_at(
+        &self,
+        store: &Store,
+        c: &Connection,
+        join: Option<u64>,
+    ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
             || !self
@@ -74,7 +83,7 @@ impl NativeConsultationOrigin {
         {
             return Err(Error::forbidden());
         }
-        authority::execution(c, &actor, &row, store)?;
+        authority::execution_at_revision(c, &actor, &row, store, join)?;
         let mut scopes = vec![
             crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Read)?,
             crate::AuthorityScope::conversation(

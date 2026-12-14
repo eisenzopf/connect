@@ -25,10 +25,6 @@ pub(super) fn projection_scopes(
     row: &rows::Saved,
     result: &mut Vec<AuthorityScope>,
 ) -> Result<()> {
-    if row.session_codecs {
-        result.extend(super::session_codecs::projection_scopes(c, row)?);
-        return Ok(());
-    }
     if row.received_dtmf {
         result.extend(super::received_dtmf::projection_scopes(c, row)?);
         return Ok(());

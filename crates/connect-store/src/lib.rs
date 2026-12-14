@@ -102,7 +102,7 @@ pub use transitions::{
     NativeReplacementUnpublishedRead, NativeStreamCommitted, NativeStreamLease,
     NativeStreamNoEffect, PrivateInitialTelephonePhase, PrivateInitialTelephoneRuntimeObservation,
     PublicVideoOperationSnapshot, ReceivedDtmfBatch, ReceivedDtmfPreparation, ReceivedDtmfRead,
-    ReceivedDtmfTarget, ReplacementConfirmation, ReplacementPreparationRequest, SessionCodecTarget,
+    ReceivedDtmfTarget, ReplacementConfirmation, ReplacementPreparationRequest,
     SipNativeSignalRead, SipSignalOrigin, SipSignalRead, TelephoneAudioResources,
     TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot, TelephoneMediaOrigin,
     TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead, TelephoneProgrammeCut,
@@ -127,6 +127,11 @@ mod peer_authority;
 mod peer_credentials;
 #[cfg(feature = "test-support")]
 pub use peer_authority::read_wait::PeerReadWaitProbe;
+mod session_admission;
+pub use session_admission::{
+    RuntimeSessionAdmission, RuntimeSessionDirectory, RuntimeSessionMember,
+    RuntimeSessionProvisioning,
+};
 mod session_observation;
 mod user_delegation;
 pub use authority_fences::{
@@ -161,7 +166,7 @@ pub use peer_authority::{
 };
 pub use peer_authority::{
     ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    SessionLifetime, SessionOfferLease,
+    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
@@ -191,8 +196,11 @@ mod endpoint_directory;
 mod provisioning;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
-pub use runtime_membership::{AssistantJoin, RuntimeTelephoneRole};
-pub use session_control::ending::{register_session_end, RuntimeSessionEnd};
+pub use runtime_membership::{
+    AssistantJoin, ConfirmedHandoff, ConfirmedTopology, MovementPublication, RuntimeCodecPolicy,
+    RuntimeInvitation, RuntimeRoster, RuntimeRosterMember, RuntimeTelephoneRole,
+};
+pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
 pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
@@ -207,28 +215,20 @@ mod recovery;
 mod runtime_epoch;
 mod runtime_sql_indexes;
 mod session_control;
-mod session_invitations;
 mod session_lifecycle;
+mod session_media;
+pub use session_media::{RuntimeSessionMedia, RuntimeSessionStatus, RuntimeTelephoneFlow};
 mod session_participant_lifecycle;
 mod session_reconnect;
 pub use session_reconnect::Reconnect;
-mod session_terminal_lifecycle;
-pub use session_invitations::decisions::{
-    SessionInvitationDecision, SessionInvitationDecisionClaim, SessionInvitationDecisionOutcome,
-};
-pub use session_invitations::{
-    SessionInvitationBatch, SessionInvitationCancellation, SessionInvitationMetadata,
-    SessionInvitationOffer, SessionInvitationRead, SessionInvitationResolution,
-    SessionInvitationSource, SessionInvitationWatch,
-};
 mod journal_append;
 mod runtime_journal;
+mod session_terminal_lifecycle;
 #[cfg(test)]
 pub(crate) use runtime_journal::{
     append_runtime_journal_in, conversation_id_in, register_runtime_journal_writer,
 };
 pub use runtime_journal::{runtime_transition_journal, RuntimeJournalEntry, RuntimeJournalUnit};
-mod session_decisions;
 mod session_routes;
 mod sessions;
 mod sip_legs;
@@ -268,7 +268,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 153;
+pub const SCHEMA_VERSION: u32 = 155;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -287,7 +287,6 @@ pub struct Store {
     #[cfg(feature = "test-support")]
     peer_read_waits: std::sync::Arc<peer_authority::read_wait::Registry>,
     initial_telephone_gateways: Mutex<std::sync::Weak<InitialTelephoneGateways>>,
-    session_codec_coordinator: std::sync::atomic::AtomicBool,
     session_ready_origins:
         Mutex<std::collections::BTreeMap<String, session_lifecycle::ReadyOrigin>>,
     // Original private SIP metadata only; never public readiness or an IO grant.
@@ -411,6 +410,7 @@ impl Store {
         runtime_ownership: installation_ownership::Binding,
         database: Database,
     ) -> Result<Self> {
+        let database = database.bind_session_owner(runtime_ownership.permit(path)?.as_ref());
         let mut connection = database.writer()?;
         Self::configure(&connection, database.is_memory())?;
         let tx = connection.transaction().map_err(|_| Error::storage())?;
@@ -847,6 +847,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/153_assistant_ready_fact.sql"))
             .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/154_conversation_creator.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/155_runtime_session_owner.sql"))
+            .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -910,7 +914,8 @@ impl Store {
                 Binding::Runtime(std::sync::Arc::downgrade(owner))
             }
         };
-        let database = Database::file(path);
+        let database =
+            Database::file(path).bind_session_owner(runtime_ownership.permit(path)?.as_ref());
         let connection = database.writer()?;
         let schema: u32 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -1005,7 +1010,6 @@ impl Store {
             replacement_setup: Default::default(),
             installation_id: Default::default(),
             record_context_projector: Default::default(),
-            session_codec_coordinator: Default::default(),
             session_ready_origins: Default::default(),
             private_initial_telephone_origins: Default::default(),
             initial_telephone_gateways: Default::default(),

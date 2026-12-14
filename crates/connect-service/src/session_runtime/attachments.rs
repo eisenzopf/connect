@@ -100,7 +100,19 @@ impl SessionRuntime {
                 // replace a newer role with the initial attachment's role.
                 return (Ok((slot, generation)), effects);
             }
-            let generation = match s.attach(connection.clone(), participant) {
+            let attached = if s.has_membership_owner() {
+                s.check_member_device(
+                    &participant,
+                    membership_epoch,
+                    conversation,
+                    topology_revision,
+                    registration.as_ref().map(|r| r.identity),
+                )
+                .and_then(|_| s.attach_member(connection.clone(), &participant))
+            } else {
+                s.attach(connection.clone(), participant)
+            };
+            let generation = match attached {
                 Ok(generation) => generation,
                 Err(refused) => return (Err(refused), effects),
             };
@@ -150,7 +162,7 @@ impl SessionRuntime {
             {
                 return (Err(RuntimeError::Stale), Vec::new());
             }
-            (Ok(()), s.detach(connection))
+            (Ok(()), s.detach_device(connection))
         })?
     }
 }

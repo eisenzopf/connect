@@ -1,7 +1,5 @@
-//! Prepare a bounded set of recipients without holding a Store reader
-//! while registering callers, selecting routes or waiting for replies.
+//! Resolve committed invitation targets and issue at most one exchange per target.
 use super::*;
-use connect_store::SessionInvitationOffer;
 use rvoip_uctp::v2::Identifier;
 use std::sync::Weak;
 
@@ -31,72 +29,34 @@ impl Service {
         let Some(registry) = runtime.routes.get().cloned() else {
             return Ok(());
         };
-        // One request has one invitation ID, even with many recipients.
-        // Register its physical caller before the ACK and before checking
-        // for decisions already committed by another delivery.
-        let registered = if let Some(caller) = caller {
-            let store = self.store.clone();
-            let record = record_id.clone();
-            let session = session_id.clone();
-            let Some(batch) = tokio::task::spawn_blocking(move || {
-                store.session_invitation_delivery(&session, &record)
-            })
-            .await
-            .map_err(|_| Error::storage())??
-            else {
-                return Ok(());
-            };
-            let source = batch.sources().first().ok_or_else(Error::storage)?;
+        let Some(batch) = self.delivery_index()?.batch(&session_id, &record_id) else {
+            return Ok(());
+        };
+        if let (Some(caller), Some(source)) = (caller, batch.first()) {
             runtime
                 .invitation_callers
                 .lock()
                 .map_err(|_| Error::storage())?
                 .register(&registry, source, &caller, self.store.limits().connections)?;
-            Some(batch)
-        } else {
-            None
-        };
+        }
         let service = Arc::downgrade(self);
         let stop = runtime.stop.clone();
-        let store = self.store.clone();
+        let installation = runtime.session_namespace.as_str().to_owned();
         let owner = Arc::downgrade(&runtime);
-        let Ok(mut work) = runtime.work.lock() else {
-            return Ok(());
-        };
+        let mut work = runtime.work.lock().map_err(|_| Error::storage())?;
         runtime.reap_control_work(&mut work);
         if stop.is_cancelled() || work.len() >= self.store.limits().connections {
             return Ok(());
         }
         work.spawn(async move {
-            let loaded = tokio::task::spawn_blocking(move || -> Result<_> {
-                let batch = match registered {
-                    Some(batch) => batch,
-                    None => match store.session_invitation_delivery(&session_id, &record_id)? {
-                        Some(batch) => batch,
-                        None => return Ok(None),
-                    },
-                };
-                Ok(Some((
-                    store.installation_id()?,
-                    batch.offer(),
-                    batch.resolve(&store)?,
-                )))
-            })
-            .await;
-            let Ok(Ok(Some((installation, offer, deliveries)))) = loaded else {
-                return;
-            };
-            for (source, saved) in deliveries {
-                let Some(service) = service.upgrade() else {
+            for source in batch.iter().cloned() {
+                let (Some(service), Some(runtime)) = (service.upgrade(), owner.upgrade()) else {
                     return;
                 };
-                let Some(runtime) = owner.upgrade() else {
-                    return;
-                };
-                // A saved decision is relayed independently of the original
-                // receiver job's lifetime and deduplication slot.
-                if let Some(outcome) = saved {
-                    let _ = service.relay_session_decision(&source, &outcome).await;
+                if let Some(value) = source.resolved() {
+                    if let Resolution::Decided(outcome) = value.as_ref() {
+                        let _ = service.relay_session_decision(&source, outcome).await;
+                    }
                     continue;
                 }
                 let id = format!(
@@ -117,7 +77,6 @@ impl Service {
                 };
                 let registry = registry.clone();
                 let installation = installation.clone();
-                let offer = offer.clone();
                 let stop = stop.clone();
                 let Ok(mut work) = runtime.work.lock() else {
                     return;
@@ -129,7 +88,7 @@ impl Service {
                 work.spawn(async move {
                     let _job = job;
                     let _ = service
-                        .run_session_invitation(registry, installation, source, offer, stop)
+                        .run_session_invitation(registry, installation, source, stop)
                         .await;
                 });
             }
@@ -140,8 +99,7 @@ impl Service {
         self: &Arc<Self>,
         registry: Arc<ReachabilityRegistry>,
         installation: String,
-        source: SessionInvitationSource,
-        offer: Arc<SessionInvitationOffer>,
+        source: Source,
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<()> {
         let identity = Identifier::try_from(source.target_identity_id().to_owned())
@@ -156,12 +114,13 @@ impl Service {
             .map_err(|_| Error::forbidden())?;
         // The route's delivery policy still verifies the actual credential
         // and checks each field against its own current, scoped source.
+        let offer = &source.offer;
         let template = Envelope::from_value(json!({
             "v":2, "type":"session.invite", "id":format!("env_{}", uuid::Uuid::new_v4().simple()),
             "ts":chrono::Utc::now(), "cid":offer.conversation_id, "sid":offer.session_id,
             "operation_id":source.invitation_id(),
             "payload":{
-                "from":offer.from_participant_id, "to":[source.target_participant_id()],
+                "from":offer.issuer.participant, "to":[source.target_participant_id()],
                 "medium":offer.medium, "intent":offer.intent, "capabilities_offer":offer.capabilities_offer
             }
         }))
@@ -169,7 +128,10 @@ impl Service {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut pending = tokio::task::JoinSet::new();
         for route in routes {
-            let request = template.clone();
+            // Each live physical route has an independent submission ticket.
+            let mut frame = template.original().clone();
+            frame["id"] = json!(format!("env_{}", uuid::Uuid::new_v4().simple()));
+            let request = Envelope::from_value(frame).map_err(|_| Error::storage())?;
             let service = self.clone();
             let source = source.clone();
             let stop = stop.clone();
@@ -184,11 +146,11 @@ impl Service {
         {
             if let Ok((route, Ok(reply))) = result {
                 let outcome = match reply {
-                    Reply::Saved(saved) => *saved,
-                    Reply::Physical((observed, watch)) => {
+                    Reply::Saved(saved) => saved,
+                    Reply::Physical((observed, pending)) => {
                         let request_id = observed.request_id().as_str().to_owned();
                         match self
-                            .commit_session_invitation(source.clone(), observed, watch.clone())
+                            .commit_session_invitation(source.clone(), observed, pending)
                             .await
                         {
                             Ok(committed) => {
@@ -198,14 +160,10 @@ impl Service {
                             // A cancellation or another decision can win after
                             // response verification but before this commit.
                             Err(_) => match self
-                                .resolved_invitation(
-                                    &source,
-                                    Some((&route, &request_id)),
-                                    Some(&watch),
-                                )
+                                .resolved_invitation(&source, Some((&route, &request_id)))
                                 .await
                             {
-                                Ok(saved) => *saved,
+                                Ok(saved) => saved,
                                 Err(_) => continue,
                             },
                         }

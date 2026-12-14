@@ -5,7 +5,6 @@ CREATE TRIGGER native_assistant_provider_binding BEFORE INSERT ON native_assista
  WHEN NOT EXISTS (
   SELECT 1 FROM journal j
   JOIN context_deliveries d ON d.id=NEW.delivery_id AND d.conversation_id=j.conversation_id
-  JOIN sessions s ON s.id=d.session_id AND s.conversation_id=d.conversation_id
   JOIN credentials k ON k.id=NEW.context_credential_id AND k.identity_id=d.owner_id
   JOIN endpoints e ON e.id=NEW.endpoint_id AND e.identity_id=j.recipient
   JOIN participants p ON p.conversation_id=j.conversation_id AND p.identity_id=j.recipient
@@ -18,10 +17,10 @@ CREATE TRIGGER native_assistant_provider_binding BEFORE INSERT ON native_assista
     AND json_extract(j.source_json,'$.kind')='connect-native-runtime'
     AND json_extract(j.source_json,'$.correlation_id')=NEW.connection_id
     AND json_extract(j.data_json,'$.source_kind')='session'
-    AND json_extract(j.data_json,'$.source_id')=s.id
+    AND json_extract(j.data_json,'$.source_id')=d.session_id
     AND json_extract(j.data_json,'$.identity_id')=p.identity_id
     AND json_extract(j.data_json,'$.participant_id')=p.participant_id
-    AND json_extract(j.data_json,'$.connection.session_id')=s.id
+    AND json_extract(j.data_json,'$.connection.session_id')=d.session_id
     AND json_extract(j.data_json,'$.connection.connection_id')=NEW.connection_id
     AND json_extract(j.data_json,'$.connection.participant_id')=p.participant_id
     AND json_extract(j.data_json,'$.connection.membership_epoch')=p.membership_epoch

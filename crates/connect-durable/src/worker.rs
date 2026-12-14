@@ -107,6 +107,9 @@ pub struct Done<R> {
 
 #[derive(Default)]
 struct Published {
+    // Set under the same SQLite writer lock by a guarded physical receipt.
+    // Rebase once after that transaction finishes, including rollback.
+    pub(crate) movement_appended: AtomicBool,
     live_operations: AtomicI64,
     journal_events: AtomicI64,
     journal_deliveries: AtomicI64,
@@ -279,6 +282,12 @@ impl<R> Pending<R> {
 }
 
 impl Durable {
+    pub(crate) fn mark_movement(&self) {
+        self.published
+            .movement_appended
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// The owner epoch this process stamps on its rows.
     pub fn owner_epoch(&self) -> u64 {
         self.epoch

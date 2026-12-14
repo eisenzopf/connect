@@ -13,7 +13,7 @@ async fn physical_cold_reopen_closes_its_pending_batch_without_async_custodian_p
         .unwrap(),
     );
     let runtime = Runtime::new(store.clone()).unwrap();
-    assert!(runtime.session_codec_worker.lock().unwrap().is_none());
+    assert!(runtime.native_recovery_worker.lock().unwrap().is_none());
     let cutoff = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     let context =
         || NativeTransportContext::new(PeerTransport::Quic, CancellationToken::new(), cutoff, ());

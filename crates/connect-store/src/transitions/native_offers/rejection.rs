@@ -1,6 +1,5 @@
 //! Retain a proven local business rejection without inventing a physical slot.
 use super::*;
-use crate::cached_sql::CachedSql as _;
 impl Store {
     pub(super) fn rejected_native_preparation_at(
         &self,

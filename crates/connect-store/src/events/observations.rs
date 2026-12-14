@@ -166,7 +166,16 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
         Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => return Ok(false),
         Err(e) => return Err(e),
     }
-    let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 JOIN sessions s ON s.id=v.session_id JOIN conversations room ON room.id=s.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held') AND s.state IN ('active','accepted','ready'))",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let session = crate::runtime_membership::adapters::live(c, &route.sid)?;
+    if !matches!(
+        session.session.state.as_str(),
+        "accepted" | "ready" | "active"
+    ) || crate::runtime_membership::adapters::present(c, &route.sid, &route.pid, route.epoch)?
+        .is_none()
+    {
+        return Err(Error::forbidden());
+    }
+    let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held') )",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !valid {
         return Ok(false);
     }
@@ -347,7 +356,7 @@ impl Store {
         let actor = actor_from_connection(&tx, credential)?;
         actor.require("session.observation.publish")?;
         actor.require("session_get")?;
-        let (cid,sid,pid,epoch,generation,owner):(String,String,String,u64,u64,String)=tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM connections v JOIN sessions s ON s.id=v.session_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let (cid,sid,pid,epoch,generation,owner):(String,String,String,u64,u64,String)=tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM connections v JOIN participants s ON s.participant_id=v.participant_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         if owner != actor.identity_id {
             actor.require("session.observation.publish.any")?;
         }

@@ -44,7 +44,6 @@ enum BirthKind {
     ArtifactUpload,
     Call,
     SipLeg,
-    InvitedSession,
 }
 struct BirthKey {
     kind: BirthKind,
@@ -88,22 +87,6 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// Called on the same connection after COMMIT, while the original
-    /// writer still holds the SQL Unit. Never attach to a newer ticket
-    /// obtained by another handle for the same installation.
-    pub(crate) fn committed_invitation(
-        &self,
-        receipt: Box<crate::session_invitations::publication::Publication>,
-    ) {
-        if let Ok(slot) = self.slot.lock() {
-            if slot.active && !slot.failed {
-                if let Some(ticket) = slot.membership_changes.get(receipt.session()) {
-                    ticket.bind_invitation(receipt);
-                }
-            }
-        }
-    }
-
     pub(crate) fn new(registry: &Arc<crate::media_authorization::Registry>) -> Arc<Self> {
         Arc::new(Self {
             slot: Mutex::new(Slot::default()),
@@ -170,7 +153,6 @@ impl State {
                         "artifact-upload" => Some(BirthKind::ArtifactUpload),
                         "call" => Some(BirthKind::Call),
                         "sip-leg" => Some(BirthKind::SipLeg),
-                        "invited-session" => Some(BirthKind::InvitedSession),
                         _ => None,
                     };
                     Ok(i64::from(kind.is_some_and(|kind| {
@@ -260,14 +242,6 @@ impl State {
     ) -> Result<NamespaceBirth<'a>> {
         self.new_birth(connection, BirthKind::SipLeg, id, conversation)
     }
-    pub(crate) fn new_invited_session_birth<'a>(
-        self: &Arc<Self>,
-        connection: &'a Connection,
-        id: &str,
-        conversation: &str,
-    ) -> Result<NamespaceBirth<'a>> {
-        self.new_birth(connection, BirthKind::InvitedSession, id, conversation)
-    }
     /// Fixed namespace kinds only. The same actual-Unit/write-transaction,
     /// commit/rollback hook and nonce rules apply to every newly born parent.
     fn new_birth<'a>(
@@ -311,9 +285,6 @@ impl State {
                     }
                     BirthKind::Call => "SELECT EXISTS(SELECT 1 FROM voice_calls WHERE id=?1)",
                     BirthKind::SipLeg => "SELECT EXISTS(SELECT 1 FROM sip_legs WHERE id=?1)",
-                    BirthKind::InvitedSession => {
-                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)"
-                    }
                 },
                 [id],
                 |row| row.get(0),
@@ -328,7 +299,6 @@ impl State {
                     BirthKind::Message => "Message identity is unavailable",
                     BirthKind::Call => "Call identity is unavailable",
                     BirthKind::SipLeg => "SIP leg identity is unavailable",
-                    BirthKind::InvitedSession => "Session identity is unavailable",
                 },
             ));
         }

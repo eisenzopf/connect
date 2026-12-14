@@ -6,7 +6,7 @@ CREATE TABLE session_reconnect_policy (
 );
 INSERT INTO session_reconnect_policy VALUES(1,30);
 CREATE TABLE session_reconnect_boundaries (
- session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+ session_id TEXT PRIMARY KEY,
  grace_seconds INTEGER NOT NULL CHECK(grace_seconds BETWEEN 0 AND 300),
  lost_at_millis INTEGER,
  deadline_millis INTEGER,

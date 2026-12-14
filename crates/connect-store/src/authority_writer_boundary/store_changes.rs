@@ -27,7 +27,7 @@ pub struct OperationStateChange {
 pub enum StoreChange {
     /// A terminal record or its retention deadline may need attention.
     RecordWork,
-    /// A native attempt or codec batch changed its recovery needs. The coordinator
+    /// A native stream attempt changed its recovery needs. The coordinator
     /// must still read the committed original before doing any work.
     NativeStreamWork,
     /// Recheck the indicated original under the normal close authority.
@@ -142,6 +142,15 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 }
 
 impl State {
+    pub(crate) fn schedule_session(&self, sid: &str) -> Result<()> {
+        self.slot
+            .lock()
+            .map_err(|_| Error::storage())?
+            .pending_changes
+            .session(sid.to_owned());
+        Ok(())
+    }
+
     /// Issuing, settling or losing a stream can change the nearest deadline.
     /// Coalesce with its original insertion and publish only on commit.
     pub(crate) fn schedule_native_recovery(&self) -> Result<()> {
@@ -178,12 +187,7 @@ impl State {
                     "session_record_intents" | "session_records" | "record_retention_jobs"
                 );
                 let native = action == rusqlite::hooks::Action::SQLITE_INSERT
-                    && matches!(
-                        table,
-                        "native_stream_operations"
-                            | "session_codec_batches"
-                            | "session_codec_targets"
-                    );
+                    && table == "native_stream_operations";
                 if records || native {
                     if let Ok(mut slot) = state.slot.lock() {
                         slot.pending_changes.records |= records;
@@ -258,20 +262,8 @@ impl crate::Store {
 
 /// TEMP triggers are connection-local, so every writable handle installs them.
 pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
-    let lifecycle = [
-        "session_participant_facts",
-        "session_started_facts",
-        "session_terminal_facts",
-        "record_ready_facts",
-    ]
-    .map(|table| {
-        format!(
-            "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_{table}
-             AFTER INSERT ON main.{table}
-             BEGIN SELECT {LIFECYCLE}(NEW.session_id); END;"
-        )
-    })
-    .concat();
+    // The runtime publishes Session lifecycle hints directly from its
+    // receipt lane. This writer owns only the separate record-ready event.
     // A signed video phase is written once and never changed. The client reads it
     // through the operation, whose own state stays `preparing` throughout.
     let phases = [
@@ -289,7 +281,9 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
     })
     .concat();
     db.execute_batch(&format!(
-        "{lifecycle}
+        "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_record_ready_facts
+         AFTER INSERT ON main.record_ready_facts
+         BEGIN SELECT {LIFECYCLE}(NEW.session_id); END;
          {phases}
          CREATE TEMP TRIGGER IF NOT EXISTS connect_change_operation_state
          AFTER UPDATE OF state,revision,cancel_requested,expires_at ON main.operations

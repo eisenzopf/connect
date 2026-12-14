@@ -11,7 +11,7 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_conversation_created ON sessions(conversation_id, created_at, id);
 CREATE TABLE session_bindings (
- session_id TEXT NOT NULL REFERENCES sessions(id),
+ session_id TEXT NOT NULL,
  participant_id TEXT NOT NULL REFERENCES identities(id),
  credential_id TEXT NOT NULL REFERENCES credentials(id),
  connection_id TEXT NOT NULL,
@@ -45,7 +45,7 @@ CREATE INDEX artifacts_conversation_created ON artifacts(conversation_id, create
 CREATE TABLE context_deliveries (
  id TEXT PRIMARY KEY,
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
- session_id TEXT REFERENCES sessions(id),
+ session_id TEXT,
  provider TEXT NOT NULL,
  watermark INTEGER NOT NULL,
  selection_json TEXT NOT NULL,

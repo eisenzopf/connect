@@ -136,7 +136,7 @@ impl NativeReplacementOrigin {
             {
                 return Err(Error::forbidden());
             }
-            let present: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![self.request.session_id,participant,epoch], |r|r.get(0))?;
+            let present=crate::runtime_membership::adapters::present(c,&self.request.session_id,&participant,epoch)?.is_some();
             if !present {
                 return Err(Error::forbidden());
             }
@@ -320,7 +320,19 @@ struct Source {
     role: String,
 }
 fn source(store: &Store, c: &Connection, request: &TransitionRequest, id: &str) -> Result<Source> {
-    crate::authority_facts::row(c, "SELECT /*completed replacements only*/ v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id,sp.role FROM connections v JOIN sessions s ON s.id=v.session_id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present' JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND s.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))", params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:r.get(6)?}))?.ok_or_else(Error::forbidden)
+    crate::runtime_membership::adapters::ready(c, &request.conversation_id, &request.session_id)?;
+    let mut source=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND p.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))", params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:String::new()}))?.ok_or_else(Error::forbidden)?;
+    let member = crate::runtime_membership::adapters::require(
+        c,
+        &request.session_id,
+        &source.participant,
+        source.epoch,
+    )?;
+    if member.identity != source.identity {
+        return Err(Error::forbidden());
+    }
+    source.role = member.role;
+    Ok(source)
 }
 fn context(
     store: &Store,

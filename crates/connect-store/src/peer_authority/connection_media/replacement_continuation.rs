@@ -165,8 +165,17 @@ fn pending_facts(
     }
     // Re-read current endpoint, current accepted resources and current role.
     // The captured preparation projection supplies immutable IDs only.
-    let row: Option<(String,String,String,String,String)> = c.query_row("SELECT e.address,e.transport,e.capabilities_json,cap.capabilities_json,sp.role FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN session_participants sp ON sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present' JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6 AND e.verification_state='verified' AND e.transport IN ('quic','webtransport','webrtc')",params![origin.session_id(),origin.participant_id,origin.membership_epoch,origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_| Error::storage())?;
-    let (address, transport, endpoint_caps, accepted, role) = row.ok_or_else(Error::forbidden)?;
+    let row: Option<(String,String,String)> = c.query_row("SELECT e.address,e.transport,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.device_id=?2 AND e.identity_id=?3 AND e.verification_state='verified' AND e.transport IN ('quic','webtransport','webrtc')",params![origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())?;
+    let (address, transport, endpoint_caps) = row.ok_or_else(Error::forbidden)?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        origin.session_id(),
+        origin.participant_id(),
+        origin.membership_epoch(),
+    )?;
+    if appearance.identity != meta.actor.identity_id {
+        return Err(Error::forbidden());
+    }
     if transport != origin.intent.endpoint_transport()?.as_str() {
         return Err(Error::forbidden());
     }
@@ -204,8 +213,12 @@ fn pending_facts(
         endpoint_transport: origin.intent.endpoint_transport()?,
         endpoint_capabilities: serde_json::from_str(&endpoint_caps)
             .map_err(|_| Error::storage())?,
-        accepted_capabilities: serde_json::from_str(&accepted).map_err(|_| Error::storage())?,
-        presence_role: role,
+        accepted_capabilities: appearance
+            .accepted
+            .ok_or_else(Error::forbidden)?
+            .as_ref()
+            .clone(),
+        presence_role: appearance.role,
         offer: origin.intent.offer.clone(),
         private_consultation: None,
         handoff_preparation: false,

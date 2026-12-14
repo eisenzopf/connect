@@ -8,7 +8,6 @@ use std::{collections::BTreeSet, sync::Arc};
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     ConnectionEpoch,
-    VideoBindings,
 }
 pub(crate) struct Candidate {
     pub id: String,
@@ -30,14 +29,12 @@ impl Candidate {
 impl Kind {
     fn query(self) -> &'static str {
         match self {
-            Self::ConnectionEpoch => "SELECT c.id,s.conversation_id,c.identity_id FROM connections c JOIN sessions s ON s.id=c.session_id WHERE c.state IN ('preparing','ready','active','held','retiring') AND (c.observed_runtime_id IS NULL OR c.observed_runtime_id!=?1)",
-            Self::VideoBindings => "SELECT s.id,s.conversation_id,NULL FROM sessions s WHERE EXISTS(SELECT 1 FROM session_bindings b WHERE b.session_id=s.id AND b.state='ready') AND EXISTS(SELECT 1 FROM json_each(s.media) m WHERE m.value='video')",
+            Self::ConnectionEpoch => "SELECT c.id,s.conversation_id,c.identity_id FROM connections c JOIN participants s ON s.participant_id=c.participant_id WHERE c.state IN ('preparing','ready','active','held','retiring') AND (c.observed_runtime_id IS NULL OR c.observed_runtime_id!=?1)",
         }
     }
     fn id_column(self) -> &'static str {
         match self {
             Self::ConnectionEpoch => "c.id",
-            Self::VideoBindings => "s.id",
         }
     }
 }

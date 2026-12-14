@@ -3,7 +3,9 @@
 DROP TABLE initial_telephone_operations;
 CREATE TABLE initial_telephone_operations (
  operation_record_id TEXT PRIMARY KEY REFERENCES operations(record_id),
- parent_record_id TEXT NOT NULL REFERENCES operations(record_id),
+ -- A public invitation is recorded in the Session journal. The runtime
+ -- checks its exact receipt and original target before admitting this row.
+ parent_record_id TEXT NOT NULL CHECK(length(parent_record_id)>0),
  parent_kind TEXT NOT NULL CHECK(parent_kind IN ('invitation','consultation')),
  caller_credential_id TEXT NOT NULL REFERENCES credentials(id),
  target_participant_id TEXT NOT NULL REFERENCES participants(participant_id),
@@ -27,15 +29,23 @@ CREATE TABLE initial_telephone_operations (
 );
 CREATE TRIGGER initial_telephone_binding BEFORE INSERT ON initial_telephone_operations
  WHEN NOT EXISTS(SELECT 1 FROM operations child
- JOIN operations parent ON parent.record_id=NEW.parent_record_id
- JOIN credentials caller ON caller.id=NEW.caller_credential_id AND caller.identity_id=parent.owner_id AND caller.revoked=0
+ LEFT JOIN operations parent ON NEW.parent_kind='consultation' AND parent.record_id=NEW.parent_record_id
+ JOIN credentials caller ON caller.id=NEW.caller_credential_id AND caller.identity_id=child.owner_id AND caller.revoked=0
  JOIN connections conn ON conn.id=child.connection_id AND conn.session_id=child.session_id
  WHERE child.record_id=NEW.operation_record_id AND child.command_type='connection.offer'
- AND child.owner_id=parent.owner_id AND child.tenant_id=parent.tenant_id
- AND child.conversation_id=parent.conversation_id AND child.session_id=parent.session_id
+ AND child.owner_id=json_extract(NEW.source_json,'$.caller.identity_id')
+ AND child.conversation_id=json_extract(NEW.source_json,'$.conversation_id')
+ AND child.session_id=json_extract(NEW.source_json,'$.session_id')
  AND json_extract(NEW.source_json,'$.parent.kind')=NEW.parent_kind AND json_extract(NEW.source_json,'$.parent.record_id')=NEW.parent_record_id
- AND ((NEW.parent_kind='invitation' AND parent.command_type='session.invite' AND parent.state='completed' AND EXISTS(SELECT 1 FROM operation_control_receipts r WHERE r.operation_record_id=parent.record_id))
- OR (NEW.parent_kind='consultation' AND parent.command_type='session.consult' AND parent.state='accepted' AND parent.lease_owner IS NULL AND parent.cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_effects f WHERE f.operation_record_id=parent.record_id) AND EXISTS(
+ AND ((NEW.parent_kind='invitation'
+ AND json_extract(NEW.source_json,'$.parent.request.conversation_id')=child.conversation_id
+ AND json_extract(NEW.source_json,'$.parent.request.session_id')=child.session_id
+ AND json_extract(NEW.source_json,'$.target.participant_id')=NEW.target_participant_id
+ AND json_extract(NEW.source_json,'$.target.identity_id')=conn.identity_id
+ AND json_extract(NEW.source_json,'$.target.membership_epoch')=conn.membership_epoch
+ AND json_extract(NEW.source_json,'$.endpoint_id')=NEW.endpoint_id)
+ OR (NEW.parent_kind='consultation' AND child.owner_id=parent.owner_id AND child.tenant_id=parent.tenant_id
+ AND child.conversation_id=parent.conversation_id AND child.session_id=parent.session_id AND parent.command_type='session.consult' AND parent.state='accepted' AND parent.lease_owner IS NULL AND parent.cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_effects f WHERE f.operation_record_id=parent.record_id) AND EXISTS(
  SELECT 1 FROM sip_consultation_reservations r WHERE r.operation_record_id=parent.record_id AND r.connection_id=child.connection_id AND r.credential_id=NEW.caller_credential_id AND r.original_digest=parent.digest
  AND r.policy_json=NEW.policy_json AND r.endpoint_id=NEW.endpoint_id AND r.participant_id=NEW.target_participant_id
  AND json_extract(NEW.source_json,'$.conversation_id')=parent.conversation_id AND json_extract(NEW.source_json,'$.session_id')=parent.session_id

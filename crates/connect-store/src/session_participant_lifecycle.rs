@@ -1,20 +1,14 @@
 //! Actual public readiness enters an appearance; last terminal route or explicit
 //! departure leaves it. Pending/replacement Connections preserve the appearance.
 use crate::session_lifecycle::delivery::Delivery;
-use crate::{
-    Actor, AuthorityScope, NativeConnectionFlowFact, NativeMediaOrigin, PeerAuthorityGuard,
-    PeerCommand, Store,
-};
-mod appearance;
+use crate::{Actor, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
 use connect_protocol::{
-    events::{
-        JournalData, SessionJoinedParticipant, SessionParticipantJoined, SessionParticipantLeft,
-    },
+    events::JournalData,
     membership::{ContentKind, MemberView},
     session_control::SessionView,
     Error, Result,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 
 pub(crate) fn fields(data: &JournalData) -> Result<(&str, &SessionView, &str, u64, &str)> {
     match data {
@@ -35,193 +29,31 @@ pub(crate) fn fields(data: &JournalData) -> Result<(&str, &SessionView, &str, u6
         _ => Err(Error::storage()),
     }
 }
-mod hints;
-#[cfg(test)]
-pub(crate) use hints::PAGE as LIFECYCLE_PAGE;
-mod publication;
-mod terminal;
-pub(crate) use terminal::ended;
-fn append(
-    c: &Connection,
-    store: &Store,
-    data: JournalData,
-    subject: &MemberView,
-    allowed: impl Fn(&MemberView) -> bool,
-) -> Result<()> {
-    let (_, session, _, _, _) = fields(&data)?;
-    let current = publication::current(c, &session.conversation_id, &session.id)?;
-    let fact = publication::Fact::new(data, &current, subject, allowed)?;
-    publication::publish(c, store, vec![fact], |_| Ok(()))
-}
-mod join;
-pub(crate) use join::{joined, observed_join, session_joined};
-
-/// Runs inside the mutation/observed-retirement transaction, never from silence.
-/// Sufficient same-transaction witness that reconcile cannot mutate lifecycle
-/// rows. The caller holds the complete Conversation/member Reads through DML.
-pub(crate) fn reconcile_is_unchanged(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
-    if !crate::session_reconnect::connected_now(c, store, sid)? {
-        // No actual loss mutation exists before a started reconnect boundary.
-        // This is a DML absence witness, never a fabricated connected lifetime.
-        let loss: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_reconnect_boundaries b JOIN session_started_facts f ON f.session_id=b.session_id JOIN sessions s ON s.id=b.session_id WHERE b.session_id=?1 AND b.lost_at_millis IS NULL AND s.state='active')",
-            [sid], |r|r.get(0),
-        ).map_err(|_|Error::storage())?;
-        if loss {
-            return Ok(false);
-        }
-    }
-    Ok(!has_departed_presence(c, store, sid)?)
+impl Store {
+    pub const LIFECYCLE_PAGE_SIZE: usize = 16;
 }
 
-/// Read-only withdrawal witness for the existing bounded lifecycle sweep.
-/// A valid replacement preserves only a previously observed appearance; it
-/// does not enter connected_now or manufacture readiness/Session activation.
-pub(crate) fn has_departed_presence(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
-    Ok(appearance_wake(c, store, sid)?.0)
+/// Adapter operation receipts no longer write a second copy of Session
+/// appearances in the SQL Unit. Wake the owning shard only after commit.
+pub(crate) fn reconcile_is_unchanged(_c: &Connection, store: &Store, sid: &str) -> Result<bool> {
+    let owner = store.require_runtime_owner()?;
+    Ok(owner.current()
+        && !sid.is_empty()
+        && owner
+            .session_media
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some())
 }
 
-/// Whether an appearance needs immediate reconciliation, and the next
-/// expiry (Unix milliseconds) of a claim that is protecting an appearance.
-pub(crate) fn appearance_wake(
-    c: &Connection,
-    store: &Store,
-    sid: &str,
-) -> Result<(bool, Option<i64>)> {
-    let mut statement=c.prepare_cached(
-        "SELECT presence.participant_id,presence.membership_epoch,EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id WHERE sp.session_id=presence.session_id AND sp.participant_id=presence.participant_id AND sp.membership_epoch=presence.membership_epoch AND sp.state='present' AND s.state IN ('accepted','ready','active')) FROM session_connected_presence presence WHERE presence.session_id=?1 AND presence.state='joined' AND NOT EXISTS(SELECT 1 FROM connections c WHERE c.session_id=presence.session_id AND c.participant_id=presence.participant_id AND c.membership_epoch=presence.membership_epoch AND c.state NOT IN ('retired','failed','interrupted'))",
-    ).map_err(|_|Error::storage())?;
-    let missing = statement
-        .query_map([sid], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, u64>(1)?,
-                row.get::<_, bool>(2)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    // Explicit departure also withdraws an appearance even if a stale route
-    // still exists. Keep that original admitted-condition separately.
-    let departed:bool=c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_connected_presence presence WHERE presence.session_id=?1 AND presence.state='joined' AND NOT EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id WHERE sp.session_id=presence.session_id AND sp.participant_id=presence.participant_id AND sp.membership_epoch=presence.membership_epoch AND sp.state='present' AND s.state IN ('accepted','ready','active')))",
-        [sid],|row|row.get(0),
-    ).map_err(|_|Error::storage())?;
-    if departed {
-        return Ok((true, None));
-    }
-    let mut next = None;
-    for (participant, epoch, admitted) in missing {
-        if !admitted {
-            return Ok((true, None));
-        }
-        if store.require_runtime_owner()?.session_offers.attached(sid, Some((&participant, epoch)))? {
-            continue;
-        }
-        let Some(until) =
-            crate::transitions::joined_presence_until(c, store, sid, &participant, epoch)?
-        else {
-            return Ok((true, None));
-        };
-        let deadline = until.saturating_mul(1_000);
-        next = Some(next.map_or(deadline, |held: i64| held.min(deadline)));
-    }
-    Ok((false, next))
-}
-
-/// Runs inside the mutation/observed-retirement transaction, never from silence.
 pub(crate) fn reconcile(
-    c: &Connection,
+    _c: &Connection,
     store: &Store,
-    cid: &str,
+    _cid: &str,
     sid: &str,
-    reason: Option<(&str, &str)>,
+    _reason: Option<(&str, &str)>,
 ) -> Result<()> {
-    crate::session_reconnect::observe_loss(c, store, sid, chrono::Utc::now().timestamp_millis())?;
-    let mut q=c.prepare("SELECT participant_id,membership_epoch,fact_id FROM session_connected_presence WHERE session_id=?1 AND state='joined' ORDER BY participant_id").map_err(|_|Error::storage())?;
-    let rows = q
-        .query_map([sid], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::storage())?;
-    for (pid, epoch, old) in rows {
-        let admitted:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present' AND s.state IN ('accepted','ready','active'))",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-        let live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','interrupted'))",params![sid,pid,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if admitted
-            && (live
-                || store.require_runtime_owner()?.session_offers.attached(sid, Some((&pid, epoch)))?
-                || crate::transitions::native_replacement_preserves_joined_presence(
-                    c, store, sid, &pid, epoch,
-                )?)
-        {
-            continue;
-        }
-        let (original, members) = stored(c, cid, sid, &old)?;
-        let subject = members
-            .iter()
-            .find(|m| m.participant_id == pid && m.membership_epoch == epoch)
-            .ok_or_else(Error::storage)?;
-        let why = reason
-            .filter(|(target, _)| *target == pid || *target == "*")
-            .map(|(_, r)| r)
-            .unwrap_or("all-connections-ended");
-        appearance::leave(original, cid, sid, &pid, epoch, &old, !admitted || !live)?;
-        c.execute(
-            "UPDATE sessions SET state_revision=state_revision+1,updated_at=?2 WHERE id=?1",
-            params![sid, crate::now()],
-        )
-        .map_err(|_| Error::storage())?;
-        append(
-            c,
-            store,
-            JournalData::SessionParticipantLeft(SessionParticipantLeft {
-                fact_id: format!("spf_{}", uuid::Uuid::new_v4().simple()),
-                session: crate::session_control::view(c, cid, sid)?,
-                participant_id: pid,
-                membership_epoch: epoch,
-                left_at: crate::now(),
-                reason: why.into(),
-            }),
-            subject,
-            |member| members.iter().any(|original| original.participant_id == member.participant_id
-                && original.membership_epoch == member.membership_epoch
-                && original.identity_id == member.identity_id),
-        )?;
-    }
-    Ok(())
-}
-pub(crate) fn participant_departed(
-    c: &Connection,
-    store: &Store,
-    member: &MemberView,
-    reason: &str,
-) -> Result<()> {
-    let mut sessions=c.prepare("SELECT session_id FROM session_connected_presence WHERE participant_id=?1 AND membership_epoch=?2 AND state='joined'").map_err(|_|Error::storage())?;
-    let ids = sessions
-        .query_map(
-            params![member.participant_id, member.membership_epoch],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::storage())?;
-    for sid in ids {
-        reconcile(
-            c,
-            store,
-            &member.conversation_id,
-            &sid,
-            Some((&member.participant_id, reason)),
-        )?;
-    }
-    Ok(())
+    store.authority_writer_boundary.schedule_session(sid)
 }
 fn stored(
     c: &Connection,
@@ -229,12 +61,12 @@ fn stored(
     sid: &str,
     id: &str,
 ) -> Result<(JournalData, Vec<MemberView>)> {
-    let row:Option<(String,String)>=c.query_row("SELECT fact_json,audience_json FROM session_participant_facts WHERE fact_id=?1 AND conversation_id=?2 AND session_id=?3",params![id,cid,sid],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
-    let (raw, audience) = row.ok_or_else(Error::forbidden)?;
-    Ok((
-        serde_json::from_str(&raw).map_err(|_| Error::storage())?,
-        serde_json::from_str(&audience).map_err(|_| Error::storage())?,
-    ))
+    let (data, members) = crate::session_media::event(c, cid, sid, id)?;
+    let (fact, session, ..) = fields(&data)?;
+    if fact != id || session.id != sid || session.conversation_id != cid {
+        return Err(Error::forbidden());
+    }
+    Ok((data, members))
 }
 fn checked(
     c: &Connection,
@@ -265,7 +97,13 @@ fn checked(
         }
     }
     if live {
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_connected_presence WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND fact_id=?4 AND state=?5)",params![sid,pid,epoch,id,if kind=="session_participant_joined"{"joined"}else{"left"}],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        let media = owner
+            .session_media
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(Error::forbidden)?;
+        let current = media.joined(sid, pid, epoch) == (kind == "session_participant_joined");
         if !current {
             return Err(Error::forbidden());
         }

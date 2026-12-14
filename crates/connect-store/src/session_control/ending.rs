@@ -199,39 +199,4 @@ impl RuntimeSessionEnd {
         }
         Ok(())
     }
-
-    fn apply(&self, c: &Connection, handle: &durable::Accepted) -> durable::Result<Vec<u8>> {
-        if c.is_autocommit() {
-            return Err(durable::Error::Storage);
-        }
-        self.verify_original(handle)?;
-        let request = &self.request;
-        let _spending = self.owner.facts().session_budget().spend(c, handle)?;
-        c.execute(
-            "INSERT INTO journal_context VALUES(1,?1,?2)",
-            params![self.actor.identity_id, request.operation_id],
-        )
-        .map_err(|_| durable::Error::Storage)?;
-        terminal(c, request, "ended", request.action.reason().1)
-            .map_err(|_| durable::Error::Storage)?;
-        let outcome = complete(c, &self.actor, request, &self.store, false)
-            .map_err(|_| durable::Error::Storage)?;
-        c.execute("DELETE FROM journal_context WHERE singleton=1", [])
-            .map_err(|_| durable::Error::Storage)?;
-        let Outcome::SessionControl(ref control) = outcome else {
-            return Err(durable::Error::Storage);
-        };
-        if control.session.state != "ended"
-            || control.session.topology_revision != self.session().topology_revision + 1
-        {
-            return Err(durable::Error::Conflict("Session end revision changed"));
-        }
-        serde_json::to_vec(&outcome).map_err(|_| durable::Error::Storage)
-    }
-}
-
-/// Install with the original journal writer. Neither function is exported
-/// independently of its sealed command and writer check.
-pub fn register_session_end(j: durable::TransitionJournal) -> durable::TransitionJournal {
-    j.with_session_end(RuntimeSessionEnd::enter, RuntimeSessionEnd::apply)
 }

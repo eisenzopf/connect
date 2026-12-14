@@ -447,17 +447,17 @@ pub(super) fn completion_scope(
     store: &Store,
 ) -> Result<()> {
     let request = rows::request(row)?;
-    let changed:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id JOIN identities i ON i.id=p.identity_id WHERE m.operation_record_id=?1 AND (p.active=0 OR p.identity_id!=m.identity_id OR p.membership_epoch!=m.membership_epoch OR i.revoked=1)) OR EXISTS(SELECT 1 FROM sessions s JOIN conversations v ON v.id=s.conversation_id WHERE s.id=?2 AND (v.closed=1 OR s.state NOT IN ('active','accepted','ready')))", params![row.record.record_id,request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let changed:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id JOIN identities i ON i.id=p.identity_id WHERE m.operation_record_id=?1 AND (p.active=0 OR p.identity_id!=m.identity_id OR p.membership_epoch!=m.membership_epoch OR i.revoked=1))", params![row.record.record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if changed {
         return Err(Error::forbidden());
     }
-    let revision: u64 = c
-        .query_row_cached(
-            "SELECT topology_revision FROM sessions WHERE id=?1",
-            [&request.session_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let revision = crate::runtime_membership::adapters::ready(
+        c,
+        &request.conversation_id,
+        &request.session_id,
+    )?
+    .session
+    .topology_revision;
     let base_revision = super::consultation_source::effective_revision(c, row)?;
     if result.session_revision != base_revision + 1
         || if committed {

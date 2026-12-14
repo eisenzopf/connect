@@ -2,7 +2,7 @@
 use super::*;
 use crate::{AuthorityGuardSet, AuthorityScope, AuthorityWait, InstallationOwnership};
 use connect_connector_api::{lifecycle::*, manifest::*, Failure, VoiceReceipt, VoiceStart};
-use connect_protocol::{membership::MemberView, session_control, Operation};
+use connect_protocol::{membership::MemberView, session_control};
 use serde::{Deserialize, Serialize};
 use std::sync::Weak;
 mod ingress;
@@ -235,19 +235,8 @@ fn source(
     {
         return Err(Error::forbidden());
     }
-    let saved =
-        crate::operations::receipts::receipt(c, &caller.identity_id, &request.operation_id)?
-            .ok_or_else(Error::forbidden)?;
-    crate::operations::receipts::check_receipt_authority(c, caller, &saved, None)?;
-    if saved.operation
-        != (Operation::SessionControl {
-            request: request.clone(),
-        })
-        || saved.result.is_err()
-    {
-        return Err(Error::forbidden());
-    }
-    let parent:String=c.query_row("SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id=?2 AND state='completed'",params![caller.identity_id,request.operation_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+    let saved = crate::runtime_membership::invitation(c, caller, request, Some(target))?;
+    let parent = saved.record_id.clone();
     let own = crate::audience::member(c, &caller.identity_id, &request.conversation_id, true)?;
     let identity: String = c
         .query_row(
@@ -260,11 +249,9 @@ fn source(
     if target.identity_id == caller.identity_id || !saved.resources.contains(&identity) {
         return Err(Error::forbidden());
     }
-    let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants p JOIN sessions s ON s.id=p.session_id JOIN conversations v ON v.id=s.conversation_id WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state IN ('invited','present') AND s.state IN ('invited','accepted','ready') AND v.closed=0)",params![request.session_id,target.participant_id,target.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !present {
-        return Err(Error::forbidden());
-    }
-    let duplex_roles:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants a JOIN session_participants b ON b.session_id=a.session_id WHERE a.session_id=?1 AND a.participant_id=?2 AND a.membership_epoch=?3 AND a.role!='observer' AND b.participant_id=?4 AND b.membership_epoch=?5 AND b.role!='observer')",params![request.session_id,own.participant_id,own.membership_epoch,target.participant_id,target.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let duplex_roles = crate::audience::session_runtime(c)?
+        .memberships
+        .provider_duplex(&request.conversation_id, &request.session_id, &own, &target)?;
     if !duplex_roles || own.role == "observer" || target.role == "observer" {
         return Err(Error::new(
             "unsupported-feature",
@@ -296,7 +283,7 @@ fn source(
         return Err(Error::forbidden());
     }
     let mut audience = vec![];
-    for identity in saved.resources {
+    for identity in &saved.resources {
         if !ep.permits_recipient(&identity)
             || !route.permits_recipient(&identity)
             || !assistant.permits_recipient(&identity)

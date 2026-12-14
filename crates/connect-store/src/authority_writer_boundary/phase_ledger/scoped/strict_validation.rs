@@ -464,7 +464,6 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
         Table::ReplacementSteps,
         Table::Connections,
         Table::Offers,
-        Table::Sessions,
         Table::NativeConnectionLifetimes,
         Table::NativeReplacementLifetimes,
     ] {
@@ -515,13 +514,14 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
         None
     };
     let topology = if p.purpose == Purpose::FinalReady {
-        integer(
-            &exists(c, Table::Sessions, &f.session)?,
-            "topology_revision",
-        )?
-        .checked_add(1)
-        .filter(|v| *v < 9_007_199_254_740_991)
-        .ok_or_else(Error::forbidden)?
+        i64::try_from(next_topology(
+            c,
+            &root,
+            &source,
+            &f.conversation,
+            &f.session,
+        )?)
+        .map_err(|_| Error::forbidden())?
     } else {
         0
     };
@@ -551,13 +551,6 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
                 } else if p.candidate.as_deref() != Some(id) {
                     retained += 1;
                 }
-            }
-            Table::Sessions => {
-                let old = t.old.as_ref().ok_or_else(Error::forbidden)?;
-                let mut expected = old.clone();
-                expected.set("topology_revision", Value::Integer(topology))?;
-                expected.set("updated_at", Value::Integer(at))?;
-                same_row(c, &t.new, &expected)?;
             }
             Table::NativeConnectionLifetimes if t.old.is_some() => {
                 let old = t.old.as_ref().ok_or_else(Error::forbidden)?;
@@ -593,11 +586,10 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
                 && retained == retained_expected
                 && count(Table::Connections) == 1 + source_update + retained
                 && count(Table::Offers) == 1
-                && count(Table::Sessions) == 1
                 && count(Table::NativeReplacementLifetimes) == 1
                 && count(Table::NativeConnectionLifetimes) == 1 + life_keys.len()
                 && p.transitions.len()
-                    == 6 + source_update + life_keys.len() + 2 * f.setup.len() + audience + retained
+                    == 5 + source_update + life_keys.len() + 2 * f.setup.len() + audience + retained
                 && seen_lives.len() == life_keys.len()
         }
         Purpose::OriginalRetire => {

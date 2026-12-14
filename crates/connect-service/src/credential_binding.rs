@@ -184,13 +184,28 @@ impl std::fmt::Debug for StoreCredentialBinding {
 pub struct StoreInvocationAuthority {
     binding: StoreCredentialBinding,
     _guard: Arc<dyn Any + Send + Sync>,
+    // This final field drops after the initial response releases its guard.
+    subscription: SubscriptionRelease,
+}
+#[derive(Default)]
+struct SubscriptionRelease(std::sync::OnceLock<Arc<tokio::sync::Notify>>);
+impl Drop for SubscriptionRelease {
+    fn drop(&mut self) {
+        if let Some(wake) = self.0.get() {
+            wake.notify_one();
+        }
+    }
 }
 impl StoreInvocationAuthority {
     pub fn holding(binding: StoreCredentialBinding, guard: impl Any + Send + Sync) -> Self {
         Self {
             binding,
             _guard: Arc::new(guard),
+            subscription: Default::default(),
         }
+    }
+    pub(crate) fn signal_subscription_release(&self, wake: Arc<tokio::sync::Notify>) {
+        self.subscription.0.get_or_init(|| wake);
     }
     pub fn binding(&self) -> &StoreCredentialBinding {
         &self.binding
@@ -198,6 +213,10 @@ impl StoreInvocationAuthority {
     pub(crate) fn peer_guard(&self) -> Option<&connect_store::PeerAuthorityGuard> {
         self.guard::<Arc<crate::peer_authority::Grant>>()
             .map(|g| &g.proof)
+            .or_else(|| {
+                self.guard::<crate::canonical_invitations::AnswerProof>()
+                    .map(|a| a.peer())
+            })
     }
     pub(crate) fn guard<T: Any + Send + Sync>(&self) -> Option<&T> {
         self._guard.downcast_ref()
@@ -208,6 +227,7 @@ impl StoreInvocationAuthority {
         Self {
             binding: self.binding.clone(),
             _guard: self._guard.clone(),
+            subscription: Default::default(),
         }
     }
 }

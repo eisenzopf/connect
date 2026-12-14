@@ -425,8 +425,7 @@ impl RunningCanonicalServer {
         }
         let service = Service::with_runtime(store.clone(), runtime);
         service.install_canonical_assurance(config.user_assurance.clone())?;
-        service
-            .install_canonical_runtime_with_model(chart, config.native_session_observe_owner)?;
+        service.install_canonical_runtime_with_model(chart, config.native_session_observe_owner)?;
         let media_diagnostics = service
             .canonical_runtime_media_diagnostics()
             .context("Canonical Core media diagnostics unavailable")?;
@@ -459,6 +458,7 @@ impl RunningCanonicalServer {
             rvoip_uctp::v2::reachability::ReachabilityRegistry::new(config.limits.connections)
                 .map_err(|_| anyhow::anyhow!("Invalid canonical route capacity"))?;
         service.install_canonical_invitation_routes(routes.clone())?;
+        service.activate_session_journal().await?;
         let route_authority = authority.clone();
         let peer = Arc::new(PeerConfig {
             methods: Arc::new(AuthenticationMethods::new(Some(StoreValidator::canonical(

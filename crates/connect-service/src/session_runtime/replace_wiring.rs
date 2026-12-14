@@ -98,6 +98,14 @@ pub(crate) fn open_and_recover(
                     .build()
                     .map_err(|_| durable::Error::Storage)?
                     .block_on(async {
+                        for id in store
+                            .unprovisioned_session_identities()
+                            .map_err(|_| durable::Error::Storage)?
+                        {
+                            super::durable_keys::provision(store, &durable, &id)
+                                .await
+                                .map_err(|_| durable::Error::Storage)?;
+                        }
                         let membership = super::membership_journal::Catalog::load(&durable).await?;
                         let mut recovered =
                             recover_unfinished(&durable, store.clone(), now_ms()).await?;
@@ -166,7 +174,7 @@ pub(crate) fn start_owner(
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
     let media = Arc::new(ServiceMedia::default());
-    let fresh = Arc::new(StoreFreshAuthority(store));
+    let fresh = Arc::new(StoreFreshAuthority(store.clone()));
     let replace = ReplaceCarriers::new(sink, media.clone(), fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
     replace.install_capacity(rehold);
@@ -182,6 +190,14 @@ pub(crate) fn start_owner(
     owner
         .membership
         .get_or_init(|| super::membership_journal::Writer {
+            views: {
+                let views = super::membership_journal::projection::Views::default();
+                views.set_limits(&store.limits());
+                views.seed(&catalog);
+                Arc::new(views)
+            },
+            host: Arc::new(super::membership_journal::host::Host::new(&store, &owner)),
+            delivery: Default::default(),
             catalog,
             bindings: Default::default(),
             runtime: owner.runtime.clone(),
@@ -195,6 +211,7 @@ pub(crate) fn start_owner(
             }),
             limits: connect_session_runtime::membership::SessionLimits {
                 participants,
+                reconnect_grace_ms: store.session_reconnect_grace_ms().unwrap_or_default(),
                 originals: owner.receipt_capacity,
                 ..Default::default()
             },

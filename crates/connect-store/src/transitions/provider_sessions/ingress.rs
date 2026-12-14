@@ -340,12 +340,19 @@ impl Store {
             expires,
         })
     }
-    /// Common Session admission, incoming resource projection, journal and cursor
-    /// commit together. A failed batch rolls them all back; replay checks current
-    /// configured authority before examining any previously imported resource.
+    /// Record authenticated contact custody before asking the Session owner
+    /// to issue a deterministic invitation. On replay the same original joins
+    /// the same receipt. Only an admitted invitation can advance the cursor.
     pub fn record_provider_voice_scan(
         &self,
         captured: &ProviderVoiceScanCapture,
+    ) -> Result<ProviderVoiceImport> {
+        self.project_voice_scan(captured, true)
+    }
+    fn project_voice_scan(
+        &self,
+        captured: &ProviderVoiceScanCapture,
+        issue: bool,
     ) -> Result<ProviderVoiceImport> {
         let scan = &captured.scan;
         scan.worker.require(self)?;
@@ -376,6 +383,7 @@ impl Store {
             return Err(conflict());
         }
         let mut calls = vec![];
+        let mut invitations = std::collections::BTreeSet::new();
         let mut imported = 0;
         for receipt in &captured.receipts {
             validate(receipt, &scan.ingress.policy)?;
@@ -415,7 +423,11 @@ impl Store {
                 if admission.existing.is_some() {
                     return Err(Error::storage());
                 }
-                let id = observed::insert(&tx, self, scan, receipt, &held)?;
+                if issue {
+                    invitations.insert(r.provider_id.clone());
+                    continue;
+                }
+                let id = observed::insert(&tx, self, scan, receipt)?;
                 custody::delivered(&tx, self, scan, &admission, &id)?;
                 imported += 1;
                 id
@@ -426,6 +438,22 @@ impl Store {
             {
                 calls.push(observed::origin(&tx, self, scan, call_id)?);
             }
+        }
+        if !invitations.is_empty() {
+            tx.commit().map_err(|_| Error::storage())?;
+            drop(c);
+            drop(held);
+            for id in invitations {
+                scan.worker.require(self)?;
+                if !scan.current() {
+                    return Err(Error::forbidden());
+                }
+                self.run_routed_session_command(
+                    &scan.ingress.policy.assistant_credential_id,
+                    request(scan, &id),
+                )?;
+            }
+            return self.project_voice_scan(captured, false);
         }
         tx.execute(
             "UPDATE provider_voice_ingress SET scanned_until=?2 WHERE id=?1",

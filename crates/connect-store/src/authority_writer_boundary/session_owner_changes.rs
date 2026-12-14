@@ -31,13 +31,6 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
             &mutate_session,
         );
         trigger(
-            &format!("membership_{event}"),
-            event,
-            "session_participants",
-            "1",
-            &mutate_session,
-        );
-        trigger(
             &format!("lifetime_{event}"),
             event,
             "native_connection_lifetimes",
@@ -91,13 +84,6 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         &format!("SELECT {change}('owner-connection',NEW.id,NULL)"),
     );
     trigger(
-        "topology",
-        "UPDATE OF topology_revision",
-        "sessions",
-        "OLD.topology_revision IS NOT NEW.topology_revision",
-        &format!("SELECT {change}('owner-session',NEW.id,NULL)"),
-    );
-    trigger(
         "cancel",
         "UPDATE",
         "operations",
@@ -142,78 +128,14 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         ));
     }
 
-    // A new offer needs additive changes too. They do not withdraw an
-    // established codec, route, or peer grant. Coalesce by Session at commit.
+    // Session presence is published by the Rust owner at a confirmed journal
+    // receipt. Only the provisioning revision is observed on this connection.
     sql.push_str(&format!(
-        "CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_presence_insert
-        AFTER INSERT ON main.session_participant_facts
-        BEGIN SELECT {change}('session-presence',NEW.session_id,NULL); END;
-        CREATE TEMP TRIGGER IF NOT EXISTS connect_session_projection
-        AFTER UPDATE OF state,state_revision,topology_revision,updated_at,ended_reason,media ON main.sessions
-        WHEN OLD.state IS NOT NEW.state OR OLD.state_revision IS NOT NEW.state_revision
-          OR OLD.topology_revision IS NOT NEW.topology_revision OR OLD.updated_at IS NOT NEW.updated_at
-          OR OLD.ended_reason IS NOT NEW.ended_reason OR OLD.media IS NOT NEW.media
-        BEGIN SELECT {change}(CASE
-          WHEN OLD.state IN ('accepted','ready','active')
-           AND (OLD.state IS NEW.state OR NEW.state='active')
-           AND OLD.topology_revision IS NEW.topology_revision
-           AND OLD.ended_reason IS NEW.ended_reason AND OLD.media IS NEW.media
-          THEN 'session-observation' ELSE 'session-view' END,NEW.id,NULL); END;
-        CREATE TEMP TRIGGER IF NOT EXISTS connect_room_projection
+        "CREATE TEMP TRIGGER IF NOT EXISTS connect_room_projection
         AFTER UPDATE OF revision ON main.conversations WHEN OLD.revision IS NOT NEW.revision
         BEGIN SELECT {change}('conversation-view',NEW.id,NULL); END;
         "
     ));
-    for (table, fields) in [
-        ("main_sessions", &["session_id", "conversation_id"][..]),
-        (
-            "session_control",
-            &[
-                "session_id",
-                "conversation_id",
-                "intent",
-                "capabilities_json",
-                "codec_preferences_json",
-            ][..],
-        ),
-        (
-            "session_presence_capabilities",
-            &[
-                "session_id",
-                "participant_id",
-                "membership_epoch",
-                "capabilities_json",
-            ][..],
-        ),
-        (
-            "session_reconnect_boundaries",
-            &["session_id", "deadline_millis"][..],
-        ),
-    ] {
-        let changes = fields
-            .iter()
-            .map(|name| format!("OLD.{name} IS NOT NEW.{name}"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-
-        for (event, row) in [
-            ("insert", "NEW"),
-            ("delete", "OLD"),
-            ("update", "OLD"),
-            ("update", "NEW"),
-        ] {
-            let condition = match (event, row) {
-                ("update", "OLD") => "OLD.session_id IS NOT NEW.session_id",
-                ("update", "NEW") => changes.as_str(),
-                _ => "1",
-            };
-            sql.push_str(&format!(
-                "CREATE TEMP TRIGGER IF NOT EXISTS connect_{table}_projection_{event}_{row}
-                AFTER {event} ON main.{table} WHEN {condition}
-                BEGIN SELECT {change}('session-view',{row}.session_id,NULL); END;"
-            ));
-        }
-    }
     connection.execute_batch(&sql).map_err(|_| Error::storage())
 }
 

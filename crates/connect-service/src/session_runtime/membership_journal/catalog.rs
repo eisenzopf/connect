@@ -12,6 +12,7 @@ struct Address {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Catalog {
+    pub(super) mains: projection::Mains,
     subjects: HashMap<SessionKey, Address>,
     numeric: HashMap<(i64, i64), SessionKey>,
 }
@@ -34,16 +35,36 @@ impl Catalog {
                 }
                 next = entry.seq;
                 let f = entry.fact;
-                if f.subject_kind != SUBJECT_SESSION {
+                if f.subject_kind != SUBJECT_SESSION
+                    && f.subject_kind != delivery::SUBJECT_LIFECYCLE
+                {
                     continue;
                 }
                 if f.session_k != Some(f.subject_k) || f.conversation_k.is_none() {
                     return Err(Storage::Invalid("crossed Session address"));
                 }
                 let subject = (f.tenant_k, f.subject_k);
-                if f.revision != Some(0) {
+                if f.revision != Some(0) || f.subject_kind == delivery::SUBJECT_LIFECYCLE {
                     if !catalog.numeric.contains_key(&subject) {
                         return Err(Storage::Invalid("orphan Session fact"));
+                    }
+                    // The opening that first follows a terminal main
+                    // becomes main. Recover the selection in journal order,
+                    // independently of the order subjects are hydrated.
+                    #[derive(Deserialize)]
+                    struct Marker {
+                        #[serde(default)]
+                        terminal: bool,
+                    }
+                    let mark: Marker = serde_json::from_slice(&f.body)
+                        .map_err(|_| Storage::Invalid("Session lifecycle marker"))?;
+                    if mark.terminal {
+                        catalog.mains.observe(
+                            subject,
+                            f.conversation_k.ok_or(Storage::Storage)?,
+                            false,
+                            true,
+                        );
                     }
                     continue;
                 }
@@ -72,6 +93,9 @@ impl Catalog {
                     conversation: ConversationId::new(b.request.conversation_id)
                         .map_err(|_| Storage::Invalid("Session conversation"))?,
                 };
+                catalog
+                    .mains
+                    .observe(subject, scope.conversation_k, true, false);
                 catalog.numeric.insert(subject, key.clone());
                 if catalog.subjects.insert(key, scope).is_some() {
                     return Err(Storage::Invalid("ambiguous public Session"));
@@ -183,5 +207,65 @@ impl Writer {
             .await
             .map_err(|_| Refusal::Unavailable)??;
         Ok(())
+    }
+}
+
+impl Writer {
+    pub(super) fn subjects(&self) -> Vec<(SessionKey, ConversationId, i64)> {
+        let mut rows: Vec<_> = self
+            .catalog
+            .subjects
+            .iter()
+            .map(|(key, address)| (key.clone(), address.conversation.clone(), address.session_k))
+            .collect();
+        rows.sort_unstable_by_key(|(_, _, number)| *number);
+        rows
+    }
+
+    pub(super) fn directory_sessions(
+        &self,
+        directory: &Directory,
+    ) -> Result<Vec<(SessionId, i64)>, Refusal> {
+        let live = self.bindings.lock().map_err(|_| Refusal::Unavailable)?;
+        Ok(self
+            .catalog
+            .subjects
+            .iter()
+            .chain(live.subjects.iter())
+            .filter(|(key, a)| {
+                key.tenant == directory.tenant && a.conversation == directory.conversation
+            })
+            .map(|(key, a)| (key.session.clone(), a.session_k))
+            .collect())
+    }
+
+    pub(super) fn lookup_address(
+        &self,
+        directory: &Directory,
+        session: &SessionId,
+    ) -> Result<Option<i64>, Refusal> {
+        let key = SessionKey {
+            tenant: directory.tenant.clone(),
+            session: session.clone(),
+        };
+        let live = self.bindings.lock().map_err(|_| Refusal::Unavailable)?;
+        let Some(scope) = self
+            .catalog
+            .subjects
+            .get(&key)
+            .or_else(|| live.subjects.get(&key))
+        else {
+            return Ok(None);
+        };
+        if (scope.tenant_k, scope.conversation_k, &scope.conversation)
+            != (
+                directory.tenant_k,
+                directory.conversation_k,
+                &directory.conversation,
+            )
+        {
+            return Err(Refusal::WrongScope);
+        }
+        Ok(Some(scope.session_k))
     }
 }

@@ -1,47 +1,41 @@
-//! Read the original audience directly. A history share carries no authority
-//! to continue an existing operation, and membership alone grants no media.
+//! The Session owner supplies a typed, confirmed projection. Never rebuild
+//! live rights from a second set of SQLite Session rows.
 use super::*;
-use connect_protocol::Limits;
-use rusqlite::{Connection, Row};
+use connect_protocol::{membership::MemberView, session_control::SessionView};
 
-use crate::session_control::projected;
-use std::sync::LazyLock;
+/// The accepted manager decision identifies policy work. Physical
+/// application still requires a witnessed connection-specific result.
+#[derive(Clone)]
+pub struct RuntimeCodecPolicy {
+    pub request: connect_protocol::session_control::Request,
+    pub issuer: String,
+    pub participant: String,
+    pub epoch: u64,
+    pub revision: u64,
+}
 
-fn active(tail: &str) -> String {
-    let cols = projected::COLUMNS;
-    format!("SELECT {cols},room.tenant_id,source.id,
-       a.participant_id,i.id,a.membership_epoch,
-       (p.active=1 AND i.revoked=0 AND p.membership_epoch=a.membership_epoch AND i.tenant_id=room.tenant_id),
-       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json,b.deadline_millis,
-       (SELECT COUNT(*) FROM connections n
-          WHERE n.session_id=s.id AND n.observed_runtime_id=?1
-            AND n.state IN ('ready','active','held')
-            AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch),
-       target.source_id,sp.state,
-       target.invitation_k,issue.owner_id,issue.from_participant_id,issue.from_epoch
-FROM sessions s
-LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
-JOIN conversations room ON room.id=s.conversation_id
-LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id
-JOIN identities initiator ON initiator.id=s.initiator_id AND initiator.tenant_id=room.tenant_id
-LEFT JOIN audience_resources r ON r.kind='session' AND r.id=s.id AND r.conversation_id=room.id
-LEFT JOIN identities source ON source.id=r.owner_id AND source.tenant_id=room.tenant_id
-LEFT JOIN resource_audiences a ON a.kind='session' AND a.id=s.id AND a.conversation_id=room.id
-LEFT JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=room.id AND p.tenant_id=room.tenant_id
-LEFT JOIN identities i ON i.id=p.identity_id AND i.tenant_id=room.tenant_id
-LEFT JOIN session_participants sp ON sp.session_id=s.id AND sp.participant_id=p.participant_id
-     AND sp.membership_epoch=a.membership_epoch AND sp.conversation_id=room.id AND sp.tenant_id=room.tenant_id
-LEFT JOIN session_invitation_targets target ON target.invitation_k=(
-    SELECT t.invitation_k FROM session_invitation_targets t
-    WHERE sp.state='invited' AND t.session_id=sp.session_id AND t.participant_id=sp.participant_id
-      AND t.membership_epoch=sp.membership_epoch
-    ORDER BY t.invitation_k DESC LIMIT 1)
-LEFT JOIN session_invitation_sources issue ON issue.id=target.source_id
-    AND issue.session_id=s.id AND issue.conversation_id=room.id AND issue.tenant_id=room.tenant_id
-    AND target.identity_id=i.id
-LEFT JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
-     AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
-WHERE s.state NOT IN ('ended','rejected','cancelled','failed') {tail}")
+pub struct RuntimeRoster {
+    pub closed: bool,
+    pub codec_policy: Option<RuntimeCodecPolicy>,
+    pub record_retention: Option<connect_protocol::record_retention::Policy>,
+    pub terminal_reason_code: Option<u64>,
+    pub record_connections: Vec<serde_json::Value>,
+    pub counterpart_identity: String,
+    pub session: SessionView,
+    pub reconnect_deadline: Option<i64>,
+    pub initiator_identity: String,
+    pub conversation_k: i64,
+    pub conversation_revision: u64,
+    pub tenant: String,
+    pub members: Vec<RuntimeRosterMember>,
+}
+
+pub struct RuntimeRosterMember {
+    pub invitation: Option<Arc<RuntimeInvitation>>,
+    pub member: MemberView,
+    pub state: String,
+    pub role: String,
+    pub accepted: Option<serde_json::Value>,
 }
 
 pub(super) fn capacity() -> Error {
@@ -51,129 +45,223 @@ pub(super) fn capacity() -> Error {
     )
 }
 
-fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
-    Ok(Session {
-        id: row.get::<_, String>(0)?.into(),
-        view: Arc::new(projected::decode(row)?),
-        tenant: row.get(17)?,
-        source: row.get(18)?,
-        reconnect_deadline: row.get(27)?,
-        original: HashMap::new(),
-        identities: HashSet::new(),
-        generation: Generation::default(),
-        controls: OnceLock::new(),
-        enrollment: OnceLock::new(),
-    })
-}
-
-fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
-    let Some(id) = row.get::<_, Option<String>>(19)? else {
-        return Ok(());
-    };
-    let Some(identity) = row.get::<_, Option<String>>(20)? else {
-        return Ok(());
-    };
-    let state = row
-        .get_ref(30)?
-        .as_str_or_null()
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let member = Member {
-        presence: OnceLock::new(),
-        assistant: OnceLock::new(),
-        left: state == Some("left"),
-        pending: match row.get::<_, Option<String>>(29)? {
-            Some(id) => Some(invitations::Pending::new(
-                id,
-                row.get(31)?,
-                row.get(32)?,
-                row.get(33)?,
-                row.get(34)?,
-            )),
-            None => None,
-        },
-        identity: identity.clone(),
-        epoch: row.get(21)?,
-        enrolled: row.get(28)?,
-        active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
-        present_role: row.get(23)?,
-        affected_by_end: state.is_some_and(|s| !matches!(s, "left" | "removed")),
-        kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
-            .map_err(|_| rusqlite::Error::InvalidQuery)?,
-        role: row.get(25)?,
-        accepted: row
-            .get::<_, Option<String>>(26)?
-            .map(|raw| {
-                serde_json::from_str(&raw)
-                    .map(Arc::new)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
-            })
-            .transpose()?,
-    };
-    // A historical recipient's identity is retained for scope checks. Only
-    // an active grant matching the exact original epoch authorizes its owner.
-    session.identities.insert(identity);
-    if member.active || !session.original.contains_key(&id) {
-        session.original.insert(id, member);
-    }
-    Ok(())
-}
-
-fn storage(_: rusqlite::Error) -> Error {
-    Error::storage()
-}
-
-pub(super) fn all(c: &Connection, limits: &Limits, runtime: &str) -> Result<Directory> {
-    static ALL: LazyLock<String> = LazyLock::new(|| active("ORDER BY s.id"));
-    let mut result = Directory::default();
-    let mut statement = c.prepare(&ALL).map_err(storage)?;
-    let mut rows = statement.query([runtime]).map_err(storage)?;
-    let mut current: Option<Session> = None;
-    while let Some(row) = rows.next().map_err(storage)? {
-        let id = row
-            .get_ref(0)
-            .map_err(storage)?
-            .as_str()
-            .map_err(|_| Error::storage())?;
-        if current.as_ref().is_none_or(|s| s.id.as_ref() != id) {
-            if let Some(session) = current.take() {
-                result.install(session, limits)?;
+impl RuntimeRoster {
+    fn build(self) -> Result<Session> {
+        let mut original = HashMap::with_capacity(self.members.len());
+        let mut identities = HashSet::new();
+        for entry in self.members {
+            let m = entry.member;
+            if m.conversation_id != self.session.conversation_id
+                || m.membership_epoch == 0
+                || !identities.insert(m.identity_id.clone())
+                || original.contains_key(&m.participant_id)
+            {
+                return Err(Error::forbidden());
             }
-            if result.sessions.len() as u64 >= limits.sessions {
-                return Err(capacity());
+            let state = entry.state.as_str();
+            if !matches!(state, "present" | "invited" | "left" | "removed") {
+                return Err(Error::storage());
             }
-            current = Some(header(row).map_err(storage)?);
+            original.insert(
+                m.participant_id,
+                Member {
+                    invitation: entry.invitation,
+                    presence: OnceLock::new(),
+                    assistant: OnceLock::new(),
+                    session_role: entry.role.clone(),
+                    left: state == "left",
+                    invited: state == "invited",
+                    identity: m.identity_id,
+                    epoch: m.membership_epoch,
+                    active: m.active && state != "removed",
+                    enrolled: 0,
+                    present_role: (state == "present").then_some(entry.role),
+                    affected_by_end: matches!(state, "present" | "invited"),
+                    kind: m.kind,
+                    role: m.role,
+                    accepted: entry.accepted.map(Arc::new),
+                },
+            );
         }
-        let session = current.as_mut().ok_or_else(Error::storage)?;
-        member(session, row).map_err(storage)?;
-        if session.original.len() > limits.participants {
+        Ok(Session {
+            codec_policy: self.codec_policy.map(Arc::new),
+            counterpart: self.counterpart_identity,
+            id: self.session.id.as_str().into(),
+            tenant: self.tenant,
+            source: Some(self.initiator_identity.clone()),
+            reconnect_deadline: self.reconnect_deadline,
+            original,
+            identities,
+            view: Arc::new(crate::session_control::SessionProjection {
+                session: self.session,
+                initiator_identity: self.initiator_identity,
+                conversation_k: self.conversation_k,
+                conversation_revision: self.conversation_revision,
+                closed: self.closed,
+            }),
+            generation: Generation::default(),
+            controls: OnceLock::new(),
+            enrollment: OnceLock::new(),
+        })
+    }
+}
+
+impl Store {
+    /// Called on the durable receipt lane. No SQL, blocking IO or host callback.
+    pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let terminal = terminal_records::Pending::capture(&roster, index)?;
+        if roster.closed && terminal.is_none() {
+            return Err(Error::forbidden());
+        }
+        let mut next = roster.build()?;
+        let id = next.id.clone();
+        let mut retired = Withdrawals::default();
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        if next.original.len() > index.limits.participants
+            || (entries.sessions.len() as u64 >= index.limits.sessions
+                && !entries.sessions.contains_key(id.as_ref()))
+        {
             return Err(capacity());
         }
+        if let Some(old) = entries.sessions.get(id.as_ref()) {
+            if old.view.conversation_k != next.view.conversation_k
+                || old.tenant != next.tenant
+                || old.view.session.conversation_id != next.view.session.conversation_id
+                || old.view.conversation_revision > next.view.conversation_revision
+                || (old.view.closed && !next.view.closed)
+                || old.view.session.topology_revision > next.view.session.topology_revision
+            {
+                return Err(Error::forbidden());
+            }
+            for (pid, m) in &mut next.original {
+                if let Some(prior) = old.original.get(pid).filter(|v| {
+                    v.identity == m.identity && v.epoch == m.epoch && m.present_role.is_some()
+                }) {
+                    m.enrolled = prior.enrolled;
+                }
+            }
+        }
+        // Retiring a main does not elect an existing parallel Session. Only
+        // the journal's next selected opening supersedes that historical flag.
+        if next.view.session.is_main && !entries.sessions.contains_key(id.as_ref()) {
+            let room = Key::new("conversation", &next.view.session.conversation_id, None);
+            let previous = entries
+                .dependents
+                .get(&room)
+                .into_iter()
+                .flatten()
+                .find(|sid| {
+                    entries
+                        .sessions
+                        .get(sid.as_ref())
+                        .is_some_and(|s| s.view.session.is_main)
+                })
+                .cloned();
+            if let Some(previous) = previous {
+                let prior = entries
+                    .sessions
+                    .get_mut(&previous)
+                    .ok_or_else(Error::storage)?;
+                Arc::make_mut(&mut prior.view).session.is_main = false;
+            }
+        }
+        entries.bindings.reconcile(&next);
+        let previous = entries.remove(&id, &mut retired);
+        let result = entries.install(next, &index.limits);
+        if let Some(prior) = previous {
+            let current = entries.sessions.get(id.as_ref());
+            prior.transfer_controls(current, Refresh::Membership, &mut retired);
+            prior.transfer_presence(current, &mut retired);
+            if let Some(enrollment) = prior.enrollment.get() {
+                retired.invalidate(enrollment);
+            }
+        }
+        result?;
+        let wake = if let Some(record) = terminal {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                entries.records.entry(id.to_string())
+            {
+                slot.insert(Arc::new(record));
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        drop(entries);
+        drop(retired);
+        if wake {
+            owner.store_changed(&[crate::StoreChange::RecordWork], false, &[]);
+        }
+        Ok(())
     }
-    if let Some(session) = current {
-        result.install(session, limits)?;
+
+    pub fn withdraw_runtime_roster(&self, sid: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let mut retired = Withdrawals::default();
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        entries.bindings.retire(sid);
+        if let Some(prior) = entries.remove(sid, &mut retired) {
+            prior.withdraw_controls(&mut retired);
+            prior.transfer_presence(None, &mut retired);
+            if let Some(enrollment) = prior.enrollment.get() {
+                retired.invalidate(enrollment);
+            }
+        }
+        Ok(())
     }
-    Ok(result)
 }
 
-pub(super) fn one(
-    c: &Connection,
-    id: &str,
-    limits: &Limits,
-    runtime: &str,
-) -> Result<Option<Session>> {
-    static ONE: LazyLock<String> = LazyLock::new(|| active("AND s.id=?2"));
-    let mut query = c.prepare_cached(&ONE).map_err(storage)?;
-    let mut rows = query.query([runtime, id]).map_err(storage)?;
-    let Some(row) = rows.next().map_err(storage)? else {
-        return Ok(None);
-    };
-    let mut session = header(row).map_err(storage)?;
-    member(&mut session, row).map_err(storage)?;
-    while let Some(row) = rows.next().map_err(storage)? {
-        member(&mut session, row).map_err(storage)?;
-        if session.original.len() > limits.participants {
-            return Err(capacity());
-        }
+impl Index {
+    pub(crate) fn projected(
+        &self,
+        cid: &str,
+        sid: &str,
+    ) -> Result<crate::session_control::SessionProjection> {
+        self.inspect(sid, |live| {
+            if live.view.session.conversation_id != cid {
+                return Err(Error::forbidden());
+            }
+            Ok((*live.view).clone())
+        })?
+        .ok_or_else(Error::forbidden)
     }
-    Ok(Some(session))
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn withdraw_test_video(&self, sid: &str, pid: &str, epoch: u64) -> Result<()> {
+        let index = self.0.get().ok_or_else(Error::storage)?;
+        let mut retire = Withdrawals::default();
+        let mut directory = index.directory.write().map_err(|_| Error::storage())?;
+        let session = directory
+            .sessions
+            .get_mut(sid)
+            .ok_or_else(Error::forbidden)?;
+        let m = session
+            .original
+            .get_mut(pid)
+            .filter(|p| p.epoch == epoch && p.present_role.is_some())
+            .ok_or_else(Error::forbidden)?;
+        let accepted = Arc::make_mut(m.accepted.as_mut().ok_or_else(Error::forbidden)?)
+            .as_object_mut()
+            .ok_or_else(Error::forbidden)?;
+        if !["audio", "video"].iter().all(|kind| {
+            accepted
+                .get(*kind)
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+        }) {
+            return Err(Error::forbidden());
+        }
+        accepted.remove("video");
+        retire.invalidate(&session.generation);
+        session.generation = Generation::default();
+        if let Some(presence) = m.presence.take() {
+            retire.invalidate(&presence.life)
+        }
+        Ok(())
+    }
 }

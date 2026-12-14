@@ -335,6 +335,13 @@ pub enum Fact {
         epoch: u64,
         role: Role,
     },
+    TopologyConfirmed {
+        departed: Option<ParticipantId>,
+    },
+    SessionPolicyChanged {
+        by: ParticipantId,
+        codec: bool,
+    },
     SessionOpened {
         creator: ParticipantId,
         creator_epoch: u64,

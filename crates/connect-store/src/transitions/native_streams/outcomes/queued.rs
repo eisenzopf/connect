@@ -22,7 +22,7 @@ fn positive(c: &Connection, row: &rows::Saved) -> Result<bool> {
     {
         return Ok(false);
     }
-    c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=0 AND n.effect_started=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL AND NOT EXISTS(SELECT 1 FROM session_codec_targets batch WHERE batch.native_operation_record_id=n.operation_record_id))", [&row.record.record_id], |r| r.get(0)).map_err(|_| Error::storage())
+    c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=0 AND n.effect_started=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL)", [&row.record.record_id], |r| r.get(0)).map_err(|_| Error::storage())
 }
 
 fn observe<T>(record: &str, stage: &'static str, run: impl FnOnce() -> Result<T>) -> Result<T> {

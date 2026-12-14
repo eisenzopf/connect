@@ -7,10 +7,9 @@ mod resident;
 mod tests;
 
 use crate::canonical_runtime::Runtime;
-use crate::runtime_retention::{spawn_blocking, Kind};
 use agenda::{Agenda, Job};
 use connect_protocol::{Error, Result};
-use connect_store::{Reconnect, Store, StoreChangeSignal};
+use connect_store::{Store, StoreChangeSignal};
 use inputs::Inputs;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, Weak};
@@ -48,6 +47,7 @@ impl Runtime {
             trace: None,
         };
         let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::storage())?;
+        self.ensure_session_owner();
         *worker = Some(executor.spawn(async move {
             worker_state.run().await;
         }));
@@ -76,6 +76,12 @@ struct Worker {
 
 impl Worker {
     async fn run(&mut self) {
+        // Capture the event queue, never a strong Runtime reference, while idle.
+        let _subscription = &self.store;
+        let delivery = self
+            .runtime
+            .upgrade()
+            .and_then(|runtime| runtime.membership_writer().ok().map(|w| w.delivery.clone()));
         self.agenda.arm(Job::Seed, now());
         loop {
             if self.stop.is_cancelled() {
@@ -138,6 +144,13 @@ impl Worker {
                 biased;
                 _=self.stop.cancelled()=>return,
                 _=self.inputs.wake.notified()=>{},
+                session=async{
+                    if let Some(owner)=&delivery {owner.next_session().await}
+                    else {std::future::pending::<Option<String>>().await}
+                }=>{
+                    if let Some(session)=session {self.agenda.arm(Job::Recheck(session),now());}
+                    else {return}
+                },
                 _=async { if let Some(wait)=delay {tokio::time::sleep(wait).await;} else {std::future::pending::<()>().await;} }=>{},
             }
         }
@@ -148,24 +161,18 @@ impl Worker {
         if let Some(trace) = &self.trace {
             let _ = trace.send(Job::Seed);
         }
-        let store = self.store.clone();
-        let after = self.cursor.clone();
-        let Ok(Ok(ids)) =
-            spawn_blocking(Kind::ReconnectScan, move || store.reconnect_seed(&after)).await
-        else {
-            self.agenda.arm(Job::Seed, now() + 1000);
+        let Some(runtime) = self.runtime.upgrade() else {
             return;
         };
-        if let Some(id) = ids.last() {
-            self.cursor = id.clone();
-            ready.extend(ids);
-            self.agenda.arm(Job::Seed, now());
-        } else {
-            self.cursor.clear();
-            if std::mem::take(&mut self.recover_again) {
-                self.agenda.arm(Job::Seed, now());
-            }
+        if let Err(error) = runtime.activate_memberships().await {
+            tracing::error!(target:"connect_service::membership",code=%error.code,"Session activation did not establish a complete journal replay");
+            self.stop.cancel();
+            return;
         }
+        if self.resident.request() {
+            self.agenda.arm(Job::ResidentRecovery, now());
+        }
+        ready.extend(self.claims.iter().cloned());
     }
 
     async fn recheck(&mut self, sid: String) {
@@ -176,34 +183,34 @@ impl Worker {
         }
         self.agenda.cancel(&job);
         self.claims.remove(&sid);
-        let store = self.store.clone();
-        let id = sid.clone();
-        match spawn_blocking(Kind::ReconnectReconcile, move || {
-            store.reconnect_observation(&id)
-        })
-        .await
-        {
-            Ok(Ok((Reconnect::Idle, closed))) => {
-                if let (Some(conversation), Some(runtime)) = (closed, self.runtime.upgrade()) {
-                    runtime.terminal_session(&conversation, &sid);
+        let Some(runtime) = self.runtime.upgrade() else {
+            return;
+        };
+        let Ok(writer) = runtime.membership_writer() else {
+            return;
+        };
+        if writer.delivery.directory(&sid).is_none() {
+            return;
+        }
+        match writer.reconcile_session(&runtime, &sid).await {
+            Ok(()) => {
+                if writer.delivery.deadline(&sid).is_some() {
+                    self.claims.insert(sid.clone());
+                }
+                if writer.views.session(&sid).is_some_and(|s| {
+                    matches!(
+                        s.state.as_str(),
+                        "ended" | "cancelled" | "failed" | "rejected"
+                    )
+                }) {
+                    self.cleanup(sid).await;
                 }
             }
-            Ok(Ok((Reconnect::At { millis, claim }, _))) => {
-                if claim {
-                    self.claims.insert(sid);
-                }
-                self.agenda.arm(job, millis);
+            Err(error) => {
+                tracing::warn!(target:"connect_service::membership",code=error.code(),"Session lifecycle event refused");
             }
-            Ok(Ok((Reconnect::Ended { conversation }, _))) => {
-                if let Some(runtime) = self.runtime.upgrade() {
-                    runtime.terminal_session(&conversation, &sid);
-                }
-                self.cleanup(sid).await
-            }
-            _ => self.agenda.arm(job, now() + 250),
         }
     }
-
     async fn cleanup(&mut self, sid: String) {
         let Some(runtime) = self.runtime.upgrade() else {
             return;

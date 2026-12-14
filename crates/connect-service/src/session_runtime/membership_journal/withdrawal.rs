@@ -7,17 +7,61 @@ use connect_session_runtime::membership::{Answer, Intent, Revocation, Revocation
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Withdrawal {
+    terminal: bool,
+    pub(super) record_retention: Option<connect_protocol::record_retention::Policy>,
     original: String,
     source_digest: String,
-    session: String,
+    pub(super) session: String,
     pub(super) participant: String,
-    identity: String,
+    pub(super) identity: String,
     pub(super) epoch: u64,
     base_revision: u64,
-    revision: u64,
+    pub(super) revision: u64,
 }
 
 impl Withdrawal {
+    pub(super) fn missing(
+        host: &host::Host,
+        directory: &Directory,
+        runtime: &Runtime,
+        slot: SlotRef,
+        clock: Instant,
+        session_k: i64,
+        session: &SessionId,
+        prior: &Member,
+    ) -> Result<Fact, Refusal> {
+        let original = binding_loss(directory, prior)?;
+        let revoked = Revocation {
+            original: original.id.clone(),
+            conversation: directory.conversation.clone(),
+            participant: ParticipantId::new(&prior.participant).map_err(|_| Refusal::WrongScope)?,
+            epoch: prior.epoch,
+            sessions: vec![session.clone()],
+        };
+        let intent = runtime
+            .revoke_membership(slot, tick(clock), &revoked)?
+            .intent
+            .ok_or(Refusal::Conflict)?;
+        Self {
+            terminal: projection::is_terminal(&intent),
+            record_retention: host.withdrawal_policy(&intent)?,
+            original: original.id.as_str().into(),
+            source_digest: original.digest,
+            session: session.as_str().into(),
+            participant: prior.participant.clone(),
+            identity: prior.identity.clone(),
+            epoch: prior.epoch,
+            base_revision: intent.base_revision,
+            revision: intent.revision,
+        }
+        .fact(
+            directory,
+            session_k,
+            chrono::Utc::now().timestamp_millis(),
+            &intent,
+        )
+    }
+
     fn fact(
         &self,
         directory: &Directory,
@@ -26,7 +70,12 @@ impl Withdrawal {
         intent: &Intent,
     ) -> Result<Fact, Refusal> {
         let removed = directory.member(&self.identity)?;
-        if removed.epoch != self.epoch
+        if let Some(policy) = &self.record_retention {
+            policy.validate().map_err(|_| Refusal::InvalidRequest)?;
+        }
+        if self.terminal != projection::is_terminal(intent)
+            || self.terminal != self.record_retention.is_some()
+            || removed.epoch != self.epoch
             || removed.participant != self.participant
             || self.base_revision != intent.base_revision
             || self.revision != intent.revision
@@ -88,7 +137,7 @@ impl Withdrawal {
         clock: Instant,
         session_k: i64,
         fact: &Fact,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Intent, Refusal> {
         let revoked = Revocation {
             original: OriginalId::new(&self.original).map_err(|_| Refusal::InvalidRequest)?,
             conversation: directory.conversation.clone(),
@@ -102,7 +151,7 @@ impl Withdrawal {
         if self.fact(directory, session_k, fact.occurred_ms, &intent)? != *fact {
             return Err(Refusal::Conflict);
         }
-        Ok(())
+        Ok(intent)
     }
 }
 
@@ -148,6 +197,12 @@ impl Writer {
             owner.confirm(decision.revision);
             decision
         };
+        directory
+            .revoked
+            .write()
+            .map_err(|_| Refusal::Unavailable)?
+            .insert(identity.as_str().to_owned());
+        self.delivery.withdraw(directory, identity);
         let mut targets = Vec::new();
         let mut result = Ok(());
         for revoked in decision.revocations {
@@ -199,6 +254,7 @@ impl Writer {
         }
         // Queue behind accepted commits and prior closures. No owner or
         // SQLite lock is held while waiting. The epoch fences remain active.
+        let _published = self.host.publication();
         let _ordered = directory.receipts.write().await;
         if directory.propagation_failed.load(MemoryOrder::Acquire) {
             return Err(Refusal::Unavailable);
@@ -218,6 +274,7 @@ impl Writer {
             }
         }
         let mut facts = Vec::new();
+        let mut changes = Vec::new();
         let mut confirmations = Vec::with_capacity(effects.len());
         for (slot, session_k, mut change, stamp) in effects {
             // Dispatch only physical effects here. The Session journal owns
@@ -232,7 +289,10 @@ impl Writer {
                     else {
                         return Err(Refusal::Conflict);
                     };
-                    Withdrawal {
+                    let record_retention = self.host.withdrawal_policy(&intent)?;
+                    let withdrawal = Withdrawal {
+                        terminal: projection::is_terminal(&intent),
+                        record_retention,
                         original: original.id.as_str().into(),
                         source_digest: original.digest.clone(),
                         participant: participant.as_str().into(),
@@ -246,11 +306,15 @@ impl Writer {
                             .into(),
                         base_revision: intent.base_revision,
                         revision: intent.revision,
-                    }
-                    .fact(directory, session_k, occurred_ms, &intent)
+                    };
+                    let fact = withdrawal.fact(directory, session_k, occurred_ms, &intent)?;
+                    Ok((fact, withdrawal.record_retention))
                 };
                 match build() {
-                    Ok(fact) => facts.push(fact),
+                    Ok((fact, policy)) => {
+                        facts.push(fact);
+                        changes.push((session_k, intent, policy));
+                    }
                     Err(error) => result = Err(error),
                 }
             }
@@ -292,6 +356,14 @@ impl Writer {
                 .map_err(|_| Refusal::Unavailable)?;
         }
         result?;
+        for (session_k, intent, policy) in changes {
+            self.views
+                .withdraw(directory, session_k, &intent, occurred_ms, policy)?;
+            self.host.publish(&self.views, directory, session_k)?;
+            if let Some(sid) = intent.session.as_ref() {
+                self.delivery.signal(sid.as_str());
+            }
+        }
         let mut confirmed = Vec::with_capacity(confirmations.len());
         for (slot, stamp, change) in confirmations {
             self.runtime.confirm_withdrawal(stamp, tick(self.clock))?;
@@ -305,4 +377,20 @@ impl Writer {
         }
         Ok(())
     }
+}
+
+pub(super) fn binding_loss(dir: &Directory, prior: &Member) -> Result<Original, Refusal> {
+    let name = serde_jcs::to_vec(&(
+        dir.tenant_k,
+        dir.conversation_k,
+        prior.principal,
+        prior.epoch,
+        &prior.participant,
+    ))
+    .map_err(|_| Refusal::InvalidRequest)?;
+    let digest = hex::encode(Sha256::digest(name));
+    Ok(Original {
+        id: OriginalId::new(format!("membership-{digest}")).map_err(|_| Refusal::InvalidRequest)?,
+        digest,
+    })
 }

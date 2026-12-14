@@ -24,10 +24,8 @@ pub(crate) fn joined_presence_until(
     pid: &str,
     epoch: u64,
 ) -> Result<Option<i64>> {
-    let joined:bool=c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_connected_presence WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='joined')",
-        params![sid,pid,epoch],|r|r.get(0),
-    ).map_err(|_|Error::storage())?;
+    let joined = crate::runtime_membership::adapters::present(c, sid, pid, epoch)?.is_some()
+        && store.session_media()?.joined(sid, pid, epoch);
     if !joined {
         return Ok(None);
     }
@@ -291,7 +289,7 @@ fn require_claim(
         "SELECT EXISTS(SELECT 1 FROM native_admission_sources n JOIN native_connection_lifetimes life ON life.operation_record_id=n.operation_record_id AND life.connection_id=n.connection_id AND life.generation=n.generation AND life.runtime_epoch=n.attempt_runtime JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' AND o.cancel_requested=0 AND o.tombstoned=0 JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' JOIN connections v ON v.id=n.connection_id JOIN connection_offers mapping ON mapping.connection_id=v.id WHERE n.connection_id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4 AND n.attempt_runtime=?5 AND n.generation=?6 AND n.credential_id=?7 AND n.key_id=?8 AND n.device_id=?9 AND n.endpoint_id=?10 AND n.source_expires_at=?11 AND n.effect_started=1 AND mapping.runtime_connection_id=?12 AND v.session_id=n.session_id AND v.participant_id=n.participant_id AND v.membership_epoch=n.membership_epoch AND v.endpoint_id=n.endpoint_id AND v.identity_id=?13 AND ((life.retired=0 AND v.generation=n.generation AND v.observed_runtime_id=n.attempt_runtime AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=n.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)) AND NOT EXISTS(SELECT 1 FROM native_media_credential_bindings b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND (b.state='uncertain' OR (b.state='prepared' AND b.started=1))))",
         params![source_id,sid,pid,epoch,store.runtime_epoch(),source["generation"].as_u64().ok_or_else(Error::forbidden)?,source_actor.actor.credential_id,source_request.key_id,source_request.device.id,text(source,"endpoint_id")?,source["physical_expires_at"].as_i64().ok_or_else(Error::forbidden)?,text(source,"runtime_connection_id")?,source_actor.actor.identity_id],|r|r.get(0),
     ).map_err(|_|Error::storage())?;
-    let role:Option<String>=c.query_row("SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![sid,pid,epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let role = crate::runtime_membership::adapters::present(c, sid, pid, epoch)?.map(|m| m.role);
     let original_role = text(plan, "source_role")?;
     let until = original_until.min(source_until).min(target_until).min(
         source["physical_expires_at"]

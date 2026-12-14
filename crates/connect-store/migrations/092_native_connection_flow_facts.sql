@@ -6,7 +6,7 @@ CREATE TABLE native_connection_flow_facts (
  runtime_epoch TEXT NOT NULL,
  runtime_connection_id TEXT NOT NULL,
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
- session_id TEXT NOT NULL REFERENCES sessions(id),
+ session_id TEXT NOT NULL,
  participant_id TEXT NOT NULL REFERENCES participants(participant_id),
  membership_epoch INTEGER NOT NULL CHECK(membership_epoch>0),
  fact_json TEXT NOT NULL CHECK(json_valid(fact_json) AND length(CAST(fact_json AS BLOB))<=32768),

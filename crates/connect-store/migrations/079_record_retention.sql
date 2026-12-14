@@ -9,7 +9,7 @@ CREATE TABLE session_record_retention (
  policy_json TEXT NOT NULL CHECK(json_valid(policy_json) AND length(policy_json)<=4096)
 );
 CREATE TRIGGER freeze_record_retention AFTER INSERT ON session_record_intents
- BEGIN INSERT INTO session_record_retention SELECT NEW.uuid,policy_json FROM record_retention_settings WHERE singleton=1; END;
+ BEGIN INSERT INTO session_record_retention SELECT NEW.uuid,COALESCE(json_extract(NEW.snapshot_json,'$.retention'),policy_json) FROM record_retention_settings WHERE singleton=1; END;
 CREATE TRIGGER frozen_record_retention_immutable BEFORE UPDATE ON session_record_retention
  BEGIN SELECT RAISE(ABORT,'terminal retention policy is immutable'); END;
 CREATE TRIGGER frozen_record_retention_retained BEFORE DELETE ON session_record_retention

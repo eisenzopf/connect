@@ -11,7 +11,6 @@ use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
 pub(crate) struct OperationCommit {
-    pub(crate) invitation: Option<Box<crate::session_invitations::publication::Publication>>,
     /// Authorized business rejection is retained; infrastructure errors are outer errors.
     pub outcome: Result<Outcome>,
     /// Existing fault injection points apply only to newly committed receipts.
@@ -93,14 +92,12 @@ fn execute_context(
 
     let operation = &normalized;
     actor.require(operation.required_scope())?;
-    let mut invitation = None;
     if crate::authority_admission::operation_writes_authority(operation) {
         let admission =
             crate::authority_admission::operation_admission(c, actor, operation, store)?;
         if !authority.is_some_and(|held| store.authority_covers(held, &admission.scopes)) {
             return Err(Error::forbidden());
         }
-        invitation = admission.invitation;
     }
     if let Operation::Create {
         request_id,
@@ -121,16 +118,12 @@ fn execute_context(
         return Ok(OperationCommit {
             outcome: Ok(outcome),
             new_receipt: false,
-            invitation: None,
         });
     }
     // Sends replay their frozen audience before resolving a new `all` target.
     // Other commands still validate live resources (including pairing state)
     // before any retained receipt can be returned.
-    let (resolved, issue) = invitation.unzip();
-    let live_resources = if resolved.is_some() {
-        resolved
-    } else if matches!(
+    let live_resources = if matches!(
         operation,
         Operation::Send { .. } | Operation::ArtifactBegin { .. }
     ) {
@@ -166,15 +159,7 @@ fn execute_context(
     let digest = hex::encode(Sha256::digest(
         crate::provisioning::canonical_json(&canonical)?.into_bytes(),
     ));
-    // Only a fresh, member-addressed invitation can carry a writer plan.
-    // Its final admission just checked this actor and operation ID in the
-    // same transaction. Replays, other operations and any caller outside
-    // a transaction must still consult the durable receipt here.
-    let saved = if issue.is_some() && !c.is_autocommit() {
-        None
-    } else {
-        receipts::receipt(c, &actor.identity_id, id)?
-    };
+    let saved = receipts::receipt(c, &actor.identity_id, id)?;
     if let Some(saved) = saved {
         receipts::check_receipt_authority(c, actor, &saved, context)?;
         if let (
@@ -215,7 +200,6 @@ fn execute_context(
         return Ok(OperationCommit {
             outcome: receipts::view_result(c, actor, &saved)?,
             new_receipt: false,
-            invitation: None,
         });
     }
     // A committed replay is still readable under current authority. A new
@@ -270,8 +254,6 @@ fn execute_context(
     // transaction retains its canonical rejection, except on storage failure.
     let membership_origin = if let Operation::Membership { request } = operation {
         Some(crate::membership::control::origin(c, actor, request)?)
-    } else if !c.is_autocommit() {
-        issue.as_ref().map(|plan| plan.receipt_origin())
     } else {
         None
     };
@@ -286,19 +268,7 @@ fn execute_context(
         )
         .map_err(|_| Error::storage())?;
     }
-    let mut publication = None;
-    let mut result = match issue {
-        Some(plan) => plan.apply(c, actor, store, &mut publication),
-        None => mutations::apply(
-            c,
-            actor,
-            operation,
-            &resources,
-            store,
-            create_id,
-            &mut publication,
-        ),
-    };
+    let mut result = mutations::apply(c, actor, operation, &resources, store, create_id);
     if context.is_none() {
         if let Ok(Outcome::Accepted {
             receipt,
@@ -352,7 +322,7 @@ fn execute_context(
     if matches!(operation, Operation::ArtifactLinkAppend { .. }) {
         crate::artifact_links::check_operation(c, actor, operation, context, store)?;
     }
-    let (record, member) = receipts::save(
+    receipts::save(
         c,
         actor,
         operation,
@@ -363,9 +333,6 @@ fn execute_context(
         membership_origin.as_ref(),
     )?;
     Ok(OperationCommit {
-        invitation: publication
-            .filter(|_| result.is_ok() && context.is_none())
-            .and_then(|p| p.bind(record, member)),
         outcome: result,
         new_receipt: true,
     })

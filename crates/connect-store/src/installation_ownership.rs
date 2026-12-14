@@ -89,8 +89,11 @@ pub struct InstallationOwnership {
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
     native_work: Arc<native_work::Source>,
     facts: crate::authority_facts::Facts,
+    pub(crate) session_directories: crate::session_admission::Directories,
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
+    pub(crate) session_grace_seconds: std::sync::atomic::AtomicU32,
+    pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
     pub(crate) session_writer: OnceLock<crate::ephemeral_journal::SessionWriter>,
     #[cfg(test)]
@@ -187,8 +190,11 @@ impl InstallationOwnership {
             native_work: Default::default(),
             facts: Default::default(),
             memberships: Default::default(),
+            session_grace_seconds: std::sync::atomic::AtomicU32::new(30),
+            session_media: Default::default(),
             session_offers: Default::default(),
             session_writer: Default::default(),
+            session_directories: Default::default(),
             credential_generations: Default::default(),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
@@ -515,15 +521,11 @@ impl Store {
         held: &Arc<crate::AuthorityGuardSet>,
         connection_id: &str,
     ) -> Result<()> {
-        let mut c = self.try_connection()?;
-        c.bind_available_mutation_authority(self, held)?;
-        let tx = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let (sid, pid, epoch, identity, cid, encoded): (String, String, u64, String, String, String) = tx.query_row(
-            "SELECT n.session_id,n.participant_id,n.membership_epoch,n.identity_id,s.conversation_id,cap.capabilities_json FROM connections n JOIN sessions s ON s.id=n.session_id JOIN session_participants sp ON sp.session_id=n.session_id AND sp.participant_id=n.participant_id AND sp.membership_epoch=n.membership_epoch JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE n.id=?1 AND n.state IN ('ready','active') AND sp.state='present'",
-            [connection_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
-        ).map_err(|_| Error::forbidden())?;
+        let c = self.try_connection()?;
+        let (sid,pid,epoch,identity,cid):(String,String,u64,String,String)=c.query_row(
+            "SELECT n.session_id,n.participant_id,n.membership_epoch,n.identity_id,p.conversation_id FROM connections n JOIN participants p ON p.participant_id=n.participant_id WHERE n.id=?1 AND n.state IN ('ready','active')",
+            [connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+        ).map_err(|_|Error::forbidden())?;
         if !self.authority_covers(
             held,
             &[
@@ -533,29 +535,9 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let mut capabilities: serde_json::Value =
-            serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
-        let accepted = capabilities.as_object_mut().ok_or_else(Error::forbidden)?;
-        if !accepted
-            .get("audio")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|v| !v.is_empty())
-            || !accepted
-                .get("video")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|v| !v.is_empty())
-        {
-            return Err(Error::forbidden());
-        }
-        accepted.remove("video");
-        let changed = tx.execute(
-            "UPDATE session_presence_capabilities SET capabilities_json=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND capabilities_json=?5",
-            rusqlite::params![sid, pid, epoch, capabilities.to_string(), encoded],
-        ).map_err(|_| Error::storage())?;
-        if changed != 1 {
-            return Err(Error::forbidden());
-        }
-        tx.commit().map_err(|_| Error::storage())
+        self.require_runtime_owner()?
+            .memberships
+            .withdraw_test_video(&sid, &pid, epoch)
     }
 
     /// Original physical resource custody, never a permission. Invoke from

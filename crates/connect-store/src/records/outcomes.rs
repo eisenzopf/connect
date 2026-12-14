@@ -63,6 +63,7 @@ impl Store {
                 "Record work batch must contain one to 32 items",
             ));
         }
+        self.stage_terminal_records(limit)?;
         let c = self.connection()?;
         let mut q=c.prepare("SELECT uuid FROM session_record_intents WHERE state='pending' ORDER BY session_id LIMIT ?1").map_err(|_|Error::storage())?;
         let rows = q
@@ -143,6 +144,19 @@ impl Store {
             )
             .map_err(|_| Error::storage())?;
         }
+        let owner = crate::audience::source_owner(
+            &tx,
+            &intent.scope.conversation_id,
+            connect_protocol::membership::ContentKind::Session,
+            &intent.scope.session_id,
+        )?
+        .ok_or_else(Error::forbidden)?;
+        tx.execute(
+            "INSERT INTO audience_resources(kind,id,conversation_id,owner_id)
+            VALUES('record',?1,?2,?3)",
+            params![uuid, intent.scope.conversation_id, owner],
+        )
+        .map_err(|_| Error::storage())?;
         tx.execute("UPDATE session_record_intents SET state='ready',snapshot_json=NULL WHERE uuid=?1 AND state='pending'",[uuid]).map_err(|_|Error::storage())?;
         // The readiness hint and canonical bytes commit together. This is
         // metadata only; projection checks record_get and current source access.

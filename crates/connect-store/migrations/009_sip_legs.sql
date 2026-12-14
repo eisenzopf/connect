@@ -2,7 +2,7 @@ CREATE TABLE sip_legs (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
  id TEXT NOT NULL UNIQUE,
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
- session_id TEXT NOT NULL REFERENCES sessions(id),
+ session_id TEXT NOT NULL,
  credential_id TEXT NOT NULL REFERENCES credentials(id),
  actor_id TEXT NOT NULL REFERENCES identities(id),
  destination TEXT NOT NULL,

@@ -1511,13 +1511,10 @@ impl Store {
             .and_then(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))?;
         let source = row.record.connection_id.as_ref().ok_or_else(invalid)?;
         let recorded_at = crate::now();
-        let current_revision: u64 = tx
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id=?1",
-                [&target.connection.session_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let current_revision =
+            crate::runtime_membership::adapters::live(&tx, &target.connection.session_id)?
+                .session
+                .topology_revision;
         let topology_revision = current_revision
             .checked_add(1)
             .filter(|v| *v < 9_007_199_254_740_991)
@@ -1648,10 +1645,8 @@ impl Store {
         // The physical effect already happened under its original revision
         // fence. Later metadata mutations cannot erase it or cause replay.
 
-        let changed=tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![target.connection.session_id,topology_revision,recorded_at,current_revision]).map_err(|_|Error::storage())?;
-        if changed != 1 {
-            return Err(conflict());
-        }
+        let pending =
+            self.stage_confirmed_topology(&tx, &row.record, &row.owner, current_revision, None)?;
         // The switch-over's audience capture, after the candidate writes.
         if let Some(audience) = live.and_then(|captured| captured.audience.as_ref()) {
             match final_audience.take().ok_or_else(Error::forbidden)? {
@@ -1834,6 +1829,7 @@ impl Store {
             timing.committing();
             tx.commit().map_err(|_| Error::storage())?;
             successful_commit.set(true);
+            pending.committed()?;
             Ok(())
         });
         let published = if let Some(installation) = installation.as_ref() {
@@ -2113,13 +2109,10 @@ impl NativeReplacementCommitted {
             .as_deref()
             .ok_or_else(Error::forbidden)?;
         let retained = rows::request(&row)?.intent.retained().to_owned();
-        let topology: u64 = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id=?1",
-                [&p.facts.target.connection.session_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let topology =
+            crate::runtime_membership::adapters::live(c, &p.facts.target.connection.session_id)?
+                .session
+                .topology_revision;
         let topology = topology
             .checked_add(1)
             .filter(|v| *v < 9_007_199_254_740_991)

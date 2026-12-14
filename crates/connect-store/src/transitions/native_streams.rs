@@ -8,7 +8,6 @@ mod ice;
 mod outcomes;
 pub use ice::NativeIceRestart;
 mod reconciliation;
-mod session_codecs;
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, PeerAuthorityGuard, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent};

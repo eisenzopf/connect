@@ -1,6 +1,6 @@
 # Connect Session runtime and current implementation
 
-**December 14, 2026 · Cutover in progress.** The Rust owner stages membership changes and the ordered journal stores the confirmed evidence. The public Session command handlers still issue Store transactions.
+**December 14, 2026 · Server cutover coded, behavioral verification pending.** The ordinary signed and HTTP Session handlers now enter the Rust owner. [Store schema 155](../../crates/connect-store/migrations/155_runtime_session_owner.sql) retires the mutable Session tables on fresh installations.
 
 [Transaction map and measured boundaries](session-runtime-transactions.html) · [Durable schema](connect-durable-schema.md) · [Boundary exceptions](runtime-boundary-exceptions.md) · [Native handoff pilot](connect-native-session-handoff-pilot.md) · [COS-03 verification](cos-03-progress.md) · [Orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
@@ -20,7 +20,15 @@ The cutover requires the Service to supply plain inputs after startup recovery a
 
 ## Rust transaction design
 
-An ordinary command enters [Service::canonical_session_held](../../crates/connect-service/src/canonical_sessions.rs). Signed peers currently reach `execute_session_control_with_peer`. HTTP reaches `execute_session_control_projection`. Both depend on Store state. [start_owner](../../crates/connect-service/src/session_runtime/replace_wiring.rs) installs the [membership writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) on the same runtime, monotonic clock and ordered journal as replacement. Installing that writer does not switch the Session command handlers. The isolated host invokes the writer directly with a supplied directory and admission. It handles opening with invitations, additional invitations, acceptance, rejection, cancellation, leave and role changes. Upgrade, renegotiation and explicit end require other paths.
+An ordinary command enters [Service::canonical_session_held](../../crates/connect-service/src/canonical_sessions.rs). The authenticated request and the conversation directory establish the issuer, the membership epochs and any resolved endpoint binding. The owner reserves the operation and its audience, stages the decision and checks the retained authorization at precommit. The [projection](../../crates/connect-service/src/session_runtime/membership_journal/projection.rs) keeps the original result separate from the live view. Only a matching committed receipt publishes the view, pending invitations and roster.
+
+[Server startup](../../crates/connect-server/src/canonical.rs) activates the [host](../../crates/connect-service/src/session_runtime/membership_journal/host.rs) before accepting commands. The [recovery fold](../../crates/connect-service/src/session_runtime/membership_journal/recovery.rs) merges membership decisions, movement confirmations and lifecycle observations in sequence. A missing withdrawal after a provisioning loss must be durably recorded before the affected Session can open. A change of conversation role at the same epoch preserves the original Session role.
+
+A [confirmed movement](../../crates/connect-service/src/session_runtime/membership_journal/topology.rs) has a separate typed input. Only the physical owner supplies it. A guarded connection transaction appends the fact and audience in that same SQLite transaction. The reservation releases on rollback. A committed receipt publishes the new revision and any affected roles. The ordered writer rebases its sequence after a shared transaction while holding the write lock. Physical adapter state, provisioning, records and some operation receipts still have independent Store transactions.
+
+The [end handler](../../crates/connect-service/src/session_runtime/membership_journal/host.rs) binds the actual Core incarnation, device workers and the proposed terminal receipt to one Session slot. The host releases the admission guards before the join. The original generation and credential witnesses remain in force for precommit. A failed or uncertain release keeps the slot fenced. After verified physical release and a confirmed SQL rollback, the same logical command can obtain a fresh stamp for the journal retry. A changed original, changed digest or uncertain commit cannot reuse that stamp.
+
+The [event page](../../crates/connect-store/src/events/journal.rs) merges addressed Session deliveries with other conversation events using a signed position for each sequence. The [Session reader](../../crates/connect-store/src/events/session_inbox.rs) checks tenant, conversation, recipient, membership epoch, original audience, current visibility and private consultation access before delivery.
 
 ### Existing owners and remaining wiring
 
@@ -110,11 +118,11 @@ The [typed invitation adapter](../../crates/connect-orchestration/src/typed/invi
 
 An applied original is required for `ORCH-INVITE/deliver`. Before publication, the proposal checks the original, revision, issuer and each target against the previous roster. A delayed answer for an earlier issue cannot accept its replacement. [Guard counterexamples](../../crates/connect-session-runtime/src/membership/lifecycle/tests/invitations.rs), [manager replay](../../crates/connect-session-runtime/src/membership/lifecycle/tests/replay.rs) and [staging tests](../../crates/connect-session-runtime/src/membership/lifecycle/staging/tests.rs) cover the valid active case, pending refusal, stale appearance, failed receipt and revocation. Chart authorization to deliver still requires the host to resolve an eligible live device at dispatch.
 
-### Verification needed before deleting the old path
+### Verification needed after the server switch
 
 The [library scenario](../../crates/connect-session-runtime/tests/membership_owner.rs) exercises one Session with three guests, departure and reissue. The [isolated host suite](../../crates/connect-service/src/session_runtime/membership_journal/tests.rs) passed seventeen checks on the combined writer, including withdrawal before commit, disappearance of a waiter, expiry, recovery of a commit result, exact replay after restoring revision 3 and rejection of ambiguous aliases or an incomplete audience. Two isolated reinvitations took 520 and 517 µs, each with two data statements, two transaction controls and 198 progress callbacks. The timer starts at the writer and excludes transport admission and the later file read. [Detailed scopes](session-runtime-transactions.html#measure) distinguish the SQL-only prototype, ordered worker and historical Store trace.
 
-Before switching the ordinary handlers, bind the complete conversation directory, verified caller and device, bounded reservations, live delivery and durable recovery. Exercise both signed and HTTP entry points with legacy Session tables unavailable. Capture the entire request, including SQL reads and writes, controls, triggers, VM steps and elapsed time. Counterexamples must cover a queued revocation, interrupted commit, same-ID conflict across Sessions, stale physical peers, exact replay after restart and independent release after end. Only the existing verification ledger can qualify those paths.
+The results above predate the handler switch. Exercise both signed and HTTP entry points against fresh schema 155. Capture the entire request, including SQL reads and writes, controls, triggers, VM steps and elapsed time. Counterexamples must cover a queued revocation, interrupted commit, same-ID conflict across Sessions, stale physical peers, exact replay after restart and independent release after end. Only the existing verification ledger can qualify those paths.
 
 ### Reproduce the local checks
 
@@ -135,7 +143,7 @@ python3 scripts/check-session-runtime-transactions.py
 python3 scripts/check-orchestration-verification.py
 ```
 
-The Python checks verify source references and evidence mappings. For the [remaining Store calls](session-runtime-transactions.html#legacy), the line checks cover selected SQL statements. They cannot establish that a handler used the Rust owner, or detect every SQL statement executed by a trigger. Use the metered signed and HTTP tests for those claims.
+The Python checks verify [source bindings](session-runtime-transactions.html#legacy), evidence mappings and the retired table list. The signed SDK, HTTP, restart, device and media checks still require fresh execution.
 
 ## Historical integration notes from December 13
 

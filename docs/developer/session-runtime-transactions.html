@@ -23,16 +23,24 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
 <article><b>Rust membership decision</b><strong>0 SQL</strong><small>The in-memory roster handles the reinvitation, replays the original, refuses the stale answer and accepts the new one. This test stops at the library boundary. <a href="../../crates/connect-session-runtime/tests/membership_owner.rs">Library test</a></small></article>
 <article class="proof"><b>Membership writer on the test host</b><strong>2 INSERTs · 198 callbacks</strong><small>One guest was invited back. Each write recorded the decision and audience together with two transaction controls. Two isolated calls took 520 and 517 µs. <a href="../../crates/connect-service/src/session_runtime/membership_journal/tests.rs">Host tests</a> · <a href="#measure">Measurements</a></small></article></div>
 <p><a href="../../crates/connect-service/src/session_runtime/replace_wiring.rs">Service startup</a> installs the <a href="../../crates/connect-service/src/session_runtime/membership_journal.rs">membership writer</a> on the runtime and ordered journal shared with replacement. The writer stages the roster change in Rust and submits it to the <a href="../../crates/connect-durable/src/session_journal.rs">ordered journal</a>. It checks admission once before commit, then installs the confirmed change. Seventeen host tests passed. The <a href="../../crates/connect-service/src/session_runtime/membership_journal/catalog.rs">startup catalog</a> discovers Session addresses. The first admitted writer call restores its roster with current grants. <a href="../../crates/connect-service/src/session_runtime/membership_journal/races.rs">Ordering tests</a> exercised a confirmed write followed by two concurrent withdrawals and a later readmission. A failed withdrawal blocked both the proposed revision and later appends. The same numeric key could not open a second Session before or after restart. <a href="../../crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs">Withdrawal</a> closed two Sessions before dispatch. Recovery also crossed a 64-fact page boundary with an unrelated Session interleaved. They covered cancellation of the waiting request, withdrawal before commit, lost commit results and <a href="../../crates/connect-service/src/session_runtime/membership_journal/recovery.rs">rebuilding the roster</a> from four facts after reopening. The restored owner returned revision 3 on replay without publishing twice.</p>
-<p class="sub">The host supplied an admitted directory and invoked the writer directly. The timed call excludes setup, transport and the later recovery read. Ordinary signed Session commands still enter <a href="../../crates/connect-service/src/canonical_sessions.rs">Store control</a>. The complete signed and HTTP traces and installation-wide restart integration remain open. These measurements cover different boundaries and cannot establish a server speedup.</p>
-<details id="legacy"><summary>Which transactions still use the old Session tables?</summary>
-<p>The links below identify current calls to <code>sessions</code> and <code>session_participants</code>. They illustrate why changing the command handler alone would leave other readers with stale state. The source check verifies each linked SQL reference. These examples cover selected paths.</p>
-<div class="scroll"><table><thead><tr><th>Transaction</th><th>Current Store work</th><th>What needs to move together</th></tr></thead><tbody>
-<tr><td>Open or reinvite</td><td><a data-store-line="178" href="../../crates/connect-store/src/session_control/invite.rs">Create the Session (line 178)</a><br><a data-store-line="39" href="../../crates/connect-store/src/session_invitations/capture.rs">Capture invitees (line 39)</a></td><td>The Rust roster stages the creator and guests. Ordinary admission still needs the current conversation directory, limits and public delivery.</td></tr>
-<tr><td>Answer an invitation</td><td><a data-store-line="104" href="../../crates/connect-store/src/session_control/reply.rs">Record the answer (line 104)</a><br><a data-store-line="128" href="../../crates/connect-store/src/session_control/reply.rs">Advance the Session (line 128)</a></td><td>Use the exact pending invitation captured by the owner. Keep codec negotiation and the correlated wire response bound to that issue.</td></tr>
-<tr><td>Leave, change a role or revoke access</td><td><a data-store-line="235" href="../../crates/connect-store/src/session_control.rs">Mark departure (line 235)</a><br><a data-store-line="424" href="../../crates/connect-store/src/session_control.rs">Change the role (line 424)</a><br><a data-store-line="27" href="../../crates/connect-store/src/membership/mutations.rs">Withdraw an epoch (line 27)</a></td><td>Use the same participant epoch for decisions and effects. Close media immediately and publish the roster revision after the receipt.</td></tr>
-<tr><td>Restore and project a Session</td><td><a data-store-line="32" href="../../crates/connect-store/src/runtime_membership/load.rs">Load the roster (line 32)</a><br><a data-store-line="70" href="../../crates/connect-store/src/session_control/projected.rs">Build a Session view (line 70)</a><br><a data-store-line="396" href="../../crates/connect-store/src/events/snapshots.rs">Build the audience snapshot (line 396)</a></td><td>Use current provisioning to authorize journal recovery. Build projections from the admitted runtime owner and retain the original audience for replay.</td></tr>
-<tr><td>Replace a connection or admit telephone media</td><td><a data-store-line="139" href="../../crates/connect-store/src/transitions/replacement_source.rs">Check the replacement participant (line 139)</a><br><a data-store-line="55" href="../../crates/connect-store/src/transitions/initial_telephone/media/private_admission.rs">Resolve the telephone role (line 55)</a></td><td>Share the live owner’s membership and route generations with both adapters. Prove continuity on a real public audio flow.</td></tr>
-<tr><td>Reconnect and end</td><td><a data-store-line="38" href="../../crates/connect-store/src/session_reconnect/wake.rs">Find active Sessions (line 38)</a><br><a data-store-line="143" href="../../crates/connect-store/src/session_lifecycle/readiness.rs">Check readiness (line 143)</a><br><a data-store-line="111" href="../../crates/connect-store/src/session_participant_lifecycle/terminal.rs">Advance terminal state (line 111)</a></td><td>Use actual owner deadlines and verified flows. Keep terminal recovery and visibility tied to the original mutation.</td></tr>
+<p class="sub">The measurements above cover an earlier isolated host. The current signed and HTTP paths require new end-to-end measurements.</p>
+<details id="legacy" open><summary>Server cutover and transaction owners</summary>
+<p><a href="../../crates/connect-store/migrations/155_runtime_session_owner.sql">Fresh schema 155</a> removes 18 former Session tables. Current state lives in Rust. The journal stores facts and exact recipient epochs. Some physical transitions still write connection or provider records in the same database. The two-write ceiling applies to each journal append batch.</p>
+<div class="scroll"><table><thead><tr><th>Transaction</th><th>Implementation</th><th>Commit and recovery</th></tr></thead><tbody>
+<tr><td>Open, invite or answer</td><td><a data-runtime-fn="run_member_command" href="../../crates/connect-service/src/canonical_sessions.rs"><code>run_member_command</code></a></td><td>A retained caller and a trusted directory identify the participant. The owner stages a roster delta and the original result.</td></tr>
+<tr><td>Admission and replay</td><td><a data-runtime-fn="admit_runtime_session" href="../../crates/connect-store/src/session_admission/access.rs"><code>admit_runtime_session</code></a></td><td>Credentials and the exact signed command are checked at admission. The receipt uses one final validity check.</td></tr>
+<tr><td>Role, leave, end or policy</td><td><a data-runtime-fn="decide" href="../../crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs"><code>decide</code></a></td><td>The proposal checks the expected revision, role, epoch and permitted action.</td></tr>
+<tr><td>End a live Session</td><td><a data-runtime-fn="join_end" href="../../crates/connect-service/src/session_runtime/membership_journal/host.rs"><code>join_end</code></a></td><td>Release admission locks, fence the exact slot, join Core and registered attempts, then submit the terminal result. After a confirmed rollback only the authorized original can reuse a verified release.</td></tr>
+<tr><td>Page through Session events</td><td><a data-runtime-fn="events" href="../../crates/connect-store/src/events/session_inbox.rs"><code>events</code></a></td><td>Read the addressed deliveries for the current principal and epoch. The sealed cursor tracks both Session and other conversation events. A Session append creates no second journal row in Store.</td></tr>
+<tr><td>Append an original</td><td><a data-runtime-fn="append_session_facts" href="../../crates/connect-durable/src/session_journal.rs"><code>append_session_facts</code></a></td><td>Insert one batch of facts and, for addressed facts, one batch of deliveries.</td></tr>
+<tr><td>Publish to media and readers</td><td><a data-runtime-fn="publish_runtime_roster" href="../../crates/connect-store/src/runtime_membership/load.rs"><code>publish_runtime_roster</code></a></td><td>Only the committed receipt installs the new roster and invalidates superseded grants.</td></tr>
+<tr><td>Replace, hand off, consult or return</td><td><a data-runtime-fn="movement" href="../../crates/connect-service/src/session_runtime/membership_journal/topology.rs"><code>movement</code></a></td><td>Stage one confirmed physical outcome. Append it inside the guarded connection transaction and publish after commit.</td></tr>
+<tr><td>Deliver an invitation</td><td><a data-runtime-fn="pending" href="../../crates/connect-service/src/session_runtime/membership_journal/delivery.rs"><code>pending</code></a></td><td>Resolve the original invitation against the exact target epoch before a reply.</td></tr>
+<tr><td>Withdraw authority</td><td><a data-runtime-fn="withdraw" href="../../crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs"><code>withdraw</code></a></td><td>Fence every affected Session, then record the dependent changes.</td></tr>
+<tr><td>Observe media and reconnect</td><td><a data-runtime-fn="reconcile_session" href="../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs"><code>reconcile_session</code></a></td><td>Follow current device generations, actual flow and the original reconnect deadline.</td></tr>
+<tr><td>Restart</td><td><a data-runtime-fn="recover" href="../../crates/connect-service/src/session_runtime/membership_journal/recovery.rs"><code>recover</code></a></td><td>Fold journal pages privately, reconcile missing withdrawals and check current grants before activation.</td></tr>
+<tr><td>Operation status</td><td><a data-runtime-fn="runtime_session_status" href="../../crates/connect-service/src/canonical_sessions.rs"><code>runtime_session_status</code></a></td><td>Check current authority before returning an immutable original result.</td></tr>
+<tr><td>Library commands</td><td><a data-runtime-fn="runtime_session_operation" href="../../crates/connect-store/src/sessions/commands.rs"><code>runtime_session_operation</code></a></td><td>Route named library operations through the same owner before entering a Store transaction.</td></tr>
 </tbody></table></div></details>
 <section><h2>Transaction explorer</h2><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
 <p class="sub" id="count" aria-live="polite"></p><div id="entries"></div></section>
@@ -467,7 +475,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::admit_peer_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 759
+     "line": 744
     }
    ],
    "server": [
@@ -521,7 +529,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::admit_peer_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 759
+     "line": 744
     }
    ],
    "server": [
@@ -739,7 +747,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "conversation_replies",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 901
+     "line": 894
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -749,7 +757,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -820,12 +828,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "conversation_replies",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 901
+     "line": 894
     },
     {
      "symbol": "opened",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 922
+     "line": 915
     }
    ],
    "server": [
@@ -899,7 +907,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "conversation_replies",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 901
+     "line": 894
     },
     {
      "symbol": "closed",
@@ -909,7 +917,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     }
    ],
    "server": [
@@ -968,7 +976,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "conversation_replies",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 901
+     "line": 894
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -978,7 +986,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1049,7 +1057,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "conversation_replies",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 901
+     "line": 894
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -1059,7 +1067,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1143,7 +1151,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::canonical_session_held",
      "path": "crates/connect-service/src/canonical_sessions.rs",
-     "line": 112
+     "line": 144
     },
     {
      "symbol": "Service::queue_session_invitations",
@@ -1153,7 +1161,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::run_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations/delivery.rs",
-     "line": 139
+     "line": 98
     },
     {
      "symbol": "crate::Service::queue_session_initialization",
@@ -1168,7 +1176,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1190,7 +1198,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "notes": "Create a Session or invite more participants at the current topology revision. The correlated offer to a reachable physical recipient is a separate delivery.",
    "gaps": [
-    "Ordinary Session commands still enter Store control and project the result into the runtime."
+    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
    ],
    "variants": [
     "new Session",
@@ -1257,17 +1265,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::canonical_session_held",
      "path": "crates/connect-service/src/canonical_sessions.rs",
-     "line": 112
+     "line": 144
     },
     {
      "symbol": "Service::commit_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 120
+     "line": 181
     },
     {
      "symbol": "Service::relay_session_decision",
      "path": "crates/connect-service/src/canonical_invitations/callers.rs",
-     "line": 151
+     "line": 160
     },
     {
      "symbol": "crate::Service::queue_session_initialization",
@@ -1282,7 +1290,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1304,7 +1312,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "notes": "Accept for the current appearance and capabilities. A signed correlated decision can be relayed to the caller.",
    "gaps": [
-    "Ordinary Session commands still enter Store control and project the result into the runtime."
+    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
    ],
    "chart": [
     {
@@ -1370,17 +1378,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::canonical_session_held",
      "path": "crates/connect-service/src/canonical_sessions.rs",
-     "line": 112
+     "line": 144
     },
     {
      "symbol": "Service::commit_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 120
+     "line": 181
     },
     {
      "symbol": "Service::relay_session_decision",
      "path": "crates/connect-service/src/canonical_invitations/callers.rs",
-     "line": 151
+     "line": 160
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -1390,7 +1398,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1412,7 +1420,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "notes": "Record a refusal and reason. A correlated physical decision can be relayed to the caller.",
    "gaps": [
-    "Ordinary Session commands still enter Store control and project the result into the runtime."
+    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
    ],
    "chart": [
     {
@@ -1483,7 +1491,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::canonical_session_held",
      "path": "crates/connect-service/src/canonical_sessions.rs",
-     "line": 112
+     "line": 144
     },
     {
      "symbol": "correlated_cancel",
@@ -1493,7 +1501,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::resolved_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 81
+     "line": 149
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -1503,7 +1511,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1525,7 +1533,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "notes": "Cancel a pending invitation. Signed correlated cancellation requires the originating caller. HTTP accepts the uncorrelated command.",
    "gaps": [
-    "Ordinary Session commands still enter Store control and project the result into the runtime."
+    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
    ],
    "chart": [
     {
@@ -1596,7 +1604,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1672,12 +1680,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -1741,12 +1749,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -1805,12 +1813,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::canonical_session_held",
      "path": "crates/connect-service/src/canonical_sessions.rs",
-     "line": 112
+     "line": 144
     },
     {
-     "symbol": "Runtime::ensure_session_codec_worker",
-     "path": "crates/connect-service/src/canonical_session_codecs.rs",
-     "line": 268
+     "symbol": "Runtime::issue_codec_jobs",
+     "path": "crates/connect-service/src/canonical_session_codecs/runtime.rs",
+     "line": 14
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -1820,7 +1828,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -1842,7 +1850,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    ],
    "notes": "Apply a Session change at the expected topology revision. Codec negotiation also starts the reconciliation worker.",
    "gaps": [
-    "Ordinary Session commands still enter Store control and project the result into the runtime."
+    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
    ],
    "variants": [
     "participant-leave",
@@ -1922,12 +1930,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -1991,12 +1999,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -2050,7 +2058,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -2208,7 +2216,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -2262,7 +2270,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -2383,7 +2391,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -2513,7 +2521,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -2567,7 +2575,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -2616,7 +2624,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -2692,7 +2700,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -2826,7 +2834,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "history_payload",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 973
+     "line": 966
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -2836,7 +2844,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -2917,7 +2925,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     }
    ],
    "server": [
@@ -3008,7 +3016,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -3018,7 +3026,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -3084,7 +3092,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "history_payload",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 973
+     "line": 966
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -3094,7 +3102,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -3148,7 +3156,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -3183,7 +3191,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -3234,7 +3242,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "intent",
@@ -3310,7 +3318,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -3381,12 +3389,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -3450,7 +3458,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     }
    ],
    "server": [
@@ -3514,7 +3522,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     }
    ],
    "server": [
@@ -3568,7 +3576,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -3784,12 +3792,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "problem",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 1025
+     "line": 1018
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     }
    ],
    "server": [
@@ -3858,7 +3866,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -3962,7 +3970,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4036,7 +4044,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4117,7 +4125,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4198,7 +4206,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4318,17 +4326,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "crate::CanonicalHandler::subscribe",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 523
+     "line": 562
     },
     {
      "symbol": "Service::canonical_events_http",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 266
+     "line": 291
     },
     {
      "symbol": "Subscriptions::journal_delivery",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 376
+     "line": 399
     },
     {
      "symbol": "Service::execute_canonical_http",
@@ -4338,7 +4346,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4402,7 +4410,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "snapshot",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 176
+     "line": 201
     }
    ],
    "server": [
@@ -4461,17 +4469,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "frames",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 183
+     "line": 208
     },
     {
      "symbol": "Subscriptions::journal_delivery",
      "path": "crates/connect-service/src/canonical_subscriptions.rs",
-     "line": 376
+     "line": 399
     },
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -4540,7 +4548,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4629,7 +4637,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4744,7 +4752,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4846,7 +4854,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -4915,7 +4923,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -5003,7 +5011,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -5089,7 +5097,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "operation_hint",
@@ -5099,7 +5107,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -5158,7 +5166,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1336
+     "line": 1335
     }
    ],
    "chart": [],
@@ -5213,7 +5221,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::handle_replies_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 465
+     "line": 455
     },
     {
      "symbol": "CanonicalHandler::execute_command",
@@ -5281,7 +5289,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 806
+     "line": 793
     }
    ],
    "server": [
@@ -5329,7 +5337,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 874
+     "line": 867
     }
    ],
    "server": [
@@ -5386,7 +5394,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 874
+     "line": 867
     }
    ],
    "server": [
@@ -5443,7 +5451,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalHandler::next_receiver_video_release",
      "path": "crates/connect-service/src/canonical.rs",
-     "line": 874
+     "line": 867
     }
    ],
    "server": [
@@ -5522,7 +5530,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:217)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:147)",
      "flow": "chunk"
     }
    ],
@@ -5573,7 +5581,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:224)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:154)",
      "flow": "chunk"
     }
    ],
@@ -5628,7 +5636,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_start",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mutations.rs:54)",
+     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mutations.rs:49)",
      "sdk": "Operations.contact_pairing_start (sdk/python/connect_sdk/operations.py:36) | Operations.contactPairingStart (sdk/typescript/src/operations.ts:88)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -5637,7 +5645,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_complete",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mutations.rs:59)",
+     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mutations.rs:54)",
      "sdk": "Operations.contact_pairing_complete (sdk/python/connect_sdk/operations.py:41) | Operations.contactPairingComplete (sdk/typescript/src/operations.ts:100)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -5646,7 +5654,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_revoke",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mutations.rs:64)",
+     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mutations.rs:59)",
      "sdk": "Operations.contact_pairing_revoke (sdk/python/connect_sdk/operations.py:46) | Operations.contactPairingRevoke (sdk/typescript/src/operations.ts:112)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -5823,7 +5831,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.invite",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5832,7 +5840,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.join",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5841,7 +5849,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.decline",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5850,7 +5858,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.cancel_invitation",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5859,7 +5867,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.leave",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5868,7 +5876,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.share_history",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5877,7 +5885,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.revoke_history_share",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:30)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -5913,7 +5921,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message_receipt.delivered",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:33)",
+     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:28)",
      "sdk": "Operations.message_receipt (sdk/python/connect_sdk/operations.py:122) | Operations.messageReceipt (sdk/typescript/src/operations.ts:260)",
      "response": "receipt_acknowledged",
      "flow": "receipt"
@@ -5931,7 +5939,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "receipt_preferences_set",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:46)",
+     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:41)",
      "sdk": "Operations.set_receipt_preferences (sdk/python/connect_sdk/operations.py:128) | Operations.setReceiptPreferences (sdk/typescript/src/operations.ts:280)",
      "response": "receipt_preferences",
      "flow": "receipt"
@@ -5985,7 +5993,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "availability_set",
      "family": "availability",
      "mode": "write",
-     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:187)",
+     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:117)",
      "sdk": "Operations.availability_set (sdk/python/connect_sdk/operations.py:210) | Operations.availabilitySet (sdk/typescript/src/operations.ts:480)",
      "response": "availability",
      "flow": "admin"
@@ -6003,7 +6011,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_begin",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mutations.rs:194)",
+     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mutations.rs:124)",
      "sdk": "Operations.artifact_begin (sdk/python/connect_sdk/operations.py:218) | Operations.artifactBegin (sdk/typescript/src/operations.ts:500)",
      "response": "artifact",
      "flow": "file"
@@ -6012,7 +6020,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:217)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:147)",
      "sdk": "Operations.artifact_append (sdk/python/connect_sdk/operations.py:241) | Operations.artifactAppend (sdk/typescript/src/operations.ts:582)",
      "response": "artifact",
      "flow": "chunk"
@@ -6021,7 +6029,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_finish",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mutations.rs:232)",
+     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mutations.rs:162)",
      "sdk": "Operations.artifact_finish (sdk/python/connect_sdk/operations.py:246) | Operations.artifactFinish (sdk/typescript/src/operations.ts:598)",
      "response": "artifact",
      "flow": "file"
@@ -6077,7 +6085,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:224)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:154)",
      "sdk": "Operations.artifact_link_append (sdk/python/connect_sdk/operations.py:237) | Operations.artifactLinkAppend (sdk/typescript/src/operations.ts:566)",
      "response": "artifact",
      "flow": "chunk"
@@ -6086,7 +6094,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_delete",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mutations.rs:238)",
+     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mutations.rs:168)",
      "sdk": "Operations.artifact_delete (sdk/python/connect_sdk/operations.py:256) | Operations.artifactDelete (sdk/typescript/src/operations.ts:624)",
      "response": "artifact",
      "flow": "file"
@@ -7461,24 +7469,240 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   }
  ],
  "ruleLines": [
-  2719, 2745, 2769, 2797, 2827, 2851, 2879, 2905, 2931, 2957, 2983, 3009, 3037,
-  3063, 3089, 3116, 3142, 3168, 3195, 3222, 3246, 3274, 3302, 3327, 3356, 3385,
-  3410, 3436, 3469, 3503, 3527, 3555, 3581, 3611, 3635, 3660, 3684, 3709, 3733,
-  3758, 3783, 3809, 3835, 3860, 3888, 3915, 3943, 3972, 4001, 4027, 4053, 4081,
-  4119, 4157, 4184, 4218, 4251, 4293, 4320, 4354, 4387, 4413, 4439, 4464, 4493,
-  4524, 4551, 4580, 4609, 4637, 4663, 4692, 4720, 4744, 4772, 4800, 4828, 4856,
-  4884, 4912, 4940, 4965, 4990, 5016, 5044, 5070, 5095, 5123, 5151, 5179, 5205,
-  5236, 5266, 5296, 5328, 5361, 5386, 5413, 5440, 5467, 5493, 5516, 5542, 5569,
-  5593, 5617, 5640, 5667, 5694, 5721, 5752, 5783, 5814, 5845, 5872, 5897, 5931,
-  5961, 5988, 6012, 6037, 6062, 6087, 6110, 6135, 6162, 6185, 6210, 6237, 6261,
-  6293, 6318, 6342, 6373, 6403, 6429, 6454, 6479, 6504, 6529, 6555, 6580, 6604,
-  6629, 6653, 6677, 6701, 6727, 6752, 6779, 6804, 6829, 6854, 6878, 6906, 6934,
-  6965, 6992, 7015, 7040, 7062, 7084, 7106, 7128, 7151, 7171, 7196, 7222, 7254,
-  7280, 7307, 7332, 7357, 7391, 7424, 7457, 7482, 7513, 7538, 7575, 7612, 7640,
-  7666, 7692, 7716, 7743, 7772, 7798, 7826, 7852, 7880, 7906, 7934, 7960, 7988,
-  8014, 8043, 8071, 8112, 8154, 8180, 8204, 8233, 8261, 8298, 8336, 8363, 8389,
-  8415, 8443, 8469, 8494, 8518, 8540, 8565, 8590, 8615, 8640, 8664, 8689, 8721,
-  8750, 8779, 8808, 8834, 8862, 8889, 8916, 8940, 8964, 8988, 9022, 9057, 9090
+  2719,
+  2745,
+  2769,
+  2797,
+  2827,
+  2851,
+  2879,
+  2905,
+  2931,
+  2957,
+  2983,
+  3009,
+  3037,
+  3063,
+  3089,
+  3116,
+  3142,
+  3168,
+  3195,
+  3222,
+  3246,
+  3274,
+  3302,
+  3327,
+  3356,
+  3385,
+  3410,
+  3436,
+  3469,
+  3503,
+  3527,
+  3555,
+  3581,
+  3611,
+  3635,
+  3660,
+  3684,
+  3709,
+  3733,
+  3758,
+  3783,
+  3809,
+  3835,
+  3860,
+  3888,
+  3915,
+  3943,
+  3972,
+  4001,
+  4027,
+  4053,
+  4081,
+  4119,
+  4157,
+  4184,
+  4218,
+  4251,
+  4293,
+  4320,
+  4354,
+  4387,
+  4413,
+  4439,
+  4464,
+  4493,
+  4524,
+  4551,
+  4580,
+  4609,
+  4637,
+  4663,
+  4692,
+  4720,
+  4744,
+  4772,
+  4800,
+  4828,
+  4856,
+  4884,
+  4912,
+  4940,
+  4965,
+  4990,
+  5016,
+  5044,
+  5070,
+  5095,
+  5123,
+  5151,
+  5179,
+  5205,
+  5236,
+  5266,
+  5296,
+  5328,
+  5361,
+  5386,
+  5413,
+  5440,
+  5467,
+  5493,
+  5516,
+  5542,
+  5569,
+  5593,
+  5617,
+  5640,
+  5667,
+  5694,
+  5721,
+  5752,
+  5783,
+  5814,
+  5845,
+  5872,
+  5897,
+  5931,
+  5961,
+  5988,
+  6012,
+  6037,
+  6062,
+  6087,
+  6110,
+  6135,
+  6162,
+  6185,
+  6210,
+  6237,
+  6261,
+  6293,
+  6318,
+  6342,
+  6373,
+  6403,
+  6429,
+  6454,
+  6479,
+  6504,
+  6529,
+  6555,
+  6580,
+  6604,
+  6629,
+  6653,
+  6677,
+  6701,
+  6727,
+  6752,
+  6779,
+  6804,
+  6829,
+  6854,
+  6878,
+  6906,
+  6934,
+  6965,
+  6992,
+  7015,
+  7040,
+  7062,
+  7084,
+  7106,
+  7128,
+  7151,
+  7171,
+  7196,
+  7222,
+  7254,
+  7280,
+  7307,
+  7332,
+  7357,
+  7391,
+  7424,
+  7457,
+  7482,
+  7513,
+  7538,
+  7575,
+  7612,
+  7640,
+  7666,
+  7692,
+  7716,
+  7743,
+  7772,
+  7798,
+  7826,
+  7852,
+  7880,
+  7906,
+  7934,
+  7960,
+  7988,
+  8014,
+  8043,
+  8071,
+  8112,
+  8154,
+  8180,
+  8204,
+  8233,
+  8261,
+  8298,
+  8336,
+  8363,
+  8389,
+  8415,
+  8443,
+  8469,
+  8494,
+  8518,
+  8540,
+  8565,
+  8590,
+  8615,
+  8640,
+  8664,
+  8689,
+  8721,
+  8750,
+  8779,
+  8808,
+  8834,
+  8862,
+  8889,
+  8916,
+  8940,
+  8964,
+  8988,
+  9022,
+  9057,
+  9090
  ],
  "rules": [
   [

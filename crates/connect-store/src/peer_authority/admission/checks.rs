@@ -27,9 +27,7 @@ pub(crate) fn checked(
     c: &Connection,
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
-    let checked = checked_for_admission(store, c, req, false, None, false)?;
-    // A direct authority check must also reject a still-pending invitation.
-    crate::session_invitations::cancellations::admission(c, &req.command)?;
+    let checked = checked_for_admission(store, c, req, false, None, false, None)?;
     Ok((
         checked.metadata,
         checked.key,
@@ -45,6 +43,7 @@ pub(super) fn checked_for_admission(
     recover_due: bool,
     replacement: Option<runtime_replacement::Subject<'_>>,
     session_offer: bool,
+    runtime_session: Option<&session_admission::Context<'_>>,
 ) -> Result<Checked> {
     let mut membership = None;
     let mut offer_member = None;
@@ -92,7 +91,8 @@ pub(super) fn checked_for_admission(
             &meta.actor.identity_id,
             AuthorityMode::Read,
         )?];
-        if credential_witness::controller(&req.command)
+        if runtime_session.is_some()
+            || credential_witness::controller(&req.command)
             || matches!(&req.command, PeerCommand::NativeConnectionOffer(_))
             || replacement
                 .and_then(|r| r.original())
@@ -101,6 +101,11 @@ pub(super) fn checked_for_admission(
             credential_sources.signed(&meta, req);
         }
         match &req.command {
+            _ if runtime_session.is_some() => {
+                let context = runtime_session.ok_or_else(Error::forbidden)?;
+                context.authorize(&meta, &req.command)?;
+                credential_sources.exact_metadata(&meta.actor);
+            }
             _ if replacement.is_some() => {
                 let (extra, deadline, generation) = replacement
                     .ok_or_else(Error::forbidden)?
@@ -143,38 +148,6 @@ pub(super) fn checked_for_admission(
                     &meta.actor,
                     conversation_id,
                     session_id,
-                )?);
-            }
-            PeerCommand::SessionInvitationCancellationRead(source) => {
-                scopes.extend(crate::session_invitations::cancellations::scopes(
-                    store,
-                    c,
-                    &meta.actor,
-                    source,
-                )?);
-            }
-            PeerCommand::SessionInvitationRelayRead(source) => {
-                scopes.extend(crate::session_invitations::relays::scopes(
-                    store,
-                    c,
-                    &meta.actor,
-                    source,
-                )?);
-            }
-            PeerCommand::SessionInvitationRead(source) => {
-                scopes.extend(crate::session_invitations::read_scopes(
-                    store,
-                    c,
-                    &meta.actor,
-                    source,
-                )?);
-            }
-            PeerCommand::SessionInvitationDecision(claim) => {
-                scopes.extend(crate::session_invitations::decisions::scopes(
-                    store,
-                    c,
-                    &meta.actor,
-                    claim,
                 )?);
             }
             PeerCommand::NativeStream(intent) => {
@@ -296,15 +269,9 @@ pub(super) fn checked_for_admission(
             PeerCommand::RecordFetch(intent) => {
                 scopes.extend(crate::records::read::scopes(c, &meta.actor, intent)?);
             }
-            PeerCommand::SessionControl(request) => {
-                scopes.extend(crate::authority_admission::operation_scopes(
-                    c,
-                    &meta.actor,
-                    &connect_protocol::Operation::SessionControl {
-                        request: request.clone(),
-                    },
-                    store,
-                )?)
+            PeerCommand::SessionControl(_) | PeerCommand::RuntimeSessionDelivery { .. } => {
+                // Runtime commands require their exact, protected directory.
+                return Err(Error::forbidden());
             }
             PeerCommand::SessionDecision(request) => {
                 scopes.extend(crate::authority_admission::operation_scopes(
@@ -381,6 +348,17 @@ impl Store {
     }
     /// Current facts for negative lifetime hints, never a reusable permission.
     pub fn check_peer_authority(&self, request: &PeerAuthorityRequest) -> Result<()> {
+        if matches!(
+            &request.command,
+            PeerCommand::SessionControl(_) | PeerCommand::RuntimeSessionDelivery { .. }
+        ) {
+            return self
+                .admit_peer_authority(
+                    request,
+                    &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                )
+                .map(drop);
+        }
         self.require_runtime_owner()?;
         let c = self.connection()?;
         crate::authority_facts::steady(&c, |tx| checked(self, tx, request).map(|_| ()))

@@ -7,11 +7,32 @@ mod session;
 
 const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 
+// Check every exported source against the recipient's current appearance.
+// Session originals use the installation roster. History grants and other
+// sources keep their recorded audience rows.
+fn can_export(kind: &str, id: &str, cid: &str, identity: &str, exact: bool) -> String {
+    let appearance = if exact {
+        "AND viewer.participant_id=json_extract(receiver.value,'$[1]')
+         AND viewer.membership_epoch=json_extract(receiver.value,'$[2]')"
+    } else {
+        ""
+    };
+    format!("EXISTS(SELECT 1 FROM participants viewer JOIN identities identity
+       ON identity.id=viewer.identity_id AND identity.tenant_id=viewer.tenant_id AND identity.revoked=0
+       WHERE viewer.conversation_id={cid} AND viewer.active=1 AND viewer.identity_id={identity} {appearance}
+         AND (CASE WHEN {kind}='session' THEN connect_session_original_v1(
+           {cid},{id},viewer.participant_id,viewer.membership_epoch,viewer.identity_id) ELSE 0 END
+           OR EXISTS(SELECT 1 FROM content_audiences allowed
+              WHERE allowed.kind={kind} AND allowed.id={id} AND allowed.conversation_id={cid}
+                AND allowed.participant_id=viewer.participant_id AND allowed.membership_epoch=viewer.membership_epoch)))")
+}
+
 // Default provider memory has no private purpose. A private destination must
 // prove that every original participant of its current private audience can
 // read the historical source; sharing a logical AI identity alone is insufficient.
 fn private_export_refusal(kind: &str, id: &str, cid: &str, purpose: &str) -> String {
-    format!("({purpose} IS NULL OR NOT EXISTS(SELECT 1 FROM native_consultation_legs target JOIN operations target_operation ON target_operation.record_id=target.operation_record_id WHERE target.operation_record_id={purpose} AND target_operation.conversation_id={cid} AND json_array_length(target.audience_json)=2 AND (target_operation.state IN ('accepted','preparing','ready','committing') OR (target_operation.state='completed' AND EXISTS(SELECT 1 FROM native_private_lifetimes life WHERE life.operation_record_id=target.operation_record_id AND life.restored_at IS NULL))) AND NOT EXISTS(SELECT 1 FROM json_each(target.audience_json) receiver WHERE NOT EXISTS(SELECT 1 FROM content_audiences allowed JOIN participants viewer ON viewer.participant_id=allowed.participant_id AND viewer.membership_epoch=allowed.membership_epoch AND viewer.active=1 JOIN identities identity ON identity.id=viewer.identity_id AND identity.revoked=0 WHERE allowed.kind={kind} AND allowed.id={id} AND allowed.conversation_id={cid} AND viewer.identity_id=json_extract(receiver.value,'$[0]') AND viewer.participant_id=json_extract(receiver.value,'$[1]') AND viewer.membership_epoch=json_extract(receiver.value,'$[2]')))))")
+    let allowed = can_export(kind, id, cid, "json_extract(receiver.value,'$[0]')", true);
+    format!("({purpose} IS NULL OR NOT EXISTS(SELECT 1 FROM native_consultation_legs target JOIN operations target_operation ON target_operation.record_id=target.operation_record_id WHERE target.operation_record_id={purpose} AND target_operation.conversation_id={cid} AND json_array_length(target.audience_json)=2 AND (target_operation.state IN ('accepted','preparing','ready','committing') OR (target_operation.state='completed' AND EXISTS(SELECT 1 FROM native_private_lifetimes life WHERE life.operation_record_id=target.operation_record_id AND life.restored_at IS NULL))) AND NOT EXISTS(SELECT 1 FROM json_each(target.audience_json) receiver WHERE NOT {allowed})))")
 }
 
 pub(crate) fn authorize_export_event(
@@ -205,7 +226,14 @@ pub(crate) fn view_for_audience_scope_at(
         .map_err(|_| Error::storage())?;
     let recipients =
         serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?;
-    let scope = format!("recipient=?1 AND conversation_id=?2 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(source_owner,'*'))) AND {} AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM journal_sources export WHERE export.sequence=visible_journal.sequence AND NOT EXISTS(SELECT 1 FROM content_audiences a JOIN participants viewer ON viewer.participant_id=a.participant_id AND viewer.membership_epoch=a.membership_epoch AND viewer.active=1 JOIN identities i ON i.id=viewer.identity_id AND i.revoked=0 WHERE a.kind=export.kind AND a.id=export.id AND a.conversation_id=export.conversation_id AND viewer.identity_id=?5)))", crate::audience::journal_scope(3));
+    let allowed = can_export(
+        "export.kind",
+        "export.id",
+        "export.conversation_id",
+        "?5",
+        false,
+    );
+    let scope = format!("recipient=?1 AND conversation_id=?2 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(source_owner,'*'))) AND {} AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM journal_sources export WHERE export.sequence=visible_journal.sequence AND NOT {allowed}))", crate::audience::journal_scope(3));
     let scope = format!("{scope} AND (?6 IS NULL OR NOT EXISTS(SELECT 1 FROM journal_sources export WHERE export.sequence=visible_journal.sequence AND export.owner_id!=?5 AND NOT EXISTS(SELECT 1 FROM json_each(?6) allowed WHERE allowed.value IN(export.owner_id,'*'))))");
     let scope = format!("{scope} AND (?7 IS NULL OR sequence<=?7)");
     let private_floor =
@@ -217,7 +245,14 @@ pub(crate) fn view_for_audience_scope_at(
         .map_err(|_| Error::storage())?;
     // Every current listener must be allowed every exported source. An AI's
     // shared identity alone cannot move private history into a public Session.
-    let scope = format!("{scope} AND (?9 IS NULL OR NOT EXISTS(SELECT 1 FROM journal_sources export JOIN json_each(?9) receiver WHERE export.sequence=visible_journal.sequence AND NOT EXISTS(SELECT 1 FROM content_audiences allowed JOIN participants viewer ON viewer.participant_id=allowed.participant_id AND viewer.membership_epoch=allowed.membership_epoch AND viewer.active=1 WHERE allowed.kind=export.kind AND allowed.id=export.id AND allowed.conversation_id=export.conversation_id AND viewer.identity_id=json_extract(receiver.value,'$[0]') AND viewer.participant_id=json_extract(receiver.value,'$[1]') AND viewer.membership_epoch=json_extract(receiver.value,'$[2]'))))");
+    let allowed = can_export(
+        "export.kind",
+        "export.id",
+        "export.conversation_id",
+        "json_extract(receiver.value,'$[0]')",
+        true,
+    );
+    let scope = format!("{scope} AND (?9 IS NULL OR NOT EXISTS(SELECT 1 FROM journal_sources export JOIN json_each(?9) receiver WHERE export.sequence=visible_journal.sequence AND NOT {allowed}))");
     let records_enabled =
         actor.permits("record_get") && delegate.is_none_or(|a| a.permits("record_get"));
     let sources = format!("(message_id IS NOT NULL OR session_json IS NOT NULL OR artifact_json IS NOT NULL OR (kind='session_control' AND source_kind='session') OR ({} AND kind IN ('record_ready','record_history_shared') AND source_kind='record'))",if records_enabled {1}else{0});
@@ -409,18 +444,9 @@ impl Store {
         )?;
         let actor = crate::identity::actor_from_connection(&c, credential_id)?;
         actor.require("context_view")?;
-        let conversation_id: String = c
-            .query_row(
-                "SELECT conversation_id FROM sessions WHERE id=?1 AND (initiator_id=?2 OR participant_id=?2)",
-                params![session_id, actor.identity_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
-        crate::conversations::authorized_conversation(&c, &actor, &conversation_id)?;
-        let peer:String=c.query_row("SELECT CASE WHEN initiator_id=?2 THEN participant_id ELSE initiator_id END FROM sessions WHERE id=?1",params![session_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        crate::audience::member(&c, &peer, &conversation_id, true)?;
         let session = crate::sessions::authorize_binding(&c, &actor, session_id)?;
-        crate::sessions::require_original_epoch(&c, &peer, &session)?;
+        let conversation_id = session.conversation_id.clone();
+        let peer = session::peer(&c, &actor, &session)?;
         let delegate = crate::session_routes::context_actor(&c, &conversation_id, &peer)?;
         view_for_scope(
             self,
@@ -454,13 +480,10 @@ impl Store {
         let held = self.runtime_conversation_authority(|c| {
             let actor = crate::identity::actor_from_connection(c, credential_id)?;
             actor.require("context_view")?;
-            let cid: String = c
-                .query_row(
-                    "SELECT conversation_id FROM sessions WHERE id=?1",
-                    [session_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::forbidden())?;
+            let cid = crate::runtime_membership::adapters::live(c, session_id)?
+                .session
+                .conversation_id
+                .clone();
             if cid != selection.conversation_id {
                 return Err(Error::forbidden());
             }
@@ -481,20 +504,11 @@ impl Store {
         )?;
         let actor = crate::identity::actor_from_connection(&c, credential_id)?;
         actor.require("context_view")?;
-        let authorized: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND conversation_id=?2 AND (initiator_id=?3 OR participant_id=?3) AND state IN ('accepted','ready','active'))",
-                params![session_id, selection.conversation_id, actor.identity_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if !authorized {
+        let session = crate::sessions::authorize_binding(&c, &actor, session_id)?;
+        if session.conversation_id != selection.conversation_id {
             return Err(Error::forbidden());
         }
-        crate::conversations::authorized_conversation(&c, &actor, &selection.conversation_id)?;
-        let peer:String=c.query_row("SELECT CASE WHEN initiator_id=?2 THEN participant_id ELSE initiator_id END FROM sessions WHERE id=?1",params![session_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        let session = crate::sessions::authorize_binding(&c, &actor, session_id)?;
-        crate::sessions::require_original_epoch(&c, &peer, &session)?;
+        let peer = session::peer(&c, &actor, &session)?;
         let delegate = crate::session_routes::context_actor(&c, &selection.conversation_id, &peer)?;
         let current = view_for_scope(
             self,

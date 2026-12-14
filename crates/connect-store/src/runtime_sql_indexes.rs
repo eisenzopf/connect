@@ -24,11 +24,11 @@ pub(crate) fn ensure(
 ) -> Result<()> {
     let present: bool = connection
         .query_row(
-            "SELECT count(*)=16 FROM sqlite_schema WHERE type='index' AND name IN
+            "SELECT count(*)=15 FROM sqlite_schema WHERE type='index' AND name IN
          ('connections_session_runtime_state','journal_causal_record','journal_causal_decision',
           'journal_session_observations','journal_causal_operation','observations_causal_record','operation_effects_original_id','unreserved_session_handoffs','pending_transition_recovery','pending_record_finalization',
           'idle_conversation_start','idle_open_voice','idle_open_sip',
-          'pending_retention_order','idle_open_sessions','idle_open_operations')",
+          'pending_retention_order','idle_open_operations')",
             [],
             |r| r.get(0),
         )

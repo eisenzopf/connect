@@ -90,7 +90,13 @@ impl Store {
             )?
             .open()?;
 
-            let present = crate::authority_facts::one(tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![request.session_id,member.participant_id,member.membership_epoch], |r| r.get(0))?;
+            let present = crate::runtime_membership::adapters::present(
+                tx,
+                &request.session_id,
+                &member.participant_id,
+                member.membership_epoch,
+            )?
+            .is_some_and(|m| m.identity == member.identity_id);
             crate::identity::actor_from_connection(tx, credential)?;
             Ok(PeerSessionProjection {
                 session,

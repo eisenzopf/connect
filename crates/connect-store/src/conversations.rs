@@ -75,6 +75,11 @@ impl Store {
         held: Option<&std::sync::Arc<crate::AuthorityGuardSet>>,
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<Outcome> {
+        if peer.is_none() && held.is_none() {
+            if let Some(result) = self.runtime_session_operation(credential_id, operation) {
+                return result;
+            }
+        }
         if let Some(peer) = peer {
             let c = self.connection()?;
             self.require_peer_control(&c, peer, credential_id, operation)?;
@@ -213,9 +218,6 @@ impl Store {
             self.require_peer_source(&tx, peer, credential_id)?;
         }
         tx.commit().map_err(|_| Error::storage())?;
-        if let Some(receipt) = result.invitation {
-            self.authority_writer_boundary.committed_invitation(receipt);
-        }
         #[cfg(feature = "test-support")]
         if result.new_receipt {
             if let Some(id) = operation.request_id() {

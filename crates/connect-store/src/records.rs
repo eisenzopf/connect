@@ -342,8 +342,8 @@ impl Store {
 }
 
 mod outcomes;
-mod schedule;
 pub(crate) mod readiness;
+mod schedule;
 pub use outcomes::{RecordIntent, RecordIntentBatch, RecordSourceEpoch};
 
 fn put(
@@ -352,7 +352,11 @@ fn put(
     bytes: &RecordBytes,
     baseline: bool,
 ) -> Result<RecordHandle> {
-    let owned:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations c ON c.id=s.conversation_id WHERE s.id=?1 AND c.id=?2 AND c.tenant_id=?3)",params![scope.session_id,scope.conversation_id,scope.tenant_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let owned = crate::audience::session_runtime(c)?
+        .memberships
+        .session_tenant(&scope.conversation_id, &scope.session_id)?
+        .as_deref()
+        == Some(scope.tenant_id.as_str());
     if !owned {
         return Err(Error::forbidden());
     }
@@ -515,8 +519,15 @@ fn record_fixture_writer<'a>(
         &store.connection().unwrap(),
         conversation,
         AuthorityMode::Write,
-    ).unwrap();
-    scopes.extend(new_identities.iter().map(|id| AuthorityScope::identity(id, AuthorityMode::Write).unwrap()));
-    let proof = store.acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2))).unwrap();
+    )
+    .unwrap();
+    scopes.extend(
+        new_identities
+            .iter()
+            .map(|id| AuthorityScope::identity(id, AuthorityMode::Write).unwrap()),
+    );
+    let proof = store
+        .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2)))
+        .unwrap();
     store.connection_with_authority(&proof).unwrap()
 }

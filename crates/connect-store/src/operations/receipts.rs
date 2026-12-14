@@ -239,26 +239,11 @@ pub(super) fn save(
         Ok(Outcome::SessionDecision(v)) => Some(v.session_id.clone()),
         _ => None,
     });
-    // A successful Session control returned this exact row from the same
-    // writer transaction. Failed creations and unprojected outcomes still
-    // need an existence check before retaining a foreign-key reference.
-    let projected = matches!((operation, result),
-        (Operation::SessionControl { .. }, Ok(Outcome::SessionControl(v)))
-            if !c.is_autocommit()
-                && sid.as_ref() == Some(&v.session.id)
-                && cid.as_ref() == Some(&v.session.conversation_id));
-    let sid = if projected {
-        sid
-    } else if let Some(id) = sid {
-        c.query_row_cached(
-            "SELECT id FROM sessions WHERE id=?1 AND conversation_id=?2",
-            params![id, cid],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-    } else {
-        None
+    let sid = match (cid.as_deref(), sid) {
+        (Some(cid), Some(id)) if crate::session_control::projection(c, cid, &id).is_ok() => {
+            Some(id)
+        }
+        _ => None,
     };
     let expected_revision = match operation {
         Operation::ConnectionPrepare { request } => request.intent.expected_revision,

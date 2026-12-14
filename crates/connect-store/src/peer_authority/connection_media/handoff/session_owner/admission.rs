@@ -33,16 +33,14 @@ impl AdmissionFacts {
             .first()
             .ok_or_else(Error::forbidden)?
             .conversation_id();
-        let (initiator, topology) = c.query_row(
-            "SELECT s.initiator_id,s.topology_revision FROM sessions s JOIN conversations v ON v.id=s.conversation_id WHERE s.id=?1 AND s.conversation_id=?2 AND v.closed=0 AND s.state IN ('active','accepted','ready')",
-            params![session, conversation],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)),
-        ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+        let session_view = crate::runtime_membership::adapters::ready(c, conversation, session)?;
+        let initiator = &session_view.initiator_identity;
+        let topology = session_view.session.topology_revision;
         let resource_owner =
             crate::audience::source_owner(c, conversation, ContentKind::Session, session)?
                 .ok_or_else(Error::forbidden)?;
         let mut facts = Self {
-            initiator: crate::audience::member(c, &initiator, conversation, true)?,
+            initiator: crate::audience::member(c, initiator, conversation, true)?,
             resource_owner,
             topology,
             endpoint_revisions: BTreeMap::new(),

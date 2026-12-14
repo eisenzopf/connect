@@ -4,8 +4,12 @@ use crate::{Actor, PeerAuthorityGuard, PeerCommand};
 use connect_protocol::events::RecordAvailability;
 
 pub(super) fn capture(c: &Connection, scope: &RecordScope, uuid: &str) -> Result<()> {
-    c.execute("INSERT INTO record_ready_facts(fact_k,uuid,conversation_id,session_id,revision)
-        VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,1)",params![uuid,scope.conversation_id,scope.session_id]).map_err(|_|Error::storage())?;
+    c.execute(
+        "INSERT INTO record_ready_facts(fact_k,uuid,conversation_id,session_id,revision)
+        VALUES((SELECT next_k FROM next_lifecycle_key),?1,?2,?3,1)",
+        params![uuid, scope.conversation_id, scope.session_id],
+    )
+    .map_err(|_| Error::storage())?;
     Ok(())
 }
 pub(crate) fn stored(
@@ -112,5 +116,53 @@ impl Store {
             return Err(Error::forbidden());
         }
         read(&c, &actor, intent)
+    }
+}
+
+impl Store {
+    /// The Record service owns a separate delivery feed. Never walk old
+    /// Session lifecycle tables to discover a record notification.
+    pub fn record_ready_watermark(&self) -> Result<u64> {
+        self.require_runtime_owner()?;
+        self.connection()?
+            .query_row(
+                "SELECT coalesce(max(fact_k),0) FROM record_ready_facts",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())
+    }
+    pub fn record_ready_notices(
+        &self,
+        after: u64,
+    ) -> Result<Vec<(u64, String, RecordAvailability, Vec<String>)>> {
+        self.require_runtime_owner()?;
+        let snapshot = self.session_readers.lifecycle()?;
+        crate::authority_facts::steady(&snapshot, |c| {
+            let mut q=c.prepare("SELECT fact_k,uuid,conversation_id,session_id FROM record_ready_facts WHERE fact_k>?1 ORDER BY fact_k LIMIT ?2").map_err(|_|Error::storage())?;
+            let rows = q
+                .query_map(params![after, Self::LIFECYCLE_PAGE_SIZE], |r| {
+                    Ok((
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|_| Error::storage())?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::storage())?;
+            rows.into_iter()
+                .map(|(sequence, id, cid, sid)| {
+                    let (fact, members) = stored(c, &cid, &sid, &id)?;
+                    Ok((
+                        sequence,
+                        cid,
+                        fact,
+                        members.into_iter().map(|m| m.0).collect(),
+                    ))
+                })
+                .collect()
+        })
     }
 }

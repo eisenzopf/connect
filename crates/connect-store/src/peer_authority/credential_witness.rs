@@ -218,3 +218,58 @@ impl Store {
         Ok((meta, witness))
     }
 }
+
+/// Observe only the provisioning dependencies that can invalidate this
+/// conversation. Their writer retires the pins before committing the change.
+pub(crate) fn session_provisioning(
+    owner: &Arc<InstallationOwnership>,
+    conversation: &str,
+    members: &[crate::RuntimeSessionMember],
+) -> Result<RuntimeCredentialWitness> {
+    let mut sources = Sources::default();
+    sources.add("conversation", conversation);
+    sources.add("conversation-view", conversation);
+    for row in members {
+        sources.add("participant", &row.member.participant_id);
+        sources.add("identity", &row.member.identity_id);
+        sources.add("signed-principal", &row.member.identity_id);
+    }
+    sources.pin(owner, i64::MAX)?.ok_or_else(Error::forbidden)
+}
+
+pub(crate) fn session_http(
+    owner: &Arc<InstallationOwnership>,
+    metadata: &CredentialMetadata,
+) -> Result<RuntimeCredentialWitness> {
+    let mut sources = Sources::default();
+    sources.include(metadata);
+    sources.exact_metadata(&metadata.actor);
+    sources
+        .pin(owner, metadata.actor.expires_at)?
+        .ok_or_else(Error::forbidden)
+}
+
+pub(crate) fn gateway(
+    owner: &Arc<InstallationOwnership>,
+    endpoint: &str,
+    device: &str,
+    endpoint_meta: &CredentialMetadata,
+    route_meta: &CredentialMetadata,
+) -> Result<RuntimeCredentialWitness> {
+    let mut sources = Sources::default();
+    sources.include(endpoint_meta);
+    sources.include(route_meta);
+    sources.exact_metadata(&endpoint_meta.actor);
+    sources.exact_metadata(&route_meta.actor);
+    sources.add("endpoint", endpoint);
+    sources.add("device", device);
+    sources
+        .pin(
+            owner,
+            endpoint_meta
+                .actor
+                .expires_at
+                .min(route_meta.actor.expires_at),
+        )?
+        .ok_or_else(Error::forbidden)
+}

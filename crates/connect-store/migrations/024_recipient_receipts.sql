@@ -46,18 +46,30 @@ CREATE VIEW receipt_audience_journal AS
  SELECT j.*,COALESCE(
  (SELECT owner_id FROM audience_resources WHERE kind='message' AND id=j.message_id),
  (SELECT owner_id FROM audience_resources WHERE kind='artifact' AND id=json_extract(j.artifact_json,'$.id')),
- (SELECT owner_id FROM audience_resources WHERE kind='session' AND id=json_extract(j.session_json,'$.id')),
+ CASE WHEN j.session_json IS NOT NULL THEN connect_session_source_v1(j.conversation_id,json_extract(j.session_json,'$.id')) END,
  (SELECT owner_id FROM audience_resources WHERE kind='call' AND id=json_extract(j.call_json,'$.id')),
- (SELECT owner_id FROM audience_resources WHERE kind=json_extract(j.data_json,'$.source_kind') AND id=json_extract(j.data_json,'$.source_id')),
+ CASE WHEN json_extract(j.data_json,'$.source_kind')='session'
+      THEN connect_session_source_v1(j.conversation_id,json_extract(j.data_json,'$.source_id'))
+      ELSE (SELECT owner_id FROM audience_resources WHERE kind=json_extract(j.data_json,'$.source_kind') AND id=json_extract(j.data_json,'$.source_id')) END,
  json_extract(j.data_json,'$.identity_id')) AS source_owner,
  CASE WHEN j.message_id IS NOT NULL THEN 'message' WHEN j.artifact_json IS NOT NULL THEN 'artifact' WHEN j.session_json IS NOT NULL THEN 'session' WHEN j.call_json IS NOT NULL THEN 'call' ELSE json_extract(j.data_json,'$.source_kind') END AS source_kind,
  COALESCE(j.message_id,json_extract(j.artifact_json,'$.id'),json_extract(j.session_json,'$.id'),json_extract(j.call_json,'$.id'),json_extract(j.data_json,'$.source_id')) AS source_id FROM journal j JOIN participants p ON p.participant_id=j.recipient_participant_id AND p.conversation_id=j.conversation_id AND p.membership_epoch=j.recipient_epoch AND p.active=1 AND p.identity_id=j.recipient
  JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
  WHERE (j.message_id IS NULL OR EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind='message' AND a.id=j.message_id AND a.conversation_id=j.conversation_id AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch))
  AND (j.artifact_json IS NULL OR EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind='artifact' AND a.id=json_extract(j.artifact_json,'$.id') AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch))
- AND (j.session_json IS NULL OR EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind='session' AND a.id=json_extract(j.session_json,'$.id') AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch))
+ AND (j.session_json IS NULL OR (connect_session_original_v1(j.conversation_id,json_extract(j.session_json,'$.id'),p.participant_id,p.membership_epoch,p.identity_id)
+    OR (connect_session_source_v1(j.conversation_id,json_extract(j.session_json,'$.id')) IS NOT NULL
+        AND EXISTS(SELECT 1 FROM history_share_items x JOIN history_shares h ON h.id=x.sharing_id AND h.active=1
+         WHERE x.kind='session' AND x.source_id=json_extract(j.session_json,'$.id') AND x.conversation_id=j.conversation_id
+           AND x.participant_id=p.participant_id AND x.membership_epoch=p.membership_epoch))))
  AND (j.call_json IS NULL OR EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind='call' AND a.id=json_extract(j.call_json,'$.id') AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch))
- AND (json_extract(j.data_json,'$.source_id') IS NULL OR EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind=json_extract(j.data_json,'$.source_kind') AND a.id=json_extract(j.data_json,'$.source_id') AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch))
+ AND (json_extract(j.data_json,'$.source_id') IS NULL OR
+  CASE WHEN json_extract(j.data_json,'$.source_kind')='session' THEN (connect_session_original_v1(j.conversation_id,json_extract(j.data_json,'$.source_id'),p.participant_id,p.membership_epoch,p.identity_id)
+    OR (connect_session_source_v1(j.conversation_id,json_extract(j.data_json,'$.source_id')) IS NOT NULL
+        AND EXISTS(SELECT 1 FROM history_share_items x JOIN history_shares h ON h.id=x.sharing_id AND h.active=1
+         WHERE x.kind='session' AND x.source_id=json_extract(j.data_json,'$.source_id') AND x.conversation_id=j.conversation_id
+           AND x.participant_id=p.participant_id AND x.membership_epoch=p.membership_epoch)))
+  ELSE EXISTS(SELECT 1 FROM content_audiences a WHERE a.kind=json_extract(j.data_json,'$.source_kind') AND a.id=json_extract(j.data_json,'$.source_id') AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch) END)
  AND (source_owner IS NULL OR EXISTS(SELECT 1 FROM identities source_identity WHERE source_identity.id=source_owner AND source_identity.tenant_id=p.tenant_id));
 CREATE VIEW visible_journal AS SELECT j.* FROM receipt_audience_journal j WHERE json_extract(j.data_json,'$.receipt') IS NULL OR EXISTS(
  SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 LEFT JOIN receipt_preferences pref ON pref.participant_id=p.participant_id AND pref.membership_epoch=p.membership_epoch

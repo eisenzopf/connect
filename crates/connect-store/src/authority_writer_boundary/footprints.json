@@ -131,39 +131,6 @@
       "must_resolve_base_scope": true
     },
     {
-      "table": "sessions",
-      "scope_queries_for_each_row": [
-        {
-          "kind": "Conversation",
-          "id_sql": "SELECT {row}.conversation_id AS id",
-          "role": "base"
-        }
-      ],
-      "must_resolve_base_scope": true
-    },
-    {
-      "table": "session_control",
-      "scope_queries_for_each_row": [
-        {
-          "kind": "Conversation",
-          "id_sql": "SELECT {row}.conversation_id AS id",
-          "role": "base"
-        }
-      ],
-      "must_resolve_base_scope": true
-    },
-    {
-      "table": "main_sessions",
-      "scope_queries_for_each_row": [
-        {
-          "kind": "Conversation",
-          "id_sql": "SELECT {row}.conversation_id AS id",
-          "role": "base"
-        }
-      ],
-      "must_resolve_base_scope": true
-    },
-    {
       "table": "resource_audiences",
       "scope_queries_for_each_row": [
         {
@@ -186,33 +153,11 @@
       "must_resolve_base_scope": true
     },
     {
-      "table": "session_participants",
-      "scope_queries_for_each_row": [
-        {
-          "kind": "Conversation",
-          "id_sql": "SELECT conversation_id AS id FROM sessions WHERE id={row}.session_id",
-          "role": "base"
-        }
-      ],
-      "must_resolve_base_scope": true
-    },
-    {
-      "table": "session_presence_capabilities",
-      "scope_queries_for_each_row": [
-        {
-          "kind": "Conversation",
-          "id_sql": "SELECT conversation_id AS id FROM sessions WHERE id={row}.session_id",
-          "role": "base"
-        }
-      ],
-      "must_resolve_base_scope": true
-    },
-    {
       "table": "connections",
       "scope_queries_for_each_row": [
         {
           "kind": "Conversation",
-          "id_sql": "SELECT conversation_id AS id FROM sessions WHERE id={row}.session_id",
+          "id_sql": "SELECT conversation_id AS id FROM participants WHERE participant_id={row}.participant_id",
           "role": "base"
         }
       ],
@@ -223,7 +168,7 @@
       "scope_queries_for_each_row": [
         {
           "kind": "Conversation",
-          "id_sql": "SELECT s.conversation_id AS id FROM connections c JOIN sessions s ON s.id=c.session_id WHERE c.id={row}.connection_id",
+          "id_sql": "SELECT s.conversation_id AS id FROM connections c JOIN participants s ON s.participant_id=c.participant_id WHERE c.id={row}.connection_id",
           "role": "base"
         }
       ],
@@ -255,7 +200,7 @@
       "scope_queries_for_each_row": [
         {
           "kind": "Conversation",
-          "id_sql": "SELECT conversation_id AS id FROM operations WHERE record_id={row}.operation_record_id AND conversation_id IS NOT NULL",
+          "id_sql": "SELECT conversation_id AS id FROM operations WHERE record_id={row}.operation_record_id AND conversation_id IS NOT NULL UNION ALL SELECT json_extract(source_json,'$.request.conversation_id') AS id FROM provider_session_voice WHERE invitation_record_id={row}.operation_record_id AND ({row}.idempotency_key=id OR {row}.idempotency_key='cleanup_'||id)",
           "role": "base"
         }
       ],
@@ -900,7 +845,8 @@
         "idle_close_secs",
         "metadata_json",
         "reason_code",
-        "reason"
+        "reason",
+        "creator_identity"
       ]
     },
     "credential_signing_keys": {
@@ -1086,7 +1032,8 @@
         "connected_json",
         "connected_at",
         "retired_at",
-        "acceptance_kind"
+        "acceptance_kind",
+        "observed_topology"
       ]
     },
     "initial_telephone_operations": {
@@ -1171,12 +1118,6 @@
       "columns": [
         "singleton",
         "floor"
-      ]
-    },
-    "main_sessions": {
-      "columns": [
-        "conversation_id",
-        "session_id"
       ]
     },
     "media_end_intents": {
@@ -1366,8 +1307,8 @@
         "endpoint_revision",
         "base_revision",
         "effective_revision",
-        "invite_record_id",
-        "accept_record_id",
+        "invite_operation_id",
+        "accept_operation_id",
         "joined_at"
       ]
     },
@@ -2082,152 +2023,6 @@
         "membership_epoch"
       ]
     },
-    "session_bindings": {
-      "columns": [
-        "session_id",
-        "participant_id",
-        "credential_id",
-        "connection_id",
-        "stream_id",
-        "state",
-        "updated_at",
-        "task_grant_id"
-      ]
-    },
-    "session_codec_batches": {
-      "columns": [
-        "operation_record_id",
-        "policy_operation_id",
-        "manager_credential_id",
-        "policy_revision",
-        "runtime_epoch",
-        "codec_preferences_json",
-        "expires_at"
-      ]
-    },
-    "session_codec_targets": {
-      "columns": [
-        "batch_record_id",
-        "connection_id",
-        "generation",
-        "state",
-        "native_operation_record_id"
-      ]
-    },
-    "session_control": {
-      "columns": [
-        "session_id",
-        "conversation_id",
-        "creator_participant_id",
-        "creator_membership_epoch",
-        "intent",
-        "capabilities_json",
-        "codec_preferences_json",
-        "codec_policy_operation_id"
-      ]
-    },
-    "session_invitation_cancellations": {
-      "columns": [
-        "source_id",
-        "participant_id",
-        "membership_epoch",
-        "by_participant_id",
-        "by_membership_epoch",
-        "reason_code",
-        "reason",
-        "cancelled_at"
-      ]
-    },
-    "session_invitation_decisions": {
-      "columns": [
-        "source_id",
-        "participant_id",
-        "membership_epoch",
-        "decision_json",
-        "outcome_json",
-        "created_at"
-      ]
-    },
-    "session_invitation_gateway_targets": {
-      "columns": [
-        "source_id",
-        "participant_id",
-        "reference",
-        "binding_json"
-      ]
-    },
-    "session_invitation_sources": {
-      "columns": [
-        "id",
-        "tenant_id",
-        "owner_id",
-        "operation_id",
-        "conversation_id",
-        "session_id",
-        "from_participant_id",
-        "from_epoch",
-        "medium",
-        "intent",
-        "capabilities_json",
-        "created_at"
-      ]
-    },
-    "session_invitation_targets": {
-      "columns": [
-        "invitation_k",
-        "source_id",
-        "session_id",
-        "participant_id",
-        "identity_id",
-        "membership_epoch"
-      ]
-    },
-    "session_participant_facts": {
-      "columns": [
-        "fact_k",
-        "fact_id",
-        "conversation_id",
-        "session_id",
-        "participant_id",
-        "membership_epoch",
-        "kind",
-        "fact_json",
-        "audience_json"
-      ]
-    },
-    "session_participants": {
-      "columns": [
-        "session_id",
-        "conversation_id",
-        "tenant_id",
-        "participant_id",
-        "membership_epoch",
-        "role",
-        "state"
-      ]
-    },
-    "session_presence_capabilities": {
-      "columns": [
-        "session_id",
-        "participant_id",
-        "membership_epoch",
-        "capabilities_json"
-      ]
-    },
-    "session_reconnect_boundaries": {
-      "columns": [
-        "session_id",
-        "grace_seconds",
-        "lost_at_millis",
-        "deadline_millis"
-      ]
-    },
-    "session_reconnect_policy": {
-      "columns": [
-        "singleton",
-        "grace_seconds"
-      ]
-    },
     "session_record_audiences": {
       "columns": [
         "uuid",
@@ -2289,43 +2084,6 @@
         "deleted",
         "retention_due",
         "document_expires_at"
-      ]
-    },
-    "session_started_facts": {
-      "columns": [
-        "fact_k",
-        "session_id",
-        "conversation_id",
-        "fact_json",
-        "audience_json"
-      ]
-    },
-    "session_terminal_facts": {
-      "columns": [
-        "fact_k",
-        "session_id",
-        "conversation_id",
-        "journal_kind",
-        "resource_revision",
-        "fact_json",
-        "audience_json"
-      ]
-    },
-    "sessions": {
-      "columns": [
-        "id",
-        "conversation_id",
-        "initiator_id",
-        "participant_id",
-        "state",
-        "media",
-        "created_at",
-        "updated_at",
-        "ended_reason",
-        "topology_revision",
-        "audience_mode",
-        "state_revision",
-        "terminal_reason_code"
       ]
     },
     "sip_consultation_reservations": {

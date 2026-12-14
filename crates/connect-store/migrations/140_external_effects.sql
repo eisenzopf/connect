@@ -6,7 +6,7 @@
 -- or to a status-query answer. Live tables that name these rows are rebuilt.
 CREATE TABLE external_effects (
  id TEXT PRIMARY KEY,
- operation_record_id TEXT NOT NULL REFERENCES operations(record_id),
+ operation_record_id TEXT NOT NULL,
  provider TEXT NOT NULL,
  idempotency_key TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('submitting','confirmed','failed','unknown')),
@@ -23,7 +23,7 @@ CREATE INDEX external_effects_operation ON external_effects(operation_record_id,
 DROP TABLE provider_session_voice;
 CREATE TABLE provider_session_voice (
  id TEXT PRIMARY KEY,
- invitation_record_id TEXT NOT NULL REFERENCES operation_control_receipts(operation_record_id),
+ invitation_record_id TEXT NOT NULL,
  caller_credential_id TEXT NOT NULL REFERENCES credentials(id),
  target_participant_id TEXT NOT NULL REFERENCES participants(participant_id),
  endpoint_id TEXT NOT NULL REFERENCES endpoints(id),
@@ -57,11 +57,16 @@ CREATE UNIQUE INDEX provider_voice_resource_once ON provider_session_voice(
  json_extract(source_json,'$.route_owner_id'),provider_id) WHERE provider_id IS NOT NULL;
 CREATE INDEX provider_voice_conversation ON provider_session_voice(json_extract(source_json,'$.request.conversation_id'),id);
 CREATE TRIGGER provider_voice_source_binding BEFORE INSERT ON provider_session_voice
- WHEN NOT EXISTS(SELECT 1 FROM operations o JOIN credentials k ON k.id=NEW.caller_credential_id AND k.identity_id=o.owner_id
+ -- The committed invitation id and frozen audience are checked by
+ -- runtime_membership::invitation before this projection can be created.
+ WHEN NOT EXISTS(SELECT 1 FROM credentials k
+ JOIN participants a ON a.identity_id=k.identity_id AND a.active=1
  JOIN endpoints e ON e.id=NEW.endpoint_id JOIN participants p ON p.participant_id=NEW.target_participant_id AND p.identity_id=e.identity_id
- WHERE o.record_id=NEW.invitation_record_id AND o.command_type='session.invite' AND o.state='completed'
- AND o.conversation_id=p.conversation_id AND o.session_id=json_extract(NEW.source_json,'$.request.session_id')
- AND o.record_id=json_extract(NEW.source_json,'$.invitation_record_id')
+ WHERE k.id=NEW.caller_credential_id AND a.participant_id=json_extract(NEW.source_json,'$.caller.participant_id')
+ AND a.membership_epoch=json_extract(NEW.source_json,'$.caller.membership_epoch')
+ AND a.conversation_id=p.conversation_id AND p.conversation_id=json_extract(NEW.source_json,'$.request.conversation_id')
+ AND p.active=1 AND p.membership_epoch=json_extract(NEW.source_json,'$.target.membership_epoch')
+ AND NEW.invitation_record_id=json_extract(NEW.source_json,'$.invitation_record_id')
  AND NEW.target_participant_id=json_extract(NEW.source_json,'$.target.participant_id')
  AND NEW.endpoint_id=json_extract(NEW.source_json,'$.endpoint_id') AND NEW.create_started=0 AND NEW.end_started=0)
  BEGIN SELECT RAISE(ABORT,'provider voice Session binding mismatch'); END;
@@ -97,7 +102,7 @@ CREATE TRIGGER provider_voice_assistant_binding BEFORE INSERT ON provider_sessio
  WHEN NOT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.kind='ai' AND i.revoked=0
  JOIN devices d ON d.id=e.device_id AND d.identity_id=i.id AND d.revoked=0
  JOIN credentials k ON k.id=json_extract(NEW.policy_json,'$.assistant_credential_id') AND k.identity_id=i.id
- JOIN operations parent ON parent.record_id=NEW.invitation_record_id AND parent.owner_id=i.id
+ JOIN credentials parent ON parent.id=NEW.caller_credential_id AND parent.identity_id=i.id
  WHERE e.id=json_extract(NEW.policy_json,'$.assistant_endpoint_id') AND e.transport='vapi-voice'
  AND e.verification_state='verified' AND e.address=json_extract(NEW.policy_json,'$.assistant_id')
  AND e.secret_ref=json_extract(NEW.policy_json,'$.route_reference')
@@ -142,7 +147,9 @@ CREATE TRIGGER provider_voice_resolution_binding BEFORE INSERT ON provider_voice
 DROP TABLE initial_telephone_operations;
 CREATE TABLE initial_telephone_operations (
  operation_record_id TEXT PRIMARY KEY REFERENCES operations(record_id),
- parent_record_id TEXT NOT NULL REFERENCES operations(record_id),
+ -- A public invitation is recorded in the Session journal. The runtime
+ -- checks its exact receipt and original target before admitting this row.
+ parent_record_id TEXT NOT NULL CHECK(length(parent_record_id)>0),
  parent_kind TEXT NOT NULL CHECK(parent_kind IN ('invitation','consultation')),
  caller_credential_id TEXT NOT NULL REFERENCES credentials(id),
  target_participant_id TEXT NOT NULL REFERENCES participants(participant_id),
@@ -166,15 +173,23 @@ CREATE TABLE initial_telephone_operations (
 );
 CREATE TRIGGER initial_telephone_binding BEFORE INSERT ON initial_telephone_operations
  WHEN NOT EXISTS(SELECT 1 FROM operations child
- JOIN operations parent ON parent.record_id=NEW.parent_record_id
- JOIN credentials caller ON caller.id=NEW.caller_credential_id AND caller.identity_id=parent.owner_id AND caller.revoked=0
+ LEFT JOIN operations parent ON NEW.parent_kind='consultation' AND parent.record_id=NEW.parent_record_id
+ JOIN credentials caller ON caller.id=NEW.caller_credential_id AND caller.identity_id=child.owner_id AND caller.revoked=0
  JOIN connections conn ON conn.id=child.connection_id AND conn.session_id=child.session_id
  WHERE child.record_id=NEW.operation_record_id AND child.command_type='connection.offer'
- AND child.owner_id=parent.owner_id AND child.tenant_id=parent.tenant_id
- AND child.conversation_id=parent.conversation_id AND child.session_id=parent.session_id
+ AND child.owner_id=json_extract(NEW.source_json,'$.caller.identity_id')
+ AND child.conversation_id=json_extract(NEW.source_json,'$.conversation_id')
+ AND child.session_id=json_extract(NEW.source_json,'$.session_id')
  AND json_extract(NEW.source_json,'$.parent.kind')=NEW.parent_kind AND json_extract(NEW.source_json,'$.parent.record_id')=NEW.parent_record_id
- AND ((NEW.parent_kind='invitation' AND parent.command_type='session.invite' AND parent.state='completed' AND EXISTS(SELECT 1 FROM operation_control_receipts r WHERE r.operation_record_id=parent.record_id))
- OR (NEW.parent_kind='consultation' AND parent.command_type='session.consult' AND parent.state='accepted' AND parent.lease_owner IS NULL AND parent.cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_effects f WHERE f.operation_record_id=parent.record_id) AND EXISTS(
+ AND ((NEW.parent_kind='invitation'
+ AND json_extract(NEW.source_json,'$.parent.request.conversation_id')=child.conversation_id
+ AND json_extract(NEW.source_json,'$.parent.request.session_id')=child.session_id
+ AND json_extract(NEW.source_json,'$.target.participant_id')=NEW.target_participant_id
+ AND json_extract(NEW.source_json,'$.target.identity_id')=conn.identity_id
+ AND json_extract(NEW.source_json,'$.target.membership_epoch')=conn.membership_epoch
+ AND json_extract(NEW.source_json,'$.endpoint_id')=NEW.endpoint_id)
+ OR (NEW.parent_kind='consultation' AND child.owner_id=parent.owner_id AND child.tenant_id=parent.tenant_id
+ AND child.conversation_id=parent.conversation_id AND child.session_id=parent.session_id AND parent.command_type='session.consult' AND parent.state='accepted' AND parent.lease_owner IS NULL AND parent.cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_effects f WHERE f.operation_record_id=parent.record_id) AND EXISTS(
  SELECT 1 FROM sip_consultation_reservations r WHERE r.operation_record_id=parent.record_id AND r.connection_id=child.connection_id AND r.credential_id=NEW.caller_credential_id AND r.original_digest=parent.digest
  AND r.policy_json=NEW.policy_json AND r.endpoint_id=NEW.endpoint_id AND r.participant_id=NEW.target_participant_id
  AND json_extract(NEW.source_json,'$.conversation_id')=parent.conversation_id AND json_extract(NEW.source_json,'$.session_id')=parent.session_id

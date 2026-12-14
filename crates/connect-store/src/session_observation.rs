@@ -1,24 +1,17 @@
-//! Dedicated committed metadata readers for the two 100 ms Session pollers.
-//! Reusing connections avoids reparsing the complete SQLite schema each tick.
-//! A connection retains no transaction or grant between calls; each page owns
-//! its original deferred snapshot and later delivery still checks authority.
+//! Committed record notices are consumed after a Store commit signal.
+//! Session lifecycle and grace handling use the resident owner directly.
 use crate::*;
 use std::sync::MutexGuard;
 
 pub(crate) struct Readers {
-    reconnect: Mutex<Connection>,
     lifecycle: Mutex<Connection>,
 }
 impl Readers {
     pub(crate) fn open(database: &Database) -> Result<Self> {
         let timeout = Duration::from_millis(50);
         Ok(Self {
-            reconnect: Mutex::new(database.reader(timeout)?),
             lifecycle: Mutex::new(database.reader(timeout)?),
         })
-    }
-    pub(crate) fn reconnect(&self) -> Result<MutexGuard<'_, Connection>> {
-        Self::take(&self.reconnect)
     }
     pub(crate) fn lifecycle(&self) -> Result<MutexGuard<'_, Connection>> {
         Self::take(&self.lifecycle)

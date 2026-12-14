@@ -238,18 +238,14 @@ fn connection_dependencies(
     intent: &Intent,
     limit: usize,
 ) -> Result<Vec<AuthorityScope>> {
+    crate::runtime_membership::adapters::ready(c, &intent.conversation_id, &intent.session_id)?;
     let mut statement = c.prepare(
-        "SELECT c.id FROM connections c JOIN sessions s ON s.id=c.session_id WHERE c.session_id=?1 AND s.conversation_id=?2 AND c.state NOT IN ('retired','failed','interrupted') ORDER BY c.id LIMIT ?3",
+        "SELECT c.id FROM connections c WHERE c.session_id=?1 AND c.state NOT IN ('retired','failed','interrupted') ORDER BY c.id LIMIT ?2"
     ).map_err(|_|Error::storage())?;
     let ids = statement
-        .query_map(
-            params![
-                intent.session_id,
-                intent.conversation_id,
-                limit.saturating_add(1)
-            ],
-            |row| row.get::<_, String>(0),
-        )
+        .query_map(params![intent.session_id, limit.saturating_add(1)], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
@@ -274,14 +270,11 @@ fn dtmf_scene_scopes(
     c: &Connection,
     intent: &Intent,
 ) -> Result<Vec<AuthorityScope>> {
-    let mut q=c.prepare("SELECT DISTINCT p.identity_id FROM participants p JOIN session_participants sp ON sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE p.conversation_id=?1 AND p.active=1 AND sp.session_id=?2 AND sp.state='present' ORDER BY p.identity_id LIMIT 257").map_err(|_|Error::storage())?;
-    let ids = q
-        .query_map(params![intent.conversation_id, intent.session_id], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    crate::runtime_membership::adapters::ready(c, &intent.conversation_id, &intent.session_id)?;
+    let ids = crate::runtime_membership::adapters::roster(c, &intent.session_id)?
+        .into_iter()
+        .map(|m| m.identity)
+        .collect::<Vec<_>>();
     if ids.len() > 256 {
         return Err(Error::new(
             "capacity-exceeded",
@@ -321,6 +314,12 @@ impl Store {
         {
             return Ok(());
         }
+        let live = crate::runtime_membership::adapters::ready(
+            &c,
+            &wire.conversation_id,
+            &wire.session_id,
+        )?;
+        let roster = crate::runtime_membership::adapters::roster(&c, &wire.session_id)?;
         for selector in wire.payload["subscriptions"]
             .as_array()
             .ok_or_else(Error::forbidden)?
@@ -328,12 +327,11 @@ impl Store {
             let Some(participant) = selector["from_participant"].as_str() else {
                 continue;
             };
-            let source: Option<(String, Option<String>, String, Option<String>)> = c.query_row(
-                "SELECT p.identity_id,pc.capabilities_json,s.media,sc.capabilities_json FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.conversation_id=sp.conversation_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id AND s.conversation_id=sp.conversation_id LEFT JOIN session_presence_capabilities pc ON pc.session_id=sp.session_id AND pc.participant_id=sp.participant_id AND pc.membership_epoch=sp.membership_epoch LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id WHERE sp.conversation_id=?1 AND sp.session_id=?2 AND sp.participant_id=?3 AND sp.state='present' AND s.state IN ('accepted','active')",
-                params![wire.conversation_id, wire.session_id, participant], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-            ).optional().map_err(|_| Error::storage())?;
-            let (identity, answer, media, offer) = source
+            let source = roster
+                .iter()
+                .find(|m| m.participant == participant && live.session.state != "ready")
                 .ok_or_else(|| Error::new("not-found", "Subscription source is unavailable"))?;
+            let identity = source.identity.as_str();
             if !actor.permits_recipient(&identity)
                 || !self.authority_covers(
                     &proof._scopes,
@@ -342,17 +340,15 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            let (Some(answer), Some(offer)) = (answer, offer) else {
+            let (Some(answer), Some(offer)) = (
+                source.accepted.as_deref(),
+                live.session.capabilities_offer.as_ref(),
+            ) else {
                 continue;
             };
-            let answer: serde_json::Value =
-                serde_json::from_str(&answer).map_err(|_| Error::storage())?;
-            let offer: serde_json::Value =
-                serde_json::from_str(&offer).map_err(|_| Error::storage())?;
-            let media: Vec<String> = serde_json::from_str(&media).map_err(|_| Error::storage())?;
             let allows = |kind: &String| {
-                media.contains(kind)
-                    && crate::session_control::supports(&offer, &answer, std::slice::from_ref(kind))
+                live.session.media.contains(kind)
+                    && crate::session_control::supports(offer, answer, std::slice::from_ref(kind))
             };
             let compatible = match selector["kinds"].as_array() {
                 Some(kinds) => kinds

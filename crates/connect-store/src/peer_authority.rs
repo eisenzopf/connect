@@ -18,7 +18,7 @@ pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub use connection_media::{
     ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
-    SessionLifetime, SessionOfferLease,
+    RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
 pub use credential_witness::RuntimeCredentialWitness;
@@ -77,6 +77,7 @@ pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};
 mod read_receipts;
 pub use connection_projection::{OfferAudience, PeerConnectionProjection, PreparedOffer};
+mod session_admission;
 mod session_projection;
 pub(crate) use read_receipts::scopes as read_receipt_scopes;
 pub use session_projection::PeerSessionProjection;
@@ -127,12 +128,14 @@ pub enum PeerCommand {
         session_id: String,
     },
     Binding,
-    SessionInvitationRead(crate::SessionInvitationSource),
-    SessionInvitationCancellationRead(crate::SessionInvitationSource),
-    SessionInvitationRelayRead(crate::SessionInvitationSource),
-    SessionInvitationDecision(crate::SessionInvitationDecisionClaim),
     RecordFetch(crate::records::RecordFetchIntent),
     SessionControl(connect_protocol::session_control::Request),
+    /// The runtime determines the exact visible invitation or lifecycle
+    /// projection. This proof only covers its currently bound participants.
+    RuntimeSessionDelivery {
+        conversation_id: String,
+        identities: Vec<String>,
+    },
     NativeConnectionOffer(connect_protocol::connection_control::OfferIntent),
     NativeStream(connect_protocol::native_streams::Intent),
     SessionDecision(connect_protocol::session_decisions::Request),
@@ -231,8 +234,7 @@ enum OfferAccess {
 }
 
 pub struct PeerAuthorityGuard {
-    pub(crate) invitation_cancellation:
-        Option<Box<crate::session_invitations::cancellations::Delivery>>,
+    session_admission: Option<Box<session_admission::Signed>>,
     offer_issuer: Option<Box<connection_projection::Issuer>>,
     successor: Option<Arc<connection_media::SignedSuccessor>>,
     credential_witness: Option<RuntimeCredentialWitness>,
@@ -291,6 +293,7 @@ impl PeerAuthorityGuard {
         self._owner.current()
             && crate::now() < self.expires_at
             && self.membership.as_ref().is_none_or(|m| m.current())
+            && self.session_admission.as_ref().is_none_or(|s| s.current())
     }
     /// Narrow an admitted proof to its validated source lifetime. This cannot
     /// extend the persisted credential/key deadline or grant another resource.

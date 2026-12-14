@@ -265,7 +265,7 @@ impl Policy {
             {
                 return Err(DispatchError::Authority);
             }
-            runtime
+            let fact=runtime
                 .media
                 .store
                 .record_native_connection_flow(origin, &read, &FlowObservation(observation.clone()))
@@ -277,7 +277,9 @@ impl Policy {
                 && !view.handoff_preparation
                 && !view.publication_suspended
             {
-                runtime.media.project_public_flow(&self.entry);
+                runtime
+                    .media
+                    .project_public_flow(&self.entry, read.expires_at(), fact);
             }
         }
         let owner = self

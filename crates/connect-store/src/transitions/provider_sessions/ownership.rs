@@ -191,8 +191,17 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.revision=?2 AND e.identity_id=?3 AND e.device_id=?4 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6) AND EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?7 AND e.revision=?8 AND e.device_id=?9 AND e.identity_id=?10 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6) AND EXISTS(SELECT 1 FROM sessions s JOIN conversations v ON v.id=s.conversation_id AND v.closed=0 JOIN session_participants a ON a.session_id=s.id JOIN session_participants b ON b.session_id=s.id WHERE s.id=?11 AND s.state IN ('invited','accepted','ready') AND a.participant_id=?12 AND a.membership_epoch=?13 AND a.state IN ('present','invited') AND a.role!='observer' AND b.participant_id=?14 AND b.membership_epoch=?15 AND b.state IN ('present','invited') AND b.role!='observer')",params![origin.policy.assistant_endpoint_id,origin.source.assistant_endpoint_revision,ai.identity_id,origin.source.assistant_device_id,origin.policy.route_reference,route.identity_id,origin.policy.endpoint_id,origin.source.endpoint_revision,origin.source.device_id,phone.identity_id,origin.session_id(),origin.source.caller.participant_id,origin.source.caller.membership_epoch,origin.source.target.participant_id,origin.source.target.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !current {
+        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.revision=?2 AND e.identity_id=?3 AND e.device_id=?4 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6) AND EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?7 AND e.revision=?8 AND e.device_id=?9 AND e.identity_id=?10 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6)",params![origin.policy.assistant_endpoint_id,origin.source.assistant_endpoint_revision,ai.identity_id,origin.source.assistant_device_id,origin.policy.route_reference,route.identity_id,origin.policy.endpoint_id,origin.source.endpoint_revision,origin.source.device_id,phone.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        if !current
+            || !crate::audience::session_runtime(c)?
+                .memberships
+                .provider_duplex(
+                    origin.conversation_id(),
+                    origin.session_id(),
+                    &origin.source.caller,
+                    &origin.source.target,
+                )?
+        {
             return Err(Error::forbidden());
         }
         Ok(true)
@@ -244,28 +253,20 @@ impl Store {
             return Ok(None);
         }
         actor.require("session.invite")?;
-        let receipt =
-            crate::operations::receipts::receipt(&c, &actor.identity_id, &request.operation_id)?
-                .ok_or_else(Error::forbidden)?;
-        crate::operations::receipts::check_receipt_authority(&c, &actor, &receipt, None)?;
-        if receipt.operation
-            != (Operation::SessionControl {
-                request: request.clone(),
-            })
-            || receipt.result.is_err()
-        {
-            return Err(Error::forbidden());
-        }
+        let receipt = crate::runtime_membership::invitation(&c, &actor, request, None)?;
         if !receipt.resources.iter().any(|id| id == target) {
             return Ok(None);
         }
         let member = crate::audience::member(&c, target, &request.conversation_id, true)?;
-        let session_control::Action::Invite { participants, .. } = &request.action else {
+        if !receipt
+            .targets
+            .iter()
+            .any(|(pid, epoch)| pid == &member.participant_id && *epoch == member.membership_epoch)
+        {
             return Ok(None);
-        };
-        Ok(participants
-            .contains(&member.participant_id)
-            .then_some(member.participant_id))
+        }
+        crate::runtime_membership::invitation(&c, &actor, request, Some(&member.participant_id))?;
+        Ok(Some(member.participant_id))
     }
 }
 

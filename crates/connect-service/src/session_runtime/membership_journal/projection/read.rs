@@ -1,0 +1,267 @@
+//! Reads select one immutable receipt or project the current confirmed view.
+//! A stored identity and epoch can only narrow a new admission.
+use super::*;
+use std::sync::atomic::Ordering;
+
+impl Appearance {
+    fn snapshot(&self, directory: &Directory) -> Result<RuntimeRosterMember, Refusal> {
+        let member = match directory.active_member(&self.member.identity) {
+            Ok(current)
+                if self.state != "removed"
+                    && current.participant_id == self.member.participant
+                    && current.identity_id == self.member.identity
+                    && current.membership_epoch == self.member.epoch =>
+            {
+                current
+            }
+            Err(Refusal::Unavailable) => return Err(Refusal::Unavailable),
+            _ if matches!(self.state, "left" | "removed") => MemberView {
+                participant_id: self.member.participant.clone(),
+                identity_id: self.member.identity.clone(),
+                conversation_id: directory.conversation.as_str().into(),
+                kind: self.member.kind.clone(),
+                role: self.member.role.clone(),
+                membership_epoch: self.member.epoch,
+                active: false,
+                removal_reason: None,
+            },
+            _ => return Err(Refusal::StaleEpoch),
+        };
+        Ok(RuntimeRosterMember {
+            invitation: self.invitation.clone(),
+            member,
+            state: self.state.into(),
+            role: self.role.clone(),
+            accepted: self.accepted.clone(),
+        })
+    }
+}
+
+impl Views {
+    /// Metadata lookup for admission only. The caller must check current
+    /// credential scope and obtain the protected result before replying.
+    pub(crate) fn operation(&self, identity: &str, operation: &str) -> Option<OperationRecord> {
+        self.state
+            .read()
+            .ok()?
+            .receipt(identity, operation)
+            .map(|saved| saved.record.clone())
+    }
+
+    fn authorized(
+        &self,
+        directory: &Directory,
+        actor: &Actor,
+        operation: &str,
+    ) -> Result<(Arc<Receipt>, MemberView), Refusal> {
+        if directory.withdrawing.load(Ordering::Acquire) != 0
+            || directory.propagation_failed.load(Ordering::Acquire)
+        {
+            return Err(Refusal::Unavailable);
+        }
+        let identity = actor.identity.as_str();
+        let current = directory.active_member(identity)?;
+        let (receipt, initiator) = {
+            let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+            let receipt = state
+                .receipt(identity, operation)
+                .ok_or(Refusal::Forbidden)?;
+            let live = state
+                .sessions
+                .get(&receipt.key)
+                .ok_or(Refusal::Unavailable)?;
+            if live.conversation_k != directory.conversation_k
+                || live.session.conversation_id != directory.conversation.as_str()
+                || live.session.id
+                    != receipt
+                        .record
+                        .session_id
+                        .as_deref()
+                        .ok_or(Refusal::WrongScope)?
+            {
+                return Err(Refusal::WrongScope);
+            }
+            (receipt.clone(), live.initiator.clone())
+        };
+        if current.identity_id != identity
+            || !current.active
+            || receipt.actor != identity
+            || receipt.key.0 != directory.tenant_k
+            || receipt.participant != current.participant_id
+            || receipt.epoch != current.membership_epoch
+            || (receipt.manager && !actor.admin && !actor.manage_sessions && identity != initiator)
+        {
+            return Err(Refusal::Forbidden);
+        }
+        if let Some((issuer, subject)) = &receipt.source {
+            let source = directory.active_member(issuer)?;
+            if !source.active
+                || source.identity_id != *issuer
+                || subject.as_ref().is_some_and(|(participant, epoch)| {
+                    source.participant_id != *participant || source.membership_epoch != *epoch
+                })
+            {
+                return Err(Refusal::Forbidden);
+            }
+        }
+        Ok((receipt, current))
+    }
+
+    pub(crate) fn authorized_operation(
+        &self,
+        directory: &Directory,
+        actor: &Actor,
+        operation_id: &str,
+    ) -> Result<OperationRecord, Refusal> {
+        self.authorized(directory, actor, operation_id)
+            .map(|(receipt, _)| receipt.record.clone())
+    }
+
+    pub(crate) fn result(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        actor: &Actor,
+        operation_id: &str,
+    ) -> Result<(OperationRecord, PeerSessionProjection), Refusal> {
+        let (receipt, member) = self.authorized(directory, actor, operation_id)?;
+        let key = (directory.tenant_k, session_k);
+        if receipt.key != key {
+            return Err(Refusal::WrongScope);
+        }
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let live = state.sessions.get(&key).ok_or(Refusal::Unavailable)?;
+        let present = live
+            .participants
+            .get(&member.participant_id)
+            .is_some_and(|row| {
+                row.member.epoch == member.membership_epoch
+                    && row.member.identity == member.identity_id
+                    && row.state == "present"
+            });
+        Ok((
+            receipt.record.clone(),
+            PeerSessionProjection {
+                session: self.current(key, live)?,
+                initiator_identity: live.initiator.clone(),
+                conversation_k: directory.conversation_k,
+                conversation_revision: directory.revision(),
+                actor: member,
+                present,
+            },
+        ))
+    }
+
+    fn current(&self, key: Key, live: &Live) -> Result<SessionView, Refusal> {
+        let mut session = live.session.clone();
+        session.is_main = self
+            .mains
+            .read()
+            .map_err(|_| Refusal::Unavailable)?
+            .current(key, live.conversation_k);
+        Ok(session)
+    }
+
+    /// The runtime consumer needs the entire original audience, including
+    /// departures. A missing former member must stay inactive on restart.
+    pub(crate) fn snapshot(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+    ) -> Result<RuntimeRoster, Refusal> {
+        let key = (directory.tenant_k, session_k);
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let live = state.sessions.get(&key).ok_or(Refusal::Unavailable)?;
+        if directory.conversation.as_str() != live.session.conversation_id
+            || directory.conversation_k != live.conversation_k
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let mut members = live
+            .participants
+            .values()
+            .map(|entry| entry.snapshot(directory))
+            .collect::<Result<Vec<_>, _>>()?;
+        members.sort_unstable_by(|a, b| a.member.participant_id.cmp(&b.member.participant_id));
+        if directory.closed && !terminal(&live.session.state) {
+            return Err(Refusal::WrongState);
+        }
+        Ok(RuntimeRoster {
+            closed: directory.closed,
+            codec_policy: live.codec_policy.clone(),
+            record_retention: live.retention.clone(),
+            terminal_reason_code: live.reason_code,
+            record_connections: Vec::new(),
+            counterpart_identity: live.counterpart.clone(),
+            reconnect_deadline: None,
+            session: self.current(key, live)?,
+            initiator_identity: live.initiator.clone(),
+            conversation_k: directory.conversation_k,
+            conversation_revision: directory.revision(),
+            tenant: directory.tenant_name(),
+            members,
+        })
+    }
+
+    pub(crate) fn session(&self, sid: &str) -> Option<SessionView> {
+        let state = self.state.read().ok()?;
+        let key = (*state.names.get(sid)?)?;
+        self.current(key, state.sessions.get(&key)?).ok()
+    }
+
+    /// Called by the lifecycle publisher after an observed state transition
+    /// commits. Only a terminal change advances the topology counter.
+    pub(crate) fn project_lifecycle(
+        &self,
+        sid: &str,
+        expected_topology: u64,
+        state: &str,
+        at_ms: i64,
+        reason: Option<&str>,
+    ) -> Result<SessionView, Refusal> {
+        if !matches!(state, "accepted" | "ready" | "active" | "ended" | "failed") || at_ms <= 0 {
+            return Err(Refusal::InvalidRequest);
+        }
+        let mut index = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let key = index
+            .names
+            .get(sid)
+            .copied()
+            .flatten()
+            .ok_or(Refusal::WrongScope)?;
+        let live = index.sessions.get_mut(&key).ok_or(Refusal::Unavailable)?;
+        if expected_topology != live.session.topology_revision {
+            return Err(Refusal::StaleRevision);
+        }
+        if live.session.state == state {
+            return self.current(key, live);
+        }
+        if terminal(&live.session.state) {
+            return Err(Refusal::Ended);
+        }
+        let revision = live
+            .session
+            .revision
+            .checked_add(1)
+            .ok_or(Refusal::Capacity)?;
+        if terminal(state) {
+            live.session.topology_revision = live
+                .session
+                .topology_revision
+                .checked_add(1)
+                .ok_or(Refusal::Capacity)?;
+            live.session.ended_reason = reason.map(str::to_owned);
+            live.retire();
+            if !self.restoring {
+                self.mains
+                    .write()
+                    .map_err(|_| Refusal::Unavailable)?
+                    .observe(key, live.conversation_k, false, true);
+            }
+        }
+        live.session.state = state.into();
+        live.session.updated_at = at_ms / 1000;
+        live.session.revision = revision;
+        self.current(key, live)
+    }
+}

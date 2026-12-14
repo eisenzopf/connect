@@ -5,7 +5,6 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Usage {
     events: u64,
-    pub(super) facts: u64,
 }
 
 impl Book {
@@ -17,18 +16,16 @@ impl Book {
         {
             return Err(durable::Error::Storage);
         }
-        let (used, facts): (u64, u64) = c
+        let used: u64 = c
             .prepare_cached(
-                "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events),
-                    (SELECT COUNT(*) FROM session_participant_facts)",
+                "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
             )
-            .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+            .and_then(|mut s| s.query_row([], |r| r.get(0)))
             .map_err(|_| durable::Error::Storage)?;
         let legacy =
             crate::tasks::budget::outstanding_journal(c).map_err(|_| durable::Error::Storage)?;
         Ok(Usage {
             events: used.checked_add(legacy).ok_or(durable::Error::Busy)?,
-            facts,
         })
     }
 }
@@ -96,7 +93,6 @@ impl Totals {
     ) -> durable::Result<()> {
         let mandatory = self
             .charged
-            .events
             .checked_sub(self.covered)
             .ok_or(durable::Error::Storage)?;
         let available = limit

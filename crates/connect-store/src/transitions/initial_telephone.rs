@@ -269,19 +269,8 @@ fn source(
     if !session_control::media(medium)?.iter().any(|v| v == "audio") {
         return Err(Error::forbidden());
     }
-    let saved =
-        crate::operations::receipts::receipt(c, &caller.identity_id, &request.operation_id)?
-            .ok_or_else(Error::forbidden)?;
-    crate::operations::receipts::check_receipt_authority(c, caller, &saved, None)?;
-    if saved.operation
-        != (Operation::SessionControl {
-            request: request.clone(),
-        })
-        || saved.result.is_err()
-    {
-        return Err(Error::forbidden());
-    }
-    let parent:String=c.query_row("SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id=?2 AND state='completed'",params![caller.identity_id,request.operation_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+    let saved = crate::runtime_membership::invitation(c, caller, request, Some(target))?;
+    let parent = saved.record_id.clone();
     let own = crate::audience::member(c, &caller.identity_id, &request.conversation_id, true)?;
     let identity: String = c
         .query_row(
@@ -294,9 +283,25 @@ fn source(
     if target.identity_id == caller.identity_id || !saved.resources.contains(&identity) {
         return Err(Error::forbidden());
     }
-    crate::session_gateways::original_target(c, store, caller, request, &target, policy)?;
-    let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants p JOIN sessions s ON s.id=p.session_id JOIN conversations v ON v.id=s.conversation_id WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state IN ('invited','present') AND s.state IN ('invited','accepted','ready') AND v.closed=0)",params![request.session_id,target.participant_id,target.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !present {
+    crate::session_gateways::runtime::original(
+        c,
+        store,
+        request,
+        &target,
+        policy,
+        saved.gateway_digest.as_deref(),
+    )?;
+    let live = crate::runtime_membership::adapters::live(c, &request.session_id)?;
+    if live.session.conversation_id != request.conversation_id
+        || !matches!(
+            live.session.state.as_str(),
+            "invited" | "accepted" | "ready" | "active"
+        )
+        || !saved
+            .targets
+            .iter()
+            .any(|(pid, epoch)| pid == &target.participant_id && *epoch == target.membership_epoch)
+    {
         return Err(Error::forbidden());
     }
     let ep = actor_from_connection(c, &policy.endpoint_credential_id)?;
@@ -312,7 +317,7 @@ fn source(
         return Err(Error::forbidden());
     }
     let mut audience = vec![];
-    for identity in saved.resources {
+    for identity in &saved.resources {
         if !ep.permits_recipient(&identity) || !route.permits_recipient(&identity) {
             return Err(Error::forbidden());
         }
@@ -389,8 +394,27 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
     if kind == "consultation" {
         return authority::read(c, actor, &rows::by_record(c, &parent)?);
     }
-    let saved = crate::operations::receipts::by_record(c, &parent)?;
-    crate::operations::receipts::check_receipt_authority(c, actor, &saved, None)
+    let raw: String = crate::authority_facts::one(
+        c,
+        "SELECT source_json FROM initial_telephone_operations WHERE operation_record_id=?1",
+        params![row.record.record_id],
+        |r| r.get(0),
+    )?;
+    let source: InitialTelephoneSource =
+        serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+    let InitialTelephoneParent::Invitation { request, .. } = &source.parent else {
+        return Err(Error::forbidden());
+    };
+    let saved = crate::runtime_membership::invitation(
+        c,
+        actor,
+        request,
+        Some(&source.target.participant_id),
+    )?;
+    if saved.record_id != parent {
+        return Err(Error::forbidden());
+    }
+    Ok(())
 }
 impl Store {
     /// Derive a private child operation from the exact successful caller invite.

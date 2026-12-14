@@ -52,10 +52,72 @@ pub(super) fn page(
     actor: &Actor,
     cid: &str,
     epoch: u64,
+    after: Through,
+    maximum: Through,
+    size: usize,
+) -> Result<(Vec<JournalEvent>, Through, bool)> {
+    let mut legacy = ordinary(c, actor, cid, epoch, after.journal, maximum.journal, size)?
+        .into_iter()
+        .peekable();
+    let mut sessions =
+        session_inbox::events(c, actor, cid, epoch, after.session, maximum.session, size)?
+            .into_iter()
+            .peekable();
+    let mut events = Vec::new();
+    let mut bytes = 0;
+    let mut through = after;
+    loop {
+        // Merge just the heads, preserving causal order within each stream
+        // even when wall clocks move backwards. Never consume a hidden tail
+        // of the other stream when an event or byte limit stops the page.
+        let session = match (legacy.peek(), sessions.peek()) {
+            (None, None) => return Ok((events, maximum, false)),
+            (Some(_), None) => false,
+            (None, Some(_)) => true,
+            (Some((_, a)), Some((_, b))) => b.observed_at <= a.observed_at,
+        };
+        if events.len() == size {
+            return Ok((events, through, true));
+        }
+        let mut next = through;
+        let (sequence, mut event) = if session {
+            sessions.next()
+        } else {
+            legacy.next()
+        }
+        .ok_or_else(Error::storage)?;
+        if session {
+            next.session = sequence;
+        } else {
+            next.journal = sequence;
+        }
+        event.cursor = position(c, actor, cid, epoch, next)?;
+        bytes += serde_json::to_vec(&event)
+            .map_err(|_| Error::storage())?
+            .len();
+        if bytes > connect_protocol::MAX_PAGE_BYTES - 8192 {
+            if events.is_empty() {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Journal event exceeds encoded byte budget",
+                ));
+            }
+            return Ok((events, through, true));
+        }
+        through = next;
+        events.push(event);
+    }
+}
+
+fn ordinary(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    epoch: u64,
     after: i64,
     maximum: i64,
     size: usize,
-) -> Result<(Vec<JournalEvent>, i64, bool)> {
+) -> Result<Vec<(i64, JournalEvent)>> {
     let mut statement=c.prepare(&format!("SELECT sequence,id,kind,message_id,call_json,session_json,artifact_json,data_json,resource_revision,operation_record_id,observed_at,source_kind,source_id,recipient_participant_id,recipient_epoch,source_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND conversation_id=?3 AND sequence<=?5 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(source_owner,'*'))) AND {} ORDER BY sequence",audience::journal_scope(4))).map_err(|_|Error::storage())?;
     let rows = statement
         .query_map(
@@ -89,34 +151,21 @@ pub(super) fn page(
         )
         .map_err(|_| Error::storage())?;
     let mut events = vec![];
-    let mut through = after;
     let mut bytes = 0;
     for row in rows {
         let row = row.map_err(|_| Error::storage())?;
         let sequence = row.sequence;
-        // Projection applies every capability/source check before counting a
-        // delivered row. Hidden compound/operation rows consume no public limit.
-        let Some(event) = project(c, actor, cid, epoch, row)? else {
-            through = sequence;
-            continue;
-        };
-        let length = serde_json::to_vec(&event)
-            .map_err(|_| Error::storage())?
-            .len();
-        if events.len() == size || bytes + length > connect_protocol::MAX_PAGE_BYTES - 8192 {
-            if events.is_empty() {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Journal event exceeds encoded byte budget",
-                ));
+        if let Some(event) = project(c, actor, cid, epoch, row)? {
+            bytes += serde_json::to_vec(&event)
+                .map_err(|_| Error::storage())?
+                .len();
+            events.push((sequence, event));
+            if events.len() > size || bytes > connect_protocol::MAX_PAGE_BYTES {
+                break;
             }
-            return Ok((events, through, true));
         }
-        bytes += length;
-        through = sequence;
-        events.push(event);
     }
-    Ok((events, maximum, false))
+    Ok(events)
 }
 fn project(
     c: &Connection,
@@ -333,7 +382,12 @@ fn project(
                     .is_some_and(crate::runtime_journal::offer::scoped_command)
                 {
                     crate::runtime_journal::offer::visible(
-                        c, actor, cid, &row.participant, epoch, &data,
+                        c,
+                        actor,
+                        cid,
+                        &row.participant,
+                        epoch,
+                        &data,
                     )?
                 } else {
                     crate::runtime_journal::visible(actor, &data)
@@ -446,21 +500,25 @@ fn project(
             return Err(Error::storage());
         }
         session_id = Some(session.id.clone());
-        match terminal_fact(
-            c,
-            cid,
-            &session.id,
-            &row.kind,
-            row.revision,
-            row.observed_at,
-        )? {
-            Some(fact) if session.state == "ended" => {
-                if fact.session != session {
-                    return Err(Error::storage());
-                }
-                JournalData::SessionEnded(fact)
+        if session.state == "ended" {
+            let Some(fact) = terminal_fact(
+                c,
+                actor,
+                cid,
+                &session.id,
+                &row.kind,
+                row.revision,
+                row.observed_at,
+            )?
+            else {
+                return Ok(None);
+            };
+            if fact.session != session {
+                return Err(Error::storage());
             }
-            _ => JournalData::SessionControl(session),
+            JournalData::SessionEnded(fact)
+        } else {
+            JournalData::SessionControl(session)
         }
     } else if let Some(receipt) = data.get("receipt") {
         if !actor.permits("history") {
@@ -484,16 +542,22 @@ fn project(
             return Ok(None);
         }
         session_id = Some(session.id.clone());
-        match terminal_fact(
-            c,
-            cid,
-            &session.id,
-            &row.kind,
-            row.revision,
-            row.observed_at,
-        )? {
-            Some(fact) if session.state == "ended" => JournalData::SessionEnded(fact),
-            _ => JournalData::Session(session),
+        if session.state == "ended" {
+            let Some(fact) = terminal_fact(
+                c,
+                actor,
+                cid,
+                &session.id,
+                &row.kind,
+                row.revision,
+                row.observed_at,
+            )?
+            else {
+                return Ok(None);
+            };
+            JournalData::SessionEnded(fact)
+        } else {
+            JournalData::Session(session)
         }
     } else if let Some(raw) = row.artifact {
         if !actor.permits("artifact_get") {
@@ -557,7 +621,7 @@ fn project(
     }
     Ok(Some(JournalEvent {
         event_id: row.id.clone(),
-        cursor: position(c, actor, cid, epoch, row.sequence)?,
+        cursor: String::new(),
         conversation_id: cid.into(),
         session_id,
         connection_id,
@@ -579,36 +643,37 @@ fn content_kind(value: &str) -> Option<ContentKind> {
     serde_json::from_value(serde_json::Value::String(value.into())).ok()
 }
 
+// The source is the confirmed SessionEnd or grace-expiry receipt. A stale
+// journal row cannot manufacture a terminal reason or widen its audience.
 fn terminal_fact(
     c: &Connection,
+    actor: &Actor,
     cid: &str,
     sid: &str,
     kind: &str,
     revision: u64,
     observed_at: i64,
 ) -> Result<Option<connect_protocol::events::SessionEnded>> {
-    use rusqlite::OptionalExtension;
-    let value:Option<String>=c.query_row("SELECT fact_json FROM session_terminal_facts WHERE conversation_id=?1 AND session_id=?2 AND journal_kind=?3 AND resource_revision=?4",params![cid,sid,kind,revision],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    value
-        .map(|json| {
-            let fact: connect_protocol::events::SessionEnded =
-                serde_json::from_str(&json).map_err(|_| Error::storage())?;
-            if fact.session.id != sid
-                || fact.session.conversation_id != cid
-                || fact.session.state != "ended"
-                || fact.session.revision != revision
-                || fact.ended_at <= 0
-                || fact.ended_at > observed_at
-                || fact.reason_code > 65535
-                || fact.reason.len() > 512
-                || fact.reason.chars().any(char::is_control)
-                || fact.by_participant.is_some() != fact.by_membership_epoch.is_some()
-            {
-                return Err(Error::storage());
-            }
-            Ok(fact)
-        })
-        .transpose()
+    if !matches!(kind, "session_control" | "session_ended") {
+        return Ok(None);
+    }
+    let fact = match crate::session_terminal_lifecycle::read(c, actor, cid, sid) {
+        Ok(value) => value,
+        Err(e) if e.code == "forbidden" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if fact.session.state != "ended"
+        || fact.session.revision != revision
+        || fact.ended_at <= 0
+        || fact.ended_at > observed_at
+        || fact.reason_code > 65535
+        || fact.reason.len() > 512
+        || fact.reason.chars().any(char::is_control)
+        || fact.by_participant.is_some() != fact.by_membership_epoch.is_some()
+    {
+        return Err(Error::storage());
+    }
+    Ok(Some(fact))
 }
 
 #[cfg(test)]

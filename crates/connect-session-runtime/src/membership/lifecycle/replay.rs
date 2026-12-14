@@ -11,6 +11,8 @@ pub(super) enum Verb {
     Cancel,
     Leave,
     SetRole,
+    Parameters,
+    ConfirmTopology,
     End,
 }
 
@@ -30,7 +32,10 @@ impl<'a> Command<'a> {
             actor,
             verb,
             pending: None,
-            requires_manager: matches!(verb, Verb::Invite | Verb::Cancel | Verb::SetRole),
+            requires_manager: matches!(
+                verb,
+                Verb::Invite | Verb::Cancel | Verb::SetRole | Verb::Parameters
+            ),
         }
     }
 }

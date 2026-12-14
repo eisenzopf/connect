@@ -178,16 +178,24 @@ pub(in super::super) fn capture_publication(
         }
         rows.push(Transition::new(c, Some(&source), Some(&retired))?);
     }
-    let session = row_snapshot(c, Table::Sessions, &[id(&snapshot.session_id)])?
-        .ok_or_else(Error::forbidden)?;
-    let revision = integer(&session, "topology_revision")?;
-    if revision >= 9_007_199_254_740_990 {
+    let topology = next_topology(
+        c,
+        &operation,
+        &source,
+        &snapshot.conversation_id,
+        &snapshot.session_id,
+    )?;
+    let outcome: serde_json::Value =
+        serde_json::from_str(result_json).map_err(|_| Error::forbidden())?;
+    if outcome["session_revision"].as_u64() != Some(topology)
+        || outcome["connection_id"].as_str() != Some(snapshot.connection_id.as_str())
+        || outcome["participant_id"].as_str() != Some(snapshot.participant_id.as_str())
+        || outcome["membership_epoch"].as_u64() != Some(snapshot.membership_epoch)
+        || outcome["generation"].as_u64() != Some(snapshot.generation)
+        || outcome["replaces"].as_str() != Some(snapshot.source_connection_id.as_str())
+    {
         return Err(Error::forbidden());
     }
-    let mut next_session = session.clone();
-    next_session.set("topology_revision", Value::Integer(revision + 1))?;
-    next_session.set("updated_at", at.clone())?;
-    rows.push(Transition::new(c, Some(&session), Some(&next_session))?);
 
     let mut next_operation = operation.clone();
     if text(&operation, "state")? == "preparing" {
@@ -236,18 +244,6 @@ pub(in super::super) fn capture_publication(
         ],
     )?;
     rows.push(Transition::new(c, None, Some(&lifetime))?);
-    if let Some(previous) = row_snapshot(
-        c,
-        Table::SessionReconnectBoundaries,
-        &[id(&snapshot.session_id)],
-    )? {
-        if previous.get("lost_at_millis")? != &Value::Null {
-            let mut connected = previous.clone();
-            connected.set("lost_at_millis", Value::Null)?;
-            connected.set("deadline_millis", Value::Null)?;
-            rows.push(Transition::new(c, Some(&previous), Some(&connected))?);
-        }
-    }
     Ok((key, Capture { rows, until: None }))
 }
 

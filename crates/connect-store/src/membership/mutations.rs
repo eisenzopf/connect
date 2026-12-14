@@ -24,8 +24,8 @@ fn participant(c: &Connection, cid: &str, id: &str) -> Result<MemberView> {
 }
 pub(crate) fn stop_presence(c: &Connection, member: &MemberView) -> Result<()> {
     c.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE participant_id=?1 AND membership_epoch=?2 AND state NOT IN ('retired','failed')",params![member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
-    c.execute("UPDATE session_participants SET state='removed' WHERE participant_id=?1 AND membership_epoch=?2 AND state NOT IN ('left','removed')",params![member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
-    c.execute("UPDATE session_bindings SET state='ended',updated_at=?3 WHERE participant_id=?1 AND session_id IN (SELECT id FROM sessions WHERE conversation_id=?2)",params![member.identity_id,member.conversation_id,now()]).map_err(|_|Error::storage())?;
+    // The authority change fences the appearance before visibility. Its
+    // directory observer owns the journal withdrawal and media teardown.
     c.execute("UPDATE membership_invitations SET state='cancelled' WHERE conversation_id=?1 AND inviter_id=?2 AND state='pending'",params![member.conversation_id,member.identity_id]).map_err(|_|Error::storage())?;
     Ok(())
 }
@@ -276,30 +276,6 @@ pub(super) fn apply(
             )
             .map_err(|_| Error::storage())?;
             stop_presence(c, &member)?;
-            let mut sessions=c.prepare("SELECT session_id FROM session_connected_presence WHERE participant_id=?1 AND membership_epoch=?2 AND state='joined'").map_err(|_|Error::storage())?;
-            let ids = sessions
-                .query_map(
-                    params![member.participant_id, member.membership_epoch],
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(|_| Error::storage())?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::storage())?;
-            let why = if matches!(request.change, MembershipAction::Leave {}) {
-                "explicit-leave"
-            } else {
-                "kicked"
-            };
-            for sid in ids {
-                crate::session_participant_lifecycle::reconcile(
-                    c,
-                    store,
-                    cid,
-                    &sid,
-                    Some((&member.participant_id, why)),
-                )?;
-            }
-
             let mut removed = member;
             removed.active = false;
             removed.removal_reason = match &request.change {

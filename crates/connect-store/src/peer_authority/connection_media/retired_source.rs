@@ -55,9 +55,25 @@ pub(super) fn authority(
     {
         return Err(Error::forbidden());
     }
-    let role:Option<String>=c.query_row("SELECT sp.role FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch JOIN sessions s ON s.id=sp.session_id AND s.conversation_id=?4 WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present' AND s.state IN ('accepted','ready','active') AND s.topology_revision=?5",params![origin.session_id(),origin.participant_id(),origin.membership_epoch(),origin.conversation_id(),original.request().expected_revision],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let view = crate::runtime_membership::adapters::ready(
+        c,
+        origin.conversation_id(),
+        origin.session_id(),
+    )?;
+    let current = crate::runtime_membership::adapters::require(
+        c,
+        origin.session_id(),
+        origin.participant_id(),
+        origin.membership_epoch(),
+    )?;
+    if view.session.topology_revision != original.request().expected_revision
+        || current.accepted.is_none()
+        || current.identity != meta.actor.identity_id
+    {
+        return Err(Error::forbidden());
+    }
     let expected_role = plan["source_role"].as_str().ok_or_else(Error::forbidden)?;
-    if role.as_deref() != Some(expected_role) {
+    if current.role != expected_role {
         return Err(Error::forbidden());
     }
     let endpoint:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.device_id=?3 AND e.verification_state='verified')",params![origin.endpoint_id,meta.actor.identity_id,origin.binding.device.id],|r|r.get(0)).map_err(|_|Error::storage())?;

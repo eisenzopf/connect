@@ -20,6 +20,16 @@ use tokio::{sync::oneshot, time::Instant};
 
 #[path = "membership_journal/catalog.rs"]
 mod catalog;
+#[path = "membership_journal/delivery.rs"]
+pub(crate) mod delivery;
+#[path = "membership_journal/host.rs"]
+pub(crate) mod host;
+#[path = "membership_journal/projection.rs"]
+pub(crate) mod projection;
+#[path = "membership_journal/routed.rs"]
+mod routed;
+#[path = "membership_journal/topology.rs"]
+mod topology;
 pub(crate) use catalog::Catalog;
 
 #[path = "membership_journal/grants.rs"]
@@ -40,6 +50,7 @@ const SUBJECT_SESSION: i64 = 7;
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq, Debug)]
 pub(crate) struct Member {
     pub principal: i64,
+    pub kind: connect_protocol::provisioning::IdentityKind,
     pub identity: String,
     pub participant: String,
     pub epoch: u64,
@@ -50,6 +61,11 @@ pub(crate) struct Member {
 /// All aliases share one map, so an ambiguous spelling cannot pick a target.
 pub(crate) struct Directory {
     pub tenant_k: i64,
+    revoked: std::sync::RwLock<std::collections::HashSet<String>>,
+    tenant_label: String,
+    history: HashMap<String, Vec<Member>>,
+    conversation_revision: u64,
+    closed: bool,
     pub conversation_k: i64,
     pub conversation: ConversationId,
     pub tenant: TenantId,
@@ -73,7 +89,7 @@ impl Directory {
     ) -> Result<Self, Refusal> {
         let mut members = HashMap::new();
         let mut keys = std::collections::HashSet::new();
-        if tenant_k <= 0 || conversation_k <= 0 || rows.is_empty() {
+        if tenant_k <= 0 || conversation_k <= 0 {
             return Err(Refusal::WrongScope);
         }
         let mut owner = Conversation::restore(
@@ -109,10 +125,13 @@ impl Directory {
                 }
             }
         }
-        if owner.participant_of(&owner_id).is_none() {
-            return Err(Refusal::WrongScope);
-        }
+
         Ok(Self {
+            revoked: Default::default(),
+            tenant_label: tenant.as_str().to_owned(),
+            history: HashMap::new(),
+            conversation_revision: revision,
+            closed: false,
             owner: Arc::new(Mutex::new(owner)),
             generation: AtomicU64::new(1),
             withdrawing: AtomicU64::new(0),
@@ -126,6 +145,36 @@ impl Directory {
         })
     }
 
+    pub fn tenant_name(&self) -> String {
+        self.tenant_label.clone()
+    }
+    pub fn revision(&self) -> u64 {
+        self.conversation_revision
+    }
+    pub fn active_member(
+        &self,
+        alias: &str,
+    ) -> Result<connect_protocol::membership::MemberView, Refusal> {
+        let row = self.member(alias)?;
+        if self
+            .revoked
+            .read()
+            .map_err(|_| Refusal::Unavailable)?
+            .contains(&row.identity)
+        {
+            return Err(Refusal::StaleEpoch);
+        }
+        Ok(connect_protocol::membership::MemberView {
+            participant_id: row.participant.clone(),
+            identity_id: row.identity.clone(),
+            membership_epoch: row.epoch,
+            kind: row.kind.clone(),
+            conversation_id: self.conversation.as_str().into(),
+            role: row.role.clone(),
+            active: true,
+            removal_reason: None,
+        })
+    }
     fn member(&self, key: &str) -> Result<&Member, Refusal> {
         self.members
             .get(key)
@@ -147,6 +196,7 @@ impl Directory {
 
 /// The service assigns the installation's stable numeric Session key.
 /// An authenticated issuer, deadline and generation guard travel together.
+#[derive(Clone)]
 pub(crate) struct Admission {
     pub actor: Actor,
     pub session_k: i64,
@@ -155,21 +205,36 @@ pub(crate) struct Admission {
     pub occurred_ms: i64,
     pub initial: bool,
     pub pending: Option<PendingInvitation>,
+    pub original_request: Option<Request>,
+    pub gateway_digest: Option<String>,
+    pub record_retention: Option<connect_protocol::record_retention::Policy>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reconnect_grace_ms: Option<u64>,
     tenant: String,
     request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_request: Option<Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gateway_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_retention: Option<connect_protocol::record_retention::Policy>,
     issuer: Member,
     admin: bool,
     manage_sessions: bool,
     initial: bool,
+    terminal: bool,
     base_revision: u64,
     revision: u64,
     // Frozen resolved targets, not a copy of the entire active directory.
     targets: Vec<Member>,
+    // Read-only history shares never enter the roster or confer an issuer grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<Member>,
 }
 
 #[derive(Debug)]
@@ -183,8 +248,14 @@ type Gate = dyn Fn(&SessionId, &mut dyn FnMut() -> Result<SlotRef, Refusal>) -> 
     + Sync;
 
 enum Stage {
-    Replay(u64),
-    Append(SlotRef, MembershipStamp, Fact, Vec<(ParticipantId, u64)>),
+    Replay(SlotRef, u64),
+    Append(
+        SlotRef,
+        MembershipStamp,
+        Fact,
+        Box<Body>,
+        connect_session_runtime::membership::Intent,
+    ),
 }
 
 /// A pure owner turn can be used on the ordered reader during activation.
@@ -197,6 +268,9 @@ struct Turn {
 
 pub(crate) struct Writer {
     pub catalog: Arc<Catalog>,
+    pub delivery: Arc<delivery::DeliveryIndex>,
+    pub views: Arc<projection::Views>,
+    pub host: Arc<host::Host>,
     pub bindings: Mutex<Catalog>,
     pub gate: Arc<Gate>,
     pub runtime: Arc<Runtime>,
@@ -207,6 +281,45 @@ pub(crate) struct Writer {
 
 fn tick(clock: Instant) -> u64 {
     clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+}
+
+fn check_policy(
+    proposal: &projection::Proposal,
+    request: &Request,
+    intent: &connect_session_runtime::membership::Intent,
+) -> Result<(), Refusal> {
+    if !matches!(
+        request.action,
+        Action::Upgrade { .. } | Action::Renegotiate { .. }
+    ) {
+        return Ok(());
+    }
+    use connect_orchestration::typed::connection_selection::{
+        step, Event, GuardValues, SessionEngagement, SessionUpdate, State,
+    };
+    let (_, row) = step(
+        State {
+            session_engagement: SessionEngagement::Active,
+            session_update: SessionUpdate::Preparing,
+            ..Default::default()
+        },
+        Event::SessionUpdateApplied,
+        &GuardValues {
+            event_custody_matches_fact_custody: request.operation_id == intent.original.as_str()
+                && intent
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.as_str() == request.session_id)
+                && request.conversation_id == intent.conversation.as_str(),
+            event_applied_witness: proposal.prepared(request, intent),
+            ..Default::default()
+        },
+    )
+    .map_err(|_| Refusal::WrongState)?;
+    if row.effects != [connect_orchestration::Effect::JournalRecordSessionUpdate] {
+        return Err(Refusal::WrongState);
+    }
+    Ok(())
 }
 
 impl Admission {
@@ -290,9 +403,17 @@ impl Admission {
                 target: id(participant_id)?,
                 role: Role::new(role).map_err(|_| Refusal::InvalidRequest)?,
             },
-            Action::Upgrade { .. } | Action::Renegotiate { .. } | Action::End { .. } => {
-                return Err(Refusal::InvalidRequest)
-            }
+            Action::End {
+                reason_code,
+                reason,
+            } => MembershipAction::End {
+                reason_code: (*reason_code)
+                    .try_into()
+                    .map_err(|_| Refusal::InvalidRequest)?,
+                reason: reason.clone(),
+            },
+            Action::Upgrade { .. } => MembershipAction::Parameters { codec: false },
+            Action::Renegotiate { .. } => MembershipAction::Parameters { codec: true },
         };
         Ok((action, targets))
     }
@@ -337,7 +458,9 @@ impl Writer {
         let deadline = admission.deadline;
         let directory = admission.directory.clone();
         let generation = directory.generation.load(MemoryOrder::Acquire);
-        if directory.withdrawing.load(MemoryOrder::Acquire) != 0 {
+        if directory.withdrawing.load(MemoryOrder::Acquire) != 0
+            || directory.propagation_failed.load(MemoryOrder::Acquire)
+        {
             return Err(Refusal::Unavailable);
         }
         // Shared by ordinary requests, including after cancellation. Only
@@ -351,6 +474,7 @@ impl Writer {
         let address = SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
         self.activate_if_cold(&admission, &address, generation)
             .await?;
+        let retained = admission.clone();
         let admitted = directory.clone();
         let current =
             move || current() && admitted.generation.load(MemoryOrder::Acquire) == generation;
@@ -358,7 +482,8 @@ impl Writer {
             .turn()
             .stage(&self.runtime, admission, request, Some(self))?
         {
-            Stage::Replay(revision) => {
+            Stage::Replay(slot, revision) => {
+                self.host.retire_if_complete(slot);
                 if !current() {
                     return Err(Refusal::Forbidden);
                 }
@@ -367,7 +492,27 @@ impl Writer {
                 }
                 Ok(Outcome::Replay { revision })
             }
-            Stage::Append(slot, stamp, fact, introduced) => {
+            Stage::Append(slot, stamp, fact, body, intent) => {
+                let proposal = self
+                    .views
+                    .stage(&retained, &body.request, &intent)
+                    .and_then(|proposal| {
+                        check_policy(&proposal, &body.request, &intent)?;
+                        Ok(proposal)
+                    })
+                    .inspect_err(|_| {
+                        let _ = self.runtime.finish_membership(
+                            &stamp,
+                            tick(self.clock),
+                            MembershipWrite::RolledBack,
+                        );
+                    })?;
+                let introduced = grants::introduced(intent.fact);
+                let views = self.views.clone();
+                let delivery = self.delivery.clone();
+                let host = self.host.clone();
+                let session_k = retained.session_k;
+                let occurred_ms = retained.occurred_ms;
                 let held = grants::Grants::acquire(&directory, &address, &introduced).inspect_err(
                     |_| {
                         let _ = self.runtime.finish_membership(
@@ -377,11 +522,45 @@ impl Writer {
                         );
                     },
                 )?;
-                receipt::submit(self, slot, stamp, fact, current, move |slot, decision| {
-                    held.committed(&decision.releases);
-                    drop(in_flight);
-                    publish(slot, decision)
-                })
+                if host.installed() && matches!(body.request.action, Action::End { .. }) {
+                    host.join_end(slot, &stamp, &retained, &body.request)
+                        .await
+                        .inspect_err(|_| {
+                            let _ = self.runtime.finish_membership(
+                                &stamp,
+                                tick(self.clock),
+                                MembershipWrite::RolledBack,
+                            );
+                        })?;
+                }
+                receipt::submit(
+                    self,
+                    slot,
+                    stamp,
+                    fact,
+                    current,
+                    move |slot, decision, seq| {
+                        held.committed(&decision.releases);
+                        let result = (|| {
+                            views.commit(proposal, seq)?;
+                            host.publish(&views, &directory, session_k)?;
+                            delivery.apply(&directory, &body, &decision, &views, occurred_ms)?;
+                            Ok(())
+                        })();
+                        if result.is_err() {
+                            directory
+                                .propagation_failed
+                                .store(true, MemoryOrder::Release);
+                        }
+                        drop(in_flight);
+                        drop(host.publication());
+                        publish(slot, decision);
+                        if body.terminal && result.is_ok() {
+                            host.retire_if_complete(slot);
+                        }
+                        result
+                    },
+                )
                 .await
             }
         }
@@ -459,6 +638,8 @@ impl Turn {
         )?;
         let bytes = serde_jcs::to_vec(&(
             &request,
+            &admission.original_request,
+            &admission.gateway_digest,
             dir.tenant.as_str(),
             issuer.principal,
             issuer.epoch,
@@ -480,17 +661,45 @@ impl Turn {
             },
         };
         let (stamp, intent) = match runtime.stage_membership(slot, tick(self.clock), draft)? {
-            MembershipStage::Replay { revision } => return Ok(Stage::Replay(revision)),
+            MembershipStage::Replay { revision } => return Ok(Stage::Replay(slot, revision)),
             MembershipStage::Write { stamp, intent } => (stamp, intent),
         };
         let revision = intent.revision;
-        let build = || -> Result<Fact, Refusal> {
+        let build = || -> Result<(Fact, Box<Body>), Refusal> {
             let phase = Phase::Immediate {
                 mutation_id: request.operation_id.clone(),
                 digest,
             };
-            let deliveries = recipients(dir, &stamp)?;
-            let body = serde_jcs::to_vec(&Body {
+            let mut deliveries = recipients(dir, &stamp)?;
+            let mut seen: std::collections::HashSet<i64> =
+                deliveries.iter().map(|d| d.recipient_k).collect();
+            let mut shared = Vec::new();
+            for reader in dir.history.get(&request.session_id).into_iter().flatten() {
+                if !seen.insert(reader.principal) {
+                    continue;
+                }
+                deliveries.push(Delivery {
+                    recipient_k: reader.principal,
+                    membership_epoch: Some(
+                        reader
+                            .epoch
+                            .try_into()
+                            .map_err(|_| Refusal::InvalidRequest)?,
+                    ),
+                    projection: 2,
+                });
+                shared.push(reader.clone());
+            }
+            let data = Box::new(Body {
+                shared,
+                reconnect_grace_ms: admission.initial.then_some(self.limits.reconnect_grace_ms),
+                original_request: admission.original_request.clone(),
+                gateway_digest: admission.gateway_digest.clone(),
+                record_retention: admission
+                    .record_retention
+                    .clone()
+                    .filter(|_| projection::is_terminal(&intent)),
+                terminal: projection::is_terminal(&intent),
                 tenant: dir.tenant.as_str().to_owned(),
                 request,
                 issuer: issuer.clone(),
@@ -500,33 +709,31 @@ impl Turn {
                 manage_sessions: admission.actor.manage_sessions,
                 base_revision: intent.base_revision,
                 revision,
-            })
-            .map_err(|_| Refusal::InvalidRequest)?;
-            Ok(Fact {
-                tenant_k: dir.tenant_k,
-                conversation_k: Some(dir.conversation_k),
-                session_k: Some(admission.session_k),
-                subject_kind: SUBJECT_SESSION,
-                subject_k: admission.session_k,
-                actor_k: issuer.principal,
-                revision: Some(revision.try_into().map_err(|_| Refusal::InvalidRequest)?),
-                occurred_ms: admission.occurred_ms,
-                phase,
-                body,
-                deliveries,
-            })
+            });
+            let body = serde_jcs::to_vec(&data).map_err(|_| Refusal::InvalidRequest)?;
+            Ok((
+                Fact {
+                    tenant_k: dir.tenant_k,
+                    conversation_k: Some(dir.conversation_k),
+                    session_k: Some(admission.session_k),
+                    subject_kind: SUBJECT_SESSION,
+                    subject_k: admission.session_k,
+                    actor_k: issuer.principal,
+                    revision: Some(revision.try_into().map_err(|_| Refusal::InvalidRequest)?),
+                    occurred_ms: admission.occurred_ms,
+                    phase,
+                    body,
+                    deliveries,
+                },
+                data,
+            ))
         };
         let rollback = || {
             let _ =
                 runtime.finish_membership(&stamp, tick(self.clock), MembershipWrite::RolledBack);
         };
-        let fact = build().inspect_err(|_| rollback())?;
-        Ok(Stage::Append(
-            slot,
-            stamp,
-            fact,
-            grants::introduced(intent.fact),
-        ))
+        let (fact, body) = build().inspect_err(|_| rollback())?;
+        Ok(Stage::Append(slot, stamp, fact, body, intent))
     }
 }
 

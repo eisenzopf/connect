@@ -12,11 +12,14 @@ pub(crate) fn authorize(
     if let Operation::ConnectionPrepare { request } = operation {
         return crate::connection_control::resources(c, actor, request);
     }
-    if let Operation::SessionControl { request } = operation {
-        return crate::session_control::resources(c, store, actor, request);
-    }
-    if let Operation::SessionDecision { request } = operation {
-        return crate::session_decisions::resources(c, actor, request);
+    if matches!(
+        operation,
+        Operation::SessionControl { .. } | Operation::SessionDecision { .. }
+    ) {
+        return Err(Error::new(
+            "invalid-request",
+            "Session commands require the installation runtime",
+        ));
     }
     if let Operation::Membership { request } = operation {
         return crate::membership::control::resources(c, actor, request);

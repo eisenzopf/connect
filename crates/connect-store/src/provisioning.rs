@@ -401,9 +401,8 @@ fn apply(
                 )
                 .map_err(storage)?;
                 crate::membership::mutations::stop_presence(c, &member)?;
-                crate::session_participant_lifecycle::participant_departed(
-                    c, store, &member, "kicked",
-                )?;
+                // The membership invalidation wakes every dependent owner and
+                // fences the revoked epoch before a later device can attach.
                 c.execute(
                     "UPDATE conversations SET revision=revision+1 WHERE id=?1",
                     [&cid],

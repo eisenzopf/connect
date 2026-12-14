@@ -61,11 +61,11 @@ impl Store {
     ) -> Result<BTreeSet<(String, u64)>> {
         // Every live observed physical source of this member must be represented.
         // A partial registry snapshot cannot lend another device's permissions.
-        let mut q=c.prepare("SELECT n.id,n.generation FROM connections n JOIN sessions s ON s.id=n.session_id WHERE s.conversation_id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?5 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?5 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?5 AND l.retired=0)) LIMIT ?6").map_err(|_|Error::storage())?;
+        crate::runtime_membership::adapters::ready(c, conversation, session)?;
+        let mut q=c.prepare("SELECT n.id,n.generation FROM connections n WHERE n.session_id=?1 AND n.participant_id=?2 AND n.membership_epoch=?3 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?4 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0)) LIMIT ?5").map_err(|_|Error::storage())?;
         let current = q
             .query_map(
                 params![
-                    conversation,
                     session,
                     participant,
                     epoch,

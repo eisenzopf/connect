@@ -439,10 +439,6 @@ impl Store {
         // physical speaker can still carry a previous public handoff's history.
         let facts = snapshot::current_under(self, &interval, |c| {
             let facts = confirmed(c)?;
-            self.remember_session_ready_origin(c, target)?;
-            if let Some(source) = source {
-                self.remember_session_ready_origin(c, source)?;
-            }
             let scopes = facts.scopes.clone();
             Ok((facts, scopes))
         })?;

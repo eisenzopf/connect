@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 enum Initiator<'a> {
     Signed(&'a AuthorizedEnvelope, &'a Physical),
     Reconciliation(&'a NativeReconciliationRead),
+    Codec(&'a connect_store::NativeSessionCodecRead),
 }
 
 impl Initiator<'_> {
@@ -34,6 +35,7 @@ impl Initiator<'_> {
         match self {
             Self::Signed(envelope, physical) => physical_owner(runtime, envelope, physical, plan),
             Self::Reconciliation(source) => plan.check_reconciliation(&runtime.media.store, source),
+            Self::Codec(source) => plan.check_runtime_codec(&runtime.media.store, source),
         }
     }
 }
@@ -150,7 +152,7 @@ impl Armed {
         Ok(&prior.scope)
     }
 
-    pub(super) fn deadline(&self) -> Instant {
+    pub(crate) fn deadline(&self) -> Instant {
         let remaining = self
             .prepared
             .expires_at()
@@ -321,6 +323,23 @@ impl Runtime {
         prepared.check_reconciliation(&self.media.store, source)?;
         match self
             .start_prepared(prepared, slot, Initiator::Reconciliation(source), stop)
+            .await?
+        {
+            Start::Dispatch(armed) => Ok(armed),
+            Start::Reply(_) => Err(Error::forbidden()),
+        }
+    }
+
+    pub(crate) async fn start_codec_control(
+        &self,
+        prepared: PreparedControl,
+        slot: ControlSlot,
+        source: &connect_store::NativeSessionCodecRead,
+        stop: CancellationToken,
+    ) -> Result<Armed> {
+        prepared.check_runtime_codec(&self.media.store, source)?;
+        match self
+            .start_prepared(prepared, slot, Initiator::Codec(source), stop)
             .await?
         {
             Start::Dispatch(armed) => Ok(armed),

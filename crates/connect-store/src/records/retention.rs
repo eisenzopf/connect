@@ -150,7 +150,8 @@ impl Store {
         policy: &connect_protocol::record_retention::Policy,
     ) -> Result<()> {
         let c = self.connection_for_local_mutation()?;
-        write_policy(&c, policy, self.is_ephemeral())
+        write_policy(&c, policy, self.is_ephemeral())?;
+        self.refresh_runtime_record_retention(&c)
     }
     /// Pending decisions take priority over new due work. At most 32 records.
     pub fn pending_record_retention(&self, limit: usize, cutoff: i64) -> Result<Vec<String>> {

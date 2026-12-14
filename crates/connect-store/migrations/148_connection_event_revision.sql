@@ -13,7 +13,7 @@ CREATE TRIGGER journal_append_derived BEFORE INSERT ON journal
   AND NOT EXISTS(SELECT 1 FROM participants WHERE participant_id=NEW.recipient_participant_id AND conversation_id=NEW.conversation_id AND identity_id=NEW.recipient AND NEW.recipient_epoch BETWEEN 1 AND membership_epoch))
  OR NEW.resource_revision IS NOT CASE
   WHEN json_extract(NEW.data_json,'$.receipt') IS NOT NULL THEN (SELECT COUNT(*) FROM message_receipts r WHERE r.message_id=json_extract(NEW.data_json,'$.receipt.message_id') AND r.participant_id=json_extract(NEW.data_json,'$.receipt.participant_id') AND r.membership_epoch=json_extract(NEW.data_json,'$.receipt.membership_epoch') AND r.channel=json_extract(NEW.data_json,'$.receipt.channel') AND r.delivery_id=json_extract(NEW.data_json,'$.receipt.delivery_id'))
-  WHEN NEW.session_json IS NOT NULL THEN (SELECT state_revision FROM sessions WHERE id=json_extract(NEW.session_json,'$.id'))
+  WHEN NEW.session_json IS NOT NULL THEN COALESCE(json_extract(NEW.session_json,'$.revision'),NEW.resource_revision)
   WHEN NEW.artifact_json IS NOT NULL THEN (SELECT state_revision FROM artifacts WHERE id=json_extract(NEW.artifact_json,'$.id'))
   WHEN NEW.call_json IS NOT NULL THEN (SELECT state_revision FROM voice_calls WHERE id=json_extract(NEW.call_json,'$.id'))
   WHEN NEW.message_id IS NOT NULL THEN 1
@@ -21,7 +21,7 @@ CREATE TRIGGER journal_append_derived BEFORE INSERT ON journal
    AND json_extract(NEW.source_json,'$.kind')='connect-native-runtime'
    AND json_extract(NEW.data_json,'$.source_kind')='session'
    THEN json_extract(NEW.data_json,'$.connection.revision')
-  WHEN json_extract(NEW.data_json,'$.source_kind')='session' AND NEW.operation_record_id IS NULL THEN (SELECT state_revision FROM sessions WHERE id=json_extract(NEW.data_json,'$.source_id'))
+  WHEN json_extract(NEW.data_json,'$.source_kind')='session' AND NEW.operation_record_id IS NULL THEN COALESCE(json_extract(NEW.data_json,'$.session.revision'),NEW.resource_revision)
   WHEN json_extract(NEW.data_json,'$.source_kind')='sip_leg' THEN (SELECT state_revision FROM sip_legs WHERE id=json_extract(NEW.data_json,'$.source_id'))
   WHEN json_extract(NEW.data_json,'$.source_kind')='context_delivery' THEN (SELECT state_revision FROM context_deliveries WHERE id=json_extract(NEW.data_json,'$.source_id'))
   ELSE NEW.resource_revision END

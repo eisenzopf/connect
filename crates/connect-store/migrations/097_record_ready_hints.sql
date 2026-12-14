@@ -3,7 +3,7 @@ CREATE TABLE record_ready_facts (
  fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
  uuid TEXT NOT NULL UNIQUE REFERENCES session_records(uuid),
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
- session_id TEXT NOT NULL REFERENCES sessions(id),
+ session_id TEXT NOT NULL,
  revision INTEGER NOT NULL CHECK(revision=1)
 );
 CREATE TRIGGER record_ready_source_binding BEFORE INSERT ON record_ready_facts

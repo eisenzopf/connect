@@ -4,8 +4,8 @@ use crate::{AuthorityMode, AuthorityScope};
 pub(super) struct Prepared {
     pub epoch: u64,
     pub size: usize,
-    pub maximum: i64,
-    pub after: Option<i64>,
+    pub maximum: Through,
+    pub after: Option<Through>,
     pub lease: Lease,
     pub needs_resync: bool,
 }
@@ -25,7 +25,7 @@ pub(super) fn prepare(
     {
         return Err(invalid());
     }
-    let maximum = high_watermark(c)?;
+    let maximum = Through::capture(c)?;
     let after = query
         .after
         .as_deref()
@@ -38,10 +38,10 @@ pub(super) fn prepare(
             {
                 return Err(Error::forbidden());
             }
-            if p.sequence < 0 {
+            if p.through.journal < 0 || p.through.session < 0 {
                 return Err(invalid());
             }
-            Ok(p.sequence)
+            Ok(p.through)
         })
         .transpose()?;
     let floor: i64 = c
@@ -80,7 +80,10 @@ pub(super) fn prepare(
         }
     };
     lease.expires_at = lease.expires_at.min(actor.expires_at);
-    let needs_resync = expired || after.is_some_and(|p| p < floor || p > maximum);
+    let needs_resync = expired
+        || after.is_some_and(|p| {
+            p.journal < floor || p.journal > maximum.journal || p.session > maximum.session
+        });
     Ok(Prepared {
         epoch,
         size,

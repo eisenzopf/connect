@@ -4,10 +4,7 @@ use super::*;
 use std::future::Future;
 use tokio_util::sync::CancellationToken;
 
-pub(super) enum Reply<
-    T = (VerifiedRouteReply, connect_store::SessionInvitationWatch),
-    D = Box<connect_store::SessionInvitationDecisionOutcome>,
-> {
+pub(super) enum Reply<T = (VerifiedRouteReply, PendingInvitation), D = Action> {
     Physical(T),
     Saved(D),
 }

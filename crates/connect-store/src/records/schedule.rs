@@ -24,6 +24,9 @@ impl Store {
     /// First due Unix second, including unfinished work after reopening.
     /// One indexed lookup outside the Session and media threads.
     pub fn next_record_work(&self) -> Result<Option<i64>> {
+        if self.has_terminal_records()? {
+            return Ok(Some(crate::now()));
+        }
         next(&*self.connection()?, crate::now())
     }
 }

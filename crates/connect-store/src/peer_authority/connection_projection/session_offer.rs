@@ -127,15 +127,13 @@ impl PreparedOffer {
         {
             return Err(Error::forbidden());
         }
-        // Until the last loss observer moves to Session, the original
-        // connected-now exception can only be proved by its own authority.
-        // With no recorded loss there is no SQL, including at expiry checks.
+        // A reconnect never extends a deadline. A live owner publishes a
+        // new plan generation after a confirmed reconnection.
         if plan
             .reconnect_deadline
             .is_some_and(crate::session_reconnect::expired)
         {
-            let c = store.connection()?;
-            crate::session_reconnect::permit_offer(&c, store, &self.intent.session_id)?;
+            return Err(Error::new("conflict", "Session reconnect grace expired"));
         }
         let endpoint = &plan.endpoint;
         let selected = store.endpoint_directory()?.native(

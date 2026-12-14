@@ -25,7 +25,7 @@ pub(crate) struct Claim {
 
 impl Claim {
     pub(crate) fn new(database: &Database) -> Option<Self> {
-        let Database::Memory(uri) = database else {
+        let Database::Memory(uri, _) = database else {
             return None;
         };
         Some(Self {

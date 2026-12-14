@@ -249,8 +249,14 @@ pub(super) fn pending_current(
     {
         return Err(Error::forbidden());
     }
-    let present: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN session_participants sp ON sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present' WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6 AND e.verification_state='verified' AND e.transport IN ('quic','webtransport','webrtc'))",params![origin.session_id(),origin.participant_id(),origin.membership_epoch(),origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if !present {
+    let present: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.device_id=?2 AND e.identity_id=?3 AND e.verification_state='verified' AND e.transport IN ('quic','webtransport','webrtc'))",params![origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        origin.session_id(),
+        origin.participant_id(),
+        origin.membership_epoch(),
+    )?;
+    if !present || appearance.identity != meta.actor.identity_id {
         return Err(Error::forbidden());
     }
     Ok(true)

@@ -367,7 +367,11 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(record);
         }
-        crate::session_reconnect::permit_offer(&tx, self, &wire.session_id)?;
+        crate::runtime_membership::adapters::permit_offer(
+            &tx,
+            &wire.conversation_id,
+            &wire.session_id,
+        )?;
         let prepared = self.prepared_connection_at(&tx, credential, proof)?;
         let crate::peer_authority::connection_projection::PreparedSource::Ledger(preparation) =
             prepared.preparation
@@ -590,7 +594,14 @@ impl Store {
                 ),
             },
         )?;
-        let current:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections n JOIN connection_offers o ON o.connection_id=n.id JOIN session_participants sp ON sp.session_id=n.session_id AND sp.participant_id=n.participant_id AND sp.membership_epoch=n.membership_epoch JOIN sessions s ON s.id=n.session_id WHERE n.id=?1 AND n.generation=?2 AND o.runtime_connection_id=?3 AND n.identity_id=?4 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?5) AND sp.state='present' AND s.state IN ('accepted','ready','active'))", params![lease.connection,lease.generation,lease.core_connection,actor.identity_id,self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let (sid,pid,epoch):(String,String,u64)=c.query_row_cached("SELECT n.session_id,n.participant_id,n.membership_epoch FROM connections n JOIN connection_offers o ON o.connection_id=n.id WHERE n.id=?1 AND n.generation=?2 AND o.runtime_connection_id=?3 AND n.identity_id=?4 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?5)", params![lease.connection,lease.generation,lease.core_connection,actor.identity_id,self.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let session = crate::runtime_membership::adapters::live(&c, &sid)?;
+        let current = matches!(
+            session.session.state.as_str(),
+            "accepted" | "ready" | "active"
+        ) && crate::runtime_membership::adapters::require(&c, &sid, &pid, epoch)?
+            .identity
+            == actor.identity_id;
         if !current {
             return Err(Error::forbidden());
         }

@@ -335,10 +335,8 @@ impl Store {
             .checked_add(1)
             .filter(|n| *n < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        let changed=tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![context.session,session_revision,crate::now(),base_revision]).map_err(|_|Error::storage())?;
-        if changed != 1 {
-            return Err(conflict());
-        }
+        let pending =
+            self.stage_confirmed_topology(&tx, &row.record, &row.owner, base_revision, None)?;
         if row.record.state == OperationState::Preparing {
             tx.execute(
                 "UPDATE operations SET state='committing' WHERE record_id=?1",
@@ -367,8 +365,6 @@ impl Store {
         .map_err(|_| Error::storage())?;
         touch(&tx, &receipt.record, self)?;
         workers::invalidate(&tx, &receipt.record)?;
-        let session =
-            crate::session_control::view(&tx, &request.conversation_id, &request.session_id)?;
         crate::session_control::emit_transition(
             &tx,
             &row.owner,
@@ -376,7 +372,7 @@ impl Store {
             &request.conversation_id,
             &request.session_id,
             "session.consult",
-            &session,
+            &pending.session,
             self,
         )?;
         if !owner.current() {
@@ -384,6 +380,7 @@ impl Store {
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
         tx.commit().map_err(|_| Error::storage())?;
+        pending.committed()?;
         Ok(Some(result))
     }
     /// Actual sealed-handle failure after audience application preserves known

@@ -141,7 +141,15 @@ pub(super) fn admission(
         ContentKind::Session,
         &r.session_id,
     )?;
-    let (revision,state,owner):(u64,String,String)=crate::authority_facts::row(c, "SELECT topology_revision,state,initiator_id FROM sessions WHERE id=?1 AND conversation_id=?2", params![r.session_id,r.conversation_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?)))?.ok_or_else(Error::forbidden)?;
+    let session = crate::runtime_membership::adapters::live(c, &r.session_id)?;
+    if session.session.conversation_id != r.conversation_id {
+        return Err(Error::forbidden());
+    }
+    let (revision, state, owner) = (
+        session.session.topology_revision,
+        session.session.state.clone(),
+        session.initiator_identity.clone(),
+    );
     let closed: bool = crate::authority_facts::one(
         c,
         "SELECT closed FROM conversations WHERE id=?1",
@@ -282,7 +290,9 @@ pub(super) fn admission(
             if source.as_ref().is_some_and(|pid| pid != source_participant) {
                 return Err(Error::forbidden());
             }
-            let present:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.state='present')",params![r.session_id,source_participant],|v|v.get(0)).map_err(|_|Error::storage())?;
+            let present = crate::runtime_membership::adapters::roster(c, &r.session_id)?
+                .iter()
+                .any(|m| &m.participant == source_participant);
             if !present {
                 return Err(Error::forbidden());
             }
@@ -379,9 +389,6 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
     if row.initial_telephone {
         return super::initial_telephone::read(c, actor, row);
     }
-    if row.session_codecs {
-        return super::session_codecs::read(c, actor, row);
-    }
     if row.received_dtmf {
         return super::received_dtmf::read(c, actor, row);
     }
@@ -461,6 +468,19 @@ pub(super) fn execution(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<()> {
+    execution_at_revision(c, actor, row, store, None)
+}
+
+/// A configured join can resume between its two durable commands only when
+/// the caller has established the exact invitation and its bounded delta.
+/// No other transition can consume this provisional topology.
+pub(super) fn execution_at_revision(
+    c: &Connection,
+    actor: &Actor,
+    row: &rows::Saved,
+    store: &Store,
+    join: Option<u64>,
+) -> Result<()> {
     read(c, actor, row)?;
     if !row.ledger || row.tombstoned {
         return Err(Error::forbidden());
@@ -471,7 +491,19 @@ pub(super) fn execution(
     if row.initial_telephone {
         return Err(Error::forbidden()); // Only the owned telephone attempt may execute.
     }
-    let request = rows::request(row)?;
+    let mut request = rows::request(row)?;
+    if let Some(revision) = join {
+        if !matches!(request.intent, TransitionIntent::Consult { .. })
+            || row.record.state != OperationState::Accepted
+            || row.native_provider
+            || row.native_consultation
+            || !row.record.effects.is_empty()
+            || !matches!(revision.checked_sub(request.expected_revision), Some(1 | 2))
+        {
+            return Err(Error::forbidden());
+        }
+        request.expected_revision = revision;
+    }
     let current = admission(c, actor, &request, store)?;
     for value in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&row.record.record_id], |r| {
             Ok((
@@ -497,10 +529,6 @@ pub(super) fn local_result(
     actor: &Actor,
     row: &rows::Saved,
 ) -> Result<Option<serde_json::Value>> {
-    if row.session_codecs {
-        super::session_codecs::read(c, actor, row)?;
-        return Ok(row.record.result.clone());
-    }
     if row.received_dtmf {
         super::received_dtmf::read(c, actor, row)?;
         return Ok(row.record.result.clone());

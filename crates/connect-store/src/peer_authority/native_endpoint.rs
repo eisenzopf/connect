@@ -1,6 +1,5 @@
 //! Resolve this authenticated Device's already verified native endpoint.
 use super::*;
-use crate::cached_sql::CachedSql as _;
 use connect_protocol::connection_control::PrepareRequest;
 impl Store {
     /// No address or endpoint ID comes from the offer payload. Selection does

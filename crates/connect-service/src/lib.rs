@@ -174,7 +174,7 @@ pub struct Service {
     pub(crate) canonical_runtime: back_reference::Late<Arc<canonical_runtime::Runtime>>,
     pub(crate) record_references:
         std::sync::OnceLock<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
-    changed: tokio::sync::Notify,
+    changed: Arc<canonical_subscriptions::JournalSignal>,
     commits: store_commits::StoreCommits,
     runtime: connect_store::DiscoveryRuntime,
     #[cfg(test)]
@@ -208,7 +208,7 @@ impl Service {
             store,
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
-            changed: tokio::sync::Notify::new(),
+            changed: Default::default(),
             commits: Default::default(),
             readiness,
             #[cfg(test)]
@@ -251,11 +251,17 @@ impl Service {
             model,
             native_session_observe_owner,
         )?;
+        runtime
+            .journal_changes
+            .set(self.changed.clone())
+            .map_err(|_| Error::storage())?;
+        self.store
+            .install_routed_assistant_hosts(&self.runtime.endpoints)?;
         self.canonical_runtime
             .set(runtime.clone())
             .map_err(|_| Error::new("conflict", "Canonical runtime is already installed"))?;
         if tokio::runtime::Handle::try_current().is_ok() {
-            runtime.ensure_session_codec_worker()?;
+            runtime.ensure_native_recovery_worker()?;
         }
         Ok(())
     }
@@ -956,9 +962,8 @@ impl Service {
             if let Some(mut watcher) = watcher {
                 incomplete |= watcher.shutdown().is_err();
             }
-            self.store.uninstall_session_codec_coordinator();
             let worker = runtime
-                .session_codec_worker
+                .native_recovery_worker
                 .lock()
                 .unwrap_or_else(|poison| {
                     incomplete = true;
@@ -1195,20 +1200,14 @@ impl Service {
         expires: Option<i64>,
     ) -> Result<Outcome> {
         if let Operation::SessionControl { request } = &operation {
-            if matches!(
-                request.action,
-                connect_protocol::session_control::Action::End { .. }
-            ) {
-                return self
-                    .local_session_end(credential_id, request.clone(), expires)
-                    .await;
+            if expires.is_some_and(|t| chrono::Utc::now().timestamp() >= t) {
+                return Err(Error::forbidden());
             }
-        }
-        if matches!(&operation, Operation::SessionControl { request } if matches!(request.action, connect_protocol::session_control::Action::Renegotiate { .. }))
-        {
-            if let Some(runtime) = self.canonical_runtime.get() {
-                runtime.ensure_session_codec_worker()?;
-            }
+            let record = self
+                .session_until(credential_id, request.clone(), None, None, None, expires)
+                .await?;
+            return serde_json::from_value(record.result.ok_or_else(Error::storage)?)
+                .map_err(|_| Error::storage());
         }
         if let Operation::Task { request } = operation {
             return self
@@ -1589,7 +1588,7 @@ mod tests {
             control_owners: Default::default(),
             canonical_runtime: Default::default(),
             record_references: std::sync::OnceLock::new(),
-            changed: tokio::sync::Notify::new(),
+            changed: Default::default(),
             commits: Default::default(),
             readiness: Arc::new(readiness::OperationalReadiness::default()),
             wait_boundary: Some((reached.clone(), release.clone())),

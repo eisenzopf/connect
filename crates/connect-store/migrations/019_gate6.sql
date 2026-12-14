@@ -140,7 +140,6 @@ CREATE TABLE session_participants (
  role TEXT NOT NULL CHECK(length(role) BETWEEN 1 AND 64),
  state TEXT NOT NULL CHECK(state IN ('invited','joining','present','left','removed')),
  PRIMARY KEY(session_id,participant_id,membership_epoch),
- FOREIGN KEY(session_id,conversation_id) REFERENCES sessions(id,conversation_id),
  FOREIGN KEY(participant_id,conversation_id,tenant_id) REFERENCES participants(participant_id,conversation_id,tenant_id)
 );
 CREATE TABLE connections (
@@ -161,7 +160,6 @@ CREATE TABLE connections (
  UNIQUE(id,session_id,participant_id),
  UNIQUE(id,session_id),
  CHECK(replaces IS NULL OR replaces!=id),
- FOREIGN KEY(session_id,participant_id,membership_epoch) REFERENCES session_participants(session_id,participant_id,membership_epoch),
  FOREIGN KEY(endpoint_id,identity_id,tenant_id) REFERENCES endpoints(id,identity_id,tenant_id),
  FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id),
  FOREIGN KEY(replaces,session_id,participant_id) REFERENCES connections(id,session_id,participant_id)
@@ -185,7 +183,7 @@ CREATE TABLE operations (
  digest TEXT NOT NULL CHECK(length(digest)=64),
  command_type TEXT NOT NULL,
  conversation_id TEXT REFERENCES conversations(id),
- session_id TEXT REFERENCES sessions(id),
+ session_id TEXT,
  connection_id TEXT REFERENCES connections(id),
  expected_revision INTEGER CHECK(expected_revision BETWEEN 0 AND 9007199254740991),
  intent_json TEXT CHECK(intent_json IS NULL OR (json_valid(intent_json) AND length(CAST(intent_json AS BLOB))<=1048576)),
@@ -204,7 +202,6 @@ CREATE TABLE operations (
  UNIQUE(record_id,tenant_id),
  FOREIGN KEY(owner_id,tenant_id) REFERENCES identities(id,tenant_id),
  FOREIGN KEY(conversation_id,tenant_id) REFERENCES conversations(id,tenant_id),
- FOREIGN KEY(session_id,conversation_id) REFERENCES sessions(id,conversation_id),
  FOREIGN KEY(connection_id,session_id) REFERENCES connections(id,session_id),
  CHECK(session_id IS NULL OR conversation_id IS NOT NULL),
  CHECK(connection_id IS NULL OR session_id IS NOT NULL),

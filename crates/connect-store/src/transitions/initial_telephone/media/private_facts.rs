@@ -267,11 +267,19 @@ fn projection(
 ) -> Result<InitialTelephoneProjection> {
     let original = origin.signal.origin();
     let s = origin.source();
-    let (role, revision): (String, u64) = c.query_row(
-        "SELECT p.role,v.revision FROM session_participants p JOIN conversations v ON v.id=p.conversation_id WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state='present' AND v.closed=0",
-        params![s.session_id,s.target.participant_id,s.target.membership_epoch],
-        |r| Ok((r.get(0)?,r.get(1)?)),
-    ).map_err(|_| Error::forbidden())?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        &s.session_id,
+        &s.target.participant_id,
+        s.target.membership_epoch,
+    )?;
+    if appearance.identity != s.target.identity_id {
+        return Err(Error::forbidden());
+    }
+    let role = appearance.role;
+    let revision =
+        crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?
+            .conversation_revision;
     if expires <= crate::now() {
         return Err(Error::forbidden());
     }
@@ -390,14 +398,14 @@ pub(super) fn facts_for(
         connect_protocol::membership::ContentKind::Session,
         &s.session_id,
     )?;
-    let present: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_participants p JOIN sessions s ON s.id=p.session_id
-         JOIN conversations v ON v.id=p.conversation_id AND v.closed=0
-         WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state='present'
-         AND s.state IN ('accepted','ready','active'))",
-        params![s.session_id, s.target.participant_id, s.target.membership_epoch], |r| r.get(0),
-    ).map_err(|_| Error::storage())?;
-    if !present {
+    crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        &s.session_id,
+        &s.target.participant_id,
+        s.target.membership_epoch,
+    )?;
+    if appearance.identity != s.target.identity_id {
         return Err(Error::forbidden());
     }
     let physical_expires = endpoint.expires_at.min(route.expires_at);

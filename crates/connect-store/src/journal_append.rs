@@ -81,7 +81,7 @@ pub(crate) const APPEND_SQL: &str = "INSERT INTO journal(id,recipient,conversati
   (SELECT p.membership_epoch FROM participants p WHERE p.conversation_id=n.conversation_id AND p.identity_id=n.recipient AND p.active=1) AS member_epoch,
   CASE
   WHEN json_extract(n.data_json,'$.receipt') IS NOT NULL THEN (SELECT COUNT(*) FROM message_receipts r WHERE r.message_id=json_extract(n.data_json,'$.receipt.message_id') AND r.participant_id=json_extract(n.data_json,'$.receipt.participant_id') AND r.membership_epoch=json_extract(n.data_json,'$.receipt.membership_epoch') AND r.channel=json_extract(n.data_json,'$.receipt.channel') AND r.delivery_id=json_extract(n.data_json,'$.receipt.delivery_id'))
-  WHEN n.session_json IS NOT NULL THEN (SELECT state_revision FROM sessions WHERE id=json_extract(n.session_json,'$.id'))
+  WHEN n.session_json IS NOT NULL THEN COALESCE(json_extract(n.session_json,'$.revision'),n.resource_revision)
   WHEN n.artifact_json IS NOT NULL THEN (SELECT state_revision FROM artifacts WHERE id=json_extract(n.artifact_json,'$.id'))
   WHEN n.call_json IS NOT NULL THEN (SELECT state_revision FROM voice_calls WHERE id=json_extract(n.call_json,'$.id'))
   WHEN n.message_id IS NOT NULL THEN 1
@@ -89,7 +89,7 @@ pub(crate) const APPEND_SQL: &str = "INSERT INTO journal(id,recipient,conversati
    AND json_extract(n.source_json,'$.kind')='connect-native-runtime'
    AND json_extract(n.data_json,'$.source_kind')='session'
    THEN json_extract(n.data_json,'$.connection.revision')
-  WHEN json_extract(n.data_json,'$.source_kind')='session' AND n.operation_record_id IS NULL THEN (SELECT state_revision FROM sessions WHERE id=json_extract(n.data_json,'$.source_id'))
+  WHEN json_extract(n.data_json,'$.source_kind')='session' AND n.operation_record_id IS NULL THEN COALESCE(json_extract(n.data_json,'$.session.revision'),n.resource_revision)
   WHEN json_extract(n.data_json,'$.source_kind')='sip_leg' THEN (SELECT state_revision FROM sip_legs WHERE id=json_extract(n.data_json,'$.source_id'))
   WHEN json_extract(n.data_json,'$.source_kind')='context_delivery' THEN (SELECT state_revision FROM context_deliveries WHERE id=json_extract(n.data_json,'$.source_id'))
   ELSE COALESCE(n.resource_revision,(SELECT revision FROM conversations WHERE id=n.conversation_id)) END AS derived_revision,

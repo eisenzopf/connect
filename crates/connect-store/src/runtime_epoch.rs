@@ -23,10 +23,7 @@ impl Store {
         for row in &selected {
             tx.execute("UPDATE connections SET state='interrupted',generation=MIN(generation+1,9007199254740991),observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1", params![row.id]).map_err(|_| Error::storage())?;
         }
-        for row in &selected {
-            let (cid,sid):(String,String)=tx.query_row("SELECT s.conversation_id,n.session_id FROM connections n JOIN sessions s ON s.id=n.session_id WHERE n.id=?1",[&row.id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-            crate::session_participant_lifecycle::reconcile(&tx, self, &cid, &sid, None)?;
-        }
+        // Replay resolves prior appearances without resurrecting devices.
         self.require_runtime_owner()?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(selected.len() as u32)

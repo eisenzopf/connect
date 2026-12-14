@@ -1,0 +1,613 @@
+//! Installation bindings, owned by the same host as the Session shards.
+//! The provisioning witness wakes the owner on invalidation. It does not
+//! confer Session presence or authorize a replay.
+use super::*;
+use crate::canonical_runtime::Runtime as Server;
+use crate::session_runtime::SessionRuntime;
+use connect_protocol::{transitions::OperationRecord, Error, Result as ApiResult};
+use connect_session_runtime::membership::RevocationCause;
+use connect_store::{RuntimeSessionAdmission, RuntimeSessionDirectory as Provisioning, Store};
+use std::sync::Weak;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+
+pub(super) struct Activated {
+    pub(super) provision: Provisioning,
+    pub(super) directory: Arc<Directory>,
+}
+type Room = Arc<AsyncMutex<Option<Activated>>>;
+
+#[derive(Default)]
+pub(crate) struct Host {
+    store: Option<Weak<Store>>,
+    server: std::sync::OnceLock<Weak<Server>>,
+    owner: Weak<SessionRuntime>,
+    rooms: Mutex<HashMap<String, Room>>,
+    ready: OnceCell<()>,
+}
+
+pub(crate) fn refused(r: Refusal) -> Error {
+    Error::new(r.code(), "Session membership command refused")
+}
+
+// Declare before the receipt guard so readers wake only after publication
+// and release, even when the initiating client disappears.
+pub(super) struct Published(Option<Arc<crate::canonical_subscriptions::JournalSignal>>);
+impl Drop for Published {
+    fn drop(&mut self) {
+        if let Some(signal) = &self.0 {
+            signal.notify_waiters();
+        }
+    }
+}
+
+impl Host {
+    pub(super) fn publication(&self) -> Published {
+        Published(
+            self.server
+                .get()
+                .and_then(Weak::upgrade)
+                .and_then(|server| server.journal_changes.get().cloned()),
+        )
+    }
+
+    /// Fence and join before the append. Hold no shard, Core or SQL lock
+    /// across a wait. A failed or uncertain teardown stays fenced.
+    pub(super) async fn join_end(
+        &self,
+        slot: SlotRef,
+        stamp: &MembershipStamp,
+        admission: &Admission,
+        request: &Request,
+    ) -> Result<(), Refusal> {
+        use rvoip_core::{adapter::EndReason, ids::SessionId as CoreId, SessionState};
+        let runtime = self
+            .server
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or(Refusal::Unavailable)?;
+        let owner = self.owner.upgrade().ok_or(Refusal::Unavailable)?;
+        let key = SessionKey {
+            tenant: admission.directory.tenant.clone(),
+            session: SessionId::new(&request.session_id).map_err(|_| Refusal::WrongScope)?,
+        };
+        if runtime.stop.is_cancelled() || owner.resolve(&key) != Ok(slot) {
+            return Err(Refusal::Unavailable);
+        }
+        if admission.directory.withdrawing.load(MemoryOrder::Acquire) != 0
+            || admission
+                .directory
+                .propagation_failed
+                .load(MemoryOrder::Acquire)
+        {
+            return Err(Refusal::Forbidden);
+        }
+        admission.directory.live_actor(&admission.actor)?;
+        if owner
+            .read(slot, |s| s.staged_end_confirmed(stamp))
+            .map_err(|_| Refusal::Unavailable)?
+        {
+            return Ok(());
+        }
+        let sid = CoreId::from_string(request.session_id.clone());
+        let core = runtime.core.session(&sid);
+        if let Some(room) = &core {
+            let s = room.try_read().map_err(|_| Refusal::Unavailable)?;
+            if s.id != sid
+                || s.conversation_id.as_str() != request.conversation_id
+                || !matches!(s.state, SessionState::Initiating | SessionState::Active)
+            {
+                return Err(Refusal::WrongScope);
+            }
+        }
+        let (turn, release) = owner
+            .turn(slot, |s| {
+                match s.fence_staged_end(stamp, &admission.actor, request.expected_revision) {
+                    Ok((turn, effects)) => (Ok((turn, owner.joins.fence(slot))), effects),
+                    Err(error) => (Err(error), Vec::new()),
+                }
+            })
+            .map_err(|_| Refusal::Unavailable)??;
+        let end = async {
+            if core.is_some() {
+                runtime
+                    .core
+                    .end_session(sid.clone(), EndReason::Normal)
+                    .await
+                    .map_err(|_| Refusal::Unavailable)?;
+            }
+            Ok::<(), Refusal>(())
+        };
+        let (ended, released) = tokio::join!(biased;end,release.joined());
+        ended?;
+        released.map_err(|_| Refusal::Unavailable)?;
+        let same = match (core, runtime.core.session(&sid)) {
+            (None, None) => true,
+            (Some(first), Some(now)) if Arc::ptr_eq(&first, &now) => {
+                let s = now.try_read().map_err(|_| Refusal::Unavailable)?;
+                s.id == sid
+                    && s.conversation_id.as_str() == request.conversation_id
+                    && s.state == SessionState::Ended
+                    && s.ended_at.is_some()
+            }
+            _ => false,
+        };
+        let correlated = owner.resolve(&key) == Ok(slot) && !runtime.stop.is_cancelled();
+        owner
+            .turn(slot, |s| {
+                (
+                    s.confirm_staged_end(stamp, &turn, correlated, same),
+                    Vec::new(),
+                )
+            })
+            .map_err(|_| Refusal::Unavailable)?
+    }
+
+    pub(super) fn withdrawal_policy(
+        &self,
+        intent: &connect_session_runtime::membership::Intent,
+    ) -> Result<Option<connect_protocol::record_retention::Policy>, Refusal> {
+        if !projection::is_terminal(intent) {
+            return Ok(None);
+        }
+        // The standalone library writer has no installation policy.
+        let Some(store) = &self.store else {
+            return Ok(Some(Default::default()));
+        };
+        store
+            .upgrade()
+            .ok_or(Refusal::Unavailable)?
+            .runtime_record_retention()
+            .map(Some)
+            .map_err(|_| Refusal::Unavailable)
+    }
+
+    pub(super) fn retire_if_complete(&self, slot: SlotRef) {
+        if let Some(owner) = self.owner.upgrade() {
+            // Re-enter the generation-checked turn after delivery publication.
+            // Only a physically released slot with no roster hold can retire.
+            if owner.read(slot, |s| s.can_release()).unwrap_or(false) {
+                let _ = owner.turn(slot, |_| ((), Vec::new()));
+            }
+        }
+    }
+
+    pub(crate) fn snapshot_ready(&self, cid: &str) -> bool {
+        let Ok(rooms) = self.rooms.lock() else {
+            return false;
+        };
+        let Some(room) = rooms.get(cid).cloned() else {
+            return true;
+        };
+        drop(rooms);
+        let Ok(active) = room.try_lock() else {
+            return false;
+        };
+        let Some(active) = active.as_ref() else {
+            return false;
+        };
+        let dir = &active.directory;
+        active.provision.current()
+            && !dir.propagation_failed.load(MemoryOrder::Acquire)
+            && dir.withdrawing.load(MemoryOrder::Acquire) == 0
+            && dir.receipts.try_write().is_ok()
+    }
+
+    pub(super) fn installed(&self) -> bool {
+        self.store.is_some()
+    }
+
+    pub(super) fn attached(&self) -> bool {
+        self.store.as_ref().and_then(Weak::upgrade).is_some()
+    }
+
+    pub(crate) fn new(store: &Arc<Store>, owner: &Arc<SessionRuntime>) -> Self {
+        Self {
+            store: Some(Arc::downgrade(store)),
+            owner: Arc::downgrade(owner),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn publish(
+        &self,
+        views: &projection::Views,
+        directory: &Directory,
+        session_k: i64,
+    ) -> Result<(), Refusal> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let store = store.upgrade().ok_or(Refusal::Unavailable)?;
+        let mut roster = views.snapshot(directory, session_k)?;
+        if matches!(
+            roster.session.state.as_str(),
+            "active" | "ready" | "accepted"
+        ) {
+            roster.reconnect_deadline = self.owner.upgrade().and_then(|owner| {
+                owner
+                    .membership
+                    .get()
+                    .and_then(|writer| writer.delivery.deadline(&roster.session.id))
+            });
+        }
+        if matches!(
+            roster.session.state.as_str(),
+            "ended" | "rejected" | "cancelled" | "failed"
+        ) {
+            if let Some(owner) = self.owner.upgrade() {
+                if let Some(writer) = owner.membership.get() {
+                    roster.record_connections =
+                        writer.delivery.record_connections(&roster.session.id);
+                    if roster.record_retention.is_none() {
+                        roster.record_retention = writer.delivery.retention(&roster.session.id);
+                    }
+                }
+            }
+        }
+        store
+            .publish_runtime_roster(roster)
+            .map_err(|_| Refusal::Unavailable)
+    }
+
+    pub(crate) fn dispatch(&self, slot: SlotRef, decision: Decision) {
+        if let Some(owner) = self.owner.upgrade() {
+            connect_session_runtime::route(&owner.lanes, slot, decision.effects);
+            owner.deadlines.wake(slot.shard());
+        }
+    }
+
+    pub(crate) async fn tenant(&self, cid: &str) -> ApiResult<String> {
+        let room = self.room(cid)?;
+        let active = room.lock().await;
+        active
+            .as_ref()
+            .filter(|a| a.provision.current())
+            .map(|a| a.directory.tenant_name())
+            .ok_or_else(Error::forbidden)
+    }
+
+    pub(super) fn room(&self, conversation: &str) -> ApiResult<Room> {
+        let mut rooms = self.rooms.lock().map_err(|_| Error::storage())?;
+        Ok(rooms.entry(conversation.to_string()).or_default().clone())
+    }
+}
+
+impl Directory {
+    fn from_provisioning(tenant: &TenantId, input: &Provisioning) -> ApiResult<Self> {
+        let rows = input
+            .members
+            .iter()
+            .filter(|m| m.member.active)
+            .map(|m| {
+                let current = &m.member;
+                Member {
+                    principal: m.principal_k,
+                    identity: current.identity_id.clone(),
+                    participant: current.participant_id.clone(),
+                    kind: current.kind.clone(),
+                    epoch: current.membership_epoch,
+                    role: current.role.clone(),
+                }
+            })
+            .collect();
+        let mut directory = Directory::new(
+            tenant.clone(),
+            input.tenant_k,
+            ConversationId::new(&input.conversation).map_err(|_| Error::storage())?,
+            input.conversation_k,
+            IdentityId::new(&input.owner_identity).map_err(|_| Error::storage())?,
+            input.revision,
+            rows,
+        )
+        .map_err(refused)?;
+        for (sid, identities) in &input.history {
+            let readers = identities
+                .iter()
+                .map(|id| directory.member(id).cloned().map_err(refused))
+                .collect::<ApiResult<Vec<_>>>()?;
+            directory.history.insert(sid.clone(), readers);
+        }
+        directory.tenant_label = input.tenant.clone();
+        directory.closed = input.closed;
+        directory
+            .generation
+            .store(input.generation, MemoryOrder::Release);
+        Ok(directory)
+    }
+}
+
+impl Writer {
+    /// Derive an installation-local address for a new public Session. A
+    /// collision is rejected in both directions before admitting an opening.
+    fn allocate(directory: &Directory, id: &SessionId) -> i64 {
+        let mut hash = Sha256::new();
+        hash.update(b"connect/session-address/v1");
+        hash.update(directory.tenant_k.to_be_bytes());
+        hash.update(directory.conversation_k.to_be_bytes());
+        hash.update(id.as_str().as_bytes());
+        let digest = hash.finalize();
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&digest[..8]);
+        (i64::from_be_bytes(prefix) & i64::MAX).max(1)
+    }
+
+    async fn reconcile(
+        &self,
+        old: &Arc<Directory>,
+        next: &mut Directory,
+        closed: bool,
+    ) -> ApiResult<()> {
+        old.generation.fetch_add(1, MemoryOrder::AcqRel);
+        for (alias, prior) in &old.members {
+            if *alias != prior.identity {
+                continue;
+            }
+            if (!closed || old.closed)
+                && next.members.get(alias).is_some_and(|n| {
+                    n.identity == prior.identity
+                        && n.principal == prior.principal
+                        && n.epoch == prior.epoch
+                        && n.participant == prior.participant
+                })
+            {
+                continue;
+            }
+            let original = withdrawal::binding_loss(old, prior).map_err(refused)?;
+            self.withdraw(
+                old,
+                &original,
+                &IdentityId::new(alias).map_err(|_| Error::storage())?,
+                RevocationCause::IdentityRevoked,
+                chrono::Utc::now().timestamp_millis(),
+                |slot, d| self.host.dispatch(slot, d),
+            )
+            .await
+            .map_err(refused)?;
+        }
+        let _receipts = old.receipts.write().await;
+        if old.propagation_failed.load(MemoryOrder::Acquire)
+            || old.withdrawing.load(MemoryOrder::Acquire) != 0
+        {
+            return Err(Error::storage());
+        }
+        // Keep the same owner allocation and all unaffected reverse grants.
+        let mut owner = old.owner.lock().map_err(|_| Error::storage())?;
+        for (alias, m) in &next.members {
+            if alias != &m.identity || closed {
+                continue;
+            }
+            let id = ParticipantId::new(&m.participant).map_err(|_| Error::storage())?;
+            owner
+                .restore_member(
+                    id,
+                    RuntimeMember {
+                        identity: IdentityId::new(&m.identity).map_err(|_| Error::storage())?,
+                        epoch: m.epoch,
+                        role: Role::new(&m.role).map_err(|_| Error::storage())?,
+                        active: true,
+                    },
+                )
+                .map_err(refused)?;
+        }
+        next.owner = old.owner.clone();
+        next.receipts = old.receipts.clone();
+        Ok(())
+    }
+
+    pub(crate) async fn activate(
+        &self,
+        runtime: &Arc<Server>,
+        input: Provisioning,
+    ) -> ApiResult<Arc<Directory>> {
+        let cell = self.host.room(&input.conversation)?;
+        let mut room = cell.lock().await;
+        if !input.current() || runtime.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        if let Some(old) = room.as_ref() {
+            if old.provision.generation == input.generation && old.provision.current() {
+                return Ok(old.directory.clone());
+            }
+        }
+        let mut directory = Directory::from_provisioning(&runtime.session_namespace, &input)?;
+        if let Some(old) = room.as_ref() {
+            self.reconcile(&old.directory, &mut directory, input.closed)
+                .await?;
+        }
+        if !input.current() {
+            return Err(Error::forbidden());
+        }
+        let directory = Arc::new(directory);
+        if room.is_some() {
+            for (sid, k) in self.directory_sessions(&directory).map_err(refused)? {
+                // Terminal Session metadata remains readable through an active
+                // original epoch or an explicit history share after close.
+                if self
+                    .runtime
+                    .resolve(&SessionKey {
+                        tenant: directory.tenant.clone(),
+                        session: sid,
+                    })
+                    .is_ok()
+                {
+                    self.host
+                        .publish(&self.views, &directory, k)
+                        .map_err(refused)?;
+                }
+            }
+        }
+        self.delivery.rebind(&directory).map_err(refused)?;
+        *room = Some(Activated {
+            provision: input.clone(),
+            directory: directory.clone(),
+        });
+        drop(room);
+        drop(self.host.publication());
+        Self::watch(runtime, input);
+        Ok(directory)
+    }
+
+    fn watch(runtime: &Arc<Server>, input: Provisioning) {
+        let weak = Arc::downgrade(runtime);
+        let stop = runtime.stop.clone();
+        tokio::spawn(async move {
+            tokio::select! { _=stop.cancelled()=>return, _=input.invalidated()=>{} }
+            let Some(server) = weak.upgrade() else { return };
+            if let Err(error) = server.refresh_membership(&input.conversation).await {
+                tracing::warn!(target:"connect_service::membership",code=%error.code,"Session authority invalidated. Access remains fenced");
+            }
+        });
+    }
+
+    pub(crate) fn admission(
+        &self,
+        directory: Arc<Directory>,
+        proof: &RuntimeSessionAdmission,
+        request: &Request,
+        pending: Option<PendingInvitation>,
+        timeout: u64,
+    ) -> ApiResult<Admission> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let left = proof.expires_at.saturating_mul(1000).saturating_sub(now);
+        if left <= 0 || proof.closed || directory.closed {
+            return Err(Error::forbidden());
+        }
+        let actor = actor(proof)?;
+        let sid = SessionId::new(&request.session_id).map_err(|_| Error::forbidden())?;
+        let known = self.lookup_address(&directory, &sid).map_err(refused)?;
+        let prior = self
+            .views
+            .operation(actor.identity.as_str(), &request.operation_id);
+        let initial = matches!(request.action, Action::Invite { .. })
+            && match prior {
+                Some(record) => projection::control(&record)?.session.topology_revision == 0,
+                None => {
+                    known.is_none()
+                        || self
+                            .runtime
+                            .resolve(&SessionKey {
+                                tenant: directory.tenant.clone(),
+                                session: sid.clone(),
+                            })
+                            .ok()
+                            .is_some_and(|slot| {
+                                self.runtime
+                                    .read_membership(slot, |m| {
+                                        m.phase()
+                                            == connect_session_runtime::membership::Phase::Reserved
+                                    })
+                                    .unwrap_or(false)
+                            })
+                }
+            };
+        if !initial && known.is_none() {
+            return Err(Error::forbidden());
+        }
+        let session_k = known.unwrap_or_else(|| Self::allocate(&directory, &sid));
+        let record_retention = if matches!(
+            request.action,
+            Action::Reject { .. }
+                | Action::Cancel { .. }
+                | Action::Leave { .. }
+                | Action::End { .. }
+        ) {
+            Some(
+                self.host
+                    .store
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .ok_or_else(Error::storage)?
+                    .runtime_record_retention()?,
+            )
+        } else {
+            None
+        };
+        Ok(Admission {
+            record_retention,
+            original_request: None,
+            gateway_digest: proof.gateway_digest(),
+            actor,
+            directory,
+            session_k,
+            occurred_ms: now,
+            initial,
+            pending,
+            deadline: tick(self.clock).saturating_add(timeout.min(left as u64)),
+        })
+    }
+}
+
+pub(crate) fn actor(proof: &RuntimeSessionAdmission) -> ApiResult<Actor> {
+    Ok(Actor {
+        identity: IdentityId::new(&proof.actor.identity_id).map_err(|_| Error::forbidden())?,
+        admin: proof.actor.permits("admin"),
+        manage_sessions: proof.actor.permits("session.manage"),
+    })
+}
+
+impl Server {
+    pub(crate) fn membership_writer(&self) -> ApiResult<&Writer> {
+        self.session_owner
+            .get()
+            .and_then(|owner| owner.membership.get())
+            .ok_or_else(Error::storage)
+    }
+    pub(crate) fn session_operation(
+        &self,
+        identity: &str,
+        operation: &str,
+    ) -> Option<OperationRecord> {
+        self.membership_writer()
+            .ok()?
+            .views
+            .operation(identity, operation)
+    }
+
+    async fn refresh_membership(self: &Arc<Self>, conversation: &str) -> ApiResult<Arc<Directory>> {
+        let store = self.media.store.clone();
+        let cid = conversation.to_owned();
+        let provision = tokio::task::spawn_blocking(move || store.runtime_session_directory(&cid))
+            .await
+            .map_err(|_| Error::storage())??;
+        self.membership_writer()?.activate(self, provision).await
+    }
+
+    pub(crate) async fn activate_memberships(self: &Arc<Self>) -> ApiResult<()> {
+        self.ensure_session_owner();
+        let writer = self.membership_writer()?;
+        writer.host.server.get_or_init(|| Arc::downgrade(self));
+        writer
+            .host
+            .ready
+            .get_or_try_init(|| async {
+                for (key, conversation, k) in writer.subjects() {
+                    if key.tenant != self.session_namespace {
+                        return Err(Error::storage());
+                    }
+                    let directory = self.refresh_membership(conversation.as_str()).await?;
+                    if writer.runtime.resolve(&key).is_ok() {
+                        continue;
+                    }
+                    let cell = writer.host.room(conversation.as_str())?;
+                    let active = cell.lock().await;
+                    let generation = active
+                        .as_ref()
+                        .filter(|v| Arc::ptr_eq(&v.directory, &directory))
+                        .ok_or_else(Error::forbidden)?
+                        .provision
+                        .clone();
+                    let slot = writer
+                        .recover(directory, key.session, k, move || generation.current())
+                        .await
+                        .map_err(refused)?;
+                    writer.host.retire_if_complete(slot);
+                }
+                writer.restore_lifecycle().await.map_err(refused)?;
+                self.install_routed_adapter()?;
+                self.install_topology_adapter()?;
+                Ok::<(), Error>(())
+            })
+            .await?;
+        Ok(())
+    }
+}

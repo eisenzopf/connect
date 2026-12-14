@@ -154,7 +154,11 @@ pub(crate) fn origin(
     let Some((tenant_id, role, revision, private_sources)) = role else {
         return participant_origin(c, actor, intent);
     };
-    let owned:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations c ON c.id=s.conversation_id WHERE s.id=?1 AND c.id=?2 AND c.tenant_id=?3)",params![intent.session_id,intent.conversation_id,tenant_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let owned = crate::audience::session_runtime(c)?
+        .memberships
+        .session_tenant(&intent.conversation_id, &intent.session_id)?
+        .as_deref()
+        == Some(tenant_id.as_str());
     if !owned {
         return Err(Error::forbidden());
     }

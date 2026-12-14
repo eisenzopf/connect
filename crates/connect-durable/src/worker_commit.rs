@@ -109,6 +109,19 @@ impl State {
                 }
                 return;
             }
+            if self
+                .published
+                .movement_appended
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                && crate::session_journal::seed(db, &mut self.keys).is_err()
+            {
+                self.fenced = true;
+                let _ = Self::execute(db, "ROLLBACK");
+                for run in jobs {
+                    Self::fail_unrun(run)
+                }
+                return;
+            }
             let begin_cost = meter::since(begin_at);
             let bounds = (self.keys, self.tally);
             let mut undo_all: Vec<Undo> = Vec::new();

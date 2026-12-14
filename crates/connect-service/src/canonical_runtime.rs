@@ -85,7 +85,9 @@ pub(crate) struct Runtime {
     pub(crate) invitation_jobs: Mutex<std::collections::BTreeSet<String>>,
     pub(crate) session_reconnect_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) session_lifecycle_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    pub(crate) session_codec_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) journal_changes:
+        std::sync::OnceLock<Arc<crate::canonical_subscriptions::JournalSignal>>,
+    pub(crate) native_recovery_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The authenticated installation namespace used at attachment and terminal release.
     pub(crate) session_namespace: connect_session_runtime::TenantId,
     pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
@@ -410,7 +412,8 @@ impl Runtime {
             routes: Default::default(),
             invitation_jobs: Mutex::new(Default::default()),
             session_lifecycle_worker: Mutex::new(None),
-            session_codec_worker: Mutex::new(None),
+            journal_changes: Default::default(),
+            native_recovery_worker: Mutex::new(None),
             session_namespace: connect_session_runtime::TenantId::new(store.installation_id()?)
                 .map_err(|_| Error::storage())?,
             session_owner: std::sync::OnceLock::new(),
@@ -622,7 +625,7 @@ impl Runtime {
             "session_worker_handle_entries_and_unfinished": {
                 "reconnect": worker(&self.session_reconnect_worker),
                 "lifecycle": worker(&self.session_lifecycle_worker),
-                "codec": worker(&self.session_codec_worker)
+                "native_recovery": worker(&self.native_recovery_worker)
             },
             "codec_origin_strong_entries": codec.map(|(_, live)| live),
             "codec_origin_weak_entries": codec.map(|(slots, _)| slots),
@@ -965,9 +968,8 @@ impl Drop for Runtime {
         {
             let _ = watcher.shutdown();
         }
-        if let Ok(worker) = self.session_codec_worker.get_mut() {
+        if let Ok(worker) = self.native_recovery_worker.get_mut() {
             if let Some(worker) = worker.take() {
-                self.media.store.uninstall_session_codec_coordinator();
                 worker.abort();
             }
         }

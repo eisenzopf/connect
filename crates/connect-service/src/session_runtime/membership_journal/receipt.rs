@@ -47,7 +47,7 @@ impl<P> Drop for Receipt<P> {
     }
 }
 
-impl<P: FnOnce(SlotRef, Decision) + Send + 'static> Receipt<P> {
+impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> Receipt<P> {
     fn finish(mut self, disposition: MembershipWrite, outcome: ResultReply) {
         let result = self
             .runtime
@@ -56,12 +56,10 @@ impl<P: FnOnce(SlotRef, Decision) + Send + 'static> Receipt<P> {
             return;
         };
         let answer = match (outcome, result) {
-            (Ok(receipt), Ok(Some(decision))) => {
-                if let Some(publish) = self.publish.take() {
-                    publish(self.slot, decision);
-                }
-                Ok(receipt)
-            }
+            (Ok(receipt), Ok(Some(decision))) => match self.publish.take() {
+                Some(publish) => publish(self.slot, decision, self.sequence()).map(|_| receipt),
+                None => Err(Refusal::Unavailable),
+            },
             (Err(error), _) | (_, Err(error)) => Err(error),
             _ => Err(Refusal::Unavailable),
         };
@@ -153,7 +151,7 @@ pub(super) async fn submit(
     stamp: MembershipStamp,
     mut fact: Fact,
     current: impl FnOnce() -> bool + Send + 'static,
-    publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
+    publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
     let (reply, wait) = oneshot::channel();
     fact.deliveries
@@ -217,7 +215,10 @@ pub(super) async fn lost_result(
             OnceLock::new()
         }),
         fact: Arc::new(fact),
-        publish: Some(publish),
+        publish: Some(move |slot, decision, _seq| {
+            publish(slot, decision);
+            Ok(())
+        }),
         reply: Some(reply),
     };
     receipt.observe(

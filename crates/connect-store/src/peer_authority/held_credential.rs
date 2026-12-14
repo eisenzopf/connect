@@ -12,6 +12,10 @@ impl Store {
         let metadata = &proof.metadata;
         let actor = &metadata.actor;
         let now = crate::now();
+        let identity = [AuthorityScope::identity(
+            &actor.identity_id,
+            AuthorityMode::Read,
+        )?];
         if !Arc::ptr_eq(&self.require_runtime_owner()?, &proof._owner)
             || !proof.current()
             || metadata.issued_at > now
@@ -21,13 +25,11 @@ impl Store {
             || proof.key.identity_id != actor.identity_id
             || proof.key.device_id != proof.request.device.id
             || proof.key.algorithm.as_str() != proof.request.algorithm
-            || !self.authority_covers(
-                &proof._scopes,
-                &[AuthorityScope::identity(
-                    &actor.identity_id,
-                    AuthorityMode::Read,
-                )?],
-            )
+            || !(self.authority_covers(&proof._scopes, &identity)
+                || proof
+                    .session_admission
+                    .as_ref()
+                    .is_some_and(|signed| signed.covers_enrollment(self, &identity)))
         {
             return Err(Error::forbidden());
         }

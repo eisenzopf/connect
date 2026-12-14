@@ -49,14 +49,13 @@ DROP TRIGGER initial_telephone_acceptance_binding;
 CREATE TRIGGER initial_telephone_acceptance_binding BEFORE UPDATE ON initial_telephone_answers
  WHEN NEW.accepted=1 AND NOT (
  (NEW.acceptance_kind='public-session' AND EXISTS(
- SELECT 1 FROM operations a JOIN operation_control_receipts r ON r.operation_record_id=a.record_id
- JOIN initial_telephone_operations n ON n.operation_record_id=NEW.operation_record_id
- JOIN operations p ON p.record_id=n.operation_record_id
- WHERE n.parent_kind='invitation' AND a.record_id=NEW.acceptance_record_id AND a.state='completed' AND a.command_type='session.accept'
- AND a.operation_id='answer_'||n.operation_record_id AND a.session_id=p.session_id AND a.conversation_id=p.conversation_id
- AND a.owner_id=json_extract(n.source_json,'$.target.identity_id')
- AND r.actor_participant_id=n.target_participant_id
- AND r.actor_membership_epoch=json_extract(n.source_json,'$.target.membership_epoch')))
+ SELECT 1 FROM initial_telephone_operations n JOIN operations p ON p.record_id=n.operation_record_id
+ JOIN connections c ON c.id=p.connection_id
+ WHERE n.parent_kind='invitation' AND n.operation_record_id=NEW.operation_record_id
+ AND NEW.acceptance_record_id='answer_'||n.operation_record_id
+ AND c.session_id=p.session_id AND c.participant_id=n.target_participant_id
+ AND c.identity_id=json_extract(n.source_json,'$.target.identity_id')
+ AND c.membership_epoch=json_extract(n.source_json,'$.target.membership_epoch')))
  OR (NEW.acceptance_kind='private-connection' AND NEW.acceptance_record_id=NEW.operation_record_id AND EXISTS(
  SELECT 1 FROM initial_telephone_private_acceptances own JOIN initial_telephone_operations n ON n.operation_record_id=own.operation_record_id
  WHERE own.operation_record_id=NEW.operation_record_id AND n.parent_kind='consultation'

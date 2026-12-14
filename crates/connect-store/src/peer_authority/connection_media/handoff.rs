@@ -1,9 +1,9 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
 mod session_owner;
-pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use super::*;
 use crate::{NativeHandoffContext, NativeHandoffOrigin};
 use connect_protocol::{provisioning::IdentityKind, transitions::OutgoingDisposition};
+pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Immutable physical sources. This value holds no idle authority reader.
@@ -59,14 +59,19 @@ impl NativeHandoffRead {
             && self.context.outgoing == OutgoingDisposition::Observe
             && self.selection.sources.len() == 3
             && self.selection.sources.iter().all(|source| {
-                self.media(source.connection_id(), None).is_some_and(|read| {
-                    let view = read.target();
-                    view.endpoint_transport == connect_protocol::provisioning::EndpointTransport::Quic
-                        && view.offer["substrate"] == "quic"
-                        && view.offer["streams_offered"].as_array().is_some_and(|streams| {
-                            !streams.is_empty() && streams.iter().all(|s| s["kind"] == "audio")
-                        })
-                })
+                self.media(source.connection_id(), None)
+                    .is_some_and(|read| {
+                        let view = read.target();
+                        view.endpoint_transport
+                            == connect_protocol::provisioning::EndpointTransport::Quic
+                            && view.offer["substrate"] == "quic"
+                            && view.offer["streams_offered"]
+                                .as_array()
+                                .is_some_and(|streams| {
+                                    !streams.is_empty()
+                                        && streams.iter().all(|s| s["kind"] == "audio")
+                                })
+                    })
             })
     }
 
@@ -381,11 +386,7 @@ type Views = BTreeMap<
 >;
 type Scene = (NativeHandoffContext, Views, Vec<AuthorityScope>, i64);
 
-fn resolve(
-    store: &Store,
-    c: &Connection,
-    selection: &NativeHandoffSelection,
-) -> Result<Scene> {
+fn resolve(store: &Store, c: &Connection, selection: &NativeHandoffSelection) -> Result<Scene> {
     resolve_in(store, c, selection, None)
 }
 #[cfg(test)]
@@ -760,7 +761,13 @@ impl Store {
             .0
             .session
             .clone();
-        caller.present=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![context.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
+        caller.present = crate::runtime_membership::adapters::present(
+            c,
+            &context.session_id,
+            &member.participant_id,
+            member.membership_epoch,
+        )?
+        .is_some_and(|m| m.identity == member.identity_id);
         caller.actor = member;
         let reads = views
             .into_iter()

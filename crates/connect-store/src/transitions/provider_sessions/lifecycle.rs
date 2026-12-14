@@ -9,7 +9,7 @@ fn provider_effect_scopes(
 ) -> Result<Vec<AuthorityScope>> {
     exact(c, origin)?;
     let conversation: String = c.query_row(
-        "SELECT o.conversation_id FROM provider_session_voice p JOIN operations o ON o.record_id=p.invitation_record_id WHERE p.id=?1 AND p.invitation_record_id=?2",
+        "SELECT json_extract(p.source_json,'$.request.conversation_id') FROM provider_session_voice p WHERE p.id=?1 AND p.invitation_record_id=?2",
         params![origin.id, origin.invitation_record_id()], |row| row.get(0),
     ).map_err(|_| Error::forbidden())?;
     if conversation != origin.conversation_id() {
@@ -21,7 +21,7 @@ fn provider_effect_scopes(
     )?])
 }
 fn recovery_effect_scopes(c: &Connection) -> Result<Vec<AuthorityScope>> {
-    let mut statement = c.prepare("SELECT DISTINCT o.conversation_id FROM provider_session_voice p JOIN operations o ON o.record_id=p.invitation_record_id WHERE p.create_started=1 AND p.closed_at IS NULL AND (EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.end_effect_id AND e.state='submitting'))").map_err(|_| Error::storage())?;
+    let mut statement = c.prepare("SELECT DISTINCT json_extract(p.source_json,'$.request.conversation_id') FROM provider_session_voice p WHERE p.create_started=1 AND p.closed_at IS NULL AND (EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.create_effect_id AND e.state='submitting') OR EXISTS(SELECT 1 FROM external_effects e WHERE e.id=p.end_effect_id AND e.state='submitting'))").map_err(|_| Error::storage())?;
     let rows = statement
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(|_| Error::storage())?;

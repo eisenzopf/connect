@@ -19,7 +19,10 @@ impl Grant {
         &self,
         credential: &str,
         request: &connect_protocol::session_control::Request,
-    ) -> Result<(PeerAuthorityRequest, Option<&crate::session_runtime::ending::Observation>)> {
+    ) -> Result<(
+        PeerAuthorityRequest,
+        Option<&crate::session_runtime::ending::Observation>,
+    )> {
         if self.request.credentials.last().map(String::as_str) != Some(credential)
             || !matches!(&self.request.command, PeerCommand::SessionControl(held) if held == request)
             || !matches!(
@@ -157,33 +160,37 @@ pub(super) fn admit(
         };
         StoreCredentialBinding::from_metadata(&meta, credential)
     };
-    let source = match (&request.command, replacer) {
-        (PeerCommand::SessionControl(command), Some(_))
-            if matches!(command.action, connect_protocol::session_control::Action::End { .. }) =>
-        {
-            use crate::session_runtime::ending::{admit, Input};
-            let binding = binding()?;
-            let caller = Caller::of(binding.credential_id(), &binding);
-            let key = caller.key(&command.operation_id)?;
-            let runtime = runtime.ok_or_else(Error::forbidden)?;
-            match admit(runtime, &key, &command.session_id, || {
-                store.admit_peer_authority(request, wait)
-            })? {
-                Input::Replay(end) => {
-                    let proof = match store.admit_runtime_end_peer(request, wait, &end.scope) {
-                        Ok(proof) => proof,
-                        Err(error) if error.code == "conflict" => {
-                            let denial =
-                                store.admit_runtime_end_conflict(request, wait, &end.scope)?;
-                            return Ok((denial, None));
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    let original = RuntimeObservation::SessionEnd(end);
-                    return Ok((proof, Some(Box::new(CommandSource::Status(original)))));
-                }
-                Input::Fresh(proof) => return Ok((proof, None)),
+    // Signed commands and status lookups use the same live Session owner
+    // as HTTP. A matching original cannot fall through to a different
+    // owner when its issuer no longer has authority.
+    if let (PeerCommand::Operation(claim), Some(runtime)) = (&request.command, runtime) {
+        let identity = credentials
+            .last()
+            .ok_or_else(Error::forbidden)?
+            .principal
+            .subject
+            .as_str();
+        let operation = match &claim.action {
+            OperationAction::Get { operation_id } => operation_id,
+            OperationAction::Cancel {
+                target_operation_id,
+                ..
             }
+            | OperationAction::Reconcile {
+                target_operation_id,
+                ..
+            } => target_operation_id,
+        };
+        if let Some(record) = runtime.session_operation(identity, operation) {
+            return Ok((
+                store.admit_runtime_session_get(request, identity, &record, wait)?,
+                None,
+            ));
+        }
+    }
+    let source = match (&request.command, replacer) {
+        (PeerCommand::SessionControl(_), _) => {
+            return Ok((store.admit_peer_authority(request, wait)?, None))
         }
         (PeerCommand::NativeStream(intent), Some(replacer))
             if matches!(
@@ -312,9 +319,9 @@ impl crate::canonical_runtime::Runtime {
                 .timestamp();
             let credential = binding.credential_id();
             let guard = match &original {
-                RuntimeObservation::SessionEnd(end) => store.admit_runtime_end_operation(
-                    credential, until, &claim, &end.scope, &wait,
-                ),
+                RuntimeObservation::SessionEnd(end) => {
+                    store.admit_runtime_end_operation(credential, until, &claim, &end.scope, &wait)
+                }
                 RuntimeObservation::Offer(offer) => store.admit_runtime_offer_operation(
                     credential,
                     until,

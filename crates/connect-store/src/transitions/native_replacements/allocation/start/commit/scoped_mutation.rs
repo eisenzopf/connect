@@ -185,11 +185,11 @@ pub(super) fn ready_plan<'a>(
         }
         append(c, &mut all, Some(&source_before), &retired)?;
     }
-    let session = row(c, Table::Sessions, &target.connection.session_id)?;
-    let mut revised = session.clone();
-    revised.set("topology_revision", number(topology)?)?;
-    revised.set("updated_at", Value::Integer(at))?;
-    append(c, &mut all, Some(&session), &revised)?;
+    // The strict validator independently matches this result to the
+    // currently installed Session and the same physical source epoch.
+    if result["session_revision"].as_u64() != Some(topology) {
+        return Err(Error::forbidden());
+    }
     // The held setup and commit, then the commit's audience capture and each
     // retained connection's recorded stream revision, as the capture saw them.
     switch_over_setup(store, c, &p.record, &mut all)?;

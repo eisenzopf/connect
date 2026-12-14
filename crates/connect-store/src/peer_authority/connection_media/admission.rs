@@ -350,11 +350,6 @@ impl Store {
         let permit = if let Some(origin) = scoped_origin {
             let plan = scoped::retire_plan(self, &tx, Witness::ReplacementRetire(origin))?;
             if plan.transitions.is_empty() {
-                if !crate::session_participant_lifecycle::reconcile_is_unchanged(
-                    &tx, self, session,
-                )? {
-                    return Ok(false);
-                }
                 if absent.observe()? != expected || !owner.current() {
                     return Err(Error::forbidden());
                 }
@@ -380,6 +375,19 @@ impl Store {
             // physical owner joins. That exact one-generation terminal slot
             // can finish cleanup under the same historical absence proof.
             // A live successor or an unexplained generation cannot be retired.
+            let retiring=crate::authority_facts::row(&tx,
+                "SELECT participant_id,membership_epoch FROM connections WHERE id=?1 AND session_id=?2 AND state='retiring' AND generation=?3+1",
+                params![connection,session,generation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?;
+            let departed = match retiring {
+                Some((pid, epoch)) if !successor => crate::runtime_membership::adapters::departed(
+                    &tx,
+                    conversation,
+                    session,
+                    &pid,
+                    epoch,
+                )?,
+                _ => false,
+            };
             let changed = tx
                 .execute(
                     "UPDATE connections
@@ -395,23 +403,10 @@ impl Store {
                          OR (
                              NOT ?4 AND state='retiring' AND generation=?2+1
                              AND observed_runtime_id IS NULL AND readiness_json IS NULL
-                             AND (
-                                 EXISTS(
-                                     SELECT 1 FROM sessions s
-                                     WHERE s.id=connections.session_id
-                                     AND s.state IN ('ended','cancelled','rejected','failed')
-                                 )
-                                 OR EXISTS(
-                                     SELECT 1 FROM session_participants sp
-                                     WHERE sp.session_id=connections.session_id
-                                     AND sp.participant_id=connections.participant_id
-                                     AND sp.membership_epoch=connections.membership_epoch
-                                     AND sp.state IN ('left','removed')
-                                 )
-                             )
+                             AND ?5
                          )
                      )",
-                    params![connection, generation, runtime, successor],
+                    params![connection, generation, runtime, successor, departed],
                 )
                 .map_err(|_| Error::storage())?;
             if changed != 1 {
@@ -455,11 +450,6 @@ impl Store {
                 Some((&operation_owner, &operation_id)),
             )?;
         }
-        if scoped_origin.is_some()
-            && !crate::session_participant_lifecycle::reconcile_is_unchanged(&tx, self, session)?
-        {
-            return Ok(false);
-        }
         let current = if let Some(origin) = scoped_origin {
             origin.scoped_replacement_retire_facts(self, &tx)?.required
         } else {
@@ -475,7 +465,6 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        crate::session_participant_lifecycle::reconcile(&tx, self, conversation, session, None)?;
         drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)
@@ -601,14 +590,7 @@ impl Store {
             .map(AuthorityScope::read_scope)
             .collect::<Vec<_>>();
         let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes life ON life.connection_id=v.id WHERE life.operation_record_id=?1 AND life.retired=1 AND v.state='retired')",[origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !settled
-            || !self.authority_covers(&held, &current)
-            || !crate::session_participant_lifecycle::reconcile_is_unchanged(
-                &tx,
-                self,
-                origin.session_id(),
-            )?
-        {
+        if !settled || !self.authority_covers(&held, &current) {
             return Ok(false);
         }
         if absent.observe()? != *expected || !owner.current() {

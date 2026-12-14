@@ -4,6 +4,7 @@ mod private_admission;
 mod private_answer;
 mod private_facts;
 mod private_phase;
+mod public_answer;
 pub use private_phase::PrivateInitialTelephonePhase;
 mod routing;
 use serde_json::{json, Value};
@@ -341,13 +342,13 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, origin, true)?) {
             return Err(Error::forbidden());
         }
-        let old:Option<(String,bool)>=tx.query_row("SELECT observation_json,accepted FROM initial_telephone_answers WHERE operation_record_id=?1",[&origin.record],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let old:Option<(String,bool,Option<u64>)>=tx.query_row("SELECT observation_json,accepted,observed_topology FROM initial_telephone_answers WHERE operation_record_id=?1",[&origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let media = Arc::new(InitialTelephoneMediaOrigin {
             signal: signal.clone(),
             codec: capture.codec.clone(),
             observation: capture.observation.clone(),
         });
-        if let Some((saved, accepted)) = old {
+        if let Some((saved, accepted, topology)) = old {
             if saved != capture.observation {
                 return Err(conflict());
             }
@@ -359,6 +360,18 @@ impl Store {
             }
             if private && accepted {
                 private_answer::require(self, &tx, capture, &held)?;
+            }
+            if !private
+                && !accepted
+                && !row.record.state.terminal()
+                && row.record.state != OperationState::Unknown
+            {
+                if let Some(revision) = topology {
+                    tx.commit().map_err(|_| Error::storage())?;
+                    drop(c);
+                    drop(held);
+                    return self.public_answer(capture, media, revision);
+                }
             }
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(InitialTelephoneAnswerRecorded {
@@ -372,7 +385,15 @@ impl Store {
                 }),
             });
         }
-        tx.execute("INSERT INTO initial_telephone_answers(operation_record_id,observation_json,codec,observed_at) VALUES(?1,?2,?3,?4)",params![origin.record,capture.observation,capture.codec,crate::now()]).map_err(|_|Error::storage())?;
+        let topology = if origin.source.is_private_candidate() {
+            None
+        } else {
+            crate::runtime_membership::adapters::live(&tx, &origin.source.session_id)
+                .ok()
+                .filter(|v| v.session.conversation_id == origin.source.conversation_id)
+                .map(|v| v.session.topology_revision)
+        };
+        tx.execute("INSERT INTO initial_telephone_answers(operation_record_id,observation_json,codec,observed_at,observed_topology) VALUES(?1,?2,?3,?4,?5)",params![origin.record,capture.observation,capture.codec,crate::now(),topology]).map_err(|_|Error::storage())?;
         let effect: Option<String> = tx
             .query_row(
                 "SELECT effect_id FROM initial_telephone_operations WHERE operation_record_id=?1",
@@ -402,43 +423,22 @@ impl Store {
                 problem: Some("private-context-required".into()),
             });
         }
-        // The remote credential acts only for its OWN invited Participant.
-        // The protected observed answer supplies consent; no operator accept or
-        // metadata-only readiness is substituted for the real media commit.
+        // Never enter the Session journal with an authority writer or
+        // SQLite transaction held. The physical evidence above is durable
+        // before the idempotent acceptance is dispatched.
+        if let Some(revision) = topology {
+            tx.commit().map_err(|_| Error::storage())?;
+            drop(c);
+            drop(held);
+            return self.public_answer(capture, media, revision);
+        }
         tx.execute_batch("SAVEPOINT initial_answer_accept")
             .map_err(|_| Error::storage())?;
-        let accepted = (|| {
-            if private {
-                return private_answer::accept(self, &tx, capture, &held);
-            }
-            let (endpoint, _, _) = origin.current(self, &tx)?;
-            endpoint.require("session.accept")?;
-            let session = crate::session_control::view(
-                &tx,
-                &origin.source.conversation_id,
-                &origin.source.session_id,
-            )?;
-            let request = session_control::Request {
-                operation_id: format!("answer_{}", origin.record),
-                conversation_id: origin.source.conversation_id.clone(),
-                session_id: origin.source.session_id.clone(),
-                by_participant: Some(origin.source.target.participant_id.clone()),
-                expected_revision: Some(session.topology_revision),
-                action: session_control::Action::Accept {
-                    capabilities: json!({"audio":[capture.codec]}),
-                },
-            };
-            crate::operations::execute(
-                &tx,
-                &endpoint,
-                &Operation::SessionControl { request },
-                &crate::DiscoveryRuntime::default(),
-                self,
-                Some(&held),
-            )?
-            .outcome?;
-            Ok::<(), Error>(())
-        })();
+        let accepted = if private {
+            private_answer::accept(self, &tx, capture, &held)
+        } else {
+            Err(Error::forbidden())
+        };
         let problem = if let Err(error) = accepted {
             tx.execute_batch("ROLLBACK TO initial_answer_accept; RELEASE initial_answer_accept")
                 .map_err(|_| Error::storage())?;
@@ -450,12 +450,7 @@ impl Store {
         } else {
             tx.execute_batch("RELEASE initial_answer_accept")
                 .map_err(|_| Error::storage())?;
-            let (acceptance, kind) = if private {
-                (origin.record.clone(), "private-connection")
-            } else {
-                let acceptance:String=tx.query_row("SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id=?2 AND state='completed'",params![origin.source.target.identity_id,format!("answer_{}",origin.record)],|r|r.get(0)).map_err(|_|Error::storage())?;
-                (acceptance, "public-session")
-            };
+            let (acceptance, kind) = (&origin.record, "private-connection");
             tx.execute(
                 "UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=?2,acceptance_kind=?3 WHERE operation_record_id=?1",
                 params![origin.record, acceptance, kind],
@@ -486,15 +481,7 @@ impl Store {
                 let scopes = current_scopes(c, origin.signal.origin(), false)?;
                 Ok((projection, scopes))
             },
-            |c, projection: &InitialTelephoneProjection| {
-                if projection.connected {
-                    self.remember_session_ready(
-                        c,
-                        crate::session_lifecycle::ReadyOrigin::InitialTelephone(origin.clone()),
-                    )?;
-                }
-                Ok(())
-            },
+            |_, _: &InitialTelephoneProjection| Ok(()),
         )?;
         origin.signal.origin().lifetime(self)?;
         if crate::now() >= projection.expires {
@@ -641,12 +628,6 @@ impl Store {
             return Err(Error::forbidden());
         }
         let p = self.initial_telephone_projection(c, &origin, until, purpose)?;
-        if p.connected && matches!(purpose, ProjectionPurpose::Media) {
-            self.remember_session_ready(
-                c,
-                crate::session_lifecycle::ReadyOrigin::InitialTelephone(origin.clone()),
-            )?;
-        }
         self.initial_telephone_read_from_projection(origin, interval, p, purpose)
     }
     fn initial_telephone_read_from_projection(
@@ -747,8 +728,24 @@ impl Store {
         if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
             return Err(Error::forbidden());
         }
-        let (role,raw,conversation_revision):(String,String,u64)=c.query_row("SELECT p.role,cap.capabilities_json,v.revision FROM session_participants p JOIN session_presence_capabilities cap ON cap.session_id=p.session_id AND cap.participant_id=p.participant_id AND cap.membership_epoch=p.membership_epoch JOIN conversations v ON v.id=p.conversation_id WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state='present' AND v.closed=0",params![s.session_id,s.target.participant_id,s.target.membership_epoch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::forbidden())?;
-        let accepted: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
+        let appearance = crate::runtime_membership::adapters::require(
+            c,
+            &s.session_id,
+            &s.target.participant_id,
+            s.target.membership_epoch,
+        )?;
+        if appearance.identity != s.target.identity_id {
+            return Err(Error::forbidden());
+        }
+        let role = appearance.role;
+        let accepted = appearance
+            .accepted
+            .ok_or_else(Error::forbidden)?
+            .as_ref()
+            .clone();
+        let conversation_revision =
+            crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?
+                .conversation_revision;
         let allows = |v: &Value| {
             v["audio"].as_array().is_some_and(|v| {
                 v.iter()
@@ -964,28 +961,24 @@ impl Store {
         if observe()? != value {
             return Err(Error::forbidden());
         }
-        if !private {
-            self.remember_session_ready(
-                &tx,
-                crate::session_lifecycle::ReadyOrigin::InitialTelephone(origin.clone()),
-            )?;
-            crate::session_lifecycle::activate(&tx, self, &s.conversation_id, &s.session_id)?;
+        let connected = if private {
+            None
+        } else {
             let ready = self.initial_telephone_session_readiness(&tx, &origin)?;
-            crate::session_participant_lifecycle::observed_join(
-                &tx,
-                self,
-                &s.conversation_id,
-                &s.session_id,
-                &s.target.participant_id,
-                s.target.membership_epoch,
-                origin.connection_id(),
-                ready.observed_at_millis,
-            )?;
-            crate::session_reconnect::connected(&tx, &s.session_id)?;
-        }
+            Some((
+                self.session_media()?,
+                crate::RuntimeTelephoneFlow::from_ready(origin.runtime_connection_id(), 1, ready),
+            ))
+        };
         super::super::workers::invalidate(&tx, origin.record_id())?;
         let result = rows::by_record(&tx, origin.record_id())?.record;
         tx.commit().map_err(|_| Error::storage())?;
+        if let Some((media, ready)) = connected {
+            self.remember_session_ready(crate::session_lifecycle::ReadyOrigin::InitialTelephone(
+                origin.clone(),
+            ))?;
+            media.connected(&s.session_id, ready)?;
+        }
         Ok(result)
     }
 }
@@ -1070,17 +1063,7 @@ impl Store {
         let until = crate::now() + 5;
         let (projection, held) = self.try_packet_projection(
             |c| self.initial_telephone_native_projection(c, &phone, &native, until),
-            |c, projection: &InitialTelephoneNativeProjection| {
-                if projection.phone.connected
-                    && matches!(projection.purpose, ProjectionPurpose::Media)
-                {
-                    self.remember_session_ready(
-                        c,
-                        crate::session_lifecycle::ReadyOrigin::InitialTelephone(phone.clone()),
-                    )?;
-                }
-                Ok(())
-            },
+            |_, _: &InitialTelephoneNativeProjection| Ok(()),
         )?;
         phone.signal.origin().lifetime(self)?;
         native.require_runtime(self)?;
@@ -1288,6 +1271,14 @@ impl Store {
             None,
         )?;
         tx.commit().map_err(|_| Error::storage())?;
+        if !original.source.is_private_candidate() {
+            self.forget_session_ready(&original.connection, signal.runtime_connection_id(), 1);
+            self.session_media()?.retired(
+                &original.source.session_id,
+                signal.runtime_connection_id(),
+                1,
+            );
+        }
         if original.source.is_private_candidate() {
             self.private_initial_telephone_origins
                 .lock()

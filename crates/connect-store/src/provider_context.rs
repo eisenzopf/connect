@@ -197,7 +197,23 @@ impl Store {
             params![id, authority.conversation_id, sender, stored_body,event_kind,sender_member.participant_id,crate::now()],
         )
         .map_err(|_| Error::storage())?;
-        tx.execute("INSERT INTO message_audiences SELECT ?1,conversation_id,participant_id,membership_epoch,CASE WHEN participant_id=(SELECT participant_id FROM participants WHERE conversation_id=?2 AND identity_id=?3) THEN 'sender' ELSE 'recipient' END FROM resource_audiences WHERE kind='session' AND id=?4",params![id,authority.conversation_id,sender,session_id]).map_err(|_|Error::storage())?;
+        let epochs = crate::audience::session_runtime(&tx)?
+            .memberships
+            .original_epochs(&authority.conversation_id, session_id)?;
+        let encoded = serde_json::to_string(&epochs).map_err(|_| Error::storage())?;
+        tx.execute(
+            "INSERT INTO message_audiences
+            SELECT ?1,?2,json_extract(value,'$[0]'),json_extract(value,'$[1]'),
+                CASE WHEN json_extract(value,'$[0]')=?3 THEN 'sender' ELSE 'recipient' END
+            FROM json_each(?4)",
+            params![
+                id,
+                authority.conversation_id,
+                sender_member.participant_id,
+                encoded
+            ],
+        )
+        .map_err(|_| Error::storage())?;
         crate::conversations::insert_events(
             &tx,
             recipients.iter().map(String::as_str),
@@ -214,15 +230,15 @@ impl Store {
 
 fn session_authority(tx: &Transaction<'_>, session_id: &str) -> Result<SessionAuthority> {
     crate::connection_control::private_consultation::require_connection_context(tx, session_id)?;
-    let (conversation_id, initiator_id, participant_id, state): (String, String, String, String) =
-        tx.query_row(
-            "SELECT conversation_id,initiator_id,participant_id,state FROM sessions WHERE id=?1",
-            [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+    let session = crate::audience::session_runtime(tx)?
+        .memberships
+        .routed_session(session_id)?;
+    let conversation_id = session.conversation_id.clone();
+    crate::sessions::require_original_epoch(tx, &session.initiator_id, &session)?;
+    crate::sessions::require_original_epoch(tx, &session.participant_id, &session)?;
+    let state = session.state;
+    let initiator_id = session.initiator_id;
+    let participant_id = session.participant_id;
     if !matches!(state.as_str(), "accepted" | "ready" | "active" | "ended") {
         return Err(Error::forbidden());
     }

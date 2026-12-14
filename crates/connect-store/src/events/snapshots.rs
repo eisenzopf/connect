@@ -97,8 +97,8 @@ pub(super) fn create_captured(
     };
     // This invocation owns the frozen entry. Its first page must not depend
     // on a later cache lookup: another lawful capture may already evict it.
-    // Every item was admitted by `capture` in this same transaction, so a second
-    // visibility walk would read the same rows again. Binding checks remain.
+    // SQLite sources share the capture transaction. Session authority can
+    // change independently of that transaction and is rechecked on page one.
     let first = render_page(c, actor, cid, epoch, &id, 0, size, store, &cached, true);
     {
         let mut cache = store
@@ -227,7 +227,13 @@ fn render_page(
     let mut index = start;
     while index < entry.items.len() {
         let item = &entry.items[index];
-        if !just_captured && !visible_at(index)? {
+        if (!just_captured
+            || matches!(
+                item,
+                SnapshotItem::Session(_) | SnapshotItem::SessionParticipant(_)
+            ))
+            && !visible_at(index)?
+        {
             index += 1;
             continue;
         }
@@ -282,9 +288,10 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             Err(e) => return Err(e),
         },
         SnapshotItem::SessionParticipant(value) => {
-            let identity: Option<String> = crate::authority_facts::row(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1", params![value.participant_id,cid,value.membership_epoch], |r|r.get(0))?;
             actor.permits("session_get")
-                && identity.is_some_and(|id| actor.permits_recipient(&id))
+                && audience::session_runtime(c)?
+                    .memberships
+                    .appearance_visible(actor, cid, value)?
                 && audience::visible(
                     c,
                     actor,
@@ -363,7 +370,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
 }
 
 /// Capture the exact topology under the current transaction and owned guard.
-type Captured = (u64, Vec<SnapshotItem>, usize, i64, i64);
+type Captured = (u64, Vec<SnapshotItem>, usize, Through, i64);
 pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
@@ -373,7 +380,22 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
         params![cid],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
-    let watermark = high_watermark(c)?;
+    let watermark = Through::capture(c)?;
+    // Read the SQL cut first. Every command that could have contributed
+    // to this watermark keeps its receipt until the live view is installed.
+    if let Some(owner) = crate::authority_facts::active_owner(c) {
+        if let Some(observer) = owner.session_media.get() {
+            if !observer
+                .upgrade()
+                .is_some_and(|media| media.snapshot_ready(cid))
+            {
+                return Err(Error::new(
+                    "unavailable",
+                    "Session publication is in progress",
+                ));
+            }
+        }
+    }
     let mut items = vec![];
     let mut bytes = 0;
     push(
@@ -387,29 +409,22 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
         }),
     )?;
     visit_sources(c, actor, cid, |item| {
-        let session_id = match &item {
-            SnapshotItem::Session(session) => Some(session.id.clone()),
-            _ => None,
+        let SnapshotItem::Session(session) = &item else {
+            return push(&mut items, &mut bytes, item);
         };
+        let id = session.id.clone();
+        let appearances = audience::session_runtime(c)?
+            .memberships
+            .snapshot_appearances(actor, cid, &id, Some(session))?;
         push(&mut items, &mut bytes, item)?;
-        if let Some(id) = session_id {
-            let appearances = crate::authority_facts::all(c, "SELECT sp.participant_id,sp.membership_epoch,sp.role,sp.state FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE sp.session_id=?1 ORDER BY sp.participant_id", params![id], |r| {
-                    Ok(SessionAppearance {
-                        session_id: id.clone(),
-                        participant_id: r.get(0)?,
-                        membership_epoch: r.get(1)?,
-                        role: r.get(2)?,
-                        state: r.get(3)?,
-                    })
-                })?;
-            for appearance in appearances {
-                let value = SnapshotItem::SessionParticipant(appearance);
-                if visible(c, actor, cid, &value)? {
-                    push(&mut items, &mut bytes, value)?;
-                }
-            }
-
-            let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
+        for appearance in appearances {
+            push(
+                &mut items,
+                &mut bytes,
+                SnapshotItem::SessionParticipant(appearance),
+            )?;
+        }
+        let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
                     Ok(ConnectionState {
                         connection_id: r.get(0)?,
                         session_id: id.clone(),
@@ -428,13 +443,12 @@ pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captur
                         )?,
                     })
                 })?;
-            for parent in connections {
-                let value = SnapshotItem::Connection(parent.clone());
-                if visible(c, actor, cid, &value)? {
-                    push(&mut items, &mut bytes, value)?;
-                    for stream in crate::native_stream_projection::snapshot(c, &parent)? {
-                        push(&mut items, &mut bytes, SnapshotItem::Stream(stream))?;
-                    }
+        for parent in connections {
+            let value = SnapshotItem::Connection(parent.clone());
+            if visible(c, actor, cid, &value)? {
+                push(&mut items, &mut bytes, value)?;
+                for stream in crate::native_stream_projection::snapshot(c, &parent)? {
+                    push(&mut items, &mut bytes, SnapshotItem::Stream(stream))?;
                 }
             }
         }
@@ -475,22 +489,16 @@ fn read_sources(
         }
     }
     if actor.permits("session_get") {
-        let rows = crate::authority_facts::all(
-            c,
-            "SELECT id FROM sessions WHERE conversation_id=?1 ORDER BY created_at,id",
-            params![cid],
-            |r| r.get::<_, String>(0),
-        )?;
-        for id in rows {
+        let owner = audience::session_runtime(c)?;
+        for projection in owner.memberships.snapshot_sessions(cid)? {
             if audience::visible(
                 c,
                 actor,
                 cid,
                 connect_protocol::membership::ContentKind::Session,
-                &id,
+                &projection.session.id,
             )? {
-                let session = crate::session_control::view(c, cid, &id)?;
-                visit(SnapshotItem::Session(session))?;
+                visit(SnapshotItem::Session(projection.session.clone()))?;
             }
         }
     }

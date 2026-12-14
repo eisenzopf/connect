@@ -251,10 +251,10 @@ pub(crate) fn register_runtime_journal_writer(c: &Connection) -> bool {
             .is_ok_and(|on| on == 1)
 }
 
-/// Bind only the typed journal and Session end callbacks. The service
+/// Bind typed journal appends. Session end uses a membership fact. The service
 /// cannot use a raw Store writer to bypass the ordered capacity check.
 pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
-    crate::session_control::ending::register_session_end(connect_durable::TransitionJournal::new(
+    connect_durable::TransitionJournal::new(
         register_runtime_journal_writer,
         |c, key| conversation_id_in(c, key).map_err(|_| connect_durable::Error::Storage),
         |c, entries| {
@@ -267,7 +267,7 @@ pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
             })
         },
         RuntimeJournalEntry::bound_bytes,
-    ))
+    )
 }
 
 /// Keep the installation alive and bracket admission while the ordered

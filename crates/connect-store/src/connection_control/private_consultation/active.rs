@@ -165,10 +165,17 @@ fn validate_with_expiry(
 ) -> Result<Established> {
     let audience: Vec<(String, String, u64)> =
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
-    let (candidate, primary, session, conversation, kind): (String,String,String,String,String) = c.query_row(
-        "SELECT l.connection_id,l.primary_connection_id,v.session_id,s.conversation_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN connections v ON v.id=l.primary_connection_id JOIN sessions s ON s.id=v.session_id WHERE l.operation_record_id=?1",
-        [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+    let (candidate, primary, session, kind): (String,String,String,String)=c.query_row(
+        "SELECT l.connection_id,l.primary_connection_id,v.session_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN connections v ON v.id=l.primary_connection_id WHERE l.operation_record_id=?1",
+        [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).map_err(|_|Error::storage())?;
+    let live = crate::runtime_membership::adapters::live(c, &session)?;
+    let conversation = live.session.conversation_id.clone();
+    if !matches!(live.session.state.as_str(), "accepted" | "ready" | "active")
+        || purpose.media() && !live.session.media.iter().any(|m| m == "audio")
+    {
+        return Err(Error::forbidden());
+    }
     let resolved =
         replacement_lineage::resolve(c, record, selected, &primary, store.runtime_epoch())?;
     let resolved = if let Some(pending) = &pending {
@@ -269,19 +276,24 @@ fn validate_with_expiry(
              JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0
              JOIN participants p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.membership_epoch=v.membership_epoch AND p.active=1
              JOIN identities i ON i.id=p.identity_id AND i.revoked=0
-             JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present'
-             JOIN sessions s ON s.id=v.session_id AND s.state IN ('accepted','ready','active')
-             JOIN conversations room ON room.id=s.conversation_id AND room.closed=0
+             JOIN conversations room ON room.id=p.conversation_id AND room.closed=0
              WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND mapping.runtime_connection_id=?5 AND v.observed_runtime_id=?6 AND v.session_id=?7 AND v.state IN ('ready','active')
              AND (n.credential_id=?9 OR EXISTS(SELECT 1 FROM native_original_admission_sources original WHERE original.operation_record_id=n.operation_record_id AND original.attempt_runtime=n.attempt_runtime AND original.credential_id=?9) OR EXISTS(SELECT 1 FROM native_media_credential_bindings prior WHERE prior.parent_record_id=n.operation_record_id AND prior.runtime_epoch=n.attempt_runtime AND prior.state='applied' AND prior.credential_id=?9)) AND n.key_id=?10 AND ep.id=?11 AND ep.device_id=?12 AND d.kind=?13 AND d.platform=?14 AND key.algorithm=?15
-             AND (?16=0 OR (EXISTS(SELECT 1 FROM json_each(ep.capabilities_json) WHERE value='audio')
-             AND EXISTS(SELECT 1 FROM json_each(s.media) WHERE value='audio')))").map_err(|_|Error::storage())?.query_row(
-            params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,original.runtime_connection_id,store.runtime_epoch(),session,crate::now(),original.credential_id,original.key_id,original.endpoint_id,original.device_id,original.device_kind,original.device_platform,original.key_algorithm,purpose.media()],
+             AND (?16=0 OR EXISTS(SELECT 1 FROM json_each(ep.capabilities_json) WHERE value='audio')) AND p.conversation_id=?17").map_err(|_|Error::storage())?.query_row(
+            params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,original.runtime_connection_id,store.runtime_epoch(),session,crate::now(),original.credential_id,original.key_id,original.endpoint_id,original.device_id,original.device_kind,original.device_platform,original.key_algorithm,purpose.media(),conversation],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
         ).optional().map_err(|_|Error::storage())?;
         let (identity, credential_expiry, key_expiry, public_key, credential) =
             current.ok_or_else(Error::forbidden)?;
-        if hex::encode(Sha256::digest(&public_key)) != original.public_key_sha256 {
+        let appearance = crate::runtime_membership::adapters::require(
+            c,
+            &session,
+            &original.participant_id,
+            original.membership_epoch,
+        )?;
+        if appearance.identity != identity
+            || hex::encode(Sha256::digest(&public_key)) != original.public_key_sha256
+        {
             return Err(Error::forbidden());
         }
         let actor = crate::identity::actor_from_connection(c, &credential)?;

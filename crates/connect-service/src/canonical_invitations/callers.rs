@@ -1,7 +1,9 @@
-//! Transient caller correlations. Durable decisions live in Store; a process
+//! Transient caller correlations. Decisions are stored in the journal; a process
 //! restart cannot preserve a physical caller, so replay registers a new one.
 use super::*;
-use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, reachability::RouteHandle, Identifier, Scope};
+use rvoip_uctp::v2::{
+    auth_dispatch::AuthorizedEnvelope, reachability::RouteHandle, Identifier, Scope,
+};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone)]
 pub(crate) struct Caller {
@@ -58,11 +60,18 @@ impl Callers {
     pub(crate) fn register(
         &mut self,
         registry: &ReachabilityRegistry,
-        source: &SessionInvitationSource,
+        source: &Source,
         caller: &Caller,
         capacity: usize,
     ) -> Result<()> {
         self.prune();
+        if caller.owner.subject != source.offer.issuer.identity
+            || caller.operation != source.offer.operation
+            || caller.conversation != source.offer.conversation_id
+            || caller.session != source.offer.session_id
+        {
+            return Err(Error::forbidden());
+        }
         let identity =
             Identifier::try_from(caller.owner.subject.clone()).map_err(|_| Error::forbidden())?;
         let route = registry
@@ -124,7 +133,7 @@ impl Callers {
                 && entry.route.same_physical_admission(peer)
         })
     }
-    fn claim(&mut self, source: &SessionInvitationSource) -> Vec<(RouteHandle, String, String)> {
+    fn claim(&mut self, source: &Source) -> Vec<(RouteHandle, String, String)> {
         self.prune();
         let Some(entries) = self.sources.get_mut(source.invitation_id()) else {
             return vec![];
@@ -150,8 +159,8 @@ impl Callers {
 impl Service {
     pub(super) async fn relay_session_decision(
         &self,
-        source: &SessionInvitationSource,
-        outcome: &connect_store::SessionInvitationDecisionOutcome,
+        source: &Source,
+        outcome: &Action,
     ) -> Result<()> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let attempts = runtime
@@ -163,23 +172,29 @@ impl Service {
             if runtime.stop.is_cancelled() {
                 return Err(Error::forbidden());
             }
-            let (kind, payload) = match &outcome.decision {
-                SessionInvitationDecision::Accept { capabilities, .. } => (
+            let (kind, payload) = match outcome {
+                Action::Accept { capabilities, .. } => (
                     "session.accept",
-                    json!({"by":outcome.participant_id,"capabilities_answer":capabilities}),
+                    json!({"by":source.target.participant,"capabilities_answer":capabilities}),
                 ),
-                SessionInvitationDecision::Reject {
+                Action::Reject {
                     reason_code,
                     reason,
                     ..
                 } => (
                     "session.reject",
-                    json!({"by":outcome.participant_id,"reason_code":reason_code,"reason":reason}),
+                    json!({"by":source.target.participant,"reason_code":reason_code,"reason":reason}),
                 ),
+                _ => return Err(Error::forbidden()),
             };
-            let envelope=Envelope::from_value(json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"cid":outcome.session.conversation_id,"sid":outcome.session.id,"operation_id":operation,"in_reply_to":reply_to,"payload":payload})).map_err(|_|Error::storage())?;
+            let envelope=Envelope::from_value(json!({"v":2,"type":kind,"id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"cid":source.offer.conversation_id,"sid":source.offer.session_id,"operation_id":operation,"in_reply_to":reply_to,"payload":payload})).map_err(|_|Error::storage())?;
             // One attempt per caller request/target. Uncertain notification IO
             // never retries a mutation; logical replay gets a new correlation.
+            let _flight = self.delivery_index()?.flight(
+                &source.offer.issuer.identity,
+                &envelope,
+                Visibility::Relay(source.clone()),
+            )?;
             let _ = route
                 .submit(
                     envelope,

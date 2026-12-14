@@ -45,12 +45,49 @@ pub(crate) fn member(
         removal_reason,
     })
 }
+/// Session metadata and original epochs come only from the installed
+/// generation. A history share grants a read of that source, never a write.
+pub(crate) fn session_runtime(
+    c: &Connection,
+) -> Result<std::sync::Arc<crate::InstallationOwnership>> {
+    crate::authority_facts::active_owner(c)
+        .filter(|owner| owner.memberships.installed())
+        .ok_or_else(|| Error::new("authority-busy", "Session runtime has not loaded"))
+}
+
+pub(crate) fn session_history(
+    c: &Connection,
+    identity: &str,
+    cid: &str,
+    sid: &str,
+) -> Result<bool> {
+    c.prepare_cached(
+        "SELECT EXISTS(
+            SELECT 1 FROM participants p
+            JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
+            JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id
+            JOIN history_share_items x ON x.conversation_id=p.conversation_id
+                AND x.participant_id=p.participant_id AND x.membership_epoch=p.membership_epoch
+            JOIN history_shares s ON s.id=x.sharing_id AND s.active=1
+            WHERE p.conversation_id=?1 AND p.identity_id=?2 AND p.active=1
+                AND x.kind='session' AND x.source_id=?3)",
+    )
+    .and_then(|mut statement| statement.query_row(params![cid, identity, sid], |r| r.get(0)))
+    .map_err(|_| Error::storage())
+}
+
 pub(crate) fn source_owner(
     c: &Connection,
     conversation: &str,
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
+    if kind == ContentKind::Session {
+        return Ok(session_runtime(c)?
+            .memberships
+            .session_access(conversation, id, None)?
+            .map(|(owner, _)| owner));
+    }
     c.query_row(
         "SELECT owner_id FROM audience_resources WHERE id=?1 AND conversation_id=?2 AND kind=?3",
         params![id, conversation, kind.as_str()],
@@ -80,6 +117,16 @@ fn identity_audience(
     id: &str,
     history: bool,
 ) -> Result<bool> {
+    if kind == ContentKind::Session {
+        let Some((_, original)) =
+            session_runtime(c)?
+                .memberships
+                .session_access(conversation, id, Some(identity))?
+        else {
+            return Ok(false);
+        };
+        return Ok(original || (history && session_history(c, identity, conversation, id)?));
+    }
     c.prepare_cached(
         "SELECT EXISTS(
          SELECT 1 FROM participants p
@@ -105,6 +152,18 @@ pub(crate) fn visible(
     kind: ContentKind,
     id: &str,
 ) -> Result<bool> {
+    if kind == ContentKind::Session {
+        let Some((owner, original)) = session_runtime(c)?.memberships.session_access(
+            conversation,
+            id,
+            Some(&actor.identity_id),
+        )?
+        else {
+            return Ok(false);
+        };
+        return Ok(actor.permits_recipient(&owner)
+            && (original || session_history(c, &actor.identity_id, conversation, id)?));
+    }
     let Some(owner) = source_owner(c, conversation, kind, id)? else {
         return Ok(false);
     };
@@ -150,58 +209,28 @@ pub(crate) fn require_original(
     }
 }
 
-/// Read the current issuer and the original Session owner in one snapshot.
-/// The outer join is on the global Session ID alone. An ID in another room,
-/// a history-only grant, or a missing original epoch must never look new.
+/// Session mutations bind the current issuer to the original epoch. A
+/// history share or an id in another conversation never authorizes a write.
 pub(crate) fn session_issuer(
     c: &Connection,
     actor: &Actor,
     conversation: &str,
     session: &str,
 ) -> Result<(MemberView, Option<String>)> {
-    let row = c.prepare_cached(
-        "SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.removal_reason,
-                s.conversation_id,s.media,
-                CASE WHEN s.conversation_id=?2 THEN (
-                    SELECT r.owner_id FROM audience_resources r
-                    JOIN identities o ON o.id=r.owner_id AND o.tenant_id=v.tenant_id
-                    JOIN resource_audiences a ON a.kind=r.kind AND a.id=r.id AND a.conversation_id=r.conversation_id
-                    WHERE r.kind='session' AND r.id=?3 AND r.conversation_id=?2
-                        AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch
-                ) END
-         FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
-         JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id
-         LEFT JOIN sessions s ON s.id=?3
-         WHERE p.identity_id=?1 AND p.conversation_id=?2 AND p.active=1 AND i.revoked=0 AND v.closed=0",
-    ).and_then(|mut statement| {
-        statement.query_row(params![actor.identity_id, conversation, session], |r| {
-            Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?,
-                r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?))
-        })
-    }).optional().map_err(|_| Error::storage())?;
-    let (participant_id, kind, role, membership_epoch, removal_reason, room, media, owner) =
-        row.ok_or_else(Error::forbidden)?;
-    if let Some(room) = room {
-        if room != conversation
-            || !owner
-                .as_deref()
-                .is_some_and(|id| actor.permits_recipient(id))
-        {
-            return Err(Error::forbidden());
-        }
-        serde_json::from_str::<Vec<String>>(&media.ok_or_else(Error::storage)?)
-            .map_err(|_| Error::storage())?;
+    let issuer = member(c, &actor.identity_id, conversation, true)?;
+    let open: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND closed=0)",
+            [conversation],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if !open {
+        return Err(Error::forbidden());
     }
-    let issuer = MemberView {
-        participant_id,
-        conversation_id: conversation.into(),
-        identity_id: actor.identity_id.clone(),
-        kind: serde_json::from_value(kind.into()).map_err(|_| Error::storage())?,
-        role,
-        membership_epoch,
-        active: true,
-        removal_reason,
-    };
+    let owner = session_runtime(c)?
+        .memberships
+        .session_issuer(actor, &issuer, session)?;
     Ok((issuer, owner))
 }
 
@@ -212,6 +241,9 @@ pub(crate) fn original_to_identity(
     kind: ContentKind,
     id: &str,
 ) -> Result<bool> {
+    if kind == ContentKind::Session {
+        return identity_audience(c, identity, conversation, kind, id, false);
+    }
     member(c, identity, conversation, true)?;
     identity_audience(c, identity, conversation, kind, id, false)
 }
@@ -221,6 +253,25 @@ pub(crate) fn source_members(
     kind: ContentKind,
     id: &str,
 ) -> Result<Vec<String>> {
+    if kind == ContentKind::Session {
+        let Some(mut identities) = session_runtime(c)?
+            .memberships
+            .original_identities(conversation, id)?
+        else {
+            return Ok(Vec::new());
+        };
+        let readers = crate::authority_facts::all(c,
+            "SELECT p.identity_id FROM history_share_items x
+             JOIN history_shares s ON s.id=x.sharing_id AND s.active=1
+             JOIN participants p ON p.conversation_id=x.conversation_id AND p.participant_id=x.participant_id
+                AND p.membership_epoch=x.membership_epoch AND p.active=1
+             JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
+             JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id
+             WHERE x.kind='session' AND x.conversation_id=?1 AND x.source_id=?2",
+             params![conversation,id], |r|r.get::<_,String>(0))?;
+        identities.extend(readers);
+        return Ok(identities.into_iter().collect());
+    }
     let mut st=c.prepare("SELECT DISTINCT p.identity_id FROM content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0 WHERE a.kind=?1 AND a.id=?2 AND a.conversation_id=?3 ORDER BY p.identity_id").map_err(|_|Error::storage())?;
     let rows = st
         .query_map(params![kind.as_str(), id, conversation], |r| r.get(0))

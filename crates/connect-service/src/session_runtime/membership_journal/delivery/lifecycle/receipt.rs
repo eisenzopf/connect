@@ -1,0 +1,463 @@
+//! One durable receipt per observation. The durable owner performs one
+//! facts INSERT and one delivery INSERT for a whole batch. No actor or
+//! authorization data from a recovered body is used as a live credential.
+use super::*;
+use connect_durable::{session_journal::Entry, Reads};
+
+impl Published {
+    pub(super) fn session(&self) -> Result<&SessionSnapshot, Refusal> {
+        match &self.data {
+            JournalData::SessionControl(session)
+                if self.members.is_empty()
+                    && (self.loss_deadline_ms.is_some() || !self.lineage.is_empty()) =>
+            {
+                Ok(session)
+            }
+            JournalData::SessionStarted(v) => Ok(&v.session),
+            JournalData::SessionParticipantJoined(v) => Ok(&v.session),
+            JournalData::SessionParticipantLeft(v) => Ok(&v.session),
+            JournalData::SessionEnded(v) => Ok(&v.session),
+            _ => Err(Refusal::Conflict),
+        }
+    }
+
+    fn seal(&self, address: [i64; 3], actor_k: i64, occurred_ms: i64) -> Result<Fact, Refusal> {
+        let [tenant_k, conversation_k, session_k] = address;
+        let mut deliveries = self
+            .members
+            .iter()
+            .map(|member| {
+                Ok(Delivery {
+                    recipient_k: member.principal,
+                    membership_epoch: Some(
+                        i64::try_from(member.epoch).map_err(|_| Refusal::WrongScope)?,
+                    ),
+                    projection: 1,
+                })
+            })
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        deliveries.sort_unstable_by_key(|d| d.recipient_k);
+        let body = serde_json::to_vec(self).map_err(|_| Refusal::InvalidRequest)?;
+        let digest: [u8; 32] = Sha256::digest(&body).into();
+        let mutation_id = format!("life_{}", hex::encode(digest));
+        let revision = i64::try_from(self.session()?.topology_revision)
+            .map_err(|_| Refusal::InvalidRequest)?;
+        Ok(Fact {
+            tenant_k,
+            conversation_k: Some(conversation_k),
+            session_k: Some(session_k),
+            subject_kind: SUBJECT_LIFECYCLE,
+            subject_k: session_k,
+            actor_k,
+            revision: Some(revision),
+            occurred_ms,
+            phase: Phase::Immediate {
+                mutation_id,
+                digest,
+            },
+            body,
+            deliveries,
+        })
+    }
+    fn fold(&self, live: &mut Live) -> Result<(), Refusal> {
+        if live.terminal {
+            return Err(Refusal::Ended);
+        }
+        match &self.data {
+            JournalData::SessionControl(_)
+                if self.members.is_empty()
+                    && (self.loss_deadline_ms.is_some() || !self.lineage.is_empty()) => {}
+            JournalData::SessionStarted(_) if !live.started => live.started = true,
+            JournalData::SessionParticipantJoined(v) => {
+                live.grace = None;
+                if live
+                    .joined
+                    .insert(v.participant.participant_id.clone(), v.membership_epoch)
+                    .is_some()
+                {
+                    return Err(Refusal::Conflict);
+                }
+            }
+            JournalData::SessionParticipantLeft(v) => {
+                if live.joined.remove(&v.participant_id) != Some(v.membership_epoch) {
+                    return Err(Refusal::Conflict);
+                }
+            }
+            JournalData::SessionEnded(_) if self.terminal => {
+                live.grace = None;
+                live.terminal = true;
+                live.retention = self.retention.clone();
+                live.joined.clear();
+                live.flows.clear();
+            }
+            _ => return Err(Refusal::Conflict),
+        }
+        live.remember(self);
+        for row in &self.lineage {
+            if row.connection_id.is_empty()
+                || row.generation == 0
+                || !matches!(row.state.as_str(), "ready" | "retired")
+            {
+                return Err(Refusal::Conflict);
+            }
+            live.lineage.insert(row.connection_id.clone(), row.clone());
+        }
+        if let Some(deadline) = self.loss_deadline_ms {
+            if deadline <= 0 || self.terminal {
+                return Err(Refusal::Conflict);
+            }
+            live.grace = Some((live.grace.map_or(u64::MAX, |g| g.0), deadline));
+        }
+        Ok(())
+    }
+}
+
+impl Writer {
+    pub(super) async fn append_observations(
+        &self,
+        directory: &Arc<Directory>,
+        slot: SlotRef,
+        generation: u64,
+        actor_k: i64,
+        occurred_ms: i64,
+        events: Vec<Published>,
+    ) -> Result<(), Refusal> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let first = events.first().ok_or(Refusal::WrongState)?.session()?;
+        let sid = first.id.clone();
+        let address = self.runtime.membership_address(slot, &directory.owner)?;
+        if address[0] != directory.tenant_k
+            || address[1] != directory.conversation_k
+            || first.conversation_id != directory.conversation.as_str()
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let facts = Arc::new(
+            events
+                .iter()
+                .map(|e| e.seal(address, actor_k, occurred_ms))
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        let frozen = facts.clone();
+        let authority = directory.clone();
+        let rev = authority.generation.load(MemoryOrder::Acquire);
+        let delivery = self.delivery.clone();
+        let subject = sid.clone();
+        let terminal = events.iter().any(|e| e.terminal);
+        let outcome = self
+            .journal
+            .write(move |tx| {
+                let seq = tx.append_session_facts(&frozen)?;
+                // One precommit check. A close or a new flow while an append
+                // was queued invalidates an uncommitted activation snapshot.
+                if authority.generation.load(MemoryOrder::Acquire) != rev
+                    || authority.withdrawing.load(MemoryOrder::Acquire) != 0
+                    || authority.propagation_failed.load(MemoryOrder::Acquire)
+                    || (!terminal
+                        && delivery.events.get().and_then(|e| {
+                            e.lock().sessions.get(&subject).map(|live| live.generation)
+                        }) != Some(generation))
+                {
+                    return Err(Storage::Forbidden("stale lifecycle observation"));
+                }
+                Ok(seq)
+            })
+            .await;
+        let sequences = match outcome {
+            Ok(done) => done.value,
+            Err(Storage::Forbidden(_)) => return Err(Refusal::StaleEpoch),
+            Err(Storage::Storage | Storage::Closed | Storage::Conflict(_)) => {
+                // Resolve the uncertain original. Never mint another identity
+                // while the original might have committed.
+                let observed = self
+                    .journal
+                    .read(move |r| {
+                        let mut sequences = Vec::with_capacity(facts.len());
+                        for f in facts.iter() {
+                            let Phase::Immediate { mutation_id, .. } = &f.phase else {
+                                return Err(Storage::Storage);
+                            };
+                            let Some(row) =
+                                r.session_original(f.tenant_k, f.actor_k, mutation_id)?
+                            else {
+                                return Ok(Vec::new());
+                            };
+                            if row.fact != *f {
+                                return Ok(Vec::new());
+                            }
+                            sequences.push(row.seq);
+                        }
+                        Ok(sequences)
+                    })
+                    .await;
+                match observed {
+                    Ok(done) => done.value,
+                    Err(_) => {
+                        directory
+                            .propagation_failed
+                            .store(true, MemoryOrder::Release);
+                        return Err(Refusal::Unavailable);
+                    }
+                }
+            }
+            _ => Vec::new(),
+        };
+        let confirmed = sequences.len() == events.len()
+            && sequences.iter().all(|n| *n > 0)
+            && sequences.windows(2).all(|w| w[0] < w[1]);
+        if !confirmed {
+            return Err(Refusal::Unavailable);
+        }
+        let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
+        let publish = || -> Result<(), Refusal> {
+            for (event, seq) in events.into_iter().zip(sequences) {
+                event.fold(
+                    state
+                        .lock()
+                        .sessions
+                        .get_mut(&sid)
+                        .ok_or(Refusal::Unavailable)?,
+                )?;
+                match &event.data {
+                    JournalData::SessionStarted(v) => {
+                        committed_start(confirmed)?;
+                        self.views.project_lifecycle(
+                            &sid,
+                            v.session.topology_revision,
+                            "active",
+                            occurred_ms,
+                            None,
+                        )?;
+                        self.host.publish(&self.views, directory, address[2])?;
+                    }
+                    JournalData::SessionEnded(v) => {
+                        let previous = v
+                            .session
+                            .topology_revision
+                            .checked_sub(1)
+                            .ok_or(Refusal::Conflict)?;
+                        self.views.project_lifecycle(
+                            &sid,
+                            previous,
+                            "ended",
+                            occurred_ms,
+                            Some(&v.reason),
+                        )?;
+                        self.host.publish(&self.views, directory, address[2])?;
+                    }
+                    _ => {}
+                }
+                state
+                    .lock()
+                    .sessions
+                    .get_mut(&sid)
+                    .ok_or(Refusal::Unavailable)?
+                    .published_through = seq;
+                if !event.members.is_empty() {
+                    state.announce(event);
+                }
+            }
+            Ok(())
+        };
+        publish().inspect_err(|_| {
+            directory
+                .propagation_failed
+                .store(true, MemoryOrder::Release)
+        })
+    }
+
+    /// Recovery already folded observations in source order. No old device,
+    /// private lease or transport can be resurrected. A restored Session
+    /// which previously had public media enters the ordinary loss path.
+    pub(crate) async fn restore_lifecycle(&self) -> Result<(), Refusal> {
+        let Some(events) = self.delivery.events.get() else {
+            return Ok(());
+        };
+        let lost = events
+            .lock()
+            .sessions
+            .iter()
+            .filter_map(|(sid, live)| {
+                (!live.terminal
+                    && (live.started || !live.joined.is_empty() || live.grace.is_some()))
+                .then_some((sid.clone(), live.grace))
+            })
+            .collect::<Vec<_>>();
+        for (sid, grace) in lost {
+            let directory = self.delivery.directory(&sid).ok_or(Refusal::Unavailable)?;
+            let key = SessionKey {
+                tenant: directory.tenant.clone(),
+                session: SessionId::new(&sid).map_err(|_| Refusal::WrongScope)?,
+            };
+            let slot = self
+                .runtime
+                .resolve(&key)
+                .map_err(|_| Refusal::Unavailable)?;
+            let remaining = grace.map(|(_, wall)| {
+                wall.saturating_sub(chrono::Utc::now().timestamp_millis())
+                    .max(0) as u64
+            });
+            self.runtime
+                .turn(slot, tick(self.clock), |s| s.recover_public_loss(remaining))
+                .map_err(|_| Refusal::Unavailable)??;
+            if let Some((_, wall)) = grace {
+                let at = self
+                    .runtime
+                    .read_membership(slot, |m| m.grace_timer().map(|t| t.at))?
+                    .ok_or(Refusal::WrongState)?;
+                events
+                    .lock()
+                    .sessions
+                    .get_mut(&sid)
+                    .ok_or(Refusal::Unavailable)?
+                    .grace = Some((at, wall));
+                let key = self.runtime.membership_address(slot, &directory.owner)?[2];
+                self.host.publish(&self.views, &directory, key)?;
+            }
+            self.delivery.signal(&sid);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn committed_start(applied: bool) -> Result<(), Refusal> {
+    let (next, _) = step(
+        State {
+            session_engagement: SessionEngagement::Negotiating,
+            ..Default::default()
+        },
+        Event::SessionStartCommitted,
+        &GuardValues {
+            event_custody_matches_fact_custody: applied,
+            event_applied_witness: applied,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| Refusal::WrongState)?;
+    if next.session_engagement != SessionEngagement::Active {
+        return Err(Refusal::WrongState);
+    }
+    Ok(())
+}
+
+/// Interleave a second bounded subject cursor with the ordinary membership
+/// replay so a later command sees the original activated Session revision.
+#[derive(Default)]
+pub(in crate::session_runtime::membership_journal) struct Replay {
+    after: i64,
+    exhausted: bool,
+    buffered: std::collections::VecDeque<Entry>,
+}
+impl Replay {
+    pub(in crate::session_runtime::membership_journal) fn before(
+        &mut self,
+        before: i64,
+        reader: &Reads<'_>,
+        directory: &Directory,
+        session_k: i64,
+        key: &SessionKey,
+        scratch: &Runtime,
+        views: &projection::Views,
+        staged: &DeliveryIndex,
+    ) -> Result<(), Refusal> {
+        loop {
+            if self.buffered.is_empty() && !self.exhausted {
+                let rows = reader
+                    .session_subject(
+                        directory.tenant_k,
+                        SUBJECT_LIFECYCLE,
+                        session_k,
+                        self.after,
+                        32,
+                    )
+                    .map_err(|_| Refusal::Unavailable)?;
+                self.exhausted = rows.len() < 32;
+                self.buffered.extend(rows);
+            }
+            if self.buffered.front().is_none_or(|row| row.seq >= before) {
+                return Ok(());
+            }
+            let row = self.buffered.pop_front().ok_or(Refusal::Conflict)?;
+            let fact = row.fact;
+            let event: Published =
+                serde_json::from_slice(&fact.body).map_err(|_| Refusal::Conflict)?;
+            let historical = event.session()?;
+            let address = [directory.tenant_k, directory.conversation_k, session_k];
+            if row.seq <= self.after
+                || historical.id != key.session.as_str()
+                || historical.conversation_id != directory.conversation.as_str()
+                || event.terminal != matches!(event.data, JournalData::SessionEnded(_))
+                || event.seal(address, fact.actor_k, fact.occurred_ms)? != fact
+                || !directory
+                    .members
+                    .values()
+                    .any(|m| m.principal == fact.actor_k)
+                || event.members.iter().any(|m| {
+                    !directory
+                        .member(&m.identity)
+                        .is_ok_and(|known| known.same_appearance(m))
+                })
+            {
+                return Err(Refusal::Conflict);
+            }
+            self.after = row.seq;
+            let sid = key.session.as_str();
+            let slot = scratch.resolve(key).map_err(|_| Refusal::WrongScope)?;
+            let base = scratch.read_membership(slot, |m| m.revision())?;
+            let current = match &event.data {
+                JournalData::SessionStarted(v) => {
+                    if v.started_at != fact.occurred_ms / 1000 || v.active_connections.is_empty() {
+                        return Err(Refusal::Conflict);
+                    }
+                    committed_start(true)?;
+                    views.project_lifecycle(sid, base, "active", fact.occurred_ms, None)?
+                }
+                JournalData::SessionEnded(v) => {
+                    if v.ended_at != fact.occurred_ms / 1000
+                        || v.reason != "reconnect-grace-expired"
+                        || v.by_participant.is_some()
+                    {
+                        return Err(Refusal::Conflict);
+                    }
+                    scratch
+                        .turn(slot, 0, |s| s.recover_public_loss(None))
+                        .map_err(|_| Refusal::Unavailable)??;
+                    let timer = scratch
+                        .read_membership(slot, |m| m.grace_timer().cloned())?
+                        .ok_or(Refusal::Conflict)?;
+                    let id = OriginalId::new("reconnect-grace-expired")
+                        .map_err(|_| Refusal::WrongScope)?;
+                    scratch
+                        .turn(slot, timer.at, |s| {
+                            s.expire_member_grace(&timer, false)?;
+                            s.member_grace_joined(&timer, &id)
+                        })
+                        .map_err(|_| Refusal::Unavailable)??;
+                    views.project_lifecycle(
+                        sid,
+                        base,
+                        "ended",
+                        fact.occurred_ms,
+                        Some(&v.reason),
+                    )?
+                }
+                _ => views.session(sid).ok_or(Refusal::WrongState)?,
+            };
+            if current.revision != historical.revision
+                || current.topology_revision != historical.topology_revision
+                || current.state != historical.state
+            {
+                return Err(Refusal::Conflict);
+            }
+            let mut index = staged.index.lock().map_err(|_| Refusal::Unavailable)?;
+            let session = index.sessions.get_mut(sid).ok_or(Refusal::WrongScope)?;
+            event.fold(&mut session.replay)?;
+            session.replay.published_through = row.seq;
+            if event.terminal {
+                session.close();
+            }
+        }
+    }
+}

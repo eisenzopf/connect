@@ -22,6 +22,118 @@ impl MembershipRequest {
             MembershipAction::Invite { invited } => {
                 roster.invite(session, original, actor, expected, invited.clone())
             }
+            MembershipAction::End {
+                reason_code,
+                reason,
+            } => {
+                match roster.begin_end(session, original, actor, expected, *reason_code, reason)? {
+                    EndDispatch::Replay { revision } => Ok(Answer::Replay { revision }),
+                    EndDispatch::Join { ticket, .. } => roster.project_end(session, &ticket),
+                }
+            }
+            MembershipAction::ConfirmTopology { handoff } => {
+                let command = Command::new(original, actor, Verb::ConfirmTopology);
+                if let Some(revision) = roster.begin(command, expected, false)? {
+                    return Ok(Answer::Replay { revision });
+                }
+                if roster.phase != Phase::Accepted || roster.actor(actor).is_none() {
+                    return Err(Refusal::Forbidden);
+                }
+                let mut departed = None;
+                let mut releases = Vec::new();
+                let mut effects = Vec::new();
+                if let Some((incoming, into, role, outgoing, from, leave)) = handoff {
+                    if incoming == outgoing {
+                        return Err(Refusal::WrongScope);
+                    }
+                    for (id, epoch) in [(incoming, into), (outgoing, from)] {
+                        if roster
+                            .presence(id)
+                            .is_none_or(|m| m.state != PresenceState::Accepted || m.epoch != *epoch)
+                        {
+                            return Err(Refusal::StaleEpoch);
+                        }
+                    }
+                    roster
+                        .presence
+                        .get_mut(incoming)
+                        .ok_or(Refusal::Forbidden)?
+                        .role = role.clone();
+                    roster
+                        .presence
+                        .get_mut(outgoing)
+                        .ok_or(Refusal::Forbidden)?
+                        .role = Role::new("observer").map_err(|_| Refusal::InvalidRequest)?;
+                    if *leave {
+                        roster.set_state(outgoing, PresenceState::Left);
+                        effects.extend(roster.fence(session, outgoing));
+                        releases.extend(roster.release_of(outgoing));
+                        departed = Some(outgoing.clone());
+                    }
+                }
+                Ok(roster.commit(
+                    session,
+                    command,
+                    departed.as_ref(),
+                    Fact::TopologyConfirmed {
+                        departed: departed.clone(),
+                    },
+                    effects,
+                    releases,
+                ))
+            }
+            MembershipAction::Parameters { codec } => {
+                let command = Command::new(original, actor, Verb::Parameters);
+                if let Some(revision) = roster.begin(command, expected, false)? {
+                    return Ok(Answer::Replay { revision });
+                }
+                let by = roster.actor(actor).cloned().ok_or(Refusal::Forbidden)?;
+                if !roster.is_manager(actor) {
+                    return Err(Refusal::Forbidden);
+                }
+                use connect_orchestration::typed::connection_selection::{
+                    step, Event, GuardValues, SessionEngagement, State,
+                };
+                use connect_orchestration::Effect;
+                let event = if *codec {
+                    Event::SessionUpdateRenegotiate
+                } else {
+                    Event::SessionUpdateUpgrade
+                };
+                let inputs = GuardValues {
+                    fact_current_authority: roster.is_manager(actor),
+                    event_revision: expected,
+                    fact_revision: Some(roster.revision()),
+                    fact_compatible: roster.phase == Phase::Accepted,
+                    ..Default::default()
+                };
+                let (_, row) = step(
+                    State {
+                        session_engagement: if roster.phase == Phase::Accepted {
+                            SessionEngagement::Active
+                        } else {
+                            SessionEngagement::Negotiating
+                        },
+                        ..Default::default()
+                    },
+                    event,
+                    &inputs,
+                )
+                .map_err(|_| Refusal::WrongState)?;
+                if row.effects != [Effect::AdapterPrepareSessionParameters] {
+                    return Err(Refusal::WrongState);
+                }
+                // The service must witness the prepared policy against the
+                // exact stage before the journal can accept this intent.
+                Ok(roster.commit(
+                    session,
+                    command,
+                    None,
+                    Fact::SessionPolicyChanged { by, codec: *codec },
+                    Vec::new(),
+                    Vec::new(),
+                ))
+            }
             MembershipAction::Accept => roster.accept(session, original, actor, expected),
             MembershipAction::Reject { reason } => {
                 roster.reject(session, original, actor, expected, reason)
@@ -145,7 +257,16 @@ impl Proposal {
         if self.revoked {
             return Err(Refusal::Forbidden);
         }
-        if session.fenced_for_end() {
+        if let Some(token) = &self.end_fence {
+            if !session.awaiting_terminal_commit()
+                || !session
+                    .terminal_commit
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(token, held))
+            {
+                return Err(Refusal::Unavailable);
+            }
+        } else if session.fenced_for_end() {
             return Err(Refusal::Ended);
         }
         if matches!(intent.fact, Fact::SessionOpened { .. }) {
@@ -164,6 +285,9 @@ impl Proposal {
         current: &mut SessionMembership,
     ) -> Result<Decision, Refusal> {
         self.check_base(session)?;
+        if self.end_fence.is_some() {
+            session.terminal_commit = None;
+        }
         let intent = self.decision.intent.as_ref().ok_or(Refusal::Unavailable)?;
         let candidate = &mut self.roster;
         match &intent.fact {
@@ -186,9 +310,30 @@ impl Proposal {
         } else {
             candidate.grace = current.grace.clone();
             candidate.grace_generation = current.grace_generation;
+            // Media observations can arrive between stage and acknowledgement.
+            // Carry only connections of the same still-current appearance.
+            candidate.connections.clear();
+            for (id, p) in &mut candidate.presence {
+                p.connections.clear();
+                if let Some(live) = current.presence(id).filter(|old| {
+                    p.state == PresenceState::Accepted
+                        && old.state == PresenceState::Accepted
+                        && p.identity == old.identity
+                        && p.epoch == old.epoch
+                }) {
+                    for connection in &live.connections {
+                        p.connections.insert(connection.clone());
+                        candidate.connections.insert(connection.clone(), id.clone());
+                    }
+                }
+            }
         }
         effects.extend(candidate.publish_all(session));
-        if let Fact::ParticipantLeft { participant, .. } = &intent.fact {
+        if let Fact::ParticipantLeft { participant, .. }
+        | Fact::TopologyConfirmed {
+            departed: Some(participant),
+        } = &intent.fact
+        {
             if let Some(before) = current.presence(participant) {
                 for id in &before.connections {
                     effects.extend(session.detach(id));

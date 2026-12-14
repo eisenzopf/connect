@@ -53,7 +53,10 @@ pub(super) fn untouched_handoff(row: &rows::Saved) -> bool {
 
 pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
     untouched_handoff(row)
-        && row.record.expires_at.is_some_and(|expiry| expiry > crate::now())
+        && row
+            .record
+            .expires_at
+            .is_some_and(|expiry| expiry > crate::now())
 }
 
 pub(super) fn read_only_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
@@ -95,7 +98,6 @@ pub(super) fn status_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
 }
 pub(super) fn row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     if row.native
-        || row.session_codecs
         || row.native_stream
         || (row.native_consultation || row.native_provider)
         || (row.native_return || row.native_handoff || row.native_replacement)
@@ -109,9 +111,19 @@ pub(super) fn row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
 // Cancellation/reconciliation changes current delivery eligibility even when
 // ordinary row reservation and historical observation use only Read scopes.
 pub(super) fn mutation_row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
-    row_mutation_scopes(&row.owner, row.record.conversation_id.as_deref(), &row.record.record_id, row.telephone_commit_attempt)
+    row_mutation_scopes(
+        &row.owner,
+        row.record.conversation_id.as_deref(),
+        &row.record.record_id,
+        row.telephone_commit_attempt,
+    )
 }
-fn row_mutation_scopes(owner: &str, conversation: Option<&str>, record: &str, telephone_commit_attempt: bool) -> Result<Vec<AuthorityScope>> {
+fn row_mutation_scopes(
+    owner: &str,
+    conversation: Option<&str>,
+    record: &str,
+    telephone_commit_attempt: bool,
+) -> Result<Vec<AuthorityScope>> {
     let mut required = scopes(owner, conversation)?;
     if telephone_commit_attempt {
         required.push(AuthorityScope::record(record, AuthorityMode::Write)?);
@@ -280,97 +292,93 @@ impl Store {
     ) -> Result<(Arc<AuthorityGuardSet>, bool)> {
         let read_only_handoff = std::cell::Cell::new(false);
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        let authority = self.stable_authority_with(
-            held,
-            &wait,
-            || {
-                let c = if !mutation && required == ["operation.get"] {
-                    OperationSql::get_metadata(self, credential, operation, &wait)?
-                } else {
-                    OperationSql::Command(self.connection()?)
-                };
-                let actor = actor_from_connection(&c, credential)?;
-                for scope in required {
-                    actor.require(scope)?;
+        let authority = self.stable_authority_with(held, &wait, || {
+            let c = if !mutation && required == ["operation.get"] {
+                OperationSql::get_metadata(self, credential, operation, &wait)?
+            } else {
+                OperationSql::Command(self.connection()?)
+            };
+            let actor = actor_from_connection(&c, credential)?;
+            for scope in required {
+                actor.require(scope)?;
+            }
+            let tenant = authority::tenant(&c, &actor)?;
+            let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
+                .ok_or_else(Error::forbidden)?;
+            authority::read(&c, &actor, &row)?;
+            read_only_handoff.set(false);
+            if !mutation && required == ["operation.get"] {
+                if read_only_status(&c, &row, self)? {
+                    read_only_handoff.set(true);
+                    return owner_and_conversation_readers(&row);
                 }
-                let tenant = authority::tenant(&c, &actor)?;
-                let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
-                    .ok_or_else(Error::forbidden)?;
-                authority::read(&c, &actor, &row)?;
-                read_only_handoff.set(false);
-                if !mutation && required == ["operation.get"] {
-                    if read_only_status(&c, &row, self)? {
-                        read_only_handoff.set(true);
-                        return owner_and_conversation_readers(&row);
-                    }
-                    // Expiry may have crossed while a signed Get retained its original Read.
-                    if let Some(guard) = held.filter(|_| untouched_handoff(&row)) {
-                        if self.authority_covers(guard, &owner_and_conversation_readers(&row)?)
-                            && !self.authority_covers(guard, &mutation_row_scopes(&row)?)
-                        {
-                            return Err(native_recovery_busy());
-                        }
-                    }
-                    if let Some(scopes) = native_recovery_scopes(&c, &row, self)? {
-                        if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
-                            return Err(native_recovery_busy());
-                        }
-                        return Ok(scopes);
+                // Expiry may have crossed while a signed Get retained its original Read.
+                if let Some(guard) = held.filter(|_| untouched_handoff(&row)) {
+                    if self.authority_covers(guard, &owner_and_conversation_readers(&row)?)
+                        && !self.authority_covers(guard, &mutation_row_scopes(&row)?)
+                    {
+                        return Err(native_recovery_busy());
                     }
                 }
-                if row.native_replacement
-                    && super::native_replacements::recovery_disposition(&c, &row, self)?.is_some()
-                    && !mutation
-                    && required.iter().all(|scope| *scope == "operation.get")
-                {
-                    let (_, _, scopes) =
-                        self.native_replacement_bookkeeping_scopes(&c, &row.record.record_id)?;
+                if let Some(scopes) = native_recovery_scopes(&c, &row, self)? {
                     if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "Current authority is busy; retry the same logical operation",
-                        ));
+                        return Err(native_recovery_busy());
                     }
                     return Ok(scopes);
                 }
-                let recover_return = row.native_return
-                    && super::native_returns::recovery_disposition(&c, &row, self)?.is_some();
-                let recover_provider = row.native_provider
-                    && !row.native_consultation
-                    && crate::private_provider::recovery_disposition(&c, &row, self)?.is_some();
-                let recover_consultation = row.native_consultation
-                    && super::native_consultations::recovery_disposition(&c, &row, self)?.is_some();
-                if recover_return || recover_provider || recover_consultation {
-                    let scopes = mutation_row_scopes(&row)?;
-                    // Signed/retained readers cannot be upgraded in place. The
-                    // original caller must release them before its same Get retry.
-                    if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "Current authority is busy; retry the same logical operation",
-                        ));
-                    }
-                    return Ok(scopes);
+            }
+            if row.native_replacement
+                && super::native_replacements::recovery_disposition(&c, &row, self)?.is_some()
+                && !mutation
+                && required.iter().all(|scope| *scope == "operation.get")
+            {
+                let (_, _, scopes) =
+                    self.native_replacement_bookkeeping_scopes(&c, &row.record.record_id)?;
+                if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
+                    return Err(Error::new(
+                        "authority-busy",
+                        "Current authority is busy; retry the same logical operation",
+                    ));
                 }
-                // A generic worker can claim an accepted endpoint replacement
-                // only BEFORE its typed native reservation exists. Claiming is
-                // a real lease/state mutation, unlike native-owned no-op claims.
-                let unreserved_replacement_execution = required.contains(&"operation.execute")
-                    && replacement_row(&row)?
-                    && !row.native_replacement
-                    && !candidate_row(&row)?;
-                if mutation
-                    || unreserved_replacement_execution
-                    || required
-                        .iter()
-                        .any(|scope| matches!(*scope, "operation.cancel" | "operation.reconcile"))
-                {
-                    mutation_row_scopes(&row)
-                } else {
-                    row_scopes(&row)
+                return Ok(scopes);
+            }
+            let recover_return = row.native_return
+                && super::native_returns::recovery_disposition(&c, &row, self)?.is_some();
+            let recover_provider = row.native_provider
+                && !row.native_consultation
+                && crate::private_provider::recovery_disposition(&c, &row, self)?.is_some();
+            let recover_consultation = row.native_consultation
+                && super::native_consultations::recovery_disposition(&c, &row, self)?.is_some();
+            if recover_return || recover_provider || recover_consultation {
+                let scopes = mutation_row_scopes(&row)?;
+                // Signed/retained readers cannot be upgraded in place. The
+                // original caller must release them before its same Get retry.
+                if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
+                    return Err(Error::new(
+                        "authority-busy",
+                        "Current authority is busy; retry the same logical operation",
+                    ));
                 }
-            },
-        )?;
+                return Ok(scopes);
+            }
+            // A generic worker can claim an accepted endpoint replacement
+            // only BEFORE its typed native reservation exists. Claiming is
+            // a real lease/state mutation, unlike native-owned no-op claims.
+            let unreserved_replacement_execution = required.contains(&"operation.execute")
+                && replacement_row(&row)?
+                && !row.native_replacement
+                && !candidate_row(&row)?;
+            if mutation
+                || unreserved_replacement_execution
+                || required
+                    .iter()
+                    .any(|scope| matches!(*scope, "operation.cancel" | "operation.reconcile"))
+            {
+                mutation_row_scopes(&row)
+            } else {
+                row_scopes(&row)
+            }
+        })?;
         Ok((authority, read_only_handoff.get()))
     }
     // Generic effect mutations require the actual owner/Conversation Writer;
@@ -492,7 +500,12 @@ pub(super) struct ScopeRow {
 }
 impl ScopeRow {
     fn scopes(&self) -> Result<Vec<AuthorityScope>> {
-        row_mutation_scopes(&self.owner, self.cid.as_deref(), &self.id, self.telephone_commit_attempt)
+        row_mutation_scopes(
+            &self.owner,
+            self.cid.as_deref(),
+            &self.id,
+            self.telephone_commit_attempt,
+        )
     }
 }
 fn select(
@@ -511,10 +524,12 @@ fn select(
         }
     };
     let compatible = match kind {
-        BatchKind::Recover | BatchKind::Fence => " AND (o.command_type<>'session.handoff' OR NOT EXISTS(
+        BatchKind::Recover | BatchKind::Fence => {
+            " AND (o.command_type<>'session.handoff' OR NOT EXISTS(
             SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
               AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
-              AND NOT connect_handoff_model_supported(b.digest,b.data_json)))",
+              AND NOT connect_handoff_model_supported(b.digest,b.data_json)))"
+        }
         BatchKind::Purge { .. } => "",
     };
     let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM operations o WHERE {}{compatible}{}", kind.predicate(), suffix);

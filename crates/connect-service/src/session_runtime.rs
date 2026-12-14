@@ -328,6 +328,12 @@ impl SessionRuntime {
         conversation: &str,
         revision: u64,
     ) -> (Result<(), MoveError>, Vec<Effect>) {
+        if s.has_membership_owner() {
+            return (
+                s.check_member_device(participant, epoch, conversation, revision, None),
+                Vec::new(),
+            );
+        }
         let mut effects = match s.project_topology(conversation, revision) {
             Ok(effects) => effects,
             Err(refused) => return (Err(refused), Vec::new()),
@@ -402,8 +408,9 @@ impl SessionRuntime {
                     let outcome = f(session);
                     (
                         outcome,
-                        session.can_release(),
-                        session.awaiting_terminal_commit(),
+                        session.can_release() && !session.membership_holds_slot(),
+                        session.awaiting_terminal_commit()
+                            || (session.can_release() && session.membership_holds_slot()),
                     )
                 })?;
         if changed {

@@ -101,7 +101,7 @@ impl Totals {
             self.release(row.op);
             return;
         }
-        self.charged.events -= reserve;
+        self.charged -= reserve;
         let receipt = Box::new(Receipt {
             owner: row.owner,
             epoch: row.owner_epoch,
@@ -125,14 +125,11 @@ impl Totals {
     }
 
     pub(super) fn release(&mut self, key: durable::OpKey) {
-        if let Some(end) = self.held.remove(&key) {
-            self.charged = self.charged.less(end.units);
-        }
         if let Some(hold) = self.replacements.remove(&key) {
-            self.charged.events -= hold.deliveries;
+            self.charged -= hold.deliveries;
         }
         if let Some(offer) = self.offers.remove(&key) {
-            self.charged.events -= match offer {
+            self.charged -= match offer {
                 Offer::Pending { reserve, .. } => 2 * reserve - 1,
                 Offer::Live { receipt, .. } => receipt.audience,
             };
@@ -147,12 +144,6 @@ impl Totals {
         (hold.accepted_revision == row.accepted_revision).then_some(hold)
     }
 
-    pub(super) fn owns_end(&self, row: &OperationRecord) -> bool {
-        self.held
-            .get(&row.op)
-            .is_some_and(|end| end.accepted_revision == row.accepted_revision)
-    }
-
     pub(super) fn allowance(&self, row: &OperationRecord) -> u64 {
         // The first finish advances once from Accepted or twice via
         // Committing. Unknown can only follow Committing, so its later
@@ -164,9 +155,6 @@ impl Totals {
             durable::Command::ConnectionReplace => {
                 self.replacement(row).map_or(0, |hold| hold.deliveries)
             }
-            // Only the issuer's operation_updated crosses the durable
-            // append boundary. The projection writes the other deliveries.
-            durable::Command::SessionEnd if self.owns_end(row) => 1,
             durable::Command::ConnectionOffer => match self.offers.get(&row.op) {
                 Some(Offer::Pending {
                     accepted_revision,

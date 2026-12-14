@@ -1,0 +1,170 @@
+//! The SQLite handle is used only to identify the installation bound to the
+//! current authority interval. Session rights come from its committed roster.
+use super::*;
+use crate::session_control::SessionProjection;
+use rusqlite::Connection;
+
+pub(crate) struct AdapterMember {
+    pub participant: String,
+    pub identity: String,
+    pub role: String,
+    pub epoch: u64,
+    pub accepted: Option<Arc<serde_json::Value>>,
+}
+
+fn appearance(pid: &str, m: &Member) -> Option<AdapterMember> {
+    if !m.active {
+        return None;
+    }
+    Some(AdapterMember {
+        participant: pid.to_owned(),
+        identity: m.identity.clone(),
+        role: m.present_role.clone()?,
+        epoch: m.epoch,
+        accepted: m.accepted.clone(),
+    })
+}
+
+fn inspect<T>(c: &Connection, sid: &str, read: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    owner
+        .memberships
+        .inspect(sid, |session| {
+            if !session.view.is_open() {
+                return Err(Error::forbidden());
+            }
+            read(session)
+        })?
+        .ok_or_else(Error::forbidden)
+}
+
+pub(crate) fn live(c: &Connection, sid: &str) -> Result<Arc<SessionProjection>> {
+    inspect(c, sid, |s| Ok(s.view.clone()))
+}
+
+pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionProjection>> {
+    let view = live(c, sid)?;
+    if view.session.conversation_id != cid
+        || !matches!(view.session.state.as_str(), "accepted" | "ready" | "active")
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(view)
+}
+
+pub(crate) fn present(
+    c: &Connection,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<Option<AdapterMember>> {
+    inspect(c, sid, |s| {
+        Ok(s.original
+            .get(pid)
+            .filter(|m| m.epoch == epoch)
+            .and_then(|m| appearance(pid, m)))
+    })
+}
+
+pub(crate) fn require(c: &Connection, sid: &str, pid: &str, epoch: u64) -> Result<AdapterMember> {
+    present(c, sid, pid, epoch)?.ok_or_else(Error::forbidden)
+}
+
+pub(crate) fn roster(c: &Connection, sid: &str) -> Result<Vec<AdapterMember>> {
+    let mut rows = inspect(c, sid, |s| {
+        Ok(s.original
+            .iter()
+            .filter_map(|(pid, m)| appearance(pid, m))
+            .collect::<Vec<_>>())
+    })?;
+    rows.sort_unstable_by(|a, b| a.participant.cmp(&b.participant));
+    Ok(rows)
+}
+
+/// A missing projection or a recycled appearance never proves a departure.
+/// Cleanup also needs the exact observed physical generation.
+pub(crate) fn departed(
+    c: &Connection,
+    cid: &str,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<bool> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    Ok(owner
+        .memberships
+        .inspect(sid, |s| {
+            Ok(s.view.session.conversation_id == cid
+                && (matches!(
+                    s.view.session.state.as_str(),
+                    "ended" | "rejected" | "failed" | "cancelled"
+                ) || s
+                    .original
+                    .get(pid)
+                    .is_some_and(|m| m.epoch == epoch && (m.left || !m.active))))
+        })?
+        .unwrap_or(false))
+}
+
+pub(crate) fn permit_offer(c: &Connection, cid: &str, sid: &str) -> Result<()> {
+    inspect(c, sid, |s| {
+        if s.view.session.conversation_id != cid {
+            return Err(Error::forbidden());
+        }
+        if s.reconnect_deadline
+            .is_some_and(crate::session_reconnect::expired)
+        {
+            return Err(Error::new("conflict", "Session reconnect grace expired"));
+        }
+        Ok(())
+    })
+}
+
+impl Index {
+    /// A confirmed policy, not just a matching list of codec names, owns
+    /// every physical child. Supersession invalidates all unissued work.
+    pub(crate) fn codec_generation(
+        &self,
+        actor: &Actor,
+        request: &connect_protocol::session_control::Request,
+    ) -> Result<Generation> {
+        actor.require("session.update")?;
+        self.inspect(&request.session_id, |s| {
+            let p = s.codec_policy.as_ref().ok_or_else(Error::forbidden)?;
+            let connect_protocol::session_control::Action::Renegotiate { codec_preferences } =
+                &request.action
+            else {
+                return Err(Error::forbidden());
+            };
+            if p.revision > s.view.session.topology_revision
+                || s.view.session.codec_preferences != *codec_preferences
+                || !s.view.is_open()
+                || !matches!(
+                    s.view.session.state.as_str(),
+                    "accepted" | "ready" | "active"
+                )
+                || s.view.session.conversation_id != request.conversation_id
+                || &p.request != request
+                || p.issuer != actor.identity_id
+                || !s.original.get(&p.participant).is_some_and(|m| {
+                    m.epoch == p.epoch
+                        && m.active
+                        && m.identity == p.issuer
+                        && m.present_role.is_some()
+                })
+                || !s
+                    .original
+                    .values()
+                    .filter(|m| m.active && m.affected_by_end)
+                    .all(|m| actor.permits_recipient(&m.identity))
+                || !(s.view.initiator_identity == actor.identity_id
+                    || actor.permits("session.manage")
+                    || actor.permits("admin"))
+            {
+                return Err(Error::forbidden());
+            }
+            Ok(s.generation.clone())
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+}

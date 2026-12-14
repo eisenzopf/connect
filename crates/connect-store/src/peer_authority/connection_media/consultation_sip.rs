@@ -199,7 +199,6 @@ impl Store {
                 crate::session_lifecycle::ReadyOrigin::Telephone(o) => {
                     SipAudienceOrigin::Established(o)
                 }
-                crate::session_lifecycle::ReadyOrigin::Native(_) => return Err(Error::forbidden()),
             }
         };
         if origin.conversation_id() != conversation || origin.session_id() != session {

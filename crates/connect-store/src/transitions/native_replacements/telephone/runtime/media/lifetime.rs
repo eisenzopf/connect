@@ -256,10 +256,6 @@ impl Store {
         }
         let p = self.telephone_projection(c, &origin, until, ProjectionPurpose::Media)?;
         let owner = self.require_runtime_owner()?;
-        self.remember_session_ready(
-            c,
-            crate::session_lifecycle::ReadyOrigin::Telephone(origin.clone()),
-        )?;
         Ok(TelephoneMediaRead {
             origin,
             owner,
@@ -359,9 +355,24 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (role,accepted,conversation_revision):(String,String,u64)=c.query_row("SELECT p.role,c.capabilities_json,v.revision FROM session_participants p JOIN session_presence_capabilities c ON c.session_id=p.session_id AND c.participant_id=p.participant_id AND c.membership_epoch=p.membership_epoch JOIN conversations v ON v.id=p.conversation_id WHERE p.session_id=?1 AND p.conversation_id=?2 AND p.participant_id=?3 AND p.membership_epoch=?4 AND p.state='present'",params![s.session_id,s.conversation_id,s.participant_id,s.membership_epoch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-        let accepted: serde_json::Value =
-            serde_json::from_str(&accepted).map_err(|_| Error::storage())?;
+        let appearance = crate::runtime_membership::adapters::require(
+            c,
+            &s.session_id,
+            &s.participant_id,
+            s.membership_epoch,
+        )?;
+        if appearance.identity != s.identity_id {
+            return Err(Error::forbidden());
+        }
+        let role = appearance.role;
+        let accepted = appearance
+            .accepted
+            .ok_or_else(Error::forbidden)?
+            .as_ref()
+            .clone();
+        let conversation_revision =
+            crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?
+                .conversation_revision;
         let equivalent = |name: &str| {
             let normalize = |s: &str| match s.to_ascii_lowercase().as_str() {
                 "pcmu" | "g.711-mu" => "pcmu".to_owned(),
@@ -530,10 +541,13 @@ impl Store {
             ));
         }
         let recorded_at = crate::now();
-        let revision: u64 = tx.query_row(
-            "SELECT topology_revision FROM sessions WHERE id=?1 AND topology_revision<9007199254740990",
-            [&s.session_id], |r| r.get::<_, u64>(0),
-        ).optional().map_err(|_| Error::storage())?.ok_or_else(conflict)? + 1;
+        let base = crate::runtime_membership::adapters::live(&tx, &s.session_id)?
+            .session
+            .topology_revision;
+        let revision = base
+            .checked_add(1)
+            .filter(|v| *v < 9_007_199_254_740_991)
+            .ok_or_else(conflict)?;
         let retained = rows::request(&row)?.intent.retained().to_owned();
         let result = serde_json::json!({"retained_connection_ids":[retained],"admitted_connection_ids":[s.connection_id],"retired_connection_ids":[s.source_connection_id],"conversation_revision":null,"connection_id":s.connection_id,"replaces":s.source_connection_id,"generation":s.generation,"participant_id":s.participant_id,"membership_epoch":s.membership_epoch,"endpoint_id":s.endpoint_id,"device_id":s.device_id,"readiness":observed["readiness"],"session_revision":revision}).to_string();
         let ledger = if let Some(programme) = programme {
@@ -584,10 +598,7 @@ impl Store {
         )
         .map_err(|_| Error::storage())?;
         tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND state!='retired'",params![s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
-        let changed=tx.execute("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1 AND topology_revision<9007199254740990",params![s.session_id,recorded_at]).map_err(|_|Error::storage())?;
-        if changed != 1 {
-            return Err(conflict());
-        }
+        let pending = self.stage_confirmed_topology(&tx, &row.record, &row.owner, base, None)?;
         if row.record.state == OperationState::Preparing {
             tx.execute(
                 "UPDATE operations SET state='committing' WHERE record_id=?1",
@@ -613,26 +624,21 @@ impl Store {
             )?;
         }
         emit(&tx, &row, &s.connection_id, &s.identity_id, &s.recipients)?;
-        self.remember_session_ready(
-            &tx,
-            crate::session_lifecycle::ReadyOrigin::Telephone(origin.clone()),
-        )?;
-        crate::session_lifecycle::activate(&tx, self, &s.conversation_id, &s.session_id)?;
-        let ready = self.telephone_session_readiness(&tx, &origin)?;
-        crate::session_participant_lifecycle::observed_join(
-            &tx,
-            self,
-            &s.conversation_id,
-            &s.session_id,
-            &s.participant_id,
-            s.membership_epoch,
-            &s.connection_id,
-            ready.observed_at_millis,
-        )?;
-        crate::session_reconnect::connected(&tx, &s.session_id)?;
+        let observer = self.session_media()?;
+        let mut ready = crate::RuntimeTelephoneFlow::from_ready(
+            &s.runtime_connection_id,
+            s.generation,
+            self.telephone_session_readiness(&tx, &origin)?,
+        );
+        ready.replaces = Some(s.source_connection_id.clone());
         require_origin(&tx, &origin, false)?;
         drop(ledger);
         tx.commit().map_err(|_| Error::storage())?;
+        pending.committed()?;
+        self.remember_session_ready(crate::session_lifecycle::ReadyOrigin::Telephone(
+            origin.clone(),
+        ))?;
+        observer.connected(&s.session_id, ready)?;
         Ok(origin)
     }
     /// Finish the same immutable projection after the original runtime has installed its routes.
@@ -750,6 +756,9 @@ impl Store {
         )?;
         self.require_runtime_owner()?;
         tx.commit().map_err(|_| Error::storage())?;
+        self.forget_session_ready(&s.connection_id, &s.runtime_connection_id, s.generation);
+        self.session_media()?
+            .retired(&s.session_id, &s.runtime_connection_id, s.generation);
         drop(held);
         Ok(())
     }

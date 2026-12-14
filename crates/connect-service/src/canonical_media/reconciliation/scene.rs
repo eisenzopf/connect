@@ -10,16 +10,19 @@ impl Policy {
         entry: &Arc<Connection>,
         source: &Source,
     ) -> Result<Scene, DispatchError> {
-        let mut sources = match source {
+        let selected = match source {
             Source::Subscription(read) if read.session_owned() => {
-                let authorized = read
-                    .session_sources(&self.store, &entry.origin)
-                    .map_err(|e| match e.code.as_str() {
-                        "authority-busy" | "storage-unavailable" => {
-                            DispatchError::StorageUnavailable
-                        }
-                        _ => DispatchError::Authority,
-                    })?;
+                Some(read.session_sources(&self.store, &entry.origin))
+            }
+            Source::Codec(read) => Some(read.session_sources(&self.store, &entry.origin)),
+            _ => None,
+        };
+        let mut sources = match selected {
+            Some(read) => {
+                let authorized = read.map_err(|e| match e.code.as_str() {
+                    "authority-busy" | "storage-unavailable" => DispatchError::StorageUnavailable,
+                    _ => DispatchError::Authority,
+                })?;
                 let entries = self
                     .entries
                     .snapshot()

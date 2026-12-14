@@ -1,0 +1,346 @@
+//! Admission of ordinary Session commands. A conversation activation creates
+//! one shared typed provisioning directory. Its lifetime is that of the
+//! loaded owners. No Session rows, command outcomes or SQL results are
+//! consulted to authorize a roster change.
+use crate::{
+    Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CredentialMetadata,
+    InstallationOwnership, RuntimeCredentialWitness, Store,
+};
+use connect_protocol::{membership::MemberView, Error, Result};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Deref,
+    sync::{Arc, Mutex, Weak},
+};
+
+mod access;
+pub(crate) use access::require_get;
+pub use access::RuntimeSessionAdmission;
+
+#[derive(Clone)]
+pub struct RuntimeSessionMember {
+    pub member: MemberView,
+    pub principal_k: i64,
+}
+
+/// A projection of provisioning only. A participant also needs a live
+/// invitation or appearance to act on the Session named by the command.
+pub struct RuntimeSessionProvisioning {
+    pub tenant: String,
+    pub tenant_k: i64,
+    pub conversation: String,
+    pub conversation_k: i64,
+    pub owner_identity: String,
+    pub revision: u64,
+    pub generation: u64,
+    pub members: Vec<RuntimeSessionMember>,
+    /// Explicit Session history grants for the active member appearances in
+    /// this generation. A reader may also be an original Session recipient.
+    /// These entries confer no invitation, presence or mutation authority.
+    pub history: HashMap<String, Vec<String>>,
+    pub closed: bool,
+    aliases: HashMap<String, usize>,
+    scopes: Vec<AuthorityScope>,
+    validity: RuntimeCredentialWitness,
+}
+
+#[derive(Clone)]
+pub struct RuntimeSessionDirectory(Arc<RuntimeSessionProvisioning>);
+
+impl Deref for RuntimeSessionDirectory {
+    type Target = RuntimeSessionProvisioning;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl RuntimeSessionDirectory {
+    pub fn current(&self) -> bool {
+        self.validity.current()
+    }
+
+    pub async fn invalidated(&self) {
+        self.validity.invalidated().await;
+    }
+
+    pub fn resolve(&self, name: &str) -> Result<&RuntimeSessionMember> {
+        self.aliases
+            .get(name)
+            .and_then(|index| self.members.get(*index))
+            .ok_or_else(Error::forbidden)
+    }
+}
+
+/// Installation-scoped rendezvous for active owners. The registry does not
+/// keep any roster alive after the last service owner releases it.
+#[derive(Default)]
+pub(crate) struct Directories(Mutex<HashMap<String, Weak<RuntimeSessionProvisioning>>>);
+
+impl Directories {
+    fn live(&self, cid: &str) -> Result<Option<RuntimeSessionDirectory>> {
+        let current = self
+            .0
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(cid)
+            .and_then(Weak::upgrade)
+            .map(RuntimeSessionDirectory);
+        Ok(current.filter(RuntimeSessionDirectory::current))
+    }
+
+    fn publish(
+        &self,
+        directory: RuntimeSessionDirectory,
+        max: u64,
+    ) -> Result<RuntimeSessionDirectory> {
+        let mut slots = self.0.lock().map_err(|_| Error::storage())?;
+        if let Some(live) = slots
+            .get(&directory.conversation)
+            .and_then(Weak::upgrade)
+            .map(RuntimeSessionDirectory)
+            .filter(RuntimeSessionDirectory::current)
+        {
+            return Ok(live);
+        }
+        if slots.len() as u64 >= max {
+            slots.retain(|_, weak| weak.upgrade().is_some_and(|entry| entry.validity.current()));
+            if slots.len() as u64 >= max {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Conversation activation limit reached",
+                ));
+            }
+        }
+        slots.insert(directory.conversation.clone(), Arc::downgrade(&directory.0));
+        Ok(directory)
+    }
+}
+
+impl Store {
+    /// Startup provisioning, before the first live owner. A partial binding
+    /// is corrupt and cannot be assigned a different numeric key.
+    pub fn unprovisioned_session_identities(&self) -> Result<Vec<String>> {
+        let db = self.connection()?;
+        crate::authority_facts::all(&db,
+           "SELECT id FROM identities WHERE revoked=0 AND durable_tenant_k IS NULL AND durable_principal_k IS NULL ORDER BY tenant_id,id",
+           &[], |row|row.get(0))
+    }
+
+    pub fn runtime_session_directory(&self, conversation: &str) -> Result<RuntimeSessionDirectory> {
+        let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        self.hold_runtime_directory(conversation, &wait)
+            .map(|(directory, _)| directory)
+    }
+
+    pub(crate) fn hold_runtime_directory(
+        &self,
+        cid: &str,
+        wait: &AuthorityWait,
+    ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
+        self.hold_session_with_scopes(cid, wait, &[])
+    }
+
+    pub(crate) fn hold_session_with_scopes(
+        &self,
+        cid: &str,
+        wait: &AuthorityWait,
+        extra: &[AuthorityScope],
+    ) -> Result<(RuntimeSessionDirectory, Arc<AuthorityGuardSet>)> {
+        connect_protocol::transitions::id(cid)?;
+        let owner = self.require_runtime_owner()?;
+        let registry = &owner.session_directories;
+        if let Some(live) = registry.live(cid)? {
+            let guard = if extra.is_empty() {
+                self.acquire_authority(&live.scopes, wait)?
+            } else {
+                let mut scopes = live.scopes.clone();
+                scopes.extend_from_slice(extra);
+                self.acquire_authority(&AuthorityScope::merged(&scopes)?, wait)?
+            };
+            if !live.current() {
+                return Err(changed());
+            }
+            return Ok((live, guard));
+        }
+        // Scope discovery performs no authorization. Release the SQL handle
+        // before waiting, then bind to one complete committed generation.
+        let scopes = {
+            let db = self.try_connection_with_wait(wait)?;
+            crate::authority_admission::conversation_scopes(&db, cid, AuthorityMode::Read)?
+        };
+        let mut scopes = scopes;
+        scopes.extend_from_slice(extra);
+        let guard = self.acquire_authority(&AuthorityScope::merged(&scopes)?, wait)?;
+        let directory = if let Some(live) = registry.live(cid)? {
+            live
+        } else {
+            let db = self.try_connection_with_wait(wait)?;
+            let loaded = crate::authority_facts::steady(&db, |c| {
+                self.load_runtime_directory(c, cid, &owner, &guard)
+            })?;
+            drop(db);
+            registry.publish(loaded, self.limits.sessions)?
+        };
+        if !self.authority_covers(&guard, &directory.scopes) || !directory.current() {
+            return Err(changed());
+        }
+        wait.check()?;
+        Ok((directory, guard))
+    }
+
+    fn load_runtime_directory(
+        &self,
+        db: &rusqlite::Connection,
+        cid: &str,
+        owner: &Arc<InstallationOwnership>,
+        guard: &AuthorityGuardSet,
+    ) -> Result<RuntimeSessionDirectory> {
+        let (tenant,tenant_k,conversation_k,owner_identity,revision,closed):(String,i64,i64,String,u64,bool)=
+            crate::authority_facts::row(db,
+               "SELECT c.tenant_id,i.durable_tenant_k,c.conversation_k,c.creator_identity,c.revision,c.closed
+                FROM conversations c JOIN identities i ON i.id=c.creator_identity AND i.tenant_id=c.tenant_id
+                WHERE c.id=?1",rusqlite::params![cid],
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?.ok_or_else(Error::forbidden)?;
+        if tenant_k <= 0 || conversation_k <= 0 {
+            return Err(Error::storage());
+        }
+        let rows=crate::authority_facts::all(db,
+            "SELECT p.participant_id,p.identity_id,p.kind,p.role,p.membership_epoch,i.durable_tenant_k,i.durable_principal_k
+             FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
+             WHERE p.conversation_id=?1 AND p.tenant_id=?2 AND p.active=1 AND i.revoked=0
+             ORDER BY p.identity_id LIMIT ?3",
+            rusqlite::params![cid,tenant,self.limits.participants.saturating_add(1)],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?)))?;
+        if rows.len() > self.limits.participants {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Active conversation roster exceeds configured limit",
+            ));
+        }
+        let mut scopes = vec![AuthorityScope::conversation(cid, AuthorityMode::Read)?];
+        let mut members = Vec::with_capacity(rows.len());
+        let mut aliases = HashMap::with_capacity(rows.len() * 2);
+        let mut principals = HashSet::with_capacity(rows.len());
+        for (participant_id, identity_id, kind, role, membership_epoch, key, principal_k) in rows {
+            if key != tenant_k
+                || principal_k <= 0
+                || membership_epoch == 0
+                || !principals.insert(principal_k)
+            {
+                return Err(Error::storage());
+            }
+            let index = members.len();
+            for name in [&identity_id, &participant_id] {
+                if aliases
+                    .insert(name.clone(), index)
+                    .is_some_and(|prior| prior != index)
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            scopes.push(AuthorityScope::identity(&identity_id, AuthorityMode::Read)?);
+            let kind = serde_json::from_value(serde_json::Value::String(kind))
+                .map_err(|_| Error::storage())?;
+            members.push(RuntimeSessionMember {
+                principal_k,
+                member: MemberView {
+                    participant_id,
+                    identity_id,
+                    conversation_id: cid.to_owned(),
+                    kind,
+                    role,
+                    membership_epoch,
+                    active: true,
+                    removal_reason: None,
+                },
+            });
+        }
+        if !self.authority_covers(guard, &scopes) {
+            return Err(changed());
+        }
+        // Both share and revocation advance conversations.revision in
+        // membership::control::apply. The conversation-view pin below is
+        // retired before that transaction commits, just like a roster change.
+        // Resolve once under the same reader fences as the numeric keys.
+        let history = self.session_history_readers(db, cid, &tenant, members.len())?;
+        let validity =
+            crate::peer_authority::credential_witness::session_provisioning(owner, cid, &members)?;
+        // Generation is a process-local activation identity. Different
+        // appearances never regain access by restoring the same revision.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| Error::storage())?;
+        Ok(RuntimeSessionDirectory(Arc::new(
+            RuntimeSessionProvisioning {
+                tenant,
+                tenant_k,
+                conversation: cid.into(),
+                conversation_k,
+                owner_identity,
+                revision,
+                generation,
+                members,
+                history,
+                closed,
+                aliases,
+                scopes,
+                validity,
+            },
+        )))
+    }
+
+    fn session_history_readers(
+        &self,
+        db: &rusqlite::Connection,
+        cid: &str,
+        tenant: &str,
+        active_members: usize,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let mut history = HashMap::<String, Vec<String>>::new();
+        if active_members == 0 {
+            return Ok(history);
+        }
+        let bound = self.limits.sessions.saturating_mul(active_members as u64);
+        let limit = i64::try_from(bound.saturating_add(1)).unwrap_or(i64::MAX);
+        // The same participant id may be readmitted at another epoch.
+        // Multiple active shares may name the same exact appearance.
+        let mut statement = db
+            .prepare_cached(
+                "SELECT DISTINCT x.source_id,p.identity_id
+             FROM history_share_items x
+             JOIN history_shares s ON s.id=x.sharing_id
+               AND s.conversation_id=x.conversation_id AND s.active=1
+             JOIN participants p ON p.conversation_id=x.conversation_id
+               AND p.participant_id=x.participant_id AND p.membership_epoch=x.membership_epoch
+               AND p.active=1 AND p.tenant_id=?2
+             JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
+             WHERE x.conversation_id=?1 AND x.kind='session'
+             ORDER BY x.source_id,p.identity_id LIMIT ?3",
+            )
+            .map_err(|_| Error::storage())?;
+        let mut rows = statement
+            .query(rusqlite::params![cid, tenant, limit])
+            .map_err(|_| Error::storage())?;
+        while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+            let session: String = row.get(0).map_err(|_| Error::storage())?;
+            let identity: String = row.get(1).map_err(|_| Error::storage())?;
+            history.entry(session).or_default().push(identity);
+            if history.len() as u64 > self.limits.sessions {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Session history exceeds configured Session limit",
+                ));
+            }
+        }
+        Ok(history)
+    }
+}
+
+fn changed() -> Error {
+    Error::new(
+        "authority-busy",
+        "Conversation changed during Session admission",
+    )
+}

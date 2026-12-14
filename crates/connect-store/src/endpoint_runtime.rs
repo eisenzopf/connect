@@ -56,6 +56,14 @@ impl AssistantEndpointHost {
         Ok(())
     }
     pub(crate) fn current(&self, c: &rusqlite::Connection, caller: Option<&str>) -> Result<()> {
+        self.current_actor(c, caller).map(|_| ())
+    }
+
+    fn current_actor(
+        &self,
+        c: &rusqlite::Connection,
+        caller: Option<&str>,
+    ) -> Result<crate::Actor> {
         use rusqlite::params;
         self.validate()?;
         let actor = crate::identity::actor_from_connection(c, &self.credential_id)?;
@@ -100,7 +108,7 @@ impl AssistantEndpointHost {
         if !native {
             return Err(Error::forbidden());
         }
-        Ok(())
+        Ok(actor)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +276,36 @@ impl EndpointRuntime {
     pub(crate) fn restricts_assistants(&self) -> bool {
         !self.assistant_hosts.is_empty()
     }
+    /// An operator-only voice route names an assistant, not a credential.
+    /// Only the configured host for that exact verified Endpoint may reply.
+    pub(crate) fn routed_assistant(
+        &self,
+        c: &rusqlite::Connection,
+        identity: &str,
+        assistant: &str,
+        caller: &str,
+    ) -> Result<crate::Actor> {
+        let host = self
+            .assistant_hosts
+            .iter()
+            .find(|host| host.identity_id == identity)
+            .ok_or_else(Error::forbidden)?;
+        let actor = host.current_actor(c, Some(caller))?;
+        let matched: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM endpoints
+                WHERE id=?1 AND identity_id=?2 AND address=?3 AND secret_ref=?4
+                AND transport='vapi-voice' AND verification_state='verified')",
+                rusqlite::params![host.endpoint_id, identity, assistant, host.secret_ref],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        if !matched {
+            return Err(Error::forbidden());
+        }
+        Ok(actor)
+    }
+
     pub(crate) fn assistant_configured(
         &self,
         c: &rusqlite::Connection,

@@ -30,12 +30,13 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
+        let active = crate::runtime_membership::adapters::live(&tx, session)?;
+        self.require_runtime_conversations(
             &tx,
             &authority,
-            "SELECT conversation_id FROM sessions WHERE id=?1",
-            &[&session],
+            std::slice::from_ref(&active.session.conversation_id),
         )?;
+
         super::media_setup::check_definition(
             &tx,
             credential,

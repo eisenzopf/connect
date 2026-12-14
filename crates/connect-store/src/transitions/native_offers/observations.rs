@@ -1,6 +1,5 @@
 //! Trusted runtime observations; these are not deserializable wire commands.
 use super::*;
-use crate::cached_sql::CachedSql as _;
 #[derive(Clone, PartialEq, Eq)]
 pub struct NativeReadyObservation {
     pub private_consultation: Option<String>,
@@ -378,7 +377,10 @@ impl Store {
             // settles its prior epoch's interrupted original; the exact old
             // mapping and absence observation remain required. No branch
             // grants new execution authority.
-            let changed=tx.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND ((generation=?2 AND (observed_runtime_id IS NULL OR observed_runtime_id=?3)) OR (observed_runtime_id IS NULL AND readiness_json IS NULL AND ((state='retiring' AND (generation=?2+1 OR (?3!=?4 AND generation>?2)) AND (EXISTS(SELECT 1 FROM sessions s WHERE s.id=connections.session_id AND s.state IN ('ended','cancelled','rejected','failed')) OR EXISTS(SELECT 1 FROM session_participants sp WHERE sp.session_id=connections.session_id AND sp.participant_id=connections.participant_id AND sp.membership_epoch=connections.membership_epoch AND sp.state IN ('left','removed')))) OR (state='interrupted' AND ?3!=?4 AND generation>?2))))", params![lease.connection,lease.generation,lease.runtime,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+            let (cid,sid,pid,epoch):(String,String,String,u64)=tx.query_row("SELECT p.conversation_id,n.session_id,n.participant_id,n.membership_epoch FROM connections n JOIN participants p ON p.participant_id=n.participant_id WHERE n.id=?1",[&lease.connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+            let departed =
+                crate::runtime_membership::adapters::departed(&tx, &cid, &sid, &pid, epoch)?;
+            let changed=tx.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND ((generation=?2 AND (observed_runtime_id IS NULL OR observed_runtime_id=?3)) OR (observed_runtime_id IS NULL AND readiness_json IS NULL AND ((state='retiring' AND (generation=?2+1 OR (?3!=?4 AND generation>?2)) AND ?5) OR (state='interrupted' AND ?3!=?4 AND generation>?2))))", params![lease.connection,lease.generation,lease.runtime,self.runtime_epoch(),departed]).map_err(|_|Error::storage())?;
             if changed != 1 {
                 return Err(Error::forbidden());
             }

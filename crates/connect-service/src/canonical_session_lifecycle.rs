@@ -1,12 +1,13 @@
 //! Durable activation snapshots, bounded hints, and independent recipient IO.
 mod drain;
 mod reconnect;
-use drain::Next;
 use crate::canonical_runtime::Runtime;
+use crate::session_runtime::membership_journal::delivery::{DeliveryIndex, Hint, Visibility};
 use connect_protocol::{
     events::{JournalData, RecordAvailability, SessionEnded, SessionStarted},
     Error, Result,
 };
+use drain::Next;
 use rvoip_uctp::v2::Envelope;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -146,6 +147,50 @@ async fn push_operation_state(
     }
     while sends.join_next().await.is_some() {}
 }
+async fn push_session_state(
+    routes: &rvoip_uctp::v2::reachability::ReachabilityRegistry,
+    installation: &str,
+    delivery: &Arc<DeliveryIndex>,
+    event: Hint,
+) {
+    let mut pending = tokio::task::JoinSet::new();
+    for recipient in &event.members {
+        let Ok(identity) = rvoip_uctp::v2::Identifier::try_from(recipient.identity.clone()) else {
+            continue;
+        };
+        let owner = rvoip_auth_core::PrincipalOwnershipKey {
+            issuer: Some("connect-local".into()),
+            tenant: Some(installation.into()),
+            subject: identity.as_str().into(),
+        };
+        let Ok(handles) = routes.routes_for(&owner, &identity) else {
+            continue;
+        };
+        for handle in handles {
+            let frame = match &event.data {
+                JournalData::SessionStarted(f) => started_hint(f, None),
+                JournalData::SessionEnded(f) => ended_hint(f, None),
+                other => participant_hint(other, None),
+            };
+            let Ok(frame) = frame else { continue };
+            let Ok(flight) = delivery.flight(
+                &recipient.identity,
+                &frame,
+                Visibility::Lifecycle(event.clone()),
+            ) else {
+                continue;
+            };
+            pending.spawn(async move {
+                let _flight = flight;
+                let _ = handle
+                    .submit(frame, tokio::time::Instant::now() + Duration::from_secs(2))
+                    .await;
+            });
+        }
+    }
+    while pending.join_next().await.is_some() {}
+}
+
 impl Runtime {
     /// One source-ordered metadata worker; no media or idle authority reader.
     pub(crate) fn install_session_lifecycle_worker(self: &Arc<Self>) -> Result<()> {
@@ -159,7 +204,10 @@ impl Runtime {
             operations: announced,
         });
         store.register_store_changes(&signal)?;
-        let mut cursor = store.session_lifecycle_hint_watermark()?;
+        let delivery = self.membership_writer()?.delivery.clone();
+        let (announce, mut sessions) = tokio::sync::mpsc::channel(256);
+        delivery.listen(announce).map_err(|_| Error::storage())?;
+        let mut cursor = store.record_ready_watermark()?;
         let installation = store.installation_id()?;
         let stop = self.stop.clone();
         let mut worker = self
@@ -186,6 +234,15 @@ impl Runtime {
                     }
                 }
             });
+            pushes.spawn({
+                let routes = routes.clone();
+                let installation = installation.clone();
+                async move {
+                    while let Some(event) = sessions.recv().await {
+                        push_session_state(&routes, &installation, &delivery, event).await;
+                    }
+                }
+            });
             let mut next = Next::Commit;
             loop {
                 tokio::select! {biased;
@@ -196,7 +253,7 @@ impl Runtime {
                 let saved = store.clone();
                 let loaded = crate::runtime_retention::spawn_blocking(
                     crate::runtime_retention::Kind::LifecycleScan,
-                    move || saved.session_lifecycle_hint_page(cursor),
+                    move || saved.record_ready_notices(cursor),
                 )
                 .await;
                 let Ok(Ok(page)) = loaded else {
@@ -207,12 +264,7 @@ impl Runtime {
                     if stop.is_cancelled() {
                         return;
                     }
-                    let frame = match &data {
-                        JournalData::SessionStarted(fact) => started_hint(fact, None),
-                        JournalData::SessionEnded(fact) => ended_hint(fact, None),
-                        JournalData::Record(fact) => record_ready_hint(&cid, fact, None),
-                        _ => participant_hint(&data, None),
-                    };
+                    let frame = record_ready_hint(&cid, &data, None);
                     let Ok(template) = frame else {
                         next = Next::Retry;
                         break;

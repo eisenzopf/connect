@@ -9,14 +9,20 @@ use rusqlite::Connection;
 use std::sync::Arc;
 
 pub trait TransitionCapacity: Send + Sync {
+    /// Session ends use the membership journal. A writer must not admit an
+    /// alternate end path without its own explicit reservation authority.
     fn reserve_end(
         &self,
-        db: &Connection,
-        op: OpKey,
-        accepted_revision: u64,
-        source: &OperationSource,
-        receipts: i64,
-    ) -> Result<()>;
+        _db: &Connection,
+        _op: OpKey,
+        _accepted_revision: u64,
+        _source: &OperationSource,
+        _receipts: i64,
+    ) -> Result<()> {
+        Err(Error::Invalid(
+            "Session end requires the membership journal",
+        ))
+    }
     fn reserve_offer(
         &self,
         db: &Connection,

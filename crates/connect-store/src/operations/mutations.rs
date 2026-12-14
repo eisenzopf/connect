@@ -10,7 +10,6 @@ pub(super) fn apply(
     resources: &[String],
     store: &Store,
     create_id: Option<&str>,
-    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
 ) -> Result<Outcome> {
     let credential_id = actor.credential_id.as_str();
     let request_id = operation
@@ -20,12 +19,8 @@ pub(super) fn apply(
         Operation::ConnectionPrepare { request } => {
             crate::connection_control::apply(c, actor, request, store)
         }
-        Operation::SessionControl { request } => {
-            crate::session_control::apply(c, actor, request, store, publication)
-        }
-        Operation::SessionDecision { request } => {
-            crate::session_decisions::apply(c, actor, request, resources, store)
-                .map(Outcome::SessionDecision)
+        Operation::SessionControl { .. } | Operation::SessionDecision { .. } => {
+            Err(invalid("Session commands require the installation runtime"))
         }
         Operation::Membership { request } => {
             crate::membership::control::apply(c, actor, request, store).map(Outcome::Membership)
@@ -90,79 +85,14 @@ pub(super) fn apply(
             request_id,
             store,
         ),
-        Operation::SessionInvite {
-            conversation_id,
-            participant_id,
-            media,
-            ..
-        } => crate::sessions::invite(
-            c,
-            actor,
-            conversation_id,
-            participant_id,
-            media,
-            resources,
-            store,
-        )
-        .map(Outcome::Session),
-        Operation::SessionAccept {
-            conversation_id,
-            session_id,
-            ..
-        } => crate::sessions::transition(
-            c,
-            actor,
-            conversation_id,
-            session_id,
-            crate::sessions::Transition::Accept,
-            resources,
-            store,
-        )
-        .map(Outcome::Session),
-        Operation::SessionReject {
-            conversation_id,
-            session_id,
-            reason,
-            ..
-        } => crate::sessions::transition(
-            c,
-            actor,
-            conversation_id,
-            session_id,
-            crate::sessions::Transition::Reject(reason.clone()),
-            resources,
-            store,
-        )
-        .map(Outcome::Session),
-        Operation::SessionCancel {
-            conversation_id,
-            session_id,
-            ..
-        } => crate::sessions::transition(
-            c,
-            actor,
-            conversation_id,
-            session_id,
-            crate::sessions::Transition::Cancel(None),
-            resources,
-            store,
-        )
-        .map(Outcome::Session),
-        Operation::SessionEnd {
-            conversation_id,
-            session_id,
-            reason,
-            ..
-        } => crate::sessions::transition(
-            c,
-            actor,
-            conversation_id,
-            session_id,
-            crate::sessions::Transition::End(reason.clone()),
-            resources,
-            store,
-        )
-        .map(Outcome::Session),
+        Operation::SessionInvite { .. }
+        | Operation::SessionAccept { .. }
+        | Operation::SessionReject { .. }
+        | Operation::SessionCancel { .. }
+        | Operation::SessionEnd { .. } => Err(connect_protocol::Error::new(
+            "unsupported-feature",
+            "Session commands require the runtime command host",
+        )),
         Operation::SipDial {
             conversation_id,
             session_id,

@@ -66,7 +66,6 @@ pub(crate) fn operation_scopes(
 
 pub(crate) struct Admission {
     pub(crate) scopes: Vec<AuthorityScope>,
-    pub(crate) invitation: Option<(Vec<String>, crate::session_control::Invitation)>,
 }
 
 /// Only the operation writer consumes the resolved input. Scope discovery
@@ -80,15 +79,11 @@ pub(crate) fn operation_admission(
     if let Operation::Membership { request } = operation {
         return Ok(Admission {
             scopes: crate::membership::control::scopes(c, actor, request)?,
-            invitation: None,
         });
     }
     let preparation = matches!(operation, Operation::ConnectionPrepare { .. });
     if !operation_writes_authority(operation) && !preparation {
-        return Ok(Admission {
-            scopes: vec![],
-            invitation: None,
-        });
+        return Ok(Admission { scopes: vec![] });
     }
     let mode = if preparation {
         AuthorityMode::Read
@@ -96,15 +91,7 @@ pub(crate) fn operation_admission(
         AuthorityMode::Write
     };
     actor.require(operation.required_scope())?;
-    let (targets, issue) = match operation {
-        Operation::SessionControl { request } => {
-            crate::session_control::admit(c, store, actor, request)?
-        }
-        _ => (
-            crate::operations::resources::authorize(c, actor, operation, store)?,
-            None,
-        ),
-    };
+    let targets = crate::operations::resources::authorize(c, actor, operation, store)?;
     if targets.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
@@ -119,13 +106,5 @@ pub(crate) fn operation_admission(
             scopes.push(scope);
         }
     }
-    // Only an entirely member-addressed, fresh invitation carries a plan.
-    // Mixed or gateway invitations retain full route registration checks.
-    if let (None, Operation::SessionControl { request }) = (&issue, operation) {
-        scopes.extend(crate::session_gateways::scopes(c, store, actor, request)?);
-    }
-    Ok(Admission {
-        scopes,
-        invitation: issue.map(|plan| (targets, plan)),
-    })
+    Ok(Admission { scopes })
 }

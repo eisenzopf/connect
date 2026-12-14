@@ -9,13 +9,20 @@ pub(super) fn canonical_session(
     conversation: &str,
     sequence: u64,
 ) -> Result<(String, String, String)> {
-    let (id, revision, raw, owner): (String, u64, String, String) = c
+    let (id, revision, raw): (String, u64, String) = c
         .query_row(
-            "SELECT j.source_id,j.resource_revision,j.data_json,s.initiator_id FROM visible_journal j JOIN sessions s ON s.id=j.source_id AND s.conversation_id=j.conversation_id JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id WHERE j.sequence=?1 AND j.recipient=?2 AND j.conversation_id=?3 AND j.kind='session_control' AND j.source_kind='session'",
+            "SELECT j.source_id,j.resource_revision,j.data_json FROM visible_journal j WHERE j.sequence=?1 AND j.recipient=?2 AND j.conversation_id=?3 AND j.kind='session_control' AND j.source_kind='session'",
             params![sequence, viewer, conversation],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|_| Error::forbidden())?;
+    let owner = crate::audience::source_owner(
+        c,
+        conversation,
+        connect_protocol::membership::ContentKind::Session,
+        &id,
+    )?
+    .ok_or_else(Error::forbidden)?;
     let event: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
     let session: connect_protocol::session_control::SessionView =
         serde_json::from_value(event["session"].clone()).map_err(|_| Error::storage())?;
@@ -77,4 +84,26 @@ pub(super) fn saved_metadata(
         return Err(Error::storage());
     }
     Ok((id, owner, body))
+}
+
+pub(super) fn peer(
+    c: &Connection,
+    actor: &crate::Actor,
+    session: &connect_protocol::Session,
+) -> Result<String> {
+    let peer = if actor.identity_id == session.initiator_id {
+        &session.participant_id
+    } else if actor.identity_id == session.participant_id {
+        &session.initiator_id
+    } else {
+        return Err(Error::forbidden());
+    };
+    if peer == &actor.identity_id || !actor.permits_recipient(peer) {
+        return Err(Error::forbidden());
+    }
+    let roster = crate::runtime_membership::adapters::roster(c, &session.id)?;
+    if !roster.iter().any(|m| m.identity == *peer) {
+        return Err(Error::forbidden());
+    }
+    Ok(peer.clone())
 }

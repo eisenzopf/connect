@@ -2,30 +2,34 @@
 use crate::session_lifecycle::delivery::Delivery;
 use crate::{Actor, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
 use connect_protocol::{events::SessionEnded, membership::ContentKind, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 
 pub(crate) fn stored(
     c: &Connection,
     cid: &str,
     sid: &str,
 ) -> Result<(SessionEnded, Vec<(String, String, u64)>)> {
-    // The original participant epochs and the terminal metadata are one
-    // immutable fact. Delivery still checks the current audience and scope.
-    let (raw, audience): (String, String) = c
-        .prepare_cached(
-            "SELECT fact_json,audience_json FROM session_terminal_facts
-             WHERE conversation_id=?1 AND session_id=?2",
-        )
-        .and_then(|mut query| query.query_row(params![cid, sid], |r| Ok((r.get(0)?, r.get(1)?))))
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+    let (data, members) = crate::session_media::event(c, cid, sid, "ended")?;
+    let connect_protocol::events::JournalData::SessionEnded(event) = data else {
+        return Err(Error::forbidden());
+    };
+    if event.session.id != sid || event.session.conversation_id != cid {
+        return Err(Error::forbidden());
+    }
     Ok((
-        serde_json::from_str(&raw).map_err(|_| Error::storage())?,
-        serde_json::from_str(&audience).map_err(|_| Error::storage())?,
+        event,
+        members
+            .into_iter()
+            .map(|m| (m.identity_id, m.participant_id, m.membership_epoch))
+            .collect(),
     ))
 }
-fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Delivery<SessionEnded>> {
+fn checked(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    sid: &str,
+) -> Result<(SessionEnded, Vec<(String, String, u64)>)> {
     actor.require("session_get")?;
     crate::audience::require_original(c, actor, cid, ContentKind::Session, sid)?;
     let (fact, members) = stored(c, cid, sid)?;
@@ -39,6 +43,15 @@ fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Deliv
     {
         return Err(Error::forbidden());
     }
+    Ok((fact, members))
+}
+
+pub(crate) fn read(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<SessionEnded> {
+    checked(c, actor, cid, sid).map(|(event, _)| event)
+}
+
+fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Delivery<SessionEnded>> {
+    let (fact, members) = checked(c, actor, cid, sid)?;
     Delivery::checked(
         c,
         actor,

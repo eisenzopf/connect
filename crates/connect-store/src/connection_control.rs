@@ -79,14 +79,19 @@ pub(crate) fn resources(c: &Connection, actor: &Actor, r: &PrepareRequest) -> Re
         }
         return Ok(context.audience.into_iter().map(|(id, _, _)| id).collect());
     }
-    let ids = crate::authority_facts::all(c, "SELECT DISTINCT p.identity_id FROM resource_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE a.kind='session' AND a.id=?1 AND a.conversation_id=?2 ORDER BY p.identity_id LIMIT 257", params![r.intent.session_id, r.intent.conversation_id], |row| row.get(0))?;
+    // A history share never authorizes a new Connection. Preserve the
+    // original active audience, including its stable identity ordering.
+    let ids = crate::audience::session_runtime(c)?
+        .memberships
+        .original_identities(&r.intent.conversation_id, &r.intent.session_id)?
+        .ok_or_else(Error::forbidden)?;
     if ids.is_empty() || ids.len() > 256 {
         return Err(Error::new(
             "capacity-exceeded",
             "Session audience exceeds Connection bound",
         ));
     }
-    Ok(ids)
+    Ok(ids.into_iter().collect())
 }
 pub(crate) fn check_profile(
     intent: &OfferIntent,
@@ -194,9 +199,13 @@ pub(crate) fn apply(
             "Session has not accepted its media intent",
         ));
     }
-    let accepted:Option<String>=c.query_row_cached("SELECT cap.capabilities_json FROM session_participants sp JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch WHERE sp.session_id=?1 AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'", params![r.intent.session_id,member.participant_id,member.membership_epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())?;
-    let accepted: Value = serde_json::from_str(&accepted.ok_or_else(Error::forbidden)?)
-        .map_err(|_| Error::storage())?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        &r.intent.session_id,
+        &member.participant_id,
+        member.membership_epoch,
+    )?;
+    let accepted = appearance.accepted.ok_or_else(Error::forbidden)?;
     let transport = r.intent.endpoint_transport()?;
     let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
     let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
@@ -228,7 +237,11 @@ pub(crate) fn apply(
             "Connection journal capacity exhausted",
         ));
     }
-    crate::session_reconnect::permit_offer(c, store, &r.intent.session_id)?;
+    crate::runtime_membership::adapters::permit_offer(
+        c,
+        &r.intent.conversation_id,
+        &r.intent.session_id,
+    )?;
     c.execute_cached("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')", params![r.intent.connection_id,r.intent.session_id,member.participant_id,member.membership_epoch,actor.identity_id,tenant,r.endpoint_id]).map_err(|_|Error::storage())?;
     c.execute_cached(
         "INSERT INTO connection_offers VALUES(?1,?2,?3,?4,?5,?6)",

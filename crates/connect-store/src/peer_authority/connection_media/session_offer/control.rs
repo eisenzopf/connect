@@ -2,9 +2,11 @@
 //! receipt only authorizes observation under today's caller permissions.
 use super::*;
 mod reconciliation;
+mod session_policy;
 use crate::peer_authority::OfferAccess;
 use crate::runtime_membership::{ConnectionScope, Generation};
 use connect_protocol::native_streams::{Command, Intent};
+pub use session_policy::RuntimeCodecTarget;
 
 fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
     let PeerCommand::NativeStream(intent) = &request.command else {

@@ -84,6 +84,13 @@ pub(crate) fn dial(
         params![id, conversation_id, session_id, credential_id, actor.identity_id, destination, timestamp],
     )
     .map_err(|_| Error::storage())?;
+    let epochs = crate::audience::session_runtime(c)?
+        .memberships
+        .original_epochs(conversation_id, session_id)?;
+    c.execute("INSERT INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch)
+        SELECT 'sip_leg',?1,?2,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?3)",
+        params![id,conversation_id,serde_json::to_string(&epochs).map_err(|_|Error::storage())?])
+        .map_err(|_|Error::storage())?;
     let leg = get(c, conversation_id, &id)?;
     drop(birth);
     Ok(leg)

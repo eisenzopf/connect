@@ -414,3 +414,24 @@ fn answer_fits(offer: &Offer, generation: u64, answer: &Answer) -> bool {
             && s.stream_generation != 0
     })
 }
+impl<B> ConnectionBook<B> {
+    /// Only a negotiation with an unexpired, currently authorized binding
+    /// can defer a reconnect timer. A ready or releasing device cannot.
+    pub(crate) fn pending_until(&self, now: u64) -> Option<u64> {
+        self.entries
+            .values()
+            .filter_map(|entry| {
+                let op = entry.offer.as_ref()?;
+                if entry.state != ConnectionState::Preparing
+                    || entry.releasing
+                    || entry.attempt.is_none()
+                    || op.deadline <= now
+                {
+                    return None;
+                }
+                let proof = (self.authority)(&entry.binding, &entry.spec, entry.revision);
+                (proof.current && proof.binding).then_some(op.deadline)
+            })
+            .min()
+    }
+}

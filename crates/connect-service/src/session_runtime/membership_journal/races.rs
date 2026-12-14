@@ -34,7 +34,7 @@ async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
     first(&w, &d).await;
     // Hold the exact boundary between SQLite commit and owner completion.
     let outstanding = d.receipts.clone().try_read_owned().unwrap();
-    let Stage::Append(_, stamp, fact, _) = w
+    let Stage::Append(_, stamp, fact, _, _) = w
         .turn()
         .stage(
             &w.runtime,
@@ -191,6 +191,9 @@ async fn a_later_appearance_requires_a_verified_closure_during_replay() {
 fn writer_for_same_journal(w: &Writer) -> Writer {
     Writer {
         catalog: Default::default(),
+        delivery: Default::default(),
+        views: Default::default(),
+        host: Default::default(),
         bindings: Default::default(),
         runtime: Arc::new(Runtime::new(1, 8)),
         journal: w.journal.clone(),

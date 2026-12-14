@@ -122,14 +122,15 @@ fn data_recipients(
     let pids = match requested {
         Some(pids) => pids.to_vec(),
         None => {
-            let mut q=c.prepare("SELECT p.participant_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN session_participants sp ON sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE p.conversation_id=?1 AND p.active=1 AND sp.session_id=?2 AND sp.state='present' ORDER BY p.participant_id LIMIT 257").map_err(|_|Error::storage())?;
-            let values = q
-                .query_map(params![intent.conversation_id, intent.session_id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .map_err(|_| Error::storage())?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::storage())?;
+            crate::runtime_membership::adapters::ready(
+                c,
+                &intent.conversation_id,
+                &intent.session_id,
+            )?;
+            let values = crate::runtime_membership::adapters::roster(c, &intent.session_id)?
+                .into_iter()
+                .map(|m| m.participant)
+                .collect::<Vec<_>>();
             if values.len() > 256 {
                 return Err(Error::new(
                     "capacity-exceeded",
@@ -144,7 +145,13 @@ fn data_recipients(
         let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",params![intent.conversation_id,pid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         let identity = identity.ok_or_else(Error::forbidden)?;
         let member = crate::audience::member(c, &identity, &intent.conversation_id, true)?;
-        let present:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![intent.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
+        let present = crate::runtime_membership::adapters::present(
+            c,
+            &intent.session_id,
+            &member.participant_id,
+            member.membership_epoch,
+        )?
+        .is_some_and(|m| m.identity == identity);
         if !present
             || member.participant_id != pid
             || !actor.permits_recipient(&identity)

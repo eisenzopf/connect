@@ -8,31 +8,40 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) enum Database {
-    File(PathBuf),
-    Memory(String),
+    File(PathBuf, std::sync::Weak<crate::InstallationOwnership>),
+    Memory(String, std::sync::Weak<crate::InstallationOwnership>),
 }
 
 impl Database {
     pub(crate) fn file(path: &Path) -> Self {
-        Self::File(path.into())
+        Self::File(path.into(), Default::default())
     }
 
     pub(crate) fn memory() -> Self {
         // The leading slash lets independent handles share this one VFS
         // database. A new runtime always gets a new, process-local name.
-        Self::Memory(format!(
-            "file:/connect-{}?vfs=memdb",
-            uuid::Uuid::new_v4().simple()
-        ))
+        Self::Memory(
+            format!("file:/connect-{}?vfs=memdb", uuid::Uuid::new_v4().simple()),
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn bind_session_owner(
+        mut self,
+        owner: Option<&std::sync::Arc<crate::InstallationOwnership>>,
+    ) -> Self {
+        let (Self::File(_, binding) | Self::Memory(_, binding)) = &mut self;
+        *binding = owner.map(std::sync::Arc::downgrade).unwrap_or_default();
+        self
     }
 
     pub(crate) fn is_memory(&self) -> bool {
-        matches!(self, Self::Memory(_))
+        matches!(self, Self::Memory(..))
     }
 
     fn open(&self, read_only: bool) -> Result<Connection> {
         let connection = match self {
-            Self::File(path) => Connection::open_with_flags(
+            Self::File(path, _) => Connection::open_with_flags(
                 path,
                 if read_only {
                     OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -40,7 +49,7 @@ impl Database {
                     OpenFlags::SQLITE_OPEN_READ_WRITE
                 },
             ),
-            Self::Memory(uri) => Connection::open_with_flags(
+            Self::Memory(uri, _) => Connection::open_with_flags(
                 uri,
                 OpenFlags::SQLITE_OPEN_READ_WRITE
                     | OpenFlags::SQLITE_OPEN_CREATE
@@ -56,6 +65,8 @@ impl Database {
                 .execute_batch("PRAGMA temp_store=MEMORY")
                 .map_err(|_| Error::storage())?;
         }
+        let (Self::File(_, owner) | Self::Memory(_, owner)) = self;
+        crate::runtime_membership::journal_audience::register(&connection, owner)?;
         Ok(connection)
     }
 

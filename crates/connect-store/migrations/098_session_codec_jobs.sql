@@ -1,6 +1,5 @@
--- Policy acceptance and its frozen reconciliation work commit together. A
--- separate operation reports media effects; the ordinary receipt stays immutable.
-ALTER TABLE session_control ADD COLUMN codec_policy_operation_id TEXT;
+-- Policy acceptance belongs to the Session journal. Only physical work
+-- and its independently witnessed outcome belong to the adapter.
 CREATE TABLE session_codec_batches (
  operation_record_id TEXT PRIMARY KEY REFERENCES operations(record_id),
  policy_operation_id TEXT NOT NULL,

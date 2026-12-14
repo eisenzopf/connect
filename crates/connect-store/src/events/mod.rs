@@ -3,6 +3,7 @@ pub(crate) mod admission;
 mod connection_revision;
 mod journal;
 mod publications;
+mod session_inbox;
 pub use publications::RuntimePublication;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
@@ -43,7 +44,25 @@ struct Position {
     identity: String,
     conversation: String,
     epoch: u64,
-    sequence: i64,
+    through: Through,
+}
+
+/// The two allocators order independent streams. Neither sequence can be
+/// substituted for the other, even if both happened to mint the same value.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Through {
+    journal: i64,
+    session: i64,
+}
+
+impl Through {
+    fn capture(c: &Connection) -> Result<Self> {
+        Ok(Self {
+            journal: high_watermark(c)?,
+            session: session_inbox::high_watermark(c)?,
+        })
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,7 +112,13 @@ pub(crate) fn high_watermark(c: &Connection) -> Result<i64> {
     )
     .map_err(|_| Error::storage())
 }
-fn position(c: &Connection, actor: &Actor, cid: &str, epoch: u64, sequence: i64) -> Result<String> {
+fn position(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    epoch: u64,
+    through: Through,
+) -> Result<String> {
     cursor::seal(
         c,
         &Position {
@@ -101,7 +126,7 @@ fn position(c: &Connection, actor: &Actor, cid: &str, epoch: u64, sequence: i64)
             identity: actor.identity_id.clone(),
             conversation: cid.into(),
             epoch,
-            sequence,
+            through,
         },
     )
 }

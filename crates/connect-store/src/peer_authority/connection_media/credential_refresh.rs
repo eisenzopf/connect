@@ -333,7 +333,8 @@ impl Store {
         };
         Ok((
             PeerAuthorityGuard {
-                invitation_cancellation: None,
+                session_admission: None,
+
                 offer_issuer: None,
                 membership: None,
                 successor: None,

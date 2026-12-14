@@ -2,7 +2,7 @@
 -- This is a new isolated state version, not conversion of earlier installations.
 CREATE TABLE session_terminal_facts (
  fact_k INTEGER PRIMARY KEY CHECK(fact_k>0),
- session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id),
+ session_id TEXT NOT NULL UNIQUE,
  conversation_id TEXT NOT NULL REFERENCES conversations(id),
  journal_kind TEXT NOT NULL CHECK(journal_kind IN ('session_control','session_ended')),
  resource_revision INTEGER NOT NULL CHECK(resource_revision BETWEEN 0 AND 9007199254740991),

@@ -110,15 +110,6 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     let mut digest = Sha256::new();
     digest.update(schema.to_be_bytes());
     let mut tables = vec!["installation", "identities", "credentials"];
-    if schema >= 149 {
-        tables.extend([
-            "session_invitation_sources",
-            "session_invitation_targets",
-            "session_invitation_decisions",
-            "session_invitation_cancellations",
-            "session_invitation_gateway_targets",
-        ]);
-    }
     if schema >= 140 {
         tables.push("external_effects");
     }
@@ -140,9 +131,6 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
             "native_dtmf_recipients",
             "native_dtmf_gateways",
         ]);
-    }
-    if schema >= 98 {
-        tables.extend(["session_codec_batches", "session_codec_targets"]);
     }
     if schema >= 85 {
         tables.push("user_delegations");
@@ -258,13 +246,6 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
     if schema >= 36 {
         tables.push("connection_offers");
     }
-    if schema >= 35 {
-        tables.extend([
-            "session_control",
-            "session_presence_capabilities",
-            "main_sessions",
-        ]);
-    }
     if schema >= 31 {
         tables.push("provider_dispatch");
     }
@@ -291,13 +272,7 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
         tables.push("voice_ingress");
     }
     if schema >= 7 {
-        tables.extend([
-            "sessions",
-            "session_bindings",
-            "availability",
-            "artifacts",
-            "context_deliveries",
-        ]);
+        tables.extend(["availability", "artifacts", "context_deliveries"]);
     }
     if schema >= 9 {
         tables.push("sip_legs");
@@ -352,7 +327,6 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
             "message_attachments",
             "message_receipts",
             "artifact_audiences",
-            "session_participants",
             "connections",
             "operations",
             "operation_resources",

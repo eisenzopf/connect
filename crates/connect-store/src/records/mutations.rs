@@ -30,7 +30,9 @@ fn admission(c: &Connection, actor: &Actor, request: &Request) -> Result<RecordS
     if !administrative(actor) {
         return Ok(read::participant_mutation_origin(c, actor, &query(request))?.scope);
     }
-    let tenant:Option<String>=c.query_row("SELECT c.tenant_id FROM conversations c JOIN sessions s ON s.conversation_id=c.id WHERE c.id=?1 AND s.id=?2",params![request.conversation_id,request.session_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let tenant = crate::audience::session_runtime(c)?
+        .memberships
+        .session_tenant(&request.conversation_id, &request.session_id)?;
     Ok(RecordScope {
         tenant_id: tenant.ok_or_else(|| Error::new("not-found", "Record scope unavailable"))?,
         conversation_id: request.conversation_id.clone(),
@@ -426,14 +428,11 @@ pub(super) fn publish(
 
 /// The Session's current state revision, the original revision of a Record fact.
 pub(super) fn session_revision(c: &rusqlite::Connection, session: &str) -> Result<Option<u64>> {
-    use rusqlite::OptionalExtension;
-    c.query_row(
-        "SELECT state_revision FROM sessions WHERE id=?1",
-        [session],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| Error::storage())
+    Ok(Some(
+        crate::runtime_membership::adapters::live(c, session)?
+            .session
+            .revision,
+    ))
 }
 
 #[cfg(test)]

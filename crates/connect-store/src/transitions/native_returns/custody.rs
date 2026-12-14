@@ -910,7 +910,13 @@ impl Store {
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        if tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![request.session_id,revision,crate::now(),request.expected_revision]).map_err(|_|Error::storage())?!=1{return Err(conflict());}
+        let pending = self.stage_confirmed_topology(
+            &tx,
+            &row.record,
+            &row.owner,
+            request.expected_revision,
+            None,
+        )?;
         let result = serde_json::json!({"consultation_record_id":parent,"retained_connection_ids":retained,"admitted_connection_ids":[],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":null,"remote_continuing":continuing});
         if row.record.state == OperationState::Preparing {
             tx.execute(
@@ -937,8 +943,6 @@ impl Store {
             touch(&tx, &parent, self)?;
             workers::invalidate(&tx, &parent)?;
         }
-        let session =
-            crate::session_control::view(&tx, &request.conversation_id, &request.session_id)?;
         crate::session_control::emit_transition(
             &tx,
             &row.owner,
@@ -946,7 +950,7 @@ impl Store {
             &request.conversation_id,
             &request.session_id,
             "session.consult.return",
-            &session,
+            &pending.session,
             self,
         )?;
         if !owner.current() {
@@ -954,6 +958,7 @@ impl Store {
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
         tx.commit().map_err(|_| Error::storage())?;
+        pending.committed()?;
         Ok(Some(result))
     }
 }

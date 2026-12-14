@@ -88,6 +88,30 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 #[cfg(feature = "test-support")]
 mod session_updates;
+/// A subscriber may be writing a previous page when publication occurs.
+/// Retain the version as well as waking all currently installed readers.
+#[derive(Default)]
+pub(crate) struct JournalSignal {
+    changed: Notify,
+    generation: std::sync::atomic::AtomicU64,
+}
+impl std::ops::Deref for JournalSignal {
+    type Target = Notify;
+    fn deref(&self) -> &Notify {
+        &self.changed
+    }
+}
+impl JournalSignal {
+    pub(crate) fn notify_waiters(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.changed.notify_waiters();
+    }
+    fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 const MAX_SUBSCRIPTIONS: usize = 8;
 struct Pending {
     complete: oneshot::Receiver<std::result::Result<(), DispatchError>>,
@@ -98,6 +122,7 @@ struct Subscription {
     origin: SubscriptionOrigin,
     source: PeerSubscriptionSource,
     ready: Instant,
+    observed: Option<u64>,
     pending: Option<Pending>,
     receipt_observations: bool,
 }
@@ -108,7 +133,7 @@ struct State {
 }
 pub(crate) struct Subscriptions {
     state: Mutex<State>,
-    changed: Notify,
+    changed: Arc<Notify>,
     physical: CancellationToken,
     #[cfg(feature = "test-support")]
     session_updates: session_updates::Lane,
@@ -155,7 +180,7 @@ impl PhysicalHandlerFactory for Factory {
                 service: self.0.clone(),
                 subscriptions: Some(Arc::new(Subscriptions {
                     state: Mutex::new(State::default()),
-                    changed: Notify::new(),
+                    changed: Arc::new(Notify::new()),
                     physical: physical_lifetime,
                     #[cfg(feature = "test-support")]
                     session_updates: session_updates::Lane::new(),
@@ -332,6 +357,7 @@ impl Subscriptions {
             origin,
             source,
             ready: Instant::now(),
+            observed: None,
             pending: None,
             receipt_observations,
         });
@@ -384,33 +410,46 @@ impl Subscriptions {
             let registered = self.changed.notified();
             tokio::pin!(registered);
             registered.as_mut().enable();
+            // Register before sampling the generation. A change during a read
+            // or a pending frame remains due on the next call to next().
+            let generation = service.changed.generation();
             let (next, ready) = {
                 let mut state = self.state.lock().map_err(|_| DispatchError::Closed)?;
                 state.origins.retain(|_, origin| origin.current());
                 state.queue.retain(|sub| sub.origin.current());
-                let ready = state
-                    .queue
-                    .iter()
-                    .map(|sub| sub.ready)
-                    .min()
-                    .unwrap_or(Instant::now() + Duration::from_secs(30));
-                let index = state
-                    .queue
-                    .iter()
-                    .position(|sub| sub.ready <= Instant::now());
+                let now = Instant::now();
+                let due = |sub: &Subscription| {
+                    if !sub.origin.is_ready() {
+                        sub.origin.terminal_deadline()
+                    } else if sub.observed.is_some_and(|seen| seen != generation) {
+                        now
+                    } else {
+                        sub.ready.min(sub.origin.terminal_deadline())
+                    }
+                };
+                let ready = state.queue.iter().map(due).min();
+                let index = state.queue.iter().position(|sub| due(sub) <= now);
                 (index.and_then(|index| state.queue.remove(index)), ready)
             };
             let Some(mut sub) = next else {
-                tokio::select! {biased;_=self.physical.cancelled()=>return Err(DispatchError::Closed),_=&mut registered=>{},_=&mut wake=>{
-                    if let Ok(mut state)=self.state.lock(){for sub in &mut state.queue{sub.ready=Instant::now();}}
-                },_=tokio::time::sleep_until(ready)=>{}}
+                tokio::select! { biased;
+                    _ = self.physical.cancelled() => return Err(DispatchError::Closed),
+                    _ = &mut registered => {},
+                    _ = &mut wake => {},
+                    _ = async {
+                        match ready {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {}
+                }
                 continue;
             };
-            if !sub.origin.is_ready() {
-                sub.ready = Instant::now() + Duration::from_millis(5);
-                self.put(sub, false)?;
+            if !sub.origin.is_ready() || !sub.origin.current() {
+                self.retire(&sub);
                 continue;
             }
+            sub.observed = None;
             if let Some(pending) = sub.pending.take() {
                 let result = tokio::select! {biased;_=self.physical.cancelled()=>return Err(DispatchError::Closed),_=sub.origin.retired()=>Err(DispatchError::Closed),_=tokio::time::sleep_until(sub.origin.terminal_deadline())=>Err(DispatchError::Closed),result=pending.complete=>result.unwrap_or(Err(DispatchError::Closed))};
                 if result.is_err() || pending.terminal {
@@ -437,10 +476,16 @@ impl Subscriptions {
                 Err(error)
                     if matches!(
                         error.code.as_str(),
-                        "authority-busy" | "authority-unavailable"
+                        "authority-busy" | "authority-unavailable" | "unavailable"
                     ) =>
                 {
-                    sub.ready = Instant::now() + Duration::from_millis(50);
+                    sub.observed = Some(generation);
+                    sub.ready =
+                        utc_deadline(sub.source.expires_at().min(sub.source.source_expires_at()));
+                    if sub.ready <= Instant::now() {
+                        self.retire(&sub);
+                        continue;
+                    }
                     self.put(sub, false)?;
                     continue;
                 }
@@ -464,19 +509,13 @@ impl Subscriptions {
                 // An empty selected page may skip only hidden rows. It owns no
                 // delivery grant while waiting; a wake was registered before SQL.
                 drop(read.proof);
-                sub.ready = (Instant::now() + Duration::from_secs(1))
-                    .min(utc_deadline(sub.source.expires_at()));
-                self.put(sub, false)?;
-                // Preserve a journal wake that happened during the read.
-                if tokio::time::timeout(Duration::ZERO, &mut wake)
-                    .await
-                    .is_ok()
-                {
-                    if let Ok(mut state) = self.state.lock() {
-                        for sub in &mut state.queue {
-                            sub.ready = Instant::now();
-                        }
-                    }
+                sub.observed = Some(generation);
+                sub.ready =
+                    utc_deadline(sub.source.expires_at().min(sub.source.source_expires_at()));
+                if read.terminal || sub.ready <= Instant::now() {
+                    self.retire(&sub);
+                } else {
+                    self.put(sub, false)?;
                 }
                 continue;
             }
@@ -569,8 +608,12 @@ impl crate::CanonicalHandler {
         if let Some((session, pilot)) = selected {
             let physical = self.subscriptions.as_ref().ok_or_else(Error::forbidden)?;
             return physical.register_session_updates(
-                self.service.store.clone(), request, origin.ok_or_else(Error::forbidden)?,
-                source.ok_or_else(Error::forbidden)?, session, pilot,
+                self.service.store.clone(),
+                request,
+                origin.ok_or_else(Error::forbidden)?,
+                source.ok_or_else(Error::forbidden)?,
+                session,
+                pilot,
             );
         }
         let expires = source.as_ref().map(PeerSubscriptionSource::expires_at);
@@ -588,10 +631,12 @@ impl crate::CanonicalHandler {
             )
         })?;
         if let (Some(origin), Some(source)) = (origin, source) {
-            self.subscriptions
-                .as_ref()
+            let subscriptions = self.subscriptions.as_ref().ok_or_else(Error::forbidden)?;
+            authorized
+                .authority::<StoreInvocationAuthority>()
                 .ok_or_else(Error::forbidden)?
-                .register(request.clone(), origin, source, receipt_observations)?;
+                .signal_subscription_release(subscriptions.changed.clone());
+            subscriptions.register(request.clone(), origin, source, receipt_observations)?;
         }
         Ok(output)
     }

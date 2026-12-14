@@ -108,103 +108,171 @@ pub(crate) fn command(e: &Envelope) -> Result<Option<Request>> {
     request.normalize()?;
     Ok(Some(request))
 }
+use crate::session_runtime::membership_journal::host;
+use connect_protocol::transitions::OperationRecord;
+use connect_session_runtime::membership::PendingInvitation;
+use std::sync::Arc;
+
 impl Service {
+    /// Complete recovery before the server exposes its listeners.
+    pub async fn activate_session_journal(&self) -> Result<()> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::storage)?
+            .activate_memberships()
+            .await
+    }
+
+    /// One admission and receipt path for signed peers, HTTP, local commands
+    /// and replies captured by a delivery worker.
+    pub(crate) async fn runtime_session_command(
+        &self,
+        credential: String,
+        request: Request,
+        authority: Option<StoreInvocationAuthority>,
+        pending: Option<PendingInvitation>,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
+        let result = runtime
+            .run_member_command(credential, request, authority, pending, current)
+            .await?;
+        Ok(result)
+    }
+
     pub(crate) async fn canonical_session_held(
         &self,
         credential: String,
         request: Request,
         authority: Option<StoreInvocationAuthority>,
-        peer: Option<std::sync::Arc<rvoip_core::peer_admission::PeerAdmission>>,
+        peer: Option<Arc<rvoip_core::peer_admission::PeerAdmission>>,
         principal: Option<rvoip_core::AuthenticatedPrincipal>,
-    ) -> Result<connect_protocol::transitions::OperationRecord> {
-        if matches!(&request.action, Action::Renegotiate { .. }) {
-            if let Some(runtime) = self.canonical_runtime.get() {
-                runtime.ensure_session_codec_worker()?;
+    ) -> Result<OperationRecord> {
+        self.session_until(credential, request, authority, peer, principal, None)
+            .await
+    }
+
+    pub(crate) async fn session_until(
+        &self,
+        credential: String,
+        request: Request,
+        authority: Option<StoreInvocationAuthority>,
+        peer: Option<Arc<rvoip_core::peer_admission::PeerAdmission>>,
+        principal: Option<rvoip_core::AuthenticatedPrincipal>,
+        expires: Option<i64>,
+    ) -> Result<OperationRecord> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
+        let explicit_end = matches!(request.action, Action::End { .. });
+        let (record, projection) = self
+            .runtime_session_command(
+                credential,
+                request,
+                authority.as_ref().map(StoreInvocationAuthority::retained),
+                None,
+                move || expires.is_none_or(|t| chrono::Utc::now().timestamp() < t),
+            )
+            .await?;
+        if let Some(held) = authority {
+            if let (Some(peer), Some(principal)) = (peer, principal) {
+                runtime.attach(&projection, &principal, peer, held)?;
             }
+        } else if projection.present && !terminal(&projection.session.state) {
+            let tenant = runtime
+                .membership_writer()?
+                .host
+                .tenant(&projection.session.conversation_id)
+                .await?;
+            runtime.project_session_container(&projection, &tenant)?;
+        }
+        if terminal(&projection.session.state) {
+            let session = &projection.session;
+            runtime.terminal_session(&session.conversation_id, &session.id);
+            runtime
+                .consultation_audiences
+                .lock()
+                .map_err(|_| Error::storage())?
+                .retain(|_, a| a.session != session.id);
+            let sid = rvoip_core::ids::SessionId::from_string(session.id.clone());
+            if !explicit_end
+                && runtime.core.session(&sid).is_some_and(|room| {
+                    room.try_read().is_ok_and(|s| {
+                        matches!(
+                            s.state,
+                            rvoip_core::SessionState::Initiating | rvoip_core::SessionState::Active
+                        )
+                    })
+                })
+            {
+                runtime
+                    .core
+                    .end_session(sid, rvoip_core::adapter::EndReason::Normal)
+                    .await
+                    .map_err(|_| Error::storage())?;
+            }
+        }
+        Ok(record)
+    }
+
+    pub(crate) async fn runtime_session_status(
+        &self,
+        credential: &str,
+        identity: &str,
+        claim: &connect_store::PeerOperationClaim,
+        authority: Option<&StoreInvocationAuthority>,
+    ) -> Result<Option<OperationRecord>> {
+        use connect_protocol::transitions::OperationAction;
+        let Some(runtime) = self.canonical_runtime.get() else {
+            return Ok(None);
+        };
+        runtime.activate_memberships().await?;
+        let operation = match &claim.action {
+            OperationAction::Get { operation_id } => operation_id,
+            OperationAction::Cancel {
+                target_operation_id,
+                ..
+            }
+            | OperationAction::Reconcile {
+                target_operation_id,
+                ..
+            } => target_operation_id,
+        };
+        let Some(record) = runtime.session_operation(identity, operation) else {
+            return Ok(None);
+        };
+        if !matches!(&claim.action, OperationAction::Get { .. }) {
+            return Err(Error::new("conflict", "Session command is already settled"));
         }
         let store = self.store.clone();
-        let conversation = request.conversation_id.clone();
-        let runtime = self.canonical_runtime.get().cloned();
-        let result = tokio::task::spawn_blocking(move || match authority {
-            Some(authority) => {
-                let proof = authority.peer_guard().ok_or_else(Error::forbidden)?;
-                let record =
-                    store.execute_session_control_with_peer(&credential, request, proof)?;
-                let mut retirement: Option<(String, Box<dyn std::any::Any + Send + Sync>)> = None;
-                if let Some(runtime) = runtime {
-                    if record.state == connect_protocol::transitions::OperationState::Completed {
-                        let projection = store.project_session_with_peer(&credential, proof)?;
-                        if terminal(&projection.session.state) {
-                            retirement = Some((
-                                projection.session.id.clone(),
-                                Box::new(authority.retained()),
-                            ));
-                        }
-                        if let (Some(peer), Some(principal)) = (peer, principal) {
-                            runtime.attach(&projection, &principal, peer, authority)?;
-                        }
-                    }
-                }
-                Ok((record, retirement))
-            }
-            None => {
-                let (record, projection, held) =
-                    store.execute_session_control_projection(&credential, request)?;
-                if let (Some(runtime), Some(projection)) = (runtime, projection.as_ref()) {
-                    if projection.present && !terminal(&projection.session.state) {
-                        let actor = store.revalidate(&credential)?;
-                        if actor.identity_id != projection.actor.identity_id {
-                            return Err(Error::forbidden());
-                        }
-                        let principal =
-                            crate::authentication::StoreValidator::canonical(store.clone())
-                                .principal(actor)
-                                .map_err(|_| Error::forbidden())?;
-                        runtime.project_session_container(
-                            projection,
-                            principal.tenant.as_deref().ok_or_else(Error::forbidden)?,
-                        )?;
-                    }
-                }
-                let retirement = projection.filter(|p| terminal(&p.session.state)).map(|p| {
-                    (
-                        p.session.id,
-                        Box::new(held) as Box<dyn std::any::Any + Send + Sync>,
-                    )
-                });
-                Ok((record, retirement))
-            }
+        let credential = credential.to_owned();
+        let authority = authority.map(StoreInvocationAuthority::retained);
+        let query = claim.clone();
+        let proof = tokio::task::spawn_blocking(move || {
+            let peer = authority
+                .as_ref()
+                .map(|a| a.peer_guard().ok_or_else(Error::forbidden))
+                .transpose()?;
+            let cid = record
+                .conversation_id
+                .as_deref()
+                .ok_or_else(Error::storage)?;
+            let sid = record.session_id.as_deref().ok_or_else(Error::storage)?;
+            store.runtime_session_get_member(&credential, &query, cid, sid, peer)
         })
         .await
-        .map_err(|_| Error::storage())?;
-        let result = match result {
-            Ok((record, retirement)) => {
-                if let (Some(runtime), Some((sid, _held))) =
-                    (self.canonical_runtime.get(), retirement)
-                {
-                    runtime.terminal_session(&conversation, &sid);
-                    runtime
-                        .consultation_audiences
-                        .lock()
-                        .map_err(|_| Error::storage())?
-                        .retain(|_, a| a.session != sid);
-                    let sid = rvoip_core::ids::SessionId::from_string(sid);
-                    if runtime.core.session(&sid).is_some() {
-                        runtime
-                            .core
-                            .end_session(sid, rvoip_core::adapter::EndReason::Normal)
-                            .await
-                            .map_err(|_| Error::storage())?;
-                    }
-                }
-                Ok(record)
-            }
-            Err(error) => Err(error),
-        };
-        if result.is_ok() {
-            self.notify_changed();
+        .map_err(|_| Error::storage())??;
+        let writer = runtime.membership_writer()?;
+        if !writer.views.allows_read(identity, operation, &proof.actor) {
+            return Err(Error::forbidden());
         }
-        result
+        let directory = writer.activate(runtime, proof.directory()).await?;
+        let result = writer
+            .views
+            .authorized_operation(&directory, &host::actor(&proof)?, operation)
+            .map_err(host::refused)?;
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(result))
     }
 }
 
@@ -528,5 +596,127 @@ mod http_projection_tests {
             .try_participant_control_enabled(&missing)
             .unwrap());
         service.drain_canonical_runtime().await.unwrap();
+    }
+}
+
+impl crate::canonical_runtime::Runtime {
+    pub(crate) async fn run_member_command(
+        self: &Arc<Self>,
+        credential: String,
+        mut request: Request,
+        authority: Option<StoreInvocationAuthority>,
+        pending: Option<PendingInvitation>,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(OperationRecord, connect_store::PeerSessionProjection)> {
+        request.normalize()?;
+        let runtime = self;
+        runtime.activate_memberships().await?;
+        let writer = runtime.membership_writer()?;
+        let store = self.media.store.clone();
+        let signed = authority.is_some();
+        let checked = request.clone();
+        let proof = tokio::task::spawn_blocking(move || {
+            let peer = authority
+                .as_ref()
+                .map(|a| a.peer_guard().ok_or_else(Error::forbidden))
+                .transpose()?;
+            store
+                .admit_runtime_session(&credential, &checked, peer)
+                .map(Arc::new)
+        })
+        .await
+        .map_err(|_| Error::storage())??;
+        let directory = writer.activate(runtime, proof.directory()).await?;
+        let pending = if signed
+            && pending.is_none()
+            && matches!(
+                request.action,
+                Action::Accept { .. } | Action::Reject { .. }
+            )
+            && writer
+                .views
+                .operation(&proof.actor.identity_id, &request.operation_id)
+                .is_none()
+        {
+            Some(
+                writer
+                    .delivery
+                    .pending(writer, &request.session_id, &proof.actor.identity_id, None)
+                    .map_err(host::refused)?,
+            )
+        } else {
+            pending
+        };
+        let resolved = proof.resolved_request(&request)?;
+        let original_request = (resolved != request).then_some(request);
+        let request = resolved;
+        let mut admission = writer.admission(
+            directory.clone(),
+            &proof,
+            &request,
+            pending,
+            self.media.store.limits().request_timeout_ms,
+        )?;
+        admission.original_request = original_request;
+        let session_k = admission.session_k;
+        let actor = admission.actor.clone();
+        if !writer
+            .views
+            .allows(&directory, session_k, &proof.actor, &request)
+        {
+            return Err(Error::forbidden());
+        }
+        writer.views.validate_media(&admission, &request)?;
+        let operation = request.operation_id.clone();
+        let check = proof.clone();
+        let held = proof.clone();
+        let host = writer.host.clone();
+        let stop = runtime.stop.clone();
+        let policy = matches!(request.action, Action::Renegotiate { .. })
+            .then(|| (Arc::downgrade(runtime), tokio::runtime::Handle::current()));
+        let ending = matches!(request.action, Action::End { .. });
+        let deadline = writer
+            .clock
+            .checked_add(std::time::Duration::from_millis(admission.deadline))
+            .ok_or_else(Error::storage)?;
+        let owned = runtime.clone();
+        let apply = async move {
+            let writer = owned.membership_writer()?;
+            writer
+                .execute(
+                    admission,
+                    request,
+                    move || !stop.is_cancelled() && check.current() && current(),
+                    move |slot, decision| {
+                        host.dispatch(slot, decision);
+                        if let Some((runtime, handle)) = policy {
+                            if let Some(runtime) = runtime.upgrade() {
+                                let _entered = handle.enter();
+                                runtime.issue_codec_jobs(held);
+                            }
+                        }
+                    },
+                )
+                .await
+                .map_err(host::refused)
+        };
+        if ending {
+            // A dropped HTTP or peer waiter must not abandon a fenced owner.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            runtime.spawn_native_control(async move {
+                let _ = tx.send(apply.await);
+            })?;
+            tokio::time::timeout_at(deadline, rx)
+                .await
+                .map_err(|_| Error::new("unavailable", "Session shutdown is still pending"))?
+                .map_err(|_| Error::storage())??;
+        } else {
+            apply.await?;
+        }
+        let result = writer
+            .views
+            .result(&directory, session_k, &actor, &operation)
+            .map_err(host::refused)?;
+        Ok(result)
     }
 }

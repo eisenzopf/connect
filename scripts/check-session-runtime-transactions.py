@@ -148,15 +148,19 @@ def main():
         check(target.is_relative_to(ROOT) and target.is_file(), f'Broken link {href}')
         if anchor:
             check(f'id="{anchor}"' in target.read_text(), f'Missing anchor {href}')
-    legacy = re.findall(r'<a data-store-line="(\d+)" href="../../(crates/connect-store/src/[^"]+\.rs)"', text)
-    check(len(legacy) == text.count('data-store-line=') > 0, 'Missing Store dependencies')
-    for number, path in legacy:
-        reference(path, number)
-        sql = source(path)[int(number) - 1]
-        check(re.search(r'\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:sessions|session_participants)\b', sql, re.I),
-              f'Review the legacy dependency at {path}:{number}')
+    bindings = re.findall(r'<a data-runtime-fn="(\w+)" href="../../(crates/[^"]+\.rs)"', text)
+    check(len(bindings) == text.count('data-runtime-fn=') >= 14, 'Missing runtime bindings')
+    schema = runpy.run_path(str(ROOT / 'scripts/check-session-runtime-schema.py'))
+    retired = '|'.join(sorted(schema['RETIRED'] | schema['VIEWS']))
+    for symbol, path in bindings:
+        code = '\n'.join(source(path))
+        check(re.search(r'\bfn\s+' + re.escape(symbol) + r'\b', code),
+              f'Missing runtime binding {path}::{symbol}')
+        check(not re.search(rf'\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:main\.)?(?:{retired})\b', code, re.I),
+              f'Retired Session SQL in {path}')
+    schema['verify']()
     verify(json.loads(maps[0]))
-    print(f'Checked {len(legacy)} representative Store SQL references.')
+    print(f'Checked {len(bindings)} runtime bindings.')
 
 
 if __name__ == '__main__':

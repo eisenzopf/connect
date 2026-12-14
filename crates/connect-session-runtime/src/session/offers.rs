@@ -191,3 +191,9 @@ impl Session {
             .map_or(Observed::Stale, |book| book.released(&n.runtime, n.attempt))
     }
 }
+
+impl Session {
+    pub fn pending_offer_deadline(&self) -> Option<u64> {
+        self.offers.as_ref()?.pending_until(self.now)
+    }
+}

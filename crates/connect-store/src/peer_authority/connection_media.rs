@@ -51,7 +51,9 @@ mod runtime_successor;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
-pub use session_offer::{ControlSlot, PreparedControl, SessionLifetime, SessionOfferLease};
+pub use session_offer::{
+    ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
+};
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
 pub use replacement_activation::{
@@ -1357,13 +1359,7 @@ impl Store {
                 scopes,
             ))
         };
-        let finish = |c: &Connection| {
-            self.remember_session_ready_origin(c, target)?;
-            if let Some(source) = source {
-                self.remember_session_ready_origin(c, source)?;
-            }
-            Ok(())
-        };
+        let finish = |_: &Connection| Ok(());
         let ((target_view, source_view, expires_at, may_subscribe), held) =
             snapshot::project(self, held, derive, finish)?;
         if let Some(source) = source {

@@ -17,7 +17,6 @@ pub(crate) struct Saved {
     pub native: bool,
     pub native_stream: bool,
     pub received_dtmf: bool,
-    pub session_codecs: bool,
     pub native_consultation: bool,
     pub native_provider: bool,
     pub native_return: bool,
@@ -124,7 +123,6 @@ const ROW: &str = "SELECT /*rows of operation ?1*/ tenant_id,owner_id,digest,int
         EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1),
-        EXISTS(SELECT 1 FROM session_codec_batches WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM received_dtmf_sources WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_offer_operations WHERE operation_record_id=?1) OR EXISTS(SELECT 1 FROM native_offer_rejections WHERE operation_record_id=?1),
@@ -134,7 +132,7 @@ const ROW: &str = "SELECT /*rows of operation ?1*/ tenant_id,owner_id,digest,int
     FROM operations WHERE record_id=?1";
 /// Whether a decision is about one of these. It uses rows of that other
 /// operation too, so few facts depend on it.
-const NATIVE_DECISION: &str = "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM session_codec_batches n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))";
+const NATIVE_DECISION: &str = "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))";
 #[derive(Clone)]
 struct Kinds {
     native_decision: bool,
@@ -143,7 +141,6 @@ struct Kinds {
     native_consultation: bool,
     native_return: bool,
     native_handoff: bool,
-    session_codecs: bool,
     received_dtmf: bool,
     native_stream: bool,
     native: bool,
@@ -161,13 +158,12 @@ impl Kinds {
             native_consultation: r.get(first + 3)?,
             native_return: r.get(first + 4)?,
             native_handoff: r.get(first + 5)?,
-            session_codecs: r.get(first + 6)?,
-            received_dtmf: r.get(first + 7)?,
-            native_stream: r.get(first + 8)?,
-            native: r.get(first + 9)?,
-            control: r.get(first + 10)?,
-            native_replacement: r.get(first + 11)?,
-            telephone_commit_attempt: r.get(first + 12)?,
+            received_dtmf: r.get(first + 6)?,
+            native_stream: r.get(first + 7)?,
+            native: r.get(first + 8)?,
+            control: r.get(first + 9)?,
+            native_replacement: r.get(first + 10)?,
+            telephone_commit_attempt: r.get(first + 11)?,
         })
     }
 }
@@ -378,7 +374,6 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
         unsupported_handoff_model,
         telephone_commit_attempt: kinds.telephone_commit_attempt,
         native_handoff: kinds.native_handoff,
-        session_codecs: kinds.session_codecs,
         received_dtmf: kinds.received_dtmf,
         native_stream: kinds.native_stream,
         native: kinds.native,
@@ -426,7 +421,7 @@ pub(super) fn change(
 ) -> Result<()> {
     change_with_reason(c, row, next, result, store, false)?;
     if row.record.state != next
-        && (row.native_stream || row.session_codecs)
+        && row.native_stream
         && (next == OperationState::Unknown || next.terminal() || next == OperationState::Preparing)
     {
         store.authority_writer_boundary.schedule_native_recovery()?;

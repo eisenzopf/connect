@@ -337,80 +337,112 @@ impl Tx<'_> {
     }
 
     fn append_session_batch(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
-        if facts.is_empty() || facts.len() > MAX_FACTS {
-            return Err(Error::Invalid("Session batch size"));
-        }
-        #[cfg(feature = "test-support")]
-        let _journal = crate::statement_probe::JournalScope::enter();
-        let high = self.keys.session_seq;
-        let mut rows = Vec::with_capacity(facts.len());
-        let mut deliveries = 0;
-        let mut bytes = 0;
-        let mut linked = false;
-        for fact in facts {
-            let seq = high
-                .checked_add(rows.len() as i64 + 1)
-                .ok_or(Error::Storage)?;
-            let row = Encoded::encode(fact, seq, high, &rows)?;
-            deliveries += fact.deliveries.len();
-            bytes += fact.body.len()
-                + row.mutation.map_or(0, str::len)
-                + 160
-                + fact.deliveries.len() * 32;
-            if deliveries > MAX_DELIVERIES || bytes > check::MAX_BODY {
-                return Err(Error::Invalid("Session batch budget"));
-            }
-            linked |= row.original <= high;
-            for old in &rows {
-                if old.original == row.original
-                    && (old.terminal
-                        || (row.terminal && matches!(old.kind, 4 | 6))
-                        || (row.kind == 4 && old.kind == 6)
-                        || (old.attempt.is_some()
-                            && old.attempt == row.attempt
-                            && matches!(old.kind, 5 | 6)))
-                {
-                    return Err(Error::Conflict("inconsistent Session batch"));
-                }
-            }
-            rows.push(row);
-        }
-        let values = vec!["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"; rows.len()].join(",");
-        let mut sql = format!("INSERT INTO durable_journal_facts {COLUMNS} ");
-        if linked {
-            sql.push_str(&format!(
-                "WITH b{COLUMNS} AS MATERIALIZED (VALUES {values}){LINKED}"
-            ));
-        } else {
-            sql.push_str("VALUES ");
-            sql.push_str(&values);
-        }
-        let fields = rows
-            .iter()
-            .flat_map(Encoded::fields)
-            .chain(linked.then_some(&high as &dyn ToSql));
-        execute(self.sql, &sql, params_from_iter(fields), rows.len())?;
-        if deliveries > 0 {
-            let values = vec!["(?,?,?,?)"; deliveries].join(",");
-            let sql = format!("INSERT INTO durable_journal_deliveries(seq,recipient_k,membership_epoch,projection) VALUES {values}");
-            let fields = rows.iter().flat_map(|row| {
-                row.fact.deliveries.iter().flat_map(move |d| {
-                    [
-                        &row.seq as &dyn ToSql,
-                        &d.recipient_k,
-                        &d.membership_epoch,
-                        &d.projection,
-                    ]
-                })
-            });
-            execute(self.sql, &sql, params_from_iter(fields), deliveries)?;
-        }
+        let (sequences, bytes) = append(self.sql, self.keys.session_seq, facts)?;
         self.bytes += bytes;
-        self.keys.session_seq = rows.last().ok_or(Error::Storage)?.seq;
-        Ok(rows.iter().map(|row| row.seq).collect())
+        self.keys.session_seq = *sequences.last().ok_or(Error::Storage)?;
+        Ok(sequences)
     }
 }
 
+impl crate::Durable {
+    /// Only for confirmed physical outcomes sharing a Store transaction.
+    /// The caller already holds BEGIN IMMEDIATE on this installation. Never
+    /// queue a second writer or publish a movement before commit.
+    pub fn append_confirmed_movement(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        fact: &Fact,
+    ) -> Result<i64> {
+        let Some(database) = self.journal_database.as_ref() else {
+            return Err(Error::Storage);
+        };
+        if tx.is_autocommit()
+            || tx.path().is_none_or(|path| {
+                !path.is_empty() && std::path::Path::new(path) != database.as_path()
+            })
+            || fact.subject_kind != 7
+            || fact.session_k != Some(fact.subject_k)
+            || !matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("topology_"))
+        {
+            return Err(Error::Invalid("unbound Session movement"));
+        }
+        let mut keys = crate::keys::Keys::default();
+        seed(tx, &mut keys)?;
+        self.mark_movement();
+        let (seq, _) = append(tx, keys.session_seq, std::slice::from_ref(fact))?;
+        seq.into_iter().next().ok_or(Error::Storage)
+    }
+}
+
+fn append(sqlite: &Connection, high: i64, facts: &[Fact]) -> Result<(Vec<i64>, usize)> {
+    if facts.is_empty() || facts.len() > MAX_FACTS {
+        return Err(Error::Invalid("Session batch size"));
+    }
+    #[cfg(feature = "test-support")]
+    let _journal = crate::statement_probe::JournalScope::enter();
+
+    let mut rows = Vec::with_capacity(facts.len());
+    let mut deliveries = 0;
+    let mut bytes = 0;
+    let mut linked = false;
+    for fact in facts {
+        let seq = high
+            .checked_add(rows.len() as i64 + 1)
+            .ok_or(Error::Storage)?;
+        let row = Encoded::encode(fact, seq, high, &rows)?;
+        deliveries += fact.deliveries.len();
+        bytes +=
+            fact.body.len() + row.mutation.map_or(0, str::len) + 160 + fact.deliveries.len() * 32;
+        if deliveries > MAX_DELIVERIES || bytes > check::MAX_BODY {
+            return Err(Error::Invalid("Session batch budget"));
+        }
+        linked |= row.original <= high;
+        for old in &rows {
+            if old.original == row.original
+                && (old.terminal
+                    || (row.terminal && matches!(old.kind, 4 | 6))
+                    || (row.kind == 4 && old.kind == 6)
+                    || (old.attempt.is_some()
+                        && old.attempt == row.attempt
+                        && matches!(old.kind, 5 | 6)))
+            {
+                return Err(Error::Conflict("inconsistent Session batch"));
+            }
+        }
+        rows.push(row);
+    }
+    let values = vec!["(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"; rows.len()].join(",");
+    let mut sql = format!("INSERT INTO durable_journal_facts {COLUMNS} ");
+    if linked {
+        sql.push_str(&format!(
+            "WITH b{COLUMNS} AS MATERIALIZED (VALUES {values}){LINKED}"
+        ));
+    } else {
+        sql.push_str("VALUES ");
+        sql.push_str(&values);
+    }
+    let fields = rows
+        .iter()
+        .flat_map(Encoded::fields)
+        .chain(linked.then_some(&high as &dyn ToSql));
+    execute(sqlite, &sql, params_from_iter(fields), rows.len())?;
+    if deliveries > 0 {
+        let values = vec!["(?,?,?,?)"; deliveries].join(",");
+        let sql = format!("INSERT INTO durable_journal_deliveries(seq,recipient_k,membership_epoch,projection) VALUES {values}");
+        let fields = rows.iter().flat_map(|row| {
+            row.fact.deliveries.iter().flat_map(move |d| {
+                [
+                    &row.seq as &dyn ToSql,
+                    &d.recipient_k,
+                    &d.membership_epoch,
+                    &d.projection,
+                ]
+            })
+        });
+        execute(sqlite, &sql, params_from_iter(fields), deliveries)?;
+    }
+    Ok((rows.iter().map(|row| row.seq).collect(), bytes))
+}
 // A page joins only metadata for the original and the addressed attempt.
 // Never accept an orphan, a crossed namespace or a phase after its result.
 const READ: &str =

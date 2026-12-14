@@ -62,18 +62,38 @@ fn reference(request: &TransitionRequest, name: &str, required: bool) -> Result<
 }
 impl NativeHandoffOrigin {
     /// Authenticated tenant that owns the original journal operation.
-    pub fn tenant(&self) -> &str { &self.tenant }
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
 
     pub(crate) fn owner_current(&self, store: &Store) -> Result<bool> {
         let owner = store.require_runtime_owner()?;
-        Ok(self.runtime == store.runtime_epoch() && owner.current()
-            && self.owner.upgrade().is_some_and(|same| Arc::ptr_eq(&same, &owner)))
+        Ok(self.runtime == store.runtime_epoch()
+            && owner.current()
+            && self
+                .owner
+                .upgrade()
+                .is_some_and(|same| Arc::ptr_eq(&same, &owner)))
     }
-    pub(crate) fn session_owner(&self, store: &Store) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
-        let Some(incarnation) = &self.session_incarnation else { return Ok(None); };
-        store.media_authorization.session_owners.get(&self.request.session_id)?
+    pub(crate) fn session_owner(
+        &self,
+        store: &Store,
+    ) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
+        let Some(incarnation) = &self.session_incarnation else {
+            return Ok(None);
+        };
+        store
+            .media_authorization
+            .session_owners
+            .get(&self.request.session_id)?
             .filter(|owner| owner.tenant() == self.tenant && owner.incarnation() == incarnation)
-            .map(Some).ok_or_else(|| Error::new("reconciliation-required", "Original Session owner has retired"))
+            .map(Some)
+            .ok_or_else(|| {
+                Error::new(
+                    "reconciliation-required",
+                    "Original Session owner has retired",
+                )
+            })
     }
     pub fn record_id(&self) -> &str {
         &self.record
@@ -309,9 +329,15 @@ impl Store {
         origin: &NativeHandoffOrigin,
         wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffContext> {
-        if let Some(owner) = origin.session_owner(self)? { wait.check()?; return owner.context(origin); }
+        if let Some(owner) = origin.session_owner(self)? {
+            wait.check()?;
+            return owner.context(origin);
+        }
         self.read_native_handoff_metadata(
-            &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
+            &origin.credential,
+            &origin.request.operation_id,
+            wait,
+            |c, _, _| {
                 origin.require(self, c)?;
                 context(self, c, origin)
             },
@@ -324,9 +350,14 @@ impl Store {
         origin: &NativeHandoffOrigin,
         wait: &crate::AuthorityWait,
     ) -> Result<crate::CredentialMetadata> {
-        if origin.session_incarnation.is_some() { return self.owned_native_handoff_credential(origin, wait); }
+        if origin.session_incarnation.is_some() {
+            return self.owned_native_handoff_credential(origin, wait);
+        }
         self.read_native_handoff_metadata(
-            &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
+            &origin.credential,
+            &origin.request.operation_id,
+            wait,
+            |c, _, _| {
                 origin.require(self, c)?;
                 crate::peer_credentials::credential_metadata(c, &origin.credential)
             },
@@ -401,11 +432,19 @@ fn context(
             (original_target, selected_target.as_str()),
             (&private.selection["remote"], retained_connid.as_str()),
         ] {
+            crate::runtime_membership::adapters::require(
+                c,
+                &origin.request.session_id,
+                slot["participant_id"].as_str().ok_or_else(Error::storage)?,
+                slot["membership_epoch"]
+                    .as_u64()
+                    .ok_or_else(Error::storage)?,
+            )?;
             let original = slot["connection_id"] == selected;
             let current:bool=c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM connections v
                  JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1
-                 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch AND sp.state='present'
+
                  JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0
                  JOIN connection_offers o ON o.connection_id=v.id
                  WHERE v.id=?1 AND v.session_id=?2 AND v.state IN ('ready','active')

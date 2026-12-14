@@ -44,15 +44,17 @@ pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Re
 /// Connection metadata only. Original preparation events still have their own
 /// target-only recipients; a captured handoff never republishes those events.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    let cid: Option<String> = crate::authority_facts::row(c, "SELECT s.conversation_id FROM connections v JOIN sessions s ON s.id=v.session_id JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", rusqlite::params![connection], |r|r.get(0))?;
-    let Some(cid) = cid else {
+    let sid: Option<String> = crate::authority_facts::row(c, "SELECT v.session_id FROM connections v JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", rusqlite::params![connection], |r|r.get(0))?;
+    let Some(sid) = sid else {
         return Ok(true);
     };
-    let member = match crate::audience::member(c, &actor.identity_id, &cid, true) {
-        Ok(member) => member,
-        Err(error) if error.code == "forbidden" => return Ok(false),
-        Err(error) => return Err(error),
-    };
+    let view = crate::runtime_membership::adapters::live(c, &sid)?;
+    let member =
+        match crate::audience::member(c, &actor.identity_id, &view.session.conversation_id, true) {
+            Ok(member) => member,
+            Err(error) if error.code == "forbidden" => return Ok(false),
+            Err(error) => return Err(error),
+        };
     observation_allowed(
         c,
         connection,

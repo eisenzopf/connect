@@ -7,19 +7,19 @@ use connect_durable::{OfferDispatch, OperationRecord, OperationState};
 use connect_protocol::provisioning::EndpointTransport;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-mod successor;
 mod audience;
+mod successor;
 use audience::Audience;
-mod wake;
-mod control;
-mod signed;
 mod catalog;
-mod flow;
+mod control;
 mod control_origin;
+mod flow;
 mod selection;
 mod selector;
+mod signed;
+mod wake;
+pub use control::{PreparedControl, RuntimeCodecTarget};
 pub(super) use selector::Selector;
-pub use control::PreparedControl;
 mod control_slot;
 pub use control_slot::ControlSlot;
 pub(super) use successor::{SignedRole, Successor};
@@ -209,7 +209,7 @@ impl SessionOfferLease {
             }
             self.active
                 .stream_revision
-                .compare_exchange(0,stream_revision,Ordering::AcqRel,Ordering::Acquire)
+                .compare_exchange(0, stream_revision, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
             self.active
                 .phase
@@ -276,10 +276,7 @@ impl Store {
         let PreparedSource::Session(plan) = &prepared.preparation else {
             return Err(Error::forbidden());
         };
-        let issuer = proof
-            .offer_issuer
-            .as_deref()
-            .ok_or_else(Error::forbidden)?;
+        let issuer = proof.offer_issuer.as_deref().ok_or_else(Error::forbidden)?;
         let view = prepared.view();
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {

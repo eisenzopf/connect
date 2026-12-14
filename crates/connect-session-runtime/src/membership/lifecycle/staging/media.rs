@@ -1,0 +1,204 @@
+//! Physical observations must share the same owner turn as membership.
+//! A registry cannot publish a permit or a new topology over an owned roster.
+use super::*;
+
+impl Session {
+    pub fn has_membership_owner(&self) -> bool {
+        self.roster.is_some()
+    }
+
+    pub fn check_member_device(
+        &self,
+        participant: &ParticipantId,
+        epoch: u64,
+        conversation: &str,
+        revision: u64,
+        identity: Option<&str>,
+    ) -> Result<(), MoveError> {
+        let owner = self.roster.as_ref().ok_or(MoveError::NotPermitted)?;
+        let roster = owner.current().map_err(|_| MoveError::NotPermitted)?;
+        if roster.conversation().as_str() != conversation
+            || roster.revision() != revision
+            || self.topology_revision() != revision
+        {
+            return Err(MoveError::Conflict);
+        }
+        if !roster.permits(participant, Permission::Receive)
+            || self
+                .permit_of(participant)
+                .is_none_or(|p| p.epoch != epoch || !p.may_receive)
+            || roster.presence(participant).is_none_or(|p| {
+                p.epoch != epoch || identity.is_some_and(|id| id != p.identity.as_str())
+            })
+        {
+            return Err(MoveError::NotPermitted);
+        }
+        Ok(())
+    }
+
+    fn with_membership<T>(
+        &mut self,
+        f: impl FnOnce(&mut Owner, &mut Self) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut owner = self.roster.take().ok_or(Refusal::WrongScope)?;
+        let result = f(&mut owner, self);
+        self.roster = Some(owner);
+        result
+    }
+    /// Bind an explicit end to the live roster and physical incarnation.
+    /// Only this proposal may clear the terminal fence after its receipt.
+    pub fn fence_staged_end(
+        &mut self,
+        stamp: &MembershipStamp,
+        actor: &Actor,
+        expected: Option<u64>,
+    ) -> Result<(EndTurn, Vec<Effect>), Refusal> {
+        self.with_membership(|owner, s| {
+            if stamp.issuer() != &actor.identity
+                || s.owner_tick() >= stamp.deadline()
+                || s.fenced_for_end()
+            {
+                return Err(Refusal::Unavailable);
+            }
+            let live = owner.current()?;
+            let from = match live.phase {
+                Phase::Invited => EndFrom::Inviting,
+                Phase::Accepted if live.grace.is_some() => EndFrom::Grace,
+                Phase::Accepted if s.public_participants() == 0 => EndFrom::Negotiating,
+                Phase::Accepted => EndFrom::Active,
+                _ => return Err(Refusal::WrongState),
+            };
+            let authorized = live.actor(actor).is_some_and(|id| {
+                live.state_of(id) == Some(PresenceState::Accepted) || live.is_manager(actor)
+            });
+            let turn = s
+                .model()
+                .session_end(from, authorized, expected, live.revision())?;
+            let proposal = owner.exact(stamp)?;
+            proposal.check_base(s)?;
+            if proposal.submitted
+                || !matches!(
+                    proposal.decision.intent.as_ref().map(|i| &i.fact),
+                    Some(Fact::SessionEnded { .. })
+                )
+            {
+                return Err(Refusal::WrongState);
+            }
+            let token = Arc::new(());
+            proposal.end_fence = Some(token.clone());
+            let effects = s.end();
+            s.terminal_commit = Some(token);
+            Ok((turn, effects))
+        })
+    }
+
+    pub fn staged_end_confirmed(&self, stamp: &MembershipStamp) -> bool {
+        self.roster
+            .as_ref()
+            .and_then(|o| o.pending.as_ref())
+            .is_some_and(|p| {
+                p.end_confirmed
+                    && !p.retryable
+                    && Arc::ptr_eq(&p.stamp.0, &stamp.0)
+                    && p.check_base(self).is_ok()
+            })
+    }
+
+    pub fn confirm_staged_end(
+        &mut self,
+        stamp: &MembershipStamp,
+        turn: &EndTurn,
+        correlated: bool,
+        released: bool,
+    ) -> Result<(), Refusal> {
+        self.with_membership(|owner, s| {
+            let proposal = owner.exact(stamp)?;
+            proposal.check_base(s)?;
+            turn.joined(correlated, released && s.awaiting_terminal_commit())?;
+            proposal.end_confirmed = true;
+            Ok(())
+        })
+    }
+
+    pub fn attach_member(
+        &mut self,
+        connection: ConnectionId,
+        participant: &ParticipantId,
+    ) -> Result<u64, MoveError> {
+        self.with_membership(|owner, s| {
+            let identity = owner
+                .current()?
+                .presence(participant)
+                .ok_or(Refusal::Forbidden)?
+                .identity
+                .clone();
+            owner
+                .live
+                .attach(s, &Actor::member(identity), connection.clone())?;
+            Ok(s.attachment(&connection)
+                .ok_or(Refusal::Unavailable)?
+                .generation)
+        })
+        .map_err(|_| MoveError::NotPermitted)
+    }
+    pub fn detach_device(&mut self, connection: &ConnectionId) -> Vec<Effect> {
+        // A reload or invalidated roster must never prevent physical closure.
+        self.with_membership(|owner, s| owner.live.detach(s, connection))
+            .unwrap_or_else(|_| self.detach(connection))
+    }
+    pub fn member_public_flow(
+        &mut self,
+        connection: &ConnectionId,
+        generation: u64,
+    ) -> Result<bool, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            owner.live.public_flow(s, connection, generation)
+        })
+    }
+
+    /// Restored active Sessions have no recovered physical devices.
+    pub fn recover_public_loss(&mut self, remaining_ms: Option<u64>) -> Result<(), Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if s.public_participants() == 0 {
+                owner.live.lost_last(s);
+                if let (Some(timer), Some(remaining)) = (&mut owner.live.grace, remaining_ms) {
+                    timer.at = timer.at.min(s.owner_tick().saturating_add(remaining));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn expire_member_grace(
+        &mut self,
+        timer: &GraceTimer,
+        authorized_pending: bool,
+    ) -> Result<Vec<Effect>, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            if owner.pending.is_some() {
+                return Err(Refusal::Unavailable);
+            }
+            owner.live.grace_expiry(s, timer, authorized_pending)
+        })
+    }
+    pub fn member_grace_joined(
+        &mut self,
+        timer: &GraceTimer,
+        original: &OriginalId,
+    ) -> Result<Decision, Refusal> {
+        self.with_membership(|owner, s| {
+            owner.current()?;
+            owner.live.grace_joined(s, timer, original, s.can_release())
+        })
+    }
+}
+
+impl Session {
+    /// A grace join keeps the roster until its durable end receipt.
+    pub fn membership_holds_slot(&self) -> bool {
+        self.roster.as_ref().is_some_and(|owner| owner.holds_slot())
+    }
+}

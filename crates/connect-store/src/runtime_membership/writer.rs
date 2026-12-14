@@ -22,26 +22,6 @@ impl Refresh {
 }
 
 impl Session {
-    fn refresh_enrollment(&mut self, observed: &Session) -> bool {
-        if self.original.len() != observed.original.len()
-            || !self.original.iter().all(|(pid, m)| {
-                observed.original.get(pid).is_some_and(|n| {
-                    n.identity == m.identity && n.epoch == m.epoch && n.active == m.active
-                        && n.pending_id() == m.pending_id()
-                        && n.affected_by_end == m.affected_by_end
-                        && n.present_role == m.present_role
-                })
-            })
-        {
-            return false;
-        }
-        for (pid, m) in &mut self.original {
-            m.enrolled = observed.original[pid].enrolled;
-        }
-        self.enrollment.take();
-        true
-    }
-
     fn dependencies(&self) -> impl Iterator<Item = Key> + '_ {
         ["conversation", "conversation-view"]
             .into_iter()
@@ -77,7 +57,7 @@ impl Directory {
         self.sessions.insert(session.id.clone(), session);
         Ok(())
     }
-    fn remove(&mut self, id: &str, pending: &mut Withdrawals) -> Option<Session> {
+    pub(super) fn remove(&mut self, id: &str, pending: &mut Withdrawals) -> Option<Session> {
         let previous = self.sessions.remove(id)?;
         pending.invalidate(&previous.generation);
         for key in previous.dependencies() {
@@ -147,31 +127,20 @@ impl Index {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket {
-                refresh,
-                invitation: OnceLock::new(),
-            });
+            let ticket = Arc::new(Ticket { refresh });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
         Ok(())
     }
 
-    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
-        let Some(index) = self.0.get() else {
+    pub(crate) fn settle(&self, _c: &Connection, pending: Suspended, clean: bool) {
+        let Some(index) = self.0.get() else { return };
+        let mut retired = Withdrawals::default();
+        let Ok(mut entries) = index.directory.write() else {
             return;
         };
-        let limits = &index.limits;
         for (id, ticket) in pending {
-            let next = if clean {
-                load::one(c, &id, limits, &index.runtime)
-            } else {
-                Err(Error::storage())
-            };
-            let mut retired = Withdrawals::default();
-            let Ok(mut entries) = index.directory.write() else {
-                return;
-            };
             if !entries
                 .suspended
                 .get(&id)
@@ -180,43 +149,20 @@ impl Index {
                 continue;
             }
             entries.suspended.remove(&id);
-            if ticket.refresh == Refresh::Enrollment {
-                // The same indexed read covers enrollment and membership.
-                // An unpublished adapter or retirement cannot retroactively
-                // invalidate another offer's frozen original Session.
-                if let (Some(current), Ok(Some(observed))) =
-                    (entries.sessions.get_mut(id.as_str()), &next)
-                {
-                    if current.refresh_enrollment(observed) {
-                        continue;
+            // Provisioning changes close grants synchronously. The conversation
+            // owner publishes the new generation after reconciling withdrawals.
+            // A connection observation does not change membership or role.
+            if let Some(current) = entries.sessions.get_mut(id.as_str()) {
+                if clean && ticket.refresh != Refresh::Membership {
+                    current.enrollment.take();
+                    if ticket.refresh == Refresh::Observation {
+                        current.generation = Generation::default();
                     }
+                } else {
+                    current.suspend_presence();
+                    current.withdraw_controls(&mut retired);
+                    retired.invalidate(&current.generation);
                 }
-            }
-            let previous = entries.remove(&id, &mut retired);
-            // Missing active entries fail closed. A failed read can never
-            // install a partial audience or retain the prior generation.
-            let installed = next.and_then(|value| match value {
-                Some(session) => {
-                    session.install_invitation(&ticket);
-                    entries.install(session, limits)
-                }
-                None => Ok(()),
-            });
-            if let Some(prior) = previous {
-                prior.transfer_controls(
-                    entries.sessions.get(id.as_str()),
-                    ticket.refresh,
-                    &mut retired,
-                );
-                prior.transfer_invitations(
-                    entries.sessions.get(id.as_str()),
-                    &mut retired,
-                    ticket.invitation.get().map(Box::as_ref),
-                );
-                prior.transfer_presence(entries.sessions.get(id.as_str()), &mut retired);
-            }
-            if installed.is_err() {
-                tracing::error!("Session membership refresh failed, authority withdrawn");
             }
         }
     }

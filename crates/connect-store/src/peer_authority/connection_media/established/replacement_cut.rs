@@ -495,35 +495,34 @@ pub(super) fn pending_candidate(
     {
         return Err(Error::forbidden());
     }
-    let fields: Option<(String, String, String, String)> = crate::authority_facts::row(
+    let appearance = crate::runtime_membership::adapters::require(
         c,
-        "SELECT e.address,e.capabilities_json,cap.capabilities_json,sp.role
-         FROM endpoints e JOIN session_participants sp ON sp.session_id=?1
-          AND sp.participant_id=?2 AND sp.membership_epoch=?3 AND sp.state='present'
-         JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
-          AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
-         WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6
-          AND e.verification_state='verified' AND e.transport=?7",
-        params![
-            origin.session_id(),
-            origin.participant_id(),
-            origin.membership_epoch(),
-            origin.endpoint_id,
-            origin.binding.device.id,
-            meta.actor.identity_id,
-            activation.target().endpoint_transport.as_str()
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        origin.session_id(),
+        origin.participant_id(),
+        origin.membership_epoch(),
     )?;
-    let (address, endpoint_capabilities, accepted, role) = fields.ok_or_else(Error::forbidden)?;
+    if appearance.identity != meta.actor.identity_id {
+        return Err(Error::forbidden());
+    }
+    let fields: Option<(String,String)>=crate::authority_facts::row(c,
+        "SELECT e.address,e.capabilities_json FROM endpoints e WHERE e.id=?1 AND e.device_id=?2 AND e.identity_id=?3
+          AND e.verification_state='verified' AND e.transport=?4",
+        params![origin.endpoint_id,origin.binding.device.id,meta.actor.identity_id,activation.target().endpoint_transport.as_str()],
+        |row|Ok((row.get(0)?,row.get(1)?)),
+    )?;
+    let (address, endpoint_capabilities) = fields.ok_or_else(Error::forbidden)?;
     let mut view = activation.target().clone();
     view.session.actor = member;
     view.session.session = session;
     view.endpoint_address = address;
     view.endpoint_capabilities =
         serde_json::from_str(&endpoint_capabilities).map_err(|_| Error::storage())?;
-    view.accepted_capabilities = serde_json::from_str(&accepted).map_err(|_| Error::storage())?;
-    view.presence_role = role;
+    view.accepted_capabilities = appearance
+        .accepted
+        .ok_or_else(Error::forbidden)?
+        .as_ref()
+        .clone();
+    view.presence_role = appearance.role;
     view.offer = origin.intent.offer.clone();
     view.connection.state = "ready".into();
     view.connection.revision = 1;

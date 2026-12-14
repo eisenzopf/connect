@@ -5,24 +5,10 @@ pub(super) fn insert(
     store: &Store,
     scan: &ProviderVoiceScan,
     receipt: &InboundVoiceReceipt,
-    held: &crate::AuthorityGuardSet,
 ) -> Result<String> {
     let actor = actor_from_connection(c, &scan.ingress.policy.assistant_credential_id)?;
     let r = &receipt.call;
     let request = request(scan, &r.provider_id);
-    let operation = Operation::SessionControl {
-        request: request.clone(),
-    };
-    let result = crate::operations::execute_prepared(
-        c,
-        &actor,
-        &operation,
-        &crate::DiscoveryRuntime::default(),
-        store,
-        Some(held),
-        None,
-    )?;
-    result.outcome?;
     let (source, expiry) = super::super::source(
         c,
         &actor,

@@ -147,18 +147,11 @@ fn resolve(
             "Use the Connection-bound private provider context",
         ));
     }
-    let mut q = c.prepare("SELECT p.identity_id,p.participant_id,p.membership_epoch FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.conversation_id=sp.conversation_id AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0 WHERE sp.session_id=?1 AND sp.conversation_id=?2 AND sp.state='present' ORDER BY p.participant_id").map_err(|_|Error::storage())?;
-    let mut audience = q
-        .query_map(params![origin.session_id(), cid], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, u64>(2)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|_| Error::storage())?;
+    crate::runtime_membership::adapters::ready(c, cid, origin.session_id())?;
+    let mut audience = crate::runtime_membership::adapters::roster(c, origin.session_id())?
+        .into_iter()
+        .map(|m| (m.identity, m.participant, m.epoch))
+        .collect::<Vec<_>>();
     if let Some(eligible) = crate::connection_control::handoff_preparation::observation_audience(
         c,
         origin.connection_id(),

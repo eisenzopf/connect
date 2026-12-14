@@ -48,24 +48,16 @@ impl Worker {
             self.stop.cancel();
             return;
         };
-        let mut ids: Vec<_> = page
+        let ids: Vec<_> = page
             .into_iter()
             .filter(|key| key.tenant == runtime.session_namespace)
             .map(|key| key.session.as_str().to_owned())
             .collect();
-        drop(runtime);
-        if !ids.is_empty() {
-            let store = self.store.clone();
-            let result = spawn_blocking(Kind::ReconnectScan, move || {
-                store.retain_unindexed_sessions(&mut ids)?;
-                Result::Ok(ids)
-            })
-            .await;
-            let Ok(Ok(ids)) = result else {
-                self.agenda.arm(Job::ResidentRecovery, now() + 1000);
-                return;
-            };
-            ready.extend(ids);
+        if let Ok(writer) = runtime.membership_writer() {
+            ready.extend(
+                ids.into_iter()
+                    .filter(|sid| writer.delivery.directory(sid).is_some()),
+            );
         }
         if self.resident.advance(next) {
             self.agenda.arm(Job::ResidentRecovery, now());

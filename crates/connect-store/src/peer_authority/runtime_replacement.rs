@@ -63,11 +63,14 @@ impl RuntimeReplacement {
         if self.target.is_some() {
             return Err(Error::forbidden());
         }
-        let terminal:bool=c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND conversation_id=?2 AND initiator_id=?3
-            AND state IN ('ended','rejected','cancelled','failed'))",
-            params![self.session,self.conversation,self.initiator],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !terminal {
+        let terminal = crate::runtime_membership::adapters::live(c, &self.session)?;
+        if terminal.session.conversation_id != self.conversation
+            || terminal.initiator_identity != self.initiator
+            || !matches!(
+                terminal.session.state.as_str(),
+                "ended" | "rejected" | "cancelled" | "failed"
+            )
+        {
             return Err(Error::forbidden());
         }
         let current = crate::audience::member(c, &self.owner, &self.conversation, true)?;

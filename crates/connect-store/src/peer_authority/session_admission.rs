@@ -1,0 +1,250 @@
+//! Signed runtime commands consume the same current Device/key checks as
+//! every other peer grant. Authenticated metadata exposed for projections
+//! cannot be edited into a different issuer, command or Session.
+use super::*;
+use crate::{RuntimeSessionAdmission, RuntimeSessionDirectory};
+use connect_protocol::transitions::OperationRecord;
+
+pub(super) struct Signed {
+    admission: RuntimeSessionAdmission,
+    // An explicit end needs the original read only through signed
+    // enrollment. Never retain it while joining the device workers.
+    enrollment: std::sync::Mutex<Option<Arc<AuthorityGuardSet>>>,
+    session: Option<String>,
+}
+
+impl Signed {
+    pub(super) fn covers_enrollment(&self, store: &Store, scopes: &[AuthorityScope]) -> bool {
+        self.enrollment.lock().ok().is_some_and(|guard| {
+            guard
+                .as_ref()
+                .is_some_and(|held| store.authority_covers(held, scopes))
+        })
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.admission.current()
+    }
+}
+
+pub(super) struct Context<'a> {
+    pub(super) directory: &'a RuntimeSessionDirectory,
+    resolved: Option<&'a connect_protocol::session_control::Request>,
+    status: Option<(&'a str, &'a OperationRecord)>,
+    scope: std::cell::Cell<Option<crate::Scope>>,
+}
+
+impl Context<'_> {
+    pub(super) fn authorize(&self, meta: &CredentialMetadata, command: &PeerCommand) -> Result<()> {
+        // A refreshed invocation may carry two credentials. Preserve the
+        // ceiling of both for implicit audiences and manager-only decisions
+        // made later by the Rust owner. Keep physical metadata unmodified.
+        let mut scope = meta.actor.scope.clone();
+        if let Some(prior) = self.scope.take() {
+            fn intersect(right: &mut Vec<String>, left: Vec<String>) {
+                if left.iter().any(|v| v == "*") {
+                    return;
+                }
+                if right.iter().any(|v| v == "*") {
+                    *right = left
+                } else {
+                    right.retain(|item| left.contains(item))
+                }
+            }
+            let both_manage = prior
+                .operations
+                .iter()
+                .any(|v| matches!(v.as_str(), "*" | "session.manage" | "admin"))
+                && (meta.actor.permits("admin") || meta.actor.permits("session.manage"));
+            intersect(&mut scope.operations, prior.operations);
+            intersect(&mut scope.recipients, prior.recipients);
+            if both_manage
+                && !scope
+                    .operations
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "*" | "session.manage" | "admin"))
+            {
+                scope.operations.push("session.manage".into())
+            }
+        }
+        self.scope.set(Some(scope));
+        match (command, self.status) {
+            (PeerCommand::SessionControl(request), None) => self
+                .directory
+                .command(meta, self.resolved.unwrap_or(request)),
+            (
+                PeerCommand::RuntimeSessionDelivery {
+                    conversation_id,
+                    identities,
+                },
+                None,
+            ) if conversation_id == &self.directory.conversation => {
+                self.directory.delivery(meta, identities)
+            }
+            (PeerCommand::Operation(claim), Some((identity, record))) => {
+                self.directory.issuer(meta)?;
+                if meta.actor.identity_id != identity
+                    || !matches!(&claim.action,OperationAction::Get{operation_id} if operation_id==&record.operation_id)
+                    || record.conversation_id.as_ref() != Some(&self.directory.conversation)
+                    || record.connection_id.is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+                crate::session_admission::require_get(
+                    claim,
+                    &self.directory.conversation,
+                    record.session_id.as_deref().ok_or_else(Error::forbidden)?,
+                )?;
+                meta.actor.require("operation.get")?;
+                meta.actor.require(&record.command_type)
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+}
+
+impl Store {
+    /// Called only after the trusted dispatcher looked up the issuer's
+    /// receipt in the Session runtime. This proof cannot authorize a
+    /// general operation writer, cancellation or a reconciliation.
+    pub fn admit_runtime_session_get(
+        &self,
+        request: &PeerAuthorityRequest,
+        identity: &str,
+        record: &OperationRecord,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        self.runtime_session_peer(request, wait, Some((identity, record)))
+    }
+
+    pub(super) fn runtime_session_peer(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        status: Option<(&str, &OperationRecord)>,
+    ) -> Result<PeerAuthorityGuard> {
+        let (conversation, session) = match (&request.command, status) {
+            (PeerCommand::SessionControl(held), None) => {
+                (held.conversation_id.as_str(), Some(held.session_id.clone()))
+            }
+            (
+                PeerCommand::RuntimeSessionDelivery {
+                    conversation_id, ..
+                },
+                None,
+            ) => (conversation_id.as_str(), None),
+            (PeerCommand::Operation(_), Some((_, record))) => (
+                record
+                    .conversation_id
+                    .as_deref()
+                    .ok_or_else(Error::forbidden)?,
+                record.session_id.clone(),
+            ),
+            _ => return Err(Error::forbidden()),
+        };
+        let owner = self.require_runtime_owner()?;
+        let command = match &request.command {
+            PeerCommand::SessionControl(held) => Some(held),
+            _ => None,
+        };
+        let (directory, guard, gateway) = self.session_inputs(conversation, command, wait)?;
+        let context = Context {
+            scope: Default::default(),
+            directory: &directory,
+            status,
+            resolved: gateway.as_ref().map(|g| &g.request),
+        };
+        let db = self.try_connection_with_wait(wait)?;
+        let (metadata, key, expires_at, witness) = crate::authority_facts::steady(&db, |c| {
+            admission::session_credentials(self, c, request, &context, &owner, &guard)
+        })?;
+        drop(db);
+        wait.check()?;
+        let scope = context.scope.take().ok_or_else(Error::forbidden)?;
+        let (guard, enrollment) = if command.is_some_and(|r| {
+            matches!(
+                r.action,
+                connect_protocol::session_control::Action::End { .. }
+            )
+        }) {
+            (self.try_acquire_authority(&[])?, Some(guard))
+        } else {
+            (guard, None)
+        };
+        let admission = RuntimeSessionAdmission::bind(
+            directory,
+            &metadata,
+            witness,
+            guard.clone(),
+            gateway,
+            command,
+            Some(scope),
+        )?;
+        let native_member = Some((
+            admission.member.participant_id.clone(),
+            admission.member.membership_epoch,
+        ));
+        let expires_at = expires_at.min(admission.expires_at);
+        let proof = PeerAuthorityGuard {
+            session_admission: Some(Box::new(Signed {
+                admission,
+                session,
+                enrollment: std::sync::Mutex::new(enrollment),
+            })),
+            offer_issuer: None,
+            successor: None,
+            credential_witness: None,
+            membership: None,
+            replacement_record: None,
+            offer_access: None,
+            native_member,
+            _owner: owner,
+            _scopes: guard,
+            metadata,
+            key,
+            expires_at,
+            request: request.clone(),
+            creation_id: None,
+        };
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(proof)
+    }
+
+    /// Consume the already checked signed admission. No lookup or nested
+    /// reader occurs while an authority mutation may be waiting.
+    pub(crate) fn held_runtime_session(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        cid: &str,
+        sid: &str,
+        matches: impl FnOnce(&PeerCommand) -> bool,
+    ) -> Result<RuntimeSessionAdmission> {
+        let signed = proof
+            .session_admission
+            .as_ref()
+            .ok_or_else(Error::forbidden)?;
+        if !matches(&proof.request.command)
+            || !Arc::ptr_eq(&self.require_runtime_owner()?, &proof._owner)
+            || !proof.current()
+            || proof.request.credentials.last().map(String::as_str) != Some(credential)
+            || signed.admission.actor.credential_id != credential
+            || signed.admission.conversation != cid
+            || signed.session.as_deref() != Some(sid)
+        {
+            return Err(Error::forbidden());
+        }
+        drop(
+            signed
+                .enrollment
+                .lock()
+                .map_err(|_| Error::storage())?
+                .take(),
+        );
+        let mut admission = signed.admission.clone();
+        admission.expires_at = admission.expires_at.min(proof.expires_at());
+        Ok(admission)
+    }
+}

@@ -52,7 +52,19 @@ pub(super) fn projection(
     if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
         return Err(Error::forbidden());
     }
-    let (role,revision):(String,u64)=c.query_row("SELECT p.role,v.revision FROM session_participants p JOIN conversations v ON v.id=p.conversation_id WHERE p.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3 AND p.state='present' AND v.closed=0",params![s.session_id,s.target.participant_id,s.target.membership_epoch],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::forbidden())?;
+    let appearance = crate::runtime_membership::adapters::require(
+        c,
+        &s.session_id,
+        &s.target.participant_id,
+        s.target.membership_epoch,
+    )?;
+    if appearance.identity != s.target.identity_id {
+        return Err(Error::forbidden());
+    }
+    let role = appearance.role;
+    let revision =
+        crate::runtime_membership::adapters::ready(c, &s.conversation_id, &s.session_id)?
+            .conversation_revision;
     let expires = until.min(expiry).min(original.expires_at);
     if expires <= crate::now() {
         return Err(Error::forbidden());

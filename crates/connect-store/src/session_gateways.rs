@@ -1,12 +1,11 @@
 //! Current configured gateway metadata and immutable invitation resolution.
 //! No selector, registration or frozen binding is an IO or media grant.
-use crate::{
-    Actor, AuthorityMode, AuthorityScope, InitialTelephonePolicy, InstallationOwnership, Store,
-};
+pub(crate) mod runtime;
+use crate::{AuthorityMode, AuthorityScope, InitialTelephonePolicy, InstallationOwnership, Store};
 use connect_protocol::{
     membership::MemberView,
     session_control::{Action, Request, Target},
-    Error, Operation, Result,
+    Error, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -58,14 +57,28 @@ struct Binding {
     policy: InitialTelephonePolicy,
 }
 fn endpoint(c: &Connection, policy: &InitialTelephonePolicy) -> Result<Binding> {
+    checked_endpoint(c, policy).map(|e| e.0)
+}
+
+type CurrentEndpoint = (
+    Binding,
+    crate::CredentialMetadata,
+    crate::CredentialMetadata,
+    String,
+);
+
+fn checked_endpoint(c: &Connection, policy: &InitialTelephonePolicy) -> Result<CurrentEndpoint> {
     policy.validate()?;
-    let ep = crate::identity::actor_from_connection(c, &policy.endpoint_credential_id)?;
-    let route = crate::identity::actor_from_connection(c, &policy.route_credential_id)?;
+    let endpoint_meta =
+        crate::peer_credentials::credential_metadata(c, &policy.endpoint_credential_id)?;
+    let route_meta = crate::peer_credentials::credential_metadata(c, &policy.route_credential_id)?;
+    let ep = &endpoint_meta.actor;
+    let route = &route_meta.actor;
     ep.require("connection.offer")?;
     ep.require("session.accept")?;
     route.require("sip_dial")?;
-    let row:Option<(String,u64,String,String,String,Option<String>,String)>=c.query_row("SELECT e.identity_id,e.revision,e.transport,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 WHERE e.id=?1 AND e.verification_state='verified'",[&policy.endpoint_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?;
-    let (identity, revision, transport, address, owner, secret, caps) =
+    let row:Option<(String,u64,String,String,String,Option<String>,String,String)>=c.query_row("SELECT e.identity_id,e.revision,e.transport,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 WHERE e.id=?1 AND e.verification_state='verified'",[&policy.endpoint_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_|Error::storage())?;
+    let (identity, revision, transport, address, owner, secret, caps, device) =
         row.ok_or_else(Error::forbidden)?;
     let caps: Vec<String> = serde_json::from_str(&caps).map_err(|_| Error::storage())?;
     let same_tenant: bool = c.query_row(
@@ -81,14 +94,19 @@ fn endpoint(c: &Connection, policy: &InitialTelephonePolicy) -> Result<Binding> 
         return Err(Error::forbidden());
     }
     destination(&transport, &address, policy)?;
-    Ok(Binding {
-        endpoint_id: policy.endpoint_id.clone(),
-        endpoint_revision: revision,
-        identity_id: identity,
-        transport,
-        address,
-        policy: policy.clone(),
-    })
+    Ok((
+        Binding {
+            endpoint_id: policy.endpoint_id.clone(),
+            endpoint_revision: revision,
+            identity_id: identity,
+            transport,
+            address,
+            policy: policy.clone(),
+        },
+        endpoint_meta,
+        route_meta,
+        device,
+    ))
 }
 pub(crate) fn destination(
     transport: &str,
@@ -179,47 +197,29 @@ impl Store {
         let c = self.connection()?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
         actor.require("session.invite")?;
-        let receipt =
-            crate::operations::receipts::receipt(&c, &actor.identity_id, &r.operation_id)?
-                .ok_or_else(Error::forbidden)?;
-        crate::operations::receipts::check_receipt_authority(&c, &actor, &receipt, None)?;
-        if receipt.operation != (Operation::SessionControl { request: r.clone() })
-            || receipt.result.is_err()
-        {
-            return Err(Error::forbidden());
+        if matches!(&r.action,Action::Invite{participants,..} if participants.is_empty()) {
+            return Ok(Vec::new());
         }
-        let mut q=c.prepare("SELECT t.identity_id,t.participant_id,t.membership_epoch FROM session_invitation_sources s JOIN session_invitation_targets t ON t.source_id=s.id WHERE s.owner_id=?1 AND s.operation_id=?2 AND s.conversation_id=?3 AND s.session_id=?4 ORDER BY t.participant_id").map_err(|_|Error::storage())?;
-        let rows = q
-            .query_map(
-                params![
-                    actor.identity_id,
-                    r.operation_id,
-                    r.conversation_id,
-                    r.session_id
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u64>(2)?,
-                    ))
-                },
-            )
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
-        rows.into_iter()
-            .map(|(identity, pid, epoch)| {
-                let member = crate::audience::member(&c, &identity, &r.conversation_id, true)?;
-                if member.participant_id != pid
-                    || member.membership_epoch != epoch
-                    || !actor.permits_recipient(&identity)
-                {
-                    return Err(Error::forbidden());
-                }
-                Ok(member)
-            })
-            .collect()
+        let invitation = crate::runtime_membership::invitation(&c, &actor, r, None)?;
+        let mut invited = Vec::with_capacity(invitation.targets.len());
+        for (pid, epoch) in &invitation.targets {
+            let Some(identity)=crate::authority_facts::row(&c,
+                "SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND active=1",
+                params![r.conversation_id,pid,epoch],|row|row.get::<_,String>(0))? else{continue};
+            let member = crate::audience::member(&c, &identity, &r.conversation_id, true)?;
+            if &member.participant_id != pid
+                || member.membership_epoch != *epoch
+                || !actor.permits_recipient(&identity)
+            {
+                return Err(Error::forbidden());
+            }
+            let active = crate::runtime_membership::invitation(&c, &actor, r, Some(pid))?;
+            if active.record_id != invitation.record_id {
+                return Err(Error::forbidden());
+            }
+            invited.push(member);
+        }
+        Ok(invited)
     }
 }
 fn registration(store: &Store) -> Result<Arc<InitialTelephoneGateways>> {
@@ -233,14 +233,8 @@ fn registration(store: &Store) -> Result<Arc<InitialTelephoneGateways>> {
     value.current(store)?;
     Ok(value)
 }
-fn resolve_binding(
-    c: &Connection,
-    store: &Store,
-    cid: &str,
-    reference: &str,
-) -> Result<Option<(MemberView, Binding)>> {
-    let selector = Target::parse(reference)?;
-    let (transport, address) = match selector {
+fn selector(reference: &str) -> Result<Option<(&'static str, String)>> {
+    Ok(Some(match Target::parse(reference)? {
         Target::Member(_) => return Ok(None),
         Target::Telephone { address } => ("telephone", address),
         Target::Sip {
@@ -254,6 +248,17 @@ fn resolve_binding(
                 "Configured initial SIP gateway has no TLS transport",
             ))
         }
+    }))
+}
+
+fn current_binding(
+    c: &Connection,
+    store: &Store,
+    cid: &str,
+    reference: &str,
+) -> Result<Option<CurrentEndpoint>> {
+    let Some((transport, address)) = selector(reference)? else {
+        return Ok(None);
     };
     let registered = registration(store)?;
     // Endpoint discovery is confined to current members of this Conversation.
@@ -271,105 +276,5 @@ fn resolve_binding(
         .policies
         .get(&ids[0])
         .ok_or_else(Error::forbidden)?;
-    let binding = endpoint(c, policy)?;
-    let member = crate::audience::member(c, &binding.identity_id, cid, true)?;
-    Ok(Some((member, binding)))
-}
-pub(crate) fn resolve(
-    c: &Connection,
-    store: &Store,
-    cid: &str,
-    reference: &str,
-) -> Result<MemberView> {
-    if let Some((member, _)) = resolve_binding(c, store, cid, reference)? {
-        return Ok(member);
-    }
-    let mut q=c.prepare("SELECT DISTINCT identity_id FROM participants WHERE conversation_id=?1 AND (participant_id=?2 OR identity_id=?2) ORDER BY identity_id LIMIT 2").map_err(|_|Error::storage())?;
-    let ids = q
-        .query_map(params![cid, reference], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    if ids.len() != 1 {
-        return Err(Error::forbidden());
-    }
-    crate::audience::member(c, &ids[0], cid, true)
-}
-pub(crate) fn scopes(
-    c: &Connection,
-    store: &Store,
-    actor: &Actor,
-    r: &Request,
-) -> Result<Vec<AuthorityScope>> {
-    // Original replay checks its stored recipients, never a fresh URI mapping.
-    if crate::operations::receipts::receipt(c, &actor.identity_id, &r.operation_id)?.is_some() {
-        return Ok(vec![]);
-    }
-    let Action::Invite { participants, .. } = &r.action else {
-        return Ok(vec![]);
-    };
-    let mut scopes = vec![];
-    for reference in participants {
-        if let Some((_, binding)) = resolve_binding(c, store, &r.conversation_id, reference)? {
-            let route =
-                crate::identity::actor_from_connection(c, &binding.policy.route_credential_id)?;
-            scopes.push(AuthorityScope::identity(
-                &route.identity_id,
-                AuthorityMode::Read,
-            )?);
-        }
-    }
-    Ok(scopes)
-}
-pub(crate) fn freeze(
-    c: &Connection,
-    store: &Store,
-    source: &str,
-    r: &Request,
-    targets: &[MemberView],
-) -> Result<()> {
-    let Action::Invite { participants, .. } = &r.action else {
-        return Ok(());
-    };
-    for reference in participants {
-        if let Some((member, binding)) = resolve_binding(c, store, &r.conversation_id, reference)? {
-            if !targets.iter().any(|target| target == &member) {
-                return Err(Error::forbidden());
-            }
-            c.execute(
-                "INSERT INTO session_invitation_gateway_targets VALUES(?1,?2,?3,?4)",
-                params![
-                    source,
-                    member.participant_id,
-                    reference,
-                    serde_json::to_string(&binding).map_err(|_| Error::storage())?
-                ],
-            )
-            .map_err(|_| Error::storage())?;
-        }
-    }
-    Ok(())
-}
-pub(crate) fn original_target(
-    c: &Connection,
-    store: &Store,
-    actor: &Actor,
-    r: &Request,
-    target: &MemberView,
-    policy: &InitialTelephonePolicy,
-) -> Result<()> {
-    let source:Option<String>=c.query_row("SELECT s.id FROM session_invitation_sources s JOIN session_invitation_targets t ON t.source_id=s.id WHERE s.owner_id=?1 AND s.operation_id=?2 AND s.conversation_id=?3 AND s.session_id=?4 AND t.participant_id=?5 AND t.identity_id=?6 AND t.membership_epoch=?7",params![actor.identity_id,r.operation_id,r.conversation_id,r.session_id,target.participant_id,target.identity_id,target.membership_epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    let source = source.ok_or_else(Error::forbidden)?;
-    let saved:Option<String>=c.query_row("SELECT binding_json FROM session_invitation_gateway_targets WHERE source_id=?1 AND participant_id=?2",params![source,target.participant_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    if let Some(saved) = saved {
-        let frozen: Binding = serde_json::from_str(&saved).map_err(|_| Error::storage())?;
-        let registered = registration(store)?;
-        if &frozen.policy != policy
-            || registered.policies.get(&frozen.endpoint_id) != Some(policy)
-            || endpoint(c, policy)? != frozen
-        {
-            return Err(Error::forbidden());
-        }
-    }
-    Ok(())
+    checked_endpoint(c, policy).map(Some)
 }

@@ -110,7 +110,7 @@ impl Runtime {
             .map_err(crate::canonical_native::registration_error)?;
         let listener =
             self.install_reconciliation_delivery(entry.clone(), origin.clone(), physical)?;
-        self.ensure_session_codec_worker()?;
+        self.ensure_native_recovery_worker()?;
         let policy = Arc::new(Policy {
             _codec: self
                 .codec_origins

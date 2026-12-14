@@ -4,8 +4,10 @@ CREATE TABLE initial_telephone_answers (
  observation_json TEXT NOT NULL CHECK(json_valid(observation_json) AND length(observation_json)<=4096),
  codec TEXT NOT NULL CHECK(length(codec) BETWEEN 1 AND 64),
  observed_at INTEGER NOT NULL,
+ -- Scope the deterministic answer command to this physical observation.
+ observed_topology INTEGER CHECK(observed_topology IS NULL OR observed_topology>=0),
  accepted INTEGER NOT NULL DEFAULT 0 CHECK(accepted IN (0,1)),
- acceptance_record_id TEXT UNIQUE REFERENCES operations(record_id),
+ acceptance_record_id TEXT UNIQUE,
  connected_json TEXT CHECK(connected_json IS NULL OR (json_valid(connected_json) AND length(connected_json)<=65536)),
  connected_at INTEGER,
  retired_at INTEGER,
@@ -23,6 +25,7 @@ CREATE TRIGGER initial_telephone_answer_binding BEFORE INSERT ON initial_telepho
  BEGIN SELECT RAISE(ABORT,'initial answer has no matching submitted dialog'); END;
 CREATE TRIGGER initial_telephone_answer_immutable BEFORE UPDATE ON initial_telephone_answers
  WHEN NEW.operation_record_id!=OLD.operation_record_id OR NEW.observation_json!=OLD.observation_json
+ OR NEW.observed_topology IS NOT OLD.observed_topology
  OR NEW.codec!=OLD.codec OR NEW.observed_at!=OLD.observed_at OR NEW.accepted<OLD.accepted
  OR (OLD.acceptance_record_id IS NOT NULL AND NEW.acceptance_record_id IS NOT OLD.acceptance_record_id)
  OR (OLD.connected_json IS NOT NULL AND NEW.connected_json IS NOT OLD.connected_json)

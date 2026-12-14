@@ -15,6 +15,9 @@ fn config() -> connect_durable::Config {
 fn writer(path: &std::path::Path) -> Writer {
     Writer {
         catalog: Default::default(),
+        delivery: Default::default(),
+        views: Default::default(),
+        host: Default::default(),
         bindings: Default::default(),
         gate: Arc::new(|_, open| open()),
         runtime: Arc::new(Runtime::new(4, 32)),
@@ -26,6 +29,7 @@ fn writer(path: &std::path::Path) -> Writer {
 fn member(i: i64) -> Member {
     Member {
         principal: i,
+        kind: connect_protocol::provisioning::IdentityKind::Human,
         identity: format!("id{i}"),
         participant: format!("pid{i}"),
         epoch: 1,
@@ -48,6 +52,9 @@ fn room() -> Arc<Directory> {
 }
 fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
     Admission {
+        original_request: None,
+        gateway_digest: None,
+        record_retention: None,
         actor: Actor::member(IdentityId::new(member(i).identity).unwrap()),
         directory: directory.clone(),
         session_k: 101,
@@ -557,7 +564,7 @@ async fn recovery_refuses_an_incomplete_audience_without_publishing_the_prefix()
     let w = writer(&path);
     let d = room();
     first(&w, &d).await;
-    let Stage::Append(_, _, mut next, _) = w
+    let Stage::Append(_, _, mut next, _, _) = w
         .turn()
         .stage(
             &w.runtime,

@@ -80,6 +80,30 @@ fn changed() -> Error {
 
 type Sources = Vec<(Arc<NativeMediaOrigin>, NativeMediaRead)>;
 
+impl crate::NativeSessionCodecRead {
+    pub fn session_sources(
+        &self,
+        store: &Store,
+        receiver: &Arc<NativeMediaOrigin>,
+    ) -> Result<Sources> {
+        self.require(store)?;
+        let active = receiver.session_active().ok_or_else(Error::forbidden)?;
+        if !self
+            .origin
+            .session_active()
+            .is_some_and(|own| Arc::ptr_eq(own, active))
+            || self.stream_revision() != active.revision()?
+        {
+            return Err(Error::forbidden());
+        }
+        // Policy changes use only existing mutually addressed sources.
+        // They cannot add the later-receiver subscription exception.
+        let sources = store.selected_session_sources(receiver, false)?;
+        self.require(store)?;
+        Ok(sources)
+    }
+}
+
 impl NativeReconciliationRead {
     pub fn session_owned(&self) -> bool {
         self.selector.is_some()

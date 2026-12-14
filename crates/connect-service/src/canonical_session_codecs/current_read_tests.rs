@@ -1,7 +1,31 @@
 //! Same original codec receipt, actual file admission and no renewed rights.
+use super::admission::Slot;
 use super::*;
 use connect_store::{AuthorityMode, AuthorityScope};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+async fn retry_original_codec_current<T>(
+    stop: &CancellationToken,
+    cutoff: tokio::time::Instant,
+    current: impl Fn() -> bool,
+    mut read: impl FnMut() -> Result<T, DispatchError>,
+) -> Result<T, DispatchError> {
+    loop {
+        if stop.is_cancelled() || tokio::time::Instant::now() >= cutoff || !current() {
+            return Err(DispatchError::Closed);
+        }
+        match read() {
+            Err(DispatchError::StorageUnavailable) => {
+                tokio::select! { biased;
+                    _ = stop.cancelled() => return Err(DispatchError::Closed),
+                    _ = tokio::time::sleep_until(cutoff) => return Err(DispatchError::Closed),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                }
+            }
+            result => return result,
+        }
+    }
+}
 fn fixture() -> (tempfile::TempDir, Arc<Store>) {
     let dir = tempfile::tempdir().unwrap();
     let db =

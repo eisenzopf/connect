@@ -2,9 +2,23 @@
 
 **December 14, 2026 · Cutover in progress.** [Transaction map and measurements](session-runtime-transactions.html#measure) · [Migration 13](../../crates/connect-durable/migrations/013_session_journal.sql) · [Writer tests](../../crates/connect-durable/tests/session_journal.rs) · [Requirements and evidence](connect-orchestration-state-machine-plan.json)
 
-[Durable schema migration 13](../../crates/connect-durable/src/schema.rs) adds two append-only tables to the installation. The [ordered writer](../../crates/connect-durable/src/worker_commit.rs) can append Session facts and their recipients, validate links to earlier phases and read bounded pages after reopening. The earlier durable tables and transitional Store schema 153 still exist.
+[Durable schema migration 13](../../crates/connect-durable/src/schema.rs) adds two append-only tables to the installation. The [ordered writer](../../crates/connect-durable/src/worker_commit.rs) can append Session facts and their recipients, validate links to earlier phases and read bounded pages after reopening. The earlier durable tables still serve other command families.
 
-[Service startup](../../crates/connect-service/src/session_runtime/replace_wiring.rs) installs the [membership writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) alongside replacement. The host test exercises this path with a supplied directory and an already admitted caller. The [ordinary signed and HTTP handler](../../crates/connect-service/src/canonical_sessions.rs) still executes Store commands and projects their results. The budgets below apply to the target transactions. Only the measured boundaries identified here have direct evidence.
+[Server startup](../../crates/connect-server/src/canonical.rs) restores the [membership writer](../../crates/connect-service/src/session_runtime/membership_journal.rs) before accepting requests. [Signed and HTTP commands](../../crates/connect-service/src/canonical_sessions.rs) use the same Rust owner. The measurements below predate that handler switch.
+
+[Store schema 155](../../crates/connect-store/migrations/155_runtime_session_owner.sql) removes `sessions`, `session_participants`, `session_control`, `session_presence_capabilities`, `main_sessions`, `session_bindings` and `session_reconnect_boundaries` during initialization. It also removes the five invitation tables, the obsolete reconnect policy table, both codec queue tables and the three old Session lifecycle fact tables. The [event page reader](../../crates/connect-store/src/events/session_inbox.rs) reads exact journal deliveries and applies current access without copying entries to the other conversation journal. A sealed cursor carries independent sequence numbers for these streams. A snapshot or history read pauses during an unsettled publication so it cannot skip a change with a durable sequence and a pending Rust receipt. Projection 1 captures the roster audience. Projection 2 records only active history shares for Session control. Each shared reader must still have the same membership epoch and current grant. That grant carries no mutation rights or private operation metadata. Schema 154 records the original conversation creator. This pre-alpha boundary requires a fresh installation. Opening an existing file with a different schema is refused. No automatic conversion runs.
+
+| Transaction | Rust input and result | SQLite work for Session state |
+|---|---|---|
+| Open, invite, reply, cancel, leave, change role, end | [Staged membership](../../crates/connect-session-runtime/src/membership/lifecycle/staging/proposal.rs), exact issuer and target epochs, original result | One fact INSERT and at most one delivery INSERT |
+| Upgrade or renegotiate | Prepared policy at the expected revision. A physical codec application needs separate adapter confirmation | Policy fact and audience in the same batch |
+| Withdraw permission | Fence dependencies immediately. [Record each affected Session](../../crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs) | Bounded batches of facts and remaining audience |
+| Replace, consult, return or hand off | [Confirmed movement](../../crates/connect-store/src/runtime_membership/topology.rs) under physical custody | Same two journal INSERTs within the guarded connection transaction. Other connection and operation writes are counted separately |
+| Observe flow, departure, reconnect or deadline | [Lifecycle fold](../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt.rs) | A new observation batch uses the same two-write ceiling |
+| Current Session, operation or invitation | Confirmed Rust view and current caller authority | Zero mutable Session-table queries. Provisioning and history work is separate |
+| Reopen | Ordered address catalog and per-Session recovery | Read journal pages. Only missing authoritative withdrawals or newly observed recovery outcomes cause a new append |
+
+One append means one atomic fact batch with its complete recipient set. Commands may emit multiple batches. The two-write budget excludes transaction control and covers trigger writes. No full command budget has been demonstrated for this build.
 
 ## What a transaction buys
 
@@ -89,10 +103,10 @@ Only the service projects a body for a caller. The recipient field set never inc
 
 ## Removal and acceptance
 
-| Current dependency | Destination and deletion condition |
+| Dependency | Current state and verification requirement |
 | --- | --- |
-| `sessions`, `main_sessions`, `session_control`, `session_participants` and current capability projections | Session owner, indexed by tenant and Session with exact epoch slots. Move invite, reply, cancellation, leave, role, end, presence and every projection reader together. |
-| `session_invitation_sources`, `session_invitation_targets`, decisions, cancellations, gateway rows and `durable_session_invitees` | Issue and decision facts, owner pending index and exact typed gateway effects. Test stale manager, changed epoch, rejoin, superseded reply, interruption and private destination. |
+| `sessions`, `main_sessions`, `session_control`, `session_participants` and current capability projections | Removed in schema 155. Check invitation, reply, cancellation, leave, role, end, presence and reader behavior at each exact membership epoch. |
+| `session_invitation_sources`, `session_invitation_targets`, decisions, cancellations, gateway rows and `durable_session_invitees` | Schema 155 removes the Store invitation tables. Issue and decision facts, the pending index and typed gateway effects supply the original binding. Test stale manager, changed epoch, rejoin, superseded reply, interruption and private destination. |
 | `connections`, stream and replacement state, selector and provider binding projections | Rust attachment generations, subscriptions and sealed readiness witnesses. Test cleanup, crash between reserve and publication, exact SIP identity, first public frame and revocation. |
 | Legacy operation, receipt, effect, call and mutable durable tables | Original, attempt, observation and final fact phases. Rehearse restart, duplicate conflicts, cold replay and ambiguous dispatch with the same logical IDs. |
 | Legacy journal, trigger fanout, frozen audience and per-period delivery tables | Both new tables together. Switch all readers, cursor delivery, recovery and the one writer atomically. Never expose two journals or acknowledge after only the first INSERT. |

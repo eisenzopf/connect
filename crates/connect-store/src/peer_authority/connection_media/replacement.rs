@@ -531,7 +531,13 @@ fn resolve(
         return Err(Error::forbidden());
     }
     let mut caller = retained.session.clone();
-    caller.present=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![context.session_id,member.participant_id,member.membership_epoch], |r|r.get(0))?;
+    caller.present = crate::runtime_membership::adapters::present(
+        c,
+        &context.session_id,
+        &member.participant_id,
+        member.membership_epoch,
+    )?
+    .is_some_and(|m| m.identity == member.identity_id);
     caller.actor = member;
     let expires_at = (crate::now() + 5)
         .min(actor.expires_at)

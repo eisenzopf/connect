@@ -56,7 +56,14 @@ impl Store {
             .iter()
             .find(|p| **p != primary_pid)
             .ok_or_else(Error::forbidden)?;
-        let (identity,epoch,kind,identity_kind,present):(String,u64,String,String,bool)=c.query_row("SELECT p.identity_id,p.membership_epoch,p.kind,i.kind,COALESCE(sp.state='present',0) FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 LEFT JOIN session_participants sp ON sp.session_id=?3 AND sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE m.operation_record_id=?1 AND m.participant_id=?2",params![origin.record,target,origin.request.session_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::forbidden())?;
+        let (identity,epoch,kind,identity_kind):(String,u64,String,String)=c.query_row("SELECT p.identity_id,p.membership_epoch,p.kind,i.kind FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE m.operation_record_id=?1 AND m.participant_id=?2",params![origin.record,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+        let present = crate::runtime_membership::adapters::present(
+            &c,
+            &origin.request.session_id,
+            target,
+            epoch,
+        )?
+        .is_some();
         if kind != identity_kind {
             return Err(Error::forbidden());
         }

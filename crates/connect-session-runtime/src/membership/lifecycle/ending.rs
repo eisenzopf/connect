@@ -234,6 +234,16 @@ impl SessionMembership {
                 && pending.owner.ptr_eq(&Arc::downgrade(&session.route_view())),
             applied && session.can_release(),
         )?;
+        self.project_end(session, ticket)
+    }
+
+    /// Compute a private candidate. This does not witness release of a live
+    /// Session. The writer must join that exact slot before submitting it.
+    pub(super) fn project_end(
+        &mut self,
+        session: &mut Session,
+        ticket: &EndJoin,
+    ) -> Result<Answer, Refusal> {
         let pending = &ticket.0;
         let recipients = self.end_recipients();
         let (ending, effects, releases) = self.finish(session, EndKind::Ended, &pending.reason);

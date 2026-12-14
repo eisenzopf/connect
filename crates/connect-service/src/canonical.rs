@@ -241,16 +241,6 @@ impl CanonicalHandler {
             return Ok(vec![reply(request, "operation.updated", payload)?]);
         }
         if let Some(command) = crate::canonical_sessions::command(request)? {
-            if matches!(&command.action, connect_protocol::session_control::Action::End { .. }) {
-                // Signed commands transfer the unique AuthorizedEnvelope at
-                // handle_replies_body. Only the canonical HTTP route enters here.
-                if authority.is_some() || authorized.is_some() {
-                    return Err(Error::forbidden());
-                }
-                let issuer = caller.as_ref().ok_or_else(Error::forbidden)?;
-                let response = self.http_session_end(request, issuer, command, http_guard).await?;
-                return Ok(vec![response]);
-            }
             let initialization = command.clone();
             let initialization_credential = credential.clone();
             let record = self
@@ -287,7 +277,7 @@ impl CanonicalHandler {
             return Ok(vec![reply(
                 request,
                 "operation.updated",
-                json!({"operation_id":record.operation_id,"state":record.state,"revision":record.revision,"result":record.result}),
+                json!({"operation_id":record.operation_id,"record_id":record.record_id,"command_type":record.command_type,"expected_revision":record.expected_revision,"state":record.state,"revision":record.revision,"result":record.result}),
             )?]);
         }
         if let Some(command) = crate::canonical_transitions::command(request)? {
@@ -467,292 +457,287 @@ impl CanonicalHandler {
         authorized: AuthorizedEnvelope,
     ) -> crate::back_reference::Work<'a, Result<HandlerReplies, DispatchError>> {
         Box::pin(async move {
-        if matches!(
-            authorized.envelope().payload(),
-            Payload::RecordingVconFetch(_)
-        ) {
-            let custody = authorized
-                .authority::<Arc<rvoip_uctp::v2::recording::RecordFetchCustody>>()
-                .ok_or(DispatchError::Authority)?;
-            let base = custody
-                .original_authority()
-                .authority::<crate::StoreInvocationAuthority>()
-                .ok_or(DispatchError::Authority)?;
-            if let Err(error) = self.authorize_with(&authorized, base).await {
-                return HandlerReplies::new(vec![problem(authorized.envelope(), error)?]);
-            }
-            let complete = reply(
-                authorized.envelope(),
-                "ack",
-                json!({"details":{"reply_complete":true}}),
-            )
-            .map_err(|_| DispatchError::Closed)?;
-            let result = rvoip_uctp::v2::recording::RecordFetchHandler
-                .handle(authorized)
-                .await?;
-            return if result.kind() == "error" {
-                HandlerReplies::new(vec![result])
-            } else {
-                HandlerReplies::new(vec![result, complete])
-            };
-        }
-        if matches!(authorized.envelope().payload(), Payload::SessionEnd(_)) {
-            let original = authorized.envelope().clone();
-            let result = async {
-                let credential = self.authorize(&authorized).await?;
-                self.signed_session_end(authorized, credential).await
-            }.await;
-            return match result {
-                Ok(response) => HandlerReplies::new(vec![
-                    response,
-                    reply(&original, "ack", json!({"details":{"reply_complete":true}}))
-                        .map_err(|_| DispatchError::Closed)?,
-                ]),
-                Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
-            };
-        }
-        // This lane transfers the unique signed invocation to the resource
-        // worker. The handler retains only reply correlation/completion, never
-        // a second Arc that would pin the original domain reader over SDP/IO.
-        if authorized.envelope().kind() == "connection.offer"
-            && (authorized.envelope().original()["payload"]
-                .get("replacement_preparation")
-                .is_none()
-                || matches!(
-                    authorized.envelope().original()["payload"]["replacement_preparation"]
-                        ["profile"]
-                        .as_str(),
-                    Some(
-                        "connect-replacement-media-v1"
-                            | "connect-replacement-preparation-v1"
-                            | "connect-replacement-ready-v1"
-                            | "connect-replacement-public-video-ready-v1"
-                            | "connect-replacement-public-video-bridge-ready-v1"
-                    )
-                ))
-        {
-            let original = authorized.envelope().clone();
-            let completion = authorized.offer_completion();
-            let result = async {
-                crate::canonical_native::intent(&original)?;
-                let credential = self.authorize(&authorized).await?;
-                let physical = self.physical.clone().ok_or_else(Error::forbidden)?;
-                let runtime = self
-                    .service
-                    .canonical_runtime
-                    .get()
-                    .ok_or_else(Error::forbidden)?;
-                runtime
-                    .native_offer(Arc::new(authorized), physical, credential)
-                    .await
-            }
-            .await;
-            return match result {
-                Ok(value) if value.answered => completion.finish_answered_offer(),
-                Ok(value) => offer_replay::replies(&original, value.record),
-                // Caller cancellation settles through the original operation. Once
-                // the adapter has written this offer's answer, a second error
-                // on the old request would race the next correlated reply. A
-                // pending candidate consumed by a move still owes its rejection.
-                Err(error) if error.code == "cancelled" => {
-                    match completion.finish_answered_offer() {
-                        Ok(done) => Ok(done),
-                        Err(_) => HandlerReplies::new(vec![problem(&original, error)?]),
-                    }
+            if matches!(
+                authorized.envelope().payload(),
+                Payload::RecordingVconFetch(_)
+            ) {
+                let custody = authorized
+                    .authority::<Arc<rvoip_uctp::v2::recording::RecordFetchCustody>>()
+                    .ok_or(DispatchError::Authority)?;
+                let base = custody
+                    .original_authority()
+                    .authority::<crate::StoreInvocationAuthority>()
+                    .ok_or(DispatchError::Authority)?;
+                if let Err(error) = self.authorize_with(&authorized, base).await {
+                    return HandlerReplies::new(vec![problem(authorized.envelope(), error)?]);
                 }
-                Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
-            };
-        }
-        // Subscription resource preparation consumes the unique original
-        // authorization. Reply correlation alone must not pin its domain reader.
-        if matches!(
-            authorized.envelope().kind(),
-            "stream.subscribe" | "stream.unsubscribe"
-        ) {
-            let original = authorized.envelope().clone();
-            let result = async {
-                crate::canonical_native_streams::intent(&original)?;
-                let credential = self.authorize(&authorized).await?;
-                let physical = self.physical.clone().ok_or_else(Error::forbidden)?;
-                let runtime = self
-                    .service
-                    .canonical_runtime
-                    .get()
-                    .ok_or_else(Error::forbidden)?;
-                runtime
-                    .native_stream(Arc::new(authorized), physical, credential)
-                    .await
-            }
-            .await;
-            return match result {
-                Ok(value) => {
-                    let refusal = if original.kind() == "stream.subscribe"
-                        && value.record.state
-                            == connect_protocol::transitions::OperationState::Failed
-                    {
-                        value
-                            .record
-                            .problem
-                            .as_ref()
-                            .and_then(|p| p["code"].as_str())
-                            .filter(|code| {
-                                matches!(*code, "not-found" | "incompatible-capabilities")
-                            })
-                            .map(|code| Error::new(code, "Subscription selection refused"))
-                    } else {
-                        None
-                    };
-                    let mut payload = json!({"operation_id":value.record.operation_id,"record_id":value.record.record_id,"command_type":value.record.command_type,"expected_revision":value.record.expected_revision,"state":value.record.state,"revision":value.record.revision});
-                    if let Some(result) = value.record.result {
-                        payload["result"] = result;
-                    }
-                    if let Some(problem) = value.record.problem {
-                        payload["problem"] = problem;
-                    }
-                    HandlerReplies::new(vec![
-                        reply(&original, "operation.updated", payload)
-                            .map_err(|_| DispatchError::Closed)?,
-                        if let Some(error) = refusal {
-                            problem(&original, error)?
-                        } else {
-                            reply(&original, "ack", json!({"details":{"reply_complete":true}}))
-                                .map_err(|_| DispatchError::Closed)?
-                        },
-                    ])
-                }
-                Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
-            };
-        }
-        let is_data = matches!(authorized.envelope().payload(), Payload::MessageSend(_))
-            && (authorized.envelope().scope(Scope::Session).is_some()
-                || authorized.envelope().scope(Scope::Connection).is_some());
-        if matches!(
-            authorized.envelope().payload(),
-            Payload::ConnectionOffer(_)
-                | Payload::StreamSubscribe(_)
-                | Payload::StreamUnsubscribe(_)
-                | Payload::ConnectionEnd(_)
-                | Payload::ConnectionUpdate(_)
-                | Payload::CapabilityAdvertise(_)
-                | Payload::DtmfSend(_)
-        ) || is_data
-        {
-            let is_offer = matches!(authorized.envelope().payload(), Payload::ConnectionOffer(_));
-            let a = Arc::new(authorized);
-            let result = async {
-                if is_offer {
-                    crate::canonical_native::intent(a.envelope())?;
-                } else {
-                    if is_data {
-                        crate::canonical_native_data::checkpoint("handler-entered");
-                    }
-                    crate::canonical_native_streams::intent(a.envelope()).inspect_err(|error| {
-                        if is_data {
-                            crate::canonical_native_data::failure("intent-validation", error);
-                        }
-                    })?;
-                }
-
-                let credential = self.authorize(&a).await.inspect_err(|error| {
-                    if is_data {
-                        crate::canonical_native_data::failure("handler-authorization", error);
-                    }
-                })?;
-                let physical = self.physical.clone().ok_or_else(|| {
-                    Error::new(
-                        "unsupported-media-profile",
-                        "Native connection control requires its physical peer",
-                    )
-                })?;
-                let runtime = self
-                    .service
-                    .canonical_runtime
-                    .get()
-                    .ok_or_else(Error::forbidden)?;
-                if is_offer {
-                    runtime.native_offer(a.clone(), physical, credential).await
-                } else if is_data {
-                    runtime.native_data(a.clone(), physical, credential).await
-                } else if a.envelope().kind() == "dtmf.send" {
-                    runtime.native_dtmf(a.clone(), physical, credential).await
-                } else {
-                    runtime.native_stream(a.clone(), physical, credential).await
-                }
-            }
-            .await;
-            return match result {
-                Ok(value) if value.answered => a.finish_answered_offer(),
-                Ok(value) => {
-                    let details =
-                        match crate::canonical_webrtc::ice_ack_details(&self.service.store, &a) {
-                            Ok(details) => details,
-                            Err(error) => {
-                                return HandlerReplies::new(vec![problem(a.envelope(), error)?]);
-                            }
-                        };
-                    let refusal = if a.envelope().kind() == "stream.subscribe"
-                        && value.record.state
-                            == connect_protocol::transitions::OperationState::Failed
-                    {
-                        value
-                            .record
-                            .problem
-                            .as_ref()
-                            .and_then(|p| p["code"].as_str())
-                            .filter(|code| {
-                                matches!(*code, "not-found" | "incompatible-capabilities")
-                            })
-                            .map(|code| Error::new(code, "Subscription selection refused"))
-                    } else {
-                        None
-                    };
-                    let mut payload = json!({"operation_id":value.record.operation_id,"record_id":value.record.record_id,"command_type":value.record.command_type,"expected_revision":value.record.expected_revision,"state":value.record.state,"revision":value.record.revision});
-                    if let Some(result) = value.record.result {
-                        payload["result"] = result;
-                    }
-                    if let Some(problem) = value.record.problem {
-                        payload["problem"] = problem;
-                    }
-                    HandlerReplies::new(vec![
-                        reply(a.envelope(), "operation.updated", payload)
-                            .map_err(|_| DispatchError::Closed)?,
-                        if let Some(error) = refusal {
-                            problem(a.envelope(), error)?
-                        } else {
-                            reply(a.envelope(), "ack", json!({"details":details}))
-                                .map_err(|_| DispatchError::Closed)?
-                        },
-                    ])
-                }
-                Err(error) => HandlerReplies::new(vec![problem(a.envelope(), error)?]),
-            };
-        }
-        let executing = std::time::Instant::now();
-        let mut frames = match self.execute(&authorized).await {
-            Ok(frames) => frames,
-            Err(error) => vec![problem(authorized.envelope(), error)?],
-        };
-        tracing::debug!(target: "connect_service::handoff_timing",
-            command = authorized.envelope().payload().kind(),
-            execute_us = executing.elapsed().as_micros() as u64, "Signed command executed");
-        // A successful application batch always has an explicit terminator.
-        // This is local submission/response completion, never media readiness
-        // or completion of an asynchronous logical operation.
-        if frames
-            .last()
-            .is_some_and(|frame| !matches!(frame.kind(), "ack" | "error"))
-        {
-            frames.push(
-                reply(
+                let complete = reply(
                     authorized.envelope(),
                     "ack",
                     json!({"details":{"reply_complete":true}}),
                 )
-                .map_err(|_| DispatchError::Closed)?,
-            );
-        }
-        HandlerReplies::new(frames)
-    })
+                .map_err(|_| DispatchError::Closed)?;
+                let result = rvoip_uctp::v2::recording::RecordFetchHandler
+                    .handle(authorized)
+                    .await?;
+                return if result.kind() == "error" {
+                    HandlerReplies::new(vec![result])
+                } else {
+                    HandlerReplies::new(vec![result, complete])
+                };
+            }
+            // This lane transfers the unique signed invocation to the resource
+            // worker. The handler retains only reply correlation/completion, never
+            // a second Arc that would pin the original domain reader over SDP/IO.
+            if authorized.envelope().kind() == "connection.offer"
+                && (authorized.envelope().original()["payload"]
+                    .get("replacement_preparation")
+                    .is_none()
+                    || matches!(
+                        authorized.envelope().original()["payload"]["replacement_preparation"]
+                            ["profile"]
+                            .as_str(),
+                        Some(
+                            "connect-replacement-media-v1"
+                                | "connect-replacement-preparation-v1"
+                                | "connect-replacement-ready-v1"
+                                | "connect-replacement-public-video-ready-v1"
+                                | "connect-replacement-public-video-bridge-ready-v1"
+                        )
+                    ))
+            {
+                let original = authorized.envelope().clone();
+                let completion = authorized.offer_completion();
+                let result = async {
+                    crate::canonical_native::intent(&original)?;
+                    let credential = self.authorize(&authorized).await?;
+                    let physical = self.physical.clone().ok_or_else(Error::forbidden)?;
+                    let runtime = self
+                        .service
+                        .canonical_runtime
+                        .get()
+                        .ok_or_else(Error::forbidden)?;
+                    runtime
+                        .native_offer(Arc::new(authorized), physical, credential)
+                        .await
+                }
+                .await;
+                return match result {
+                    Ok(value) if value.answered => completion.finish_answered_offer(),
+                    Ok(value) => offer_replay::replies(&original, value.record),
+                    // Caller cancellation settles through the original operation. Once
+                    // the adapter has written this offer's answer, a second error
+                    // on the old request would race the next correlated reply. A
+                    // pending candidate consumed by a move still owes its rejection.
+                    Err(error) if error.code == "cancelled" => {
+                        match completion.finish_answered_offer() {
+                            Ok(done) => Ok(done),
+                            Err(_) => HandlerReplies::new(vec![problem(&original, error)?]),
+                        }
+                    }
+                    Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
+                };
+            }
+            // Subscription resource preparation consumes the unique original
+            // authorization. Reply correlation alone must not pin its domain reader.
+            if matches!(
+                authorized.envelope().kind(),
+                "stream.subscribe" | "stream.unsubscribe"
+            ) {
+                let original = authorized.envelope().clone();
+                let result = async {
+                    crate::canonical_native_streams::intent(&original)?;
+                    let credential = self.authorize(&authorized).await?;
+                    let physical = self.physical.clone().ok_or_else(Error::forbidden)?;
+                    let runtime = self
+                        .service
+                        .canonical_runtime
+                        .get()
+                        .ok_or_else(Error::forbidden)?;
+                    runtime
+                        .native_stream(Arc::new(authorized), physical, credential)
+                        .await
+                }
+                .await;
+                return match result {
+                    Ok(value) => {
+                        let refusal = if original.kind() == "stream.subscribe"
+                            && value.record.state
+                                == connect_protocol::transitions::OperationState::Failed
+                        {
+                            value
+                                .record
+                                .problem
+                                .as_ref()
+                                .and_then(|p| p["code"].as_str())
+                                .filter(|code| {
+                                    matches!(*code, "not-found" | "incompatible-capabilities")
+                                })
+                                .map(|code| Error::new(code, "Subscription selection refused"))
+                        } else {
+                            None
+                        };
+                        let mut payload = json!({"operation_id":value.record.operation_id,"record_id":value.record.record_id,"command_type":value.record.command_type,"expected_revision":value.record.expected_revision,"state":value.record.state,"revision":value.record.revision});
+                        if let Some(result) = value.record.result {
+                            payload["result"] = result;
+                        }
+                        if let Some(problem) = value.record.problem {
+                            payload["problem"] = problem;
+                        }
+                        HandlerReplies::new(vec![
+                            reply(&original, "operation.updated", payload)
+                                .map_err(|_| DispatchError::Closed)?,
+                            if let Some(error) = refusal {
+                                problem(&original, error)?
+                            } else {
+                                reply(&original, "ack", json!({"details":{"reply_complete":true}}))
+                                    .map_err(|_| DispatchError::Closed)?
+                            },
+                        ])
+                    }
+                    Err(error) => HandlerReplies::new(vec![problem(&original, error)?]),
+                };
+            }
+            let is_data = matches!(authorized.envelope().payload(), Payload::MessageSend(_))
+                && (authorized.envelope().scope(Scope::Session).is_some()
+                    || authorized.envelope().scope(Scope::Connection).is_some());
+            if matches!(
+                authorized.envelope().payload(),
+                Payload::ConnectionOffer(_)
+                    | Payload::StreamSubscribe(_)
+                    | Payload::StreamUnsubscribe(_)
+                    | Payload::ConnectionEnd(_)
+                    | Payload::ConnectionUpdate(_)
+                    | Payload::CapabilityAdvertise(_)
+                    | Payload::DtmfSend(_)
+            ) || is_data
+            {
+                let is_offer =
+                    matches!(authorized.envelope().payload(), Payload::ConnectionOffer(_));
+                let a = Arc::new(authorized);
+                let result = async {
+                    if is_offer {
+                        crate::canonical_native::intent(a.envelope())?;
+                    } else {
+                        if is_data {
+                            crate::canonical_native_data::checkpoint("handler-entered");
+                        }
+                        crate::canonical_native_streams::intent(a.envelope()).inspect_err(
+                            |error| {
+                                if is_data {
+                                    crate::canonical_native_data::failure(
+                                        "intent-validation",
+                                        error,
+                                    );
+                                }
+                            },
+                        )?;
+                    }
+
+                    let credential = self.authorize(&a).await.inspect_err(|error| {
+                        if is_data {
+                            crate::canonical_native_data::failure("handler-authorization", error);
+                        }
+                    })?;
+                    let physical = self.physical.clone().ok_or_else(|| {
+                        Error::new(
+                            "unsupported-media-profile",
+                            "Native connection control requires its physical peer",
+                        )
+                    })?;
+                    let runtime = self
+                        .service
+                        .canonical_runtime
+                        .get()
+                        .ok_or_else(Error::forbidden)?;
+                    if is_offer {
+                        runtime.native_offer(a.clone(), physical, credential).await
+                    } else if is_data {
+                        runtime.native_data(a.clone(), physical, credential).await
+                    } else if a.envelope().kind() == "dtmf.send" {
+                        runtime.native_dtmf(a.clone(), physical, credential).await
+                    } else {
+                        runtime.native_stream(a.clone(), physical, credential).await
+                    }
+                }
+                .await;
+                return match result {
+                    Ok(value) if value.answered => a.finish_answered_offer(),
+                    Ok(value) => {
+                        let details =
+                            match crate::canonical_webrtc::ice_ack_details(&self.service.store, &a)
+                            {
+                                Ok(details) => details,
+                                Err(error) => {
+                                    return HandlerReplies::new(vec![problem(
+                                        a.envelope(),
+                                        error,
+                                    )?]);
+                                }
+                            };
+                        let refusal = if a.envelope().kind() == "stream.subscribe"
+                            && value.record.state
+                                == connect_protocol::transitions::OperationState::Failed
+                        {
+                            value
+                                .record
+                                .problem
+                                .as_ref()
+                                .and_then(|p| p["code"].as_str())
+                                .filter(|code| {
+                                    matches!(*code, "not-found" | "incompatible-capabilities")
+                                })
+                                .map(|code| Error::new(code, "Subscription selection refused"))
+                        } else {
+                            None
+                        };
+                        let mut payload = json!({"operation_id":value.record.operation_id,"record_id":value.record.record_id,"command_type":value.record.command_type,"expected_revision":value.record.expected_revision,"state":value.record.state,"revision":value.record.revision});
+                        if let Some(result) = value.record.result {
+                            payload["result"] = result;
+                        }
+                        if let Some(problem) = value.record.problem {
+                            payload["problem"] = problem;
+                        }
+                        HandlerReplies::new(vec![
+                            reply(a.envelope(), "operation.updated", payload)
+                                .map_err(|_| DispatchError::Closed)?,
+                            if let Some(error) = refusal {
+                                problem(a.envelope(), error)?
+                            } else {
+                                reply(a.envelope(), "ack", json!({"details":details}))
+                                    .map_err(|_| DispatchError::Closed)?
+                            },
+                        ])
+                    }
+                    Err(error) => HandlerReplies::new(vec![problem(a.envelope(), error)?]),
+                };
+            }
+            let executing = std::time::Instant::now();
+            let mut frames = match self.execute(&authorized).await {
+                Ok(frames) => frames,
+                Err(error) => vec![problem(authorized.envelope(), error)?],
+            };
+            tracing::debug!(target: "connect_service::handoff_timing",
+            command = authorized.envelope().payload().kind(),
+            execute_us = executing.elapsed().as_micros() as u64, "Signed command executed");
+            // A successful application batch always has an explicit terminator.
+            // This is local submission/response completion, never media readiness
+            // or completion of an asynchronous logical operation.
+            if frames
+                .last()
+                .is_some_and(|frame| !matches!(frame.kind(), "ack" | "error"))
+            {
+                frames.push(
+                    reply(
+                        authorized.envelope(),
+                        "ack",
+                        json!({"details":{"reply_complete":true}}),
+                    )
+                    .map_err(|_| DispatchError::Closed)?,
+                );
+            }
+            HandlerReplies::new(frames)
+        })
     }
 }
 impl CanonicalHandler {
@@ -764,81 +749,86 @@ impl CanonicalHandler {
         held: &'a rvoip_uctp::v2::auth_dispatch::AuthorityLease,
     ) -> crate::back_reference::Work<'a, Result<(), DispatchError>> {
         Box::pin(async move {
-        if !held.current() {
-            return Err(DispatchError::Authority);
-        }
-        let authority = held
-            .authority::<crate::StoreInvocationAuthority>()
-            .ok_or(DispatchError::Authority)?;
-        let proof = authority
-            .peer_guard()
-            .filter(|p| p.current())
-            .ok_or(DispatchError::Authority)?;
-        if credential.token_id.as_deref() != Some(authority.binding().credential_id())
-            || credential.principal.subject != proof.key.identity_id
-            || device.id.as_str() != proof.key.device_id
-        {
-            return Err(DispatchError::Authority);
-        }
-        crate::canonical_enrollment::admit(
-            self.service.store.clone(),
-            self.physical.as_ref(),
-            authority,
-        )
-        .await
-        .map_err(|_| DispatchError::Authority)?;
-        if let Some(physical) = &self.physical {
-            let capabilities = envelope.original()["payload"].get("capabilities");
-            physical.negotiated_receipts.admit(
-                envelope.kind(),
-                capabilities.is_some(),
-                capabilities
-                    .and_then(|c| c["handoff_profiles"].as_array())
-                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/receiver-overlap/2")),
-                self.supports_publication_receipts(),
-            )?;
-        }
-        Ok(())
-    })
+            if !held.current() {
+                return Err(DispatchError::Authority);
+            }
+            let authority = held
+                .authority::<crate::StoreInvocationAuthority>()
+                .ok_or(DispatchError::Authority)?;
+            let proof = authority
+                .peer_guard()
+                .filter(|p| p.current())
+                .ok_or(DispatchError::Authority)?;
+            if credential.token_id.as_deref() != Some(authority.binding().credential_id())
+                || credential.principal.subject != proof.key.identity_id
+                || device.id.as_str() != proof.key.device_id
+            {
+                return Err(DispatchError::Authority);
+            }
+            crate::canonical_enrollment::admit(
+                self.service.store.clone(),
+                self.physical.as_ref(),
+                authority,
+            )
+            .await
+            .map_err(|_| DispatchError::Authority)?;
+            if let Some(physical) = &self.physical {
+                let capabilities = envelope.original()["payload"].get("capabilities");
+                physical.negotiated_receipts.admit(
+                    envelope.kind(),
+                    capabilities.is_some(),
+                    capabilities
+                        .and_then(|c| c["handoff_profiles"].as_array())
+                        .is_some_and(|profiles| {
+                            profiles.iter().any(|p| p == "connect/receiver-overlap/2")
+                        }),
+                    self.supports_publication_receipts(),
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 impl CanonicalHandler {
     fn next_delivery_body<'a>(
         &'a self,
-    ) -> crate::back_reference::Work<'a, Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError>> {
+    ) -> crate::back_reference::Work<
+        'a,
+        Result<rvoip_uctp::v2::auth_dispatch::HandlerDelivery, DispatchError>,
+    > {
         Box::pin(async move {
-        let subscription = async {
-            match &self.subscriptions {
-                Some(subscriptions) => subscriptions.next(&self.service).await,
-                None => std::future::pending().await,
-            }
-        };
-        let lifecycle = async {
-            match &self.physical {
-                Some(physical) => physical.lifecycle.next_delivery().await,
-                None => std::future::pending().await,
-            }
-        };
-        let capabilities = async {
-            match (&self.physical, self.service.canonical_runtime.get()) {
-                (Some(physical), Some(runtime)) => physical.capabilities.next(runtime).await,
-                _ => std::future::pending().await,
-            }
-        };
-        let reconciliations = async {
-            match (&self.physical, self.service.canonical_runtime.get()) {
-                (Some(physical), Some(runtime)) => physical.reconciliations.next(runtime).await,
-                _ => std::future::pending().await,
-            }
-        };
-        let dtmf = async {
-            match &self.physical {
-                Some(physical) => physical.dtmf.next_delivery().await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! { result=subscription=>result, result=lifecycle=>result, result=capabilities=>result, result=reconciliations=>result, result=dtmf=>result }
-    })
+            let subscription = async {
+                match &self.subscriptions {
+                    Some(subscriptions) => subscriptions.next(&self.service).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let lifecycle = async {
+                match &self.physical {
+                    Some(physical) => physical.lifecycle.next_delivery().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let capabilities = async {
+                match (&self.physical, self.service.canonical_runtime.get()) {
+                    (Some(physical), Some(runtime)) => physical.capabilities.next(runtime).await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let reconciliations = async {
+                match (&self.physical, self.service.canonical_runtime.get()) {
+                    (Some(physical), Some(runtime)) => physical.reconciliations.next(runtime).await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let dtmf = async {
+                match &self.physical {
+                    Some(physical) => physical.dtmf.next_delivery().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! { result=subscription=>result, result=lifecycle=>result, result=capabilities=>result, result=reconciliations=>result, result=dtmf=>result }
+        })
     }
 }
 #[async_trait]
@@ -852,7 +842,9 @@ impl AuthenticatedHandler for CanonicalHandler {
     }
 
     fn supports_publication_receipts(&self) -> bool {
-        self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
+        self.physical
+            .as_ref()
+            .is_some_and(|p| p.binding.transport() == rvoip_core::Transport::WebSocket)
     }
     fn supports_receiver_overlap(&self) -> bool {
         self.supports_publication_receipts()
@@ -864,7 +856,8 @@ impl AuthenticatedHandler for CanonicalHandler {
         envelope: &Envelope,
         held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
     ) -> Result<(), DispatchError> {
-        self.admit_peer_body(credential, device, envelope, held).await
+        self.admit_peer_body(credential, device, envelope, held)
+            .await
     }
     async fn next_delivery(
         &self,

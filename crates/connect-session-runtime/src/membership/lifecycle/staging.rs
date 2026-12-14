@@ -4,16 +4,29 @@
 use super::*;
 use crate::SlotRef;
 
+mod media;
 mod proposal;
 
 #[derive(Clone, Debug)]
 pub enum MembershipAction {
+    /// A confirmed movement from the authenticated media owner. This
+    /// records an effect and cannot originate from a public Session command.
+    ConfirmTopology {
+        handoff: Option<(ParticipantId, u64, Role, ParticipantId, u64, bool)>,
+    },
     Open {
         creator: Grant,
         invited: Vec<Grant>,
     },
     Invite {
         invited: Vec<Grant>,
+    },
+    End {
+        reason_code: u16,
+        reason: String,
+    },
+    Parameters {
+        codec: bool,
     },
     Accept,
     Reject {
@@ -107,6 +120,9 @@ struct Proposal {
     stamp: MembershipStamp,
     roster: SessionMembership,
     decision: Box<Decision>,
+    end_fence: Option<Arc<()>>,
+    end_confirmed: bool,
+    retryable: bool,
     submitted: bool,
     revoked: bool,
 }
@@ -176,6 +192,49 @@ impl Owner {
         if now >= request.deadline {
             return Err(Refusal::Unavailable);
         }
+        if let Some(old) = self.pending.as_mut().filter(|old| old.end_fence.is_some()) {
+            // Reissue custody, never the physical operation. Only the same
+            // authenticated original with proven rollback may resume a join.
+            if old.stamp.issuer() != &request.actor.identity
+                || old.stamp.original().id != request.original.id
+            {
+                return Err(Refusal::Ended);
+            }
+            if old.stamp.original() != &request.original
+                || !matches!(request.action, MembershipAction::End { .. })
+            {
+                return Err(Refusal::Conflict);
+            }
+            if !old.retryable || !old.end_confirmed || old.submitted || slot != old.stamp.slot() {
+                return Err(Refusal::Unavailable);
+            }
+            old.check_base(session)?;
+            if !self.live.actor(&request.actor).is_some_and(|id| {
+                self.live.state_of(id) == Some(PresenceState::Accepted)
+                    || self.live.is_manager(&request.actor)
+            }) {
+                return Err(Refusal::Forbidden);
+            }
+            let intent = old
+                .decision
+                .intent
+                .as_ref()
+                .ok_or(Refusal::WrongState)?
+                .clone();
+            if request.expected != Some(intent.base_revision) {
+                return Err(Refusal::StaleRevision);
+            }
+            let stamp = MembershipStamp(Arc::new(Ticket {
+                slot,
+                deadline: request.deadline,
+                issuer: request.actor.identity,
+                original: request.original,
+                audience: old.stamp.audience().to_vec(),
+            }));
+            old.stamp = stamp.clone();
+            old.retryable = false;
+            return Ok(MembershipStage::Write { stamp, intent });
+        }
         if let Some(old) = &self.pending {
             if old.submitted || now < old.stamp.deadline() {
                 if old.stamp.issuer() == &request.actor.identity
@@ -216,6 +275,9 @@ impl Owner {
             stamp: stamp.clone(),
             roster,
             decision,
+            end_fence: None,
+            end_confirmed: false,
+            retryable: false,
             submitted: false,
             revoked: false,
         });
@@ -236,7 +298,10 @@ impl Owner {
         authorized: bool,
     ) -> Result<(), Refusal> {
         let proposal = self.exact(stamp)?;
-        if proposal.submitted {
+        if proposal.submitted
+            || proposal.retryable
+            || (proposal.end_fence.is_some() && !proposal.end_confirmed)
+        {
             return Err(Refusal::Conflict);
         }
         let checked = if !authorized || proposal.revoked {
@@ -247,7 +312,11 @@ impl Owner {
             proposal.check_base(session)
         };
         if checked.is_err() {
-            self.pending = None;
+            if proposal.end_confirmed {
+                proposal.retryable = true;
+            } else {
+                self.pending = None;
+            }
             return checked;
         }
         proposal.submitted = true;
@@ -262,7 +331,12 @@ impl Owner {
     ) -> Result<Option<Decision>, Refusal> {
         let pending = self.exact(stamp)?;
         if result == MembershipWrite::RolledBack {
-            self.pending = None;
+            if pending.end_confirmed {
+                pending.submitted = false;
+                pending.retryable = true;
+            } else {
+                self.pending = None;
+            }
             return Ok(None);
         }
         if !pending.submitted {

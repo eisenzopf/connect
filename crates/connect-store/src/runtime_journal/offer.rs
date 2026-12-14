@@ -90,7 +90,10 @@ pub(crate) fn visible(
     let Some(command) = data["command_type"].as_str().filter(|s| scoped_command(s)) else {
         return Ok(false);
     };
-    if !actor.permits("operation.get") || !actor.permits(permission(command)) || data[MARKER] != true {
+    if !actor.permits("operation.get")
+        || !actor.permits(permission(command))
+        || data[MARKER] != true
+    {
         return Ok(false);
     }
     let text = |field: &str| {
@@ -212,7 +215,7 @@ impl Acceptance<'_> {
         if matches!(
             self.command,
             "stream.subscribe" | "stream.unsubscribe" | "stream.reconcile" | "capability.advertise"
-        ) && !publisher_epochs(c, conversation, session, &original, &raw)?
+        ) && !publisher_epochs(c, conversation, session, &original)?
         {
             return Ok(false);
         }
@@ -243,62 +246,34 @@ impl Acceptance<'_> {
 
 mod control;
 
-/// Cold status and event reads check the whole captured publisher ceiling
-/// in one bounded join. An identity rejoining with a new epoch does not count.
-fn publisher_epochs(
-    c: &Connection,
-    cid: &str,
-    sid: &str,
-    event: &Value,
-    raw: &str,
-) -> Result<bool> {
-    let Some(epochs) = event["control_memberships"].as_array() else {
+/// Cold status checks the complete captured publisher ceiling in a single
+/// confirmed roster generation. A later epoch cannot stand in for the original.
+fn publisher_epochs(c: &Connection, cid: &str, sid: &str, event: &Value) -> Result<bool> {
+    let (Some(epochs), Some(names)) = (
+        event["control_memberships"].as_array(),
+        event["offer_subjects"].as_array(),
+    ) else {
         return Ok(false);
     };
-    let Some(names) = event["offer_subjects"].as_array() else {
-        return Ok(false);
-    };
-    if epochs.is_empty()
-        || epochs.len() != names.len()
-        || epochs.len() > 256
-        || epochs.iter().any(|entry| {
-            entry.as_array().is_none_or(|pair| {
-                pair.len() != 2
-                    || pair[0]
-                        .as_str()
-                        .is_none_or(|id| id.is_empty() || id.len() > 256)
-                    || pair[1]
-                        .as_u64()
-                        .is_none_or(|epoch| epoch == 0 || epoch > i64::MAX as u64)
-            })
-        })
-    {
+    if epochs.is_empty() || epochs.len() != names.len() || epochs.len() > 256 {
         return Ok(false);
     }
-    let mut command=c.prepare_cached(
-        "SELECT j.key,p.identity_id,p.participant_id,p.membership_epoch
-         FROM json_each(?1,'$.control_memberships') j
-         JOIN participants p ON p.participant_id=json_extract(j.value,'$[0]') AND p.conversation_id=?2 AND p.active=1
-         JOIN resource_audiences a ON a.kind='session' AND a.id=?3 AND a.conversation_id=?2
-           AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch
-         JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0"
-    ).map_err(|_|Error::storage())?;
-    let mut rows = command
-        .query(params![raw, cid, sid])
-        .map_err(|_| Error::storage())?;
-    let mut seen = vec![false; epochs.len()];
-    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-        let at: usize = row.get(0).map_err(|_| Error::storage())?;
-        let Some(false) = seen.get(at) else {
+    let mut publishers = Vec::with_capacity(epochs.len());
+    for (pair, identity) in epochs.iter().zip(names) {
+        let Some([participant, epoch]) = pair.as_array().map(Vec::as_slice) else {
             return Ok(false);
         };
-        let name: String = row.get(1).map_err(|_| Error::storage())?;
-        let member: String = row.get(2).map_err(|_| Error::storage())?;
-        let epoch: u64 = row.get(3).map_err(|_| Error::storage())?;
-        if names[at] != name || epochs[at] != serde_json::json!([member, epoch]) {
+        let (Some(pid), Some(epoch), Some(identity)) =
+            (participant.as_str(), epoch.as_u64(), identity.as_str())
+        else {
+            return Ok(false);
+        };
+        if pid.is_empty() || pid.len() > 256 || epoch == 0 || epoch > i64::MAX as u64 {
             return Ok(false);
         }
-        seen[at] = true;
+        publishers.push((pid, epoch, identity));
     }
-    Ok(seen.into_iter().all(|v| v))
+    crate::audience::session_runtime(c)?
+        .memberships
+        .matches_original(cid, sid, &publishers)
 }

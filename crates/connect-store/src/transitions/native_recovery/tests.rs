@@ -2,6 +2,21 @@
 use super::*;
 use rusqlite::{Connection, Params, StatementStatus};
 
+mod reconcile;
+
+pub(super) const BATCHES: &str = "SELECT b.operation_record_id
+    FROM session_codec_batches b CROSS JOIN operations o ON o.record_id=b.operation_record_id
+    WHERE o.state IN ('accepted','preparing')
+       OR (o.state='unknown' AND (
+           NOT EXISTS (SELECT 1 FROM session_codec_targets t
+                       WHERE t.batch_record_id=b.operation_record_id AND t.state='unknown')
+           OR EXISTS (SELECT 1 FROM session_codec_targets t
+                      LEFT JOIN operations child ON child.record_id=t.native_operation_record_id
+                      WHERE t.batch_record_id=b.operation_record_id
+                        AND (t.state IN ('queued','preparing')
+                             OR (t.state='unknown' AND child.state IN ('completed','failed','cancelled'))))))
+    ORDER BY CASE WHEN o.state='unknown' THEN 1 ELSE 0 END,o.rowid LIMIT ?1";
+
 fn measure(db: &Connection, sql: &str, params: impl Params, wanted: &[&str]) -> (i32, i32) {
     let mut statement = db.prepare(sql).unwrap();
     let ids = statement

@@ -97,6 +97,14 @@ impl Store {
         mode: PeerAdmissionMode,
         replacement: Option<runtime_replacement::Subject<'_>>,
     ) -> Result<PeerAuthorityGuard> {
+        if replacement.is_none()
+            && matches!(
+                &request.command,
+                PeerCommand::SessionControl(_) | PeerCommand::RuntimeSessionDelivery { .. }
+            )
+        {
+            return self.runtime_session_peer(request, wait, None);
+        }
         let replacement_resource = replacement.is_none()
             && matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if matches!(intent.offer["replacement_preparation"]["profile"].as_str(),
@@ -121,6 +129,7 @@ impl Store {
                 true,
                 replacement,
                 matches!(mode, PeerAdmissionMode::SessionOffer),
+                None,
             )?;
             if replacement_resource {
                 let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
@@ -359,9 +368,6 @@ impl Store {
                     native_member,
                     membership,
                     credential_sources.pin(&owner, expires_at)?,
-                    // The exact recipient scopes are held and rechecked above.
-                    // Read the immutable result only in this final interval.
-                    crate::session_invitations::cancellations::admission(tx, &request.command)?,
                 )))
             })?;
             let Some((
@@ -372,7 +378,6 @@ impl Store {
                 native_member,
                 membership,
                 credential_witness,
-                invitation_cancellation,
             )) = admitted
             else {
                 drop(guard);
@@ -409,7 +414,7 @@ impl Store {
                 &guard,
             )?;
             let proof = PeerAuthorityGuard {
-                invitation_cancellation,
+                session_admission: None,
                 offer_issuer: connection_projection::Issuer::capture(
                     request,
                     &metadata,
@@ -466,4 +471,28 @@ fn observe_peer_read_admission<T>(
             command, stage, elapsed_us, code, "Peer read admission stage");
     }
     result
+}
+
+pub(super) fn session_credentials(
+    store: &Store,
+    c: &Connection,
+    request: &PeerAuthorityRequest,
+    context: &session_admission::Context<'_>,
+    owner: &Arc<InstallationOwnership>,
+    guard: &AuthorityGuardSet,
+) -> Result<(
+    CredentialMetadata,
+    PeerSigningKey,
+    i64,
+    RuntimeCredentialWitness,
+)> {
+    let checked = checked_for_admission(store, c, request, false, None, false, Some(context))?;
+    if !store.authority_covers(guard, &checked.scopes) || !context.directory.current() {
+        return Err(Error::forbidden());
+    }
+    let witness = checked
+        .credential_sources
+        .pin(owner, checked.expires_at)?
+        .ok_or_else(Error::forbidden)?;
+    Ok((checked.metadata, checked.key, checked.expires_at, witness))
 }

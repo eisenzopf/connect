@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 83,
+  "revision": 84,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-14",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -961,7 +961,7 @@
     },
     {
       "path": "connect-session-runtime-proposal.md",
-      "sha256": "2338cd05dc688788f656f6b2b97d8fbae35540dca6c607967c2ae1805e4473f2"
+      "sha256": "dd88651ccf1af99396241090c4f083025169b0bfde8785f844468606c19cf283"
     },
     {
       "path": "connect-session-runtime-proposal.html",
@@ -10707,7 +10707,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Rust membership transactions and restart recovery pass on a fresh journal-only Session database. Ordinary signed and HTTP Session commands still use legacy Store tables. The integration branch includes Claude’s work. Main has not advanced.",
+  "implementation_status": "Signed and HTTP Session commands use the Rust owner on the local integration branch. Schema 155 removes 18 old Session tables. The structural checks cover the bootstrap and transaction map. Behavioral debugging, requalification and integration to main remain open.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -13575,15 +13575,27 @@
             "local_evidence_sha256": {
               "resume/signed-check6.log": "32e1afe091fc90d49f7ac9340463d66e7f8d1c18603aaa6923f4e48cd058c2ce"
             }
+          },
+          {
+            "checkpoint": "dec14-server-cutover",
+            "base_commit": "0ede3a72a921082e2774e32c4bec7daecc12a1d4",
+            "scope": "Signed and HTTP Session commands, authority, physical end, journal recovery and schema 155",
+            "observed": "Compiled the event inbox and four provisioning queries. Checked fresh bootstrap and 14 source bindings for 148 registered tables, 27 transactions, 70 UCTP types, 29 HTTP pairs and 234 YAML rules. Eighteen former Session tables are absent. Cargo checked the production server library and binary, plus the Store and Session runtime libraries with test support. The repository formatting check reports differences only outside the changed files. No behavioral tests or matrix ran for this checkpoint.",
+            "local_evidence_sha256": {
+              "resume/schema155.log": "1b02ac318021a4705bf241d88dbdf5b7c766b873e912dd659e0c511c33227f2d",
+              "resume/server155.log": "53579f14cff98af6606b8df0ab9356e28fcf2fdf0f74d4a0a67066b9863442d6",
+              "resume/store155.log": "3e07f7614023d60d44cd4cac25c62ab7498911b42888cdfa899a6855784b8b9c",
+              "resume/format155.log": "b30550e12839ef5695f01dba0758a88a6d0c96d5b3e994de7ea4608dcf22efc3"
+            }
           }
         ],
         "open": [
           "Verify changed end and original signed retry, sibling teardown, receiver-only adoption, broad movement and subscription checks. Recheck the shutdown panic and intermittent data invalidation in their original scopes.",
-          "Finish the ordinary invitation response and membership switches under current authorization. Keep cold receipt recovery distinct from the live owner. Recheck command coverage in the latest service and compiled CLI.",
-          "Legacy library SessionEnd is separate. Complete its service binding and remove replaced Store writers with their tests once the affected behavior is verified.",
+          "Check signed and HTTP admission, invitation replies, membership updates, actor ceilings and cold command replay through the server and CLI.",
+          "Exercise explicit end across live and absent Core rooms, credential revocation, physical worker retirement, lost receipts and restart.",
           "Resolve signed audio, quality, ACK ordering, codec and stale selection failures. Keep existing decoder thresholds, exact test IDs and the runtime drop panic visible.",
-          "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
-          "Complete the server and library paths and measure realistic resource and media load. No full G6-058 matrix run is authorized."
+          "Verify lifecycle deadlines, reverse-grant withdrawals, original invitation receipts and ordered restart with a fresh schema 155 installation. Port fixtures that wrote retired rows.",
+          "Measure per-append writes including triggers, VM steps and elapsed time under realistic media load. Keep connection, provisioning, provider and record costs separate. No full G6-058 matrix run is authorized."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

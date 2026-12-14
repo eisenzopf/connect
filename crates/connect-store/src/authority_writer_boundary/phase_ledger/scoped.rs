@@ -27,10 +27,8 @@ pub(crate) enum Table {
     TelephoneReplacementResources,
     TelephoneRoutePublications,
     TelephoneConnectionLifetimes,
-    SessionReconnectBoundaries,
     Connections,
     Offers,
-    Sessions,
     NativeConnectionLifetimes,
     NativeReplacementLifetimes,
     Audiences,
@@ -46,10 +44,8 @@ impl Table {
             "telephone_replacement_resources" => Some(Self::TelephoneReplacementResources),
             "telephone_route_publications" => Some(Self::TelephoneRoutePublications),
             "telephone_connection_lifetimes" => Some(Self::TelephoneConnectionLifetimes),
-            "session_reconnect_boundaries" => Some(Self::SessionReconnectBoundaries),
             "connections" => Some(Self::Connections),
             "connection_offers" => Some(Self::Offers),
-            "sessions" => Some(Self::Sessions),
             "native_connection_lifetimes" => Some(Self::NativeConnectionLifetimes),
             "native_replacement_lifetimes" => Some(Self::NativeReplacementLifetimes),
             "native_replacement_audiences" => Some(Self::Audiences),
@@ -66,10 +62,8 @@ impl Table {
             Self::TelephoneReplacementResources => "telephone_replacement_resources",
             Self::TelephoneRoutePublications => "telephone_route_publications",
             Self::TelephoneConnectionLifetimes => "telephone_connection_lifetimes",
-            Self::SessionReconnectBoundaries => "session_reconnect_boundaries",
             Self::Connections => "connections",
             Self::Offers => "connection_offers",
-            Self::Sessions => "sessions",
             Self::NativeConnectionLifetimes => "native_connection_lifetimes",
             Self::NativeReplacementLifetimes => "native_replacement_lifetimes",
             Self::Audiences => "native_replacement_audiences",
@@ -154,12 +148,6 @@ impl Table {
             ],
             Self::TelephoneRoutePublications => &["operation_record_id", "result_json"],
             Self::TelephoneConnectionLifetimes => Self::NativeConnectionLifetimes.columns(),
-            Self::SessionReconnectBoundaries => &[
-                "session_id",
-                "grace_seconds",
-                "lost_at_millis",
-                "deadline_millis",
-            ],
             Self::Connections => &[
                 "id",
                 "session_id",
@@ -183,21 +171,6 @@ impl Table {
                 "credential_id",
                 "offer_json",
                 "created_at",
-            ],
-            Self::Sessions => &[
-                "id",
-                "conversation_id",
-                "initiator_id",
-                "participant_id",
-                "state",
-                "media",
-                "created_at",
-                "updated_at",
-                "ended_reason",
-                "topology_revision",
-                "audience_mode",
-                "state_revision",
-                "terminal_reason_code",
             ],
             Self::NativeConnectionLifetimes => &[
                 "operation_record_id",
@@ -241,10 +214,8 @@ impl Table {
             | Self::TelephoneReplacementResources
             | Self::TelephoneRoutePublications
             | Self::TelephoneConnectionLifetimes => &["operation_record_id"],
-            Self::SessionReconnectBoundaries => &["session_id"],
             Self::Connections => &["id"],
             Self::Offers => &["connection_id"],
-            Self::Sessions => &["id"],
             Self::NativeConnectionLifetimes => &["operation_record_id"],
             Self::NativeReplacementLifetimes => &["operation_record_id"],
         }
@@ -545,6 +516,28 @@ fn integer(row: &Row, column: &str) -> Result<i64> {
         _ => Err(Error::forbidden()),
     }
 }
+/// The operation and its physical source must identify the same live
+/// owner and tenant. The guarded topology append checks this base again.
+fn next_topology(c: &Connection, root: &Row, source: &Row, cid: &str, sid: &str) -> Result<u64> {
+    let tenant = text(root, "tenant_id")?;
+    if text(root, "conversation_id")? != cid
+        || text(root, "session_id")? != sid
+        || text(root, "connection_id")? != text(source, "id")?
+        || text(source, "session_id")? != sid
+        || text(source, "tenant_id")? != tenant
+    {
+        return Err(Error::forbidden());
+    }
+    let owner = crate::audience::session_runtime(c)?;
+    let pid = text(source, "participant_id")?;
+    let epoch =
+        u64::try_from(integer(source, "membership_epoch")?).map_err(|_| Error::forbidden())?;
+    let identity = text(source, "identity_id")?;
+    owner
+        .memberships
+        .next_topology(cid, sid, tenant, pid, epoch, identity)
+}
+
 fn changed_only(old: &Row, new: &Row, allowed: &[&str]) -> bool {
     old.table == new.table
         && old
@@ -707,8 +700,7 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
         | Table::TelephoneReplacementResources
         | Table::TelephoneReplacementCommits
         | Table::TelephoneRoutePublications
-        | Table::TelephoneConnectionLifetimes
-        | Table::SessionReconnectBoundaries => return Err(Error::forbidden()),
+        | Table::TelephoneConnectionLifetimes => return Err(Error::forbidden()),
         Table::Operations => {
             if text(row, "record_id")? != p.key.record {
                 return Err(fail());
@@ -838,15 +830,6 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
                 "created_at",
             ]
         }
-        Table::Sessions => {
-            if p.purpose != Purpose::FinalReady
-                || text(row, "id")? != f.session
-                || text(row, "conversation_id")? != f.conversation
-            {
-                return Err(fail());
-            }
-            vec!["topology_revision", "updated_at"]
-        }
         Table::NativeConnectionLifetimes => {
             if !owned_connection(text(row, "connection_id")?) {
                 return Err(fail());
@@ -879,15 +862,6 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
             return Err(fail());
         }
         match t.table {
-            Table::Sessions => {
-                if integer(row, "topology_revision")?
-                    != integer(old, "topology_revision")?
-                        .checked_add(1)
-                        .ok_or_else(fail)?
-                {
-                    return Err(fail());
-                }
-            }
             Table::Connections if owned_connection(text(row, "id")?) => {
                 let retiring = text(row, "id")? == p.source;
                 if retiring {

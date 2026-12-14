@@ -199,14 +199,12 @@ fn facts(
         return Err(Error::forbidden());
     }
     crate::session_gateways::destination(&transport, &address, policy)?;
-    let media: String = c
-        .query_row(
-            "SELECT media FROM sessions WHERE id=?1 AND conversation_id=?2",
-            params![origin.request.session_id, origin.request.conversation_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if serde_json::from_str::<Vec<String>>(&media).map_err(|_| Error::storage())? != ["audio"] {
+    let view = crate::runtime_membership::adapters::ready(
+        c,
+        &origin.request.conversation_id,
+        &origin.request.session_id,
+    )?;
+    if view.session.media != ["audio"] {
         return Err(Error::new(
             "unsupported-media-profile",
             "Private SIP preparation requires an audio-only Session",
@@ -216,7 +214,13 @@ fn facts(
     for pid in private_participants {
         let (identity,epoch):(String,u64)=c.query_row("SELECT identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record,pid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
         let current = crate::audience::member(c, &identity, &origin.request.conversation_id, true)?;
-        let present:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![origin.request.session_id,pid,epoch], |r|r.get(0))?;
+        let present = crate::runtime_membership::adapters::present(
+            c,
+            &origin.request.session_id,
+            pid,
+            epoch,
+        )?
+        .is_some_and(|m| m.identity == identity);
         if current.participant_id != *pid
             || current.membership_epoch != epoch
             || !present

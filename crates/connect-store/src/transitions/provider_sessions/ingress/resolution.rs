@@ -253,6 +253,14 @@ impl Store {
         &self,
         captured: &ProviderIncomingVoiceResolutionCapture,
     ) -> Result<ProviderIncomingVoiceResolutionResult> {
+        self.project_incoming_resolution(captured, true)
+    }
+
+    fn project_incoming_resolution(
+        &self,
+        captured: &ProviderIncomingVoiceResolutionCapture,
+        issue: bool,
+    ) -> Result<ProviderIncomingVoiceResolutionResult> {
         let ticket = &captured.ticket;
         let scan = &ticket.scan;
         let selection = &ticket.selection;
@@ -321,7 +329,19 @@ impl Store {
                 "Incoming resource already has a provider binding",
             ));
         }
-        let call = observed::insert(&tx, self, scan, &captured.receipt, &held)?;
+        if issue {
+            // Never await another owner with the contact writer or authority
+            // fences held. Recheck this exact selection before the binding.
+            drop(tx);
+            drop(c);
+            drop(held);
+            self.run_routed_session_command(
+                &scan.ingress.policy.assistant_credential_id,
+                request(scan, &captured.receipt.call.provider_id),
+            )?;
+            return self.project_incoming_resolution(captured, false);
+        }
+        let call = observed::insert(&tx, self, scan, &captured.receipt)?;
         let admission = Admission {
             hold: selection.contact_id.clone(),
             candidate,

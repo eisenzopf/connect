@@ -1,8 +1,8 @@
-//! Atomic configured-participant invitation/consent through ordinary receipts.
+//! Configured-participant invitation and consent through the owning journal.
 use super::*;
 use connect_protocol::{
+    membership::MemberView,
     session_control::{Action, Request},
-    Operation,
 };
 
 pub(crate) fn effective_revision(c: &Connection, row: &rows::Saved) -> Result<u64> {
@@ -42,63 +42,46 @@ pub(crate) fn admission_revision(
     Ok(revision.unwrap_or(request.expected_revision))
 }
 
-impl Store {
-    /// Protected configured AI consent, never a caller-selected delegate. The
-    /// inviter needs session.invite/management; the independent AI key needs
-    /// session.accept and its own recipient ceilings. Both normal receipts,
-    /// journals and the exact two-revision delta commit atomically. No IO grant
-    /// survives return. The later physical offer still requires its own signer.
-    pub fn join_configured_native_consultant(
+#[derive(PartialEq, Eq)]
+struct Join {
+    invite: Request,
+    accept: Request,
+    member: MemberView,
+    endpoint_revision: u64,
+}
+
+impl NativeConsultationOrigin {
+    fn join_plan(
         &self,
-        origin: &NativeConsultationOrigin,
+        store: &Store,
+        c: &Connection,
         delegate: &str,
         endpoint: &str,
-    ) -> Result<bool> {
-        let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                origin.require(self, &c)?;
-                let actor = actor_from_connection(&c, delegate)?;
-                actor.require("session.accept")?;
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &origin.request.conversation_id,
-                    crate::AuthorityMode::Write,
-                )
-            },
-        )?;
-        let mut c = self.connection_with_authority(&held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let (caller, _) = origin.require(self, &tx)?;
-        let actor = actor_from_connection(&tx, delegate)?;
+    ) -> Result<Option<Join>> {
+        let actor = actor_from_connection(c, delegate)?;
         actor.require("session.accept")?;
-        let target = crate::audience::member(
-            &tx,
-            &actor.identity_id,
-            &origin.request.conversation_id,
-            true,
-        )?;
+        let target =
+            crate::audience::member(c, &actor.identity_id, &self.request.conversation_id, true)?;
         let TransitionIntent::Consult {
             private_participants,
             ..
-        } = &origin.request.intent
+        } = &self.request.intent
         else {
             return Err(Error::forbidden());
         };
-        let primary: String = tx
-            .query_row(
-                "SELECT participant_id FROM connections WHERE id=?1",
-                [origin
-                    .request
+        let primary: String = crate::authority_facts::row(
+            c,
+            "SELECT participant_id FROM connections WHERE id=?1 AND session_id=?2",
+            params![
+                self.request
                     .connection_id
-                    .as_ref()
-                    .ok_or_else(Error::forbidden)?],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+                    .as_deref()
+                    .ok_or_else(Error::forbidden)?,
+                self.request.session_id
+            ],
+            |r| r.get(0),
+        )?
+        .ok_or_else(Error::forbidden)?;
         if private_participants.len() != 2
             || !private_participants.contains(&target.participant_id)
             || target.participant_id == primary
@@ -106,19 +89,49 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let revision:u64=tx.query_row("SELECT e.revision FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.kind='ai' AND i.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",params![endpoint,actor.identity_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-        let present:bool=crate::authority_facts::one(&tx, "SELECT EXISTS(SELECT 1 FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present')", params![origin.request.session_id,target.participant_id,target.membership_epoch], |r|r.get(0))?;
-        let prior:Option<(String,String,u64)>=tx.query_row("SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM native_consultation_joins WHERE operation_record_id=?1",[&origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-        if let Some(old) = prior {
-            if old != (delegate.to_owned(), endpoint.to_owned(), revision) || !present {
+        let endpoint_revision:u64=crate::authority_facts::row(c,
+            "SELECT e.revision FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.kind='ai' AND i.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",
+            params![endpoint,actor.identity_id],|r|r.get(0))?.ok_or_else(Error::forbidden)?;
+        let sid = &self.request.session_id;
+        let current =
+            crate::runtime_membership::adapters::ready(c, &self.request.conversation_id, sid)?;
+        let present = crate::runtime_membership::adapters::present(
+            c,
+            sid,
+            &target.participant_id,
+            target.membership_epoch,
+        )?
+        .is_some_and(|m| m.identity == actor.identity_id);
+        let prior:Option<(String,String,u64)>=crate::authority_facts::row(c,
+            "SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM native_consultation_joins WHERE operation_record_id=?1",
+            params![self.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        if let Some((saved, key, revision)) = prior {
+            self.require(store, c)?;
+            if saved != delegate || key != endpoint || revision != endpoint_revision || !present {
                 return Err(Error::forbidden());
             }
-            return Ok(false);
+            return Ok(None);
         }
-        if present {
-            return Ok(false);
+        let session = &current.session;
+        let base = self.request.expected_revision;
+        let delta = session
+            .topology_revision
+            .checked_sub(base)
+            .ok_or_else(conflict)?;
+        if delta == 0 && present {
+            self.require(store, c)?;
+            return Ok(None);
         }
-        let row = rows::by_record(&tx, &origin.record)?;
+        if delta > 2 || (delta == 2) != present {
+            return Err(conflict());
+        }
+        if session.media != ["audio"] {
+            return Err(Error::new(
+                "unsupported-media-profile",
+                "Configured consultation join requires a voice Session",
+            ));
+        }
+        let row = rows::by_record(c, &self.record)?;
         if row.record.state != OperationState::Accepted
             || row.native_consultation
             || row.native_provider
@@ -126,64 +139,159 @@ impl Store {
         {
             return Err(conflict());
         }
-        let (medium,intent,caps):(String,String,String)=tx.query_row("SELECT CASE WHEN json_array_length(s.media)=1 AND json_extract(s.media,'$[0]')='audio' THEN 'voice' ELSE '' END,sc.intent,sc.capabilities_json FROM sessions s JOIN session_control sc ON sc.session_id=s.id WHERE s.id=?1",[&origin.request.session_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-        if medium.is_empty() {
-            return Err(Error::new(
-                "unsupported-media-profile",
-                "Configured consultation join requires a voice Session",
-            ));
-        }
-        let base = origin.request.expected_revision;
-        let capabilities = serde_json::from_str(&caps).map_err(|_| Error::storage())?;
-        let make = |suffix: &str, expected: u64, action| Operation::SessionControl {
-            request: Request {
-                operation_id: format!("pvj_{}_{}", origin.record, suffix),
-                conversation_id: origin.request.conversation_id.clone(),
-                session_id: origin.request.session_id.clone(),
-                by_participant: None,
-                expected_revision: Some(expected),
-                action,
-            },
+        // Bind both stable child IDs to the same physical endpoint. A
+        // rotation during either journal wait cannot inherit the invitation.
+        let (key, _) = digest(&serde_json::json!([
+            self.record,
+            self.digest,
+            delegate,
+            endpoint,
+            endpoint_revision,
+            target.participant_id,
+            target.membership_epoch
+        ]))?;
+        let command = |suffix: &str, expected, action| Request {
+            operation_id: format!("pvj_{key}_{suffix}"),
+            conversation_id: self.request.conversation_id.clone(),
+            session_id: sid.clone(),
+            by_participant: None,
+            expected_revision: Some(expected),
+            action,
         };
-        let invite = make(
+        let invite = command(
             "invite",
             base,
             Action::Invite {
                 participants: vec![target.participant_id.clone()],
-                medium,
-                intent,
-                capabilities,
+                medium: "voice".into(),
+                intent: session.intent.clone().ok_or_else(Error::forbidden)?,
+                capabilities: session
+                    .capabilities_offer
+                    .clone()
+                    .ok_or_else(Error::forbidden)?,
             },
         );
-        let accept = make(
+        let accept = command(
             "accept",
             base.checked_add(1).ok_or_else(conflict)?,
             Action::Accept {
                 capabilities: serde_json::json!({"audio":["g.711-mu"]}),
             },
         );
-        for (actor, operation) in [(&caller, &invite), (&actor, &accept)] {
-            crate::operations::execute(
-                &tx,
-                actor,
-                operation,
-                &crate::DiscoveryRuntime::default(),
-                self,
-                Some(&held),
-            )?
-            .outcome?;
-        }
-        let record = |owner: &str, operation: &Operation| -> Result<String> {
-            tx.query_row(
-                "SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id=?2",
-                params![owner, operation.request_id().ok_or_else(Error::storage)?],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())
+        let join = if delta != 0 {
+            let caller = actor_from_connection(c, &self.credential)?;
+            crate::runtime_membership::invitation(
+                c,
+                &caller,
+                &invite,
+                Some(&target.participant_id),
+            )?;
+            Some(session.topology_revision)
+        } else {
+            None
         };
-        let invited = record(&caller.identity_id, &invite)?;
-        let accepted = record(&actor.identity_id, &accept)?;
-        tx.execute("INSERT INTO native_consultation_joins VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![origin.record,origin.runtime,origin.digest,target.participant_id,target.membership_epoch,delegate,endpoint,revision,base,base.checked_add(2).ok_or_else(conflict)?,invited,accepted,crate::now()]).map_err(|_|Error::storage())?;
+        let (caller, _) = self.require_at(store, c, join)?;
+        caller.require("session.invite")?;
+        if !actor.permits_recipient(&caller.identity_id)
+            || !caller.permits_recipient(&actor.identity_id)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(Join {
+            invite,
+            accept,
+            member: target,
+            endpoint_revision,
+        }))
+    }
+}
+
+impl Store {
+    /// Dispatch two independent, issuer-bound commands. Between them the
+    /// target is only invited and cannot publish. After interruption retry
+    /// the original receipts, then bind the confirmed delta to the adapter.
+    pub fn join_configured_native_consultant(
+        &self,
+        origin: &NativeConsultationOrigin,
+        delegate: &str,
+        endpoint: &str,
+    ) -> Result<bool> {
+        let interval = || {
+            self.stable_authority(
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                || {
+                    let c = self.connection()?;
+                    crate::authority_admission::conversation_scopes(
+                        &c,
+                        &origin.request.conversation_id,
+                        crate::AuthorityMode::Write,
+                    )
+                },
+            )
+        };
+        let plan = || {
+            let held = interval()?;
+            let c = self.connection_with_authority(&held)?;
+            crate::authority_facts::steady(&c, |c| origin.join_plan(self, c, delegate, endpoint))
+        };
+        let Some(initial) = plan()? else {
+            return Ok(false);
+        };
+        let base = origin.request.expected_revision;
+        let run = |credential: &str, request: &Request| -> Result<()> {
+            let (record, _) = self.run_routed_receipt(credential, request.clone(), None)?;
+            let outcome: connect_protocol::Outcome =
+                serde_json::from_value(record.result.ok_or_else(conflict)?)
+                    .map_err(|_| Error::storage())?;
+            let connect_protocol::Outcome::SessionControl(receipt) = outcome else {
+                return Err(conflict());
+            };
+            if record.state != OperationState::Completed
+                || receipt.operation_id != request.operation_id
+                || receipt.session.id != request.session_id
+                || receipt.session.conversation_id != request.conversation_id
+                || receipt.session.topology_revision
+                    != request
+                        .expected_revision
+                        .and_then(|base| base.checked_add(1))
+                        .ok_or_else(conflict)?
+            {
+                return Err(conflict());
+            }
+            Ok(())
+        };
+        // During replay the current Session may already include acceptance.
+        // Compare the immutable invite receipt, not that later projection.
+        run(&origin.credential, &initial.invite)?;
+        let Some(again) = plan()? else {
+            return Ok(false);
+        };
+        if again != initial {
+            return Err(conflict());
+        }
+        run(delegate, &initial.accept)?;
+        let effective = base.checked_add(2).ok_or_else(conflict)?;
+
+        let held = interval()?;
+        let mut c = self.connection_with_authority(&held)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let Some(final_plan) = origin.join_plan(self, &tx, delegate, endpoint)? else {
+            return Ok(false);
+        };
+        let live = crate::runtime_membership::adapters::ready(
+            &tx,
+            &origin.request.conversation_id,
+            &origin.request.session_id,
+        )?;
+        if initial != final_plan || live.session.topology_revision != effective {
+            return Err(conflict());
+        }
+        tx.execute("INSERT INTO native_consultation_joins VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![origin.record,origin.runtime,origin.digest,initial.member.participant_id,
+                initial.member.membership_epoch,delegate,endpoint,initial.endpoint_revision,base,effective,
+                initial.invite.operation_id,initial.accept.operation_id,crate::now()]).map_err(|_|Error::storage())?;
         origin.require(self, &tx)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(true)

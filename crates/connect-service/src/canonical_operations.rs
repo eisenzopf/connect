@@ -105,6 +105,18 @@ impl Service {
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
         let caller = caller.as_ref().ok_or_else(Error::forbidden)?;
+        if let Some(record) = self
+            .runtime_session_status(&credential, &caller.identity, &claim, authority.as_ref())
+            .await?
+        {
+            return Ok(OperationObservation {
+                record,
+                session_prepared: None,
+                intent: None,
+                phase: None,
+                bridge: None,
+            });
+        }
         if let Some(response) = self
             .runtime_operation(caller, &claim, http_guard, authority.as_ref())
             .await?

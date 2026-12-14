@@ -2,6 +2,18 @@
 //! Fold a subject on the ordered reader, then install a complete owner.
 use super::*;
 
+impl Member {
+    // A conversation role may change without creating a new appearance.
+    // The role of the Session itself comes from its ordered decisions.
+    pub(super) fn same_appearance(&self, other: &Member) -> bool {
+        self.identity == other.identity
+            && self.participant == other.participant
+            && self.principal == other.principal
+            && self.epoch == other.epoch
+            && self.kind == other.kind
+    }
+}
+
 impl Directory {
     // Historical issuers and targets authorize no live request. Reconstruct
     // aliases from committed appearances so an already removed identity
@@ -9,6 +21,11 @@ impl Directory {
     fn historical(&self) -> Self {
         Self {
             tenant: self.tenant.clone(),
+            closed: false,
+            history: HashMap::new(),
+            revoked: Default::default(),
+            tenant_label: self.tenant_label.clone(),
+            conversation_revision: self.conversation_revision,
             tenant_k: self.tenant_k,
             conversation: self.conversation.clone(),
             conversation_k: self.conversation_k,
@@ -28,7 +45,7 @@ impl Directory {
         let row = Arc::new(member.clone());
         for key in [&member.identity, &member.participant] {
             if let Some(old) = self.members.get(key) {
-                if old.as_ref() != member
+                if !old.same_appearance(member)
                     && !(member.epoch > old.epoch
                         && old.identity == member.identity
                         && old.principal == member.principal
@@ -56,6 +73,57 @@ impl Writer {
         session_k: i64,
         current: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<SlotRef, Refusal> {
+        let repairs = Arc::new(Mutex::new(Vec::new()));
+        let guard = Arc::new(Mutex::new(Some(current)));
+        let checked = guard.clone();
+        let result = self
+            .recover_once(
+                directory.clone(),
+                session.clone(),
+                session_k,
+                move || {
+                    checked
+                        .lock()
+                        .ok()
+                        .and_then(|mut f| f.take())
+                        .is_some_and(|check| check())
+                },
+                Some(repairs.clone()),
+            )
+            .await;
+        if !matches!(result, Err(Refusal::StaleEpoch)) {
+            return result;
+        }
+        let repairs = std::mem::take(&mut *repairs.lock().map_err(|_| Refusal::Unavailable)?);
+        if repairs.is_empty() {
+            return result;
+        }
+        // A durable provisioning loss can precede its dependent withdrawals
+        // if the process exits between the two writes. Append each missing
+        // child once. Re-fold the exact committed history before opening.
+        for repair in repairs {
+            self.journal
+                .write(move |tx| tx.append_session_facts(&[repair]))
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+        }
+        let current = guard
+            .lock()
+            .map_err(|_| Refusal::Unavailable)?
+            .take()
+            .ok_or(Refusal::Forbidden)?;
+        self.recover_once(directory, session, session_k, current, None)
+            .await
+    }
+
+    async fn recover_once(
+        &self,
+        directory: Arc<Directory>,
+        session: SessionId,
+        session_k: i64,
+        current: impl FnOnce() -> bool + Send + 'static,
+        repairs: Option<Arc<Mutex<Vec<Fact>>>>,
+    ) -> Result<SlotRef, Refusal> {
         if session_k <= 0 {
             return Err(Refusal::WrongScope);
         }
@@ -66,19 +134,26 @@ impl Writer {
         self.bind_address(&key, &directory, session_k, true)?;
         let generation = directory.generation.load(MemoryOrder::Acquire);
         let runtime = self.runtime.clone();
-        let turn = self.turn();
+        let mut turn = self.turn();
+        let gate = turn.gate.clone();
+        let views = self.views.clone();
+        let delivery = self.delivery.clone();
+        let host = self.host.clone();
+        let fold = views.scratch();
+        let staged = delivery::DeliveryIndex::default();
         self.journal
             .read(move |reader| {
                 // A single reader job gives every bounded page the same cut in
                 // the ordered stream. Other subjects may leave gaps in seq.
                 let dependencies = std::cell::OnceCell::new();
                 let recovered_key = key.clone();
-                Ok(runtime.restore_membership(
+                let published = runtime.restore_membership(
                     key,
                     |scratch| {
                         let mut history = Arc::new(directory.historical());
                         let mut closed_epochs = HashMap::new();
                         let mut after = 0;
+                        let mut observations = delivery::Replay::default();
                         loop {
                             let page = reader
                                 .session_subject(
@@ -91,6 +166,16 @@ impl Writer {
                                 .map_err(|_| Refusal::Unavailable)?;
                             let more = page.len() == 64;
                             for entry in page {
+                                observations.before(
+                                    entry.seq,
+                                    reader,
+                                    &history,
+                                    session_k,
+                                    &recovered_key,
+                                    scratch,
+                                    &fold,
+                                    &staged,
+                                )?;
                                 let fact = entry.fact;
                                 if let Ok(closed) =
                                     serde_json::from_slice::<withdrawal::Withdrawal>(&fact.body)
@@ -102,16 +187,56 @@ impl Writer {
                                         .resolve(&recovered_key)
                                         .map_err(|_| Refusal::Unavailable)?;
                                     closed_epochs.insert(closed.participant.clone(), closed.epoch);
-                                    closed.restore(
+                                    let identity = IdentityId::new(&closed.identity)
+                                        .map_err(|_| Refusal::InvalidRequest)?;
+                                    let policy = closed.record_retention.clone();
+                                    let intent = closed.restore(
                                         &history, scratch, slot, turn.clock, session_k, &fact,
+                                    )?;
+                                    fold.withdraw(
+                                        &history,
+                                        session_k,
+                                        &intent,
+                                        fact.occurred_ms,
+                                        policy,
+                                    )?;
+                                    staged.withdraw(&history, &identity);
+                                    after = entry.seq;
+                                    continue;
+                                }
+                                if let Ok(effect) =
+                                    serde_json::from_slice::<topology::Movement>(&fact.body)
+                                {
+                                    if entry.seq <= after || after == 0 {
+                                        return Err(Refusal::Conflict);
+                                    }
+                                    effect.restore(
+                                        scratch,
+                                        &history,
+                                        session_k,
+                                        &fold,
+                                        &fact,
+                                        entry.seq,
+                                        tick(turn.clock),
                                     )?;
                                     after = entry.seq;
                                     continue;
                                 }
                                 let body: Body = serde_json::from_slice(&fact.body)
                                     .map_err(|_| Refusal::Unavailable)?;
+                                if body.initial {
+                                    turn.limits.reconnect_grace_ms = body
+                                        .reconnect_grace_ms
+                                        .filter(|v| *v <= 300_000)
+                                        .ok_or(Refusal::Conflict)?;
+                                }
                                 let known =
                                     Arc::get_mut(&mut history).ok_or(Refusal::Unavailable)?;
+                                // Only regenerate frozen deliveries. A history reader
+                                // may have left and must never gain roster authority.
+                                known
+                                    .history
+                                    .insert(body.request.session_id.clone(), body.shared.clone());
                                 known.remember(&body.issuer, &closed_epochs)?;
                                 for member in &body.targets {
                                     known.remember(member, &closed_epochs)?;
@@ -134,6 +259,9 @@ impl Writer {
                                 // Historical scope is confined to this private
                                 // decision. All future admissions authenticate anew.
                                 let admission = Admission {
+                                    original_request: body.original_request.clone(),
+                                    gateway_digest: body.gateway_digest.clone(),
+                                    record_retention: body.record_retention.clone(),
                                     actor: Actor {
                                         identity: IdentityId::new(&body.issuer.identity)
                                             .map_err(|_| Refusal::InvalidRequest)?,
@@ -147,8 +275,8 @@ impl Writer {
                                     deadline: u64::MAX,
                                     pending: None,
                                 };
-                                let Stage::Append(_, stamp, mut regenerated, _) =
-                                    turn.stage(scratch, admission, body.request, None)?
+                                let Stage::Append(_, stamp, mut regenerated, data, intent) =
+                                    turn.stage(scratch, admission.clone(), body.request, None)?
                                 else {
                                     return Err(Refusal::Conflict);
                                 };
@@ -160,6 +288,8 @@ impl Writer {
                                 if regenerated != fact {
                                     return Err(Refusal::Conflict);
                                 }
+                                let proposal = fold.stage(&admission, &data.request, &intent)?;
+                                check_policy(&proposal, &data.request, &intent)?;
                                 scratch.precommit_membership(&stamp, tick(turn.clock), true)?;
                                 let settled = scratch
                                     .finish_membership(
@@ -168,6 +298,8 @@ impl Writer {
                                         MembershipWrite::Committed,
                                     )?
                                     .ok_or(Refusal::Unavailable)?;
+                                fold.commit(proposal, entry.seq)?;
+                                staged.apply(&history, &data, &settled, &fold, fact.occurred_ms)?;
                                 // Voluntary departure and rejection release the
                                 // grant too. A later withdrawal cannot reference
                                 // a slot that no longer holds that dependency.
@@ -183,6 +315,16 @@ impl Writer {
                                 break;
                             }
                         }
+                        observations.before(
+                            i64::MAX,
+                            reader,
+                            &history,
+                            session_k,
+                            &recovered_key,
+                            scratch,
+                            &fold,
+                            &staged,
+                        )?;
                         if after == 0 {
                             return Err(Refusal::Unavailable);
                         }
@@ -190,18 +332,62 @@ impl Writer {
                             .resolve(&recovered_key)
                             .map_err(|_| Refusal::Unavailable)?;
                         let held = scratch.read_membership(slot, |m| m.dependencies())?;
+                        let mut missed = Vec::new();
                         for (id, epoch) in &held {
-                            let row = directory.member(id.as_str())?;
-                            if row != history.member(id.as_str())? || row.epoch != *epoch {
+                            let prior = history.member(id.as_str())?;
+                            if prior.epoch != *epoch {
                                 return Err(Refusal::StaleEpoch);
                             }
+                            if directory.closed && host.attached() && repairs.is_some() {
+                                missed.push(prior.clone());
+                                continue;
+                            }
+                            if directory.closed {
+                                return Err(Refusal::StaleEpoch);
+                            }
+                            match directory.members.get(id.as_str()) {
+                                Some(row) if prior.same_appearance(row) => continue,
+                                Some(row)
+                                    if row.epoch <= prior.epoch
+                                        || row.principal != prior.principal
+                                        || row.identity != prior.identity =>
+                                {
+                                    return Err(Refusal::StaleEpoch)
+                                }
+                                _ if host.attached() && repairs.is_some() => {
+                                    missed.push(prior.clone())
+                                }
+                                _ => return Err(Refusal::StaleEpoch),
+                            }
+                        }
+                        if !missed.is_empty() {
+                            missed.sort_unstable_by(|a, b| a.participant.cmp(&b.participant));
+                            let mut derived = Vec::with_capacity(missed.len());
+                            for member in missed {
+                                derived.push(withdrawal::Withdrawal::missing(
+                                    &host,
+                                    &history,
+                                    scratch,
+                                    slot,
+                                    turn.clock,
+                                    session_k,
+                                    &recovered_key.session,
+                                    &member,
+                                )?);
+                            }
+                            *repairs
+                                .as_ref()
+                                .ok_or(Refusal::StaleEpoch)?
+                                .lock()
+                                .map_err(|_| Refusal::Unavailable)? = derived;
+                            return Err(Refusal::StaleEpoch);
                         }
                         dependencies.set(held).map_err(|_| Refusal::Unavailable)?;
                         Ok(())
                     },
                     |open| {
                         let mut guard = Some(current);
-                        let slot = (turn.gate)(&session, &mut || {
+                        let slot = (gate)(&session, &mut || {
                             if !guard.take().ok_or(Refusal::Unavailable)?() {
                                 return Err(Refusal::Forbidden);
                             }
@@ -238,7 +424,21 @@ impl Writer {
                         })?;
                         Ok(slot)
                     },
-                ))
+                );
+                Ok(published.and_then(|slot| {
+                    let complete = (|| {
+                        views.install(fold)?;
+                        delivery.install(staged, &directory)?;
+                        host.publish(&views, &directory, session_k)?;
+                        Ok(slot)
+                    })();
+                    if complete.is_err() {
+                        directory
+                            .propagation_failed
+                            .store(true, MemoryOrder::Release);
+                    }
+                    complete
+                }))
             })
             .await
             .map_err(|_| Refusal::Unavailable)?

@@ -1,5 +1,8 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
+pub(crate) mod adapters;
+mod topology;
+pub use topology::{ConfirmedHandoff, ConfirmedTopology, MovementPublication};
 mod assistant;
 pub use assistant::AssistantJoin;
 mod controller;
@@ -7,12 +10,21 @@ mod controls;
 mod ending;
 pub use controller::RuntimeControllerMembership;
 pub(crate) use ending::EndScope;
-mod invitations;
-pub(crate) use invitations::Signal as InvitationSignal;
 mod load;
+pub use load::{RuntimeCodecPolicy, RuntimeRoster, RuntimeRosterMember};
+mod bindings;
+mod invitation_source;
+pub(crate) mod journal_audience;
 mod offer;
+mod routed;
 mod selection;
-pub(crate) use offer::{ConnectionScope, NativeMember};
+mod snapshots;
+mod terminal_records;
+pub(crate) use invitation_source::invitation;
+pub use invitation_source::RuntimeInvitation;
+pub(crate) use offer::ConnectionScope;
+#[cfg(test)]
+pub(crate) use offer::NativeMember;
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
@@ -28,10 +40,12 @@ mod generation;
 pub(crate) use generation::{Generation, Withdrawals};
 
 struct Member {
+    invitation: Option<Arc<RuntimeInvitation>>,
+    session_role: String,
     presence: OnceLock<Arc<Presence>>,
     assistant: OnceLock<Arc<AssistantJoin>>,
     left: bool,
-    pending: Option<Box<invitations::Pending>>,
+    invited: bool,
     identity: String,
     epoch: u64,
     active: bool,
@@ -48,6 +62,8 @@ struct Member {
 }
 
 struct Session {
+    codec_policy: Option<Arc<RuntimeCodecPolicy>>,
+    counterpart: String,
     id: Arc<str>,
     view: Arc<crate::session_control::SessionProjection>,
     tenant: String,
@@ -85,6 +101,8 @@ impl Session {
 
 #[derive(Default)]
 struct Directory {
+    records: std::collections::BTreeMap<String, Arc<terminal_records::Pending>>,
+    bindings: bindings::Bindings,
     sessions: HashMap<Arc<str>, Session>,
     /// Only reverse edges of currently installed, bounded Sessions.
     dependents: HashMap<Key, BTreeSet<Arc<str>>>,
@@ -92,19 +110,18 @@ struct Directory {
 }
 
 #[derive(Default)]
-pub(crate) struct Index(OnceLock<Installed>);
+pub(crate) struct Index(OnceLock<Installed>, routed::Routed, topology::Publication);
 
 struct Installed {
+    retention: RwLock<connect_protocol::record_retention::Policy>,
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
-    runtime: String,
 }
 
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
-    invitation: OnceLock<Box<crate::session_invitations::publication::Publication>>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
@@ -173,6 +190,7 @@ impl Index {
         control: bool,
         read: impl FnOnce(&Session) -> Result<T>,
     ) -> Result<Option<T>> {
+        crate::authority_facts::used_process_state();
         let index = self
             .0
             .get()
@@ -199,33 +217,19 @@ impl Index {
 }
 
 impl Store {
-    /// Called after recovery and before command admission. The immediate
-    /// transaction excludes a concurrent first install or unobserved commit.
+    /// Reserve the per-installation media projection before journal replay.
     pub fn load_runtime_memberships(&self) -> Result<()> {
         let owner = self.require_runtime_owner()?;
-        let index = &owner.memberships;
-        if index.0.get().is_some() {
+        if owner.memberships.installed() {
             return Ok(());
         }
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        if index.0.get().is_none() {
-            let directory = load::all(&tx, self.limits(), self.runtime_epoch())?;
-            if !owner.current() {
-                return Err(Error::forbidden());
-            }
-            index
-                .0
-                .set(Installed {
-                    limits: self.limits().clone(),
-                    directory: RwLock::new(directory),
-                    runtime: self.runtime_epoch().to_owned(),
-                })
-                .map_err(|_| Error::storage())?;
-        }
-        tx.rollback().map_err(|_| Error::storage())
+        let retention = terminal_records::policy(&*self.connection()?)?;
+        owner.memberships.0.get_or_init(|| Installed {
+            retention: RwLock::new(retention),
+            limits: self.limits().clone(),
+            directory: RwLock::new(Directory::default()),
+        });
+        Ok(())
     }
 }
 
@@ -246,5 +250,33 @@ impl Store {
                 .is_some_and(|s| s.generation.current())
         });
         Ok(())
+    }
+}
+
+pub(crate) fn conversation_sessions(c: &rusqlite::Connection, cid: &str) -> Result<Vec<String>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(Vec::new());
+    };
+    let Some(index) = owner.memberships.0.get() else {
+        return Ok(Vec::new());
+    };
+    let entries = index.directory.read().map_err(|_| Error::storage())?;
+    Ok(entries
+        .dependents
+        .get(&Key::new("conversation", cid, None))
+        .into_iter()
+        .flatten()
+        .map(|id| id.to_string())
+        .collect())
+}
+
+impl Member {
+    /// Only a pending appearance owns the original invitation. An accepted
+    /// target keeps the same evidence for routing without being invited again.
+    fn pending_id(&self) -> Option<&str> {
+        self.invitation
+            .as_ref()
+            .filter(|_| self.invited)
+            .map(|source| source.record_id.as_str())
     }
 }
