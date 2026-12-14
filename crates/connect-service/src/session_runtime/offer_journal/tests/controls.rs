@@ -66,7 +66,10 @@ fn stale_end_revision_is_an_accepted_conflict_without_dispatch_or_false_retireme
         f.rt.block_on(input.reserve(&f.db, journal)),
         Err(durable::Error::Conflict(_))
     ));
-    assert_eq!(f.world.cursor(), start + 2);
+    let events = f.world.operation_events(&start);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[0]["data"]["data"]["state"], "accepted");
+    assert_eq!(events[1]["data"]["data"]["state"], "failed");
 }
 
 #[test]
