@@ -163,7 +163,7 @@ impl RuntimeOffer {
             command: self.command.name(),
             conversation: &self.conversation,
             session: &self.session,
-            connection: &self.source,
+            connection: Some(&self.source),
             operation: &self.operation,
             record: &self.record,
             participant: &self.participant,

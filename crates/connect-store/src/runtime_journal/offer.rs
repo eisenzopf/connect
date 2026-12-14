@@ -7,7 +7,14 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
 pub(crate) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
-    let Some(names) = data["offer_subjects"].as_array() else {
+    if data.get("session_subjects").is_some() {
+        return false;
+    }
+    matches_names(actor, data, "offer_subjects")
+}
+
+fn matches_names(actor: &crate::Actor, data: &Value, key: &str) -> bool {
+    let Some(names) = data[key].as_array() else {
         return false;
     };
     if names.is_empty() || names.len() > 256 || !data["replacement_subjects"].is_null() {
@@ -42,6 +49,10 @@ pub(crate) fn permission(command: &str) -> &str {
 }
 
 /// The page and direct operation read must classify the same commands.
+pub(crate) fn scoped_command(command: &str) -> bool {
+    command == "session.end" || connection_command(command)
+}
+
 pub(crate) fn connection_command(command: &str) -> bool {
     matches!(
         command,
@@ -63,10 +74,7 @@ pub(crate) fn visible(
     epoch: u64,
     data: &Value,
 ) -> Result<bool> {
-    let Some(command) = data["command_type"]
-        .as_str()
-        .filter(|s| connection_command(s))
-    else {
+    let Some(command) = data["command_type"].as_str().filter(|s| scoped_command(s)) else {
         return Ok(false);
     };
     if !actor.permits("operation.get") || !actor.permits(permission(command)) || data[MARKER] != true {
@@ -91,7 +99,17 @@ pub(crate) fn visible(
         operation: text("operation_id")?,
         record: text("record_id")?,
         session: text("session_id")?,
-        connection: text("connection_id")?,
+        connection: if command == "session.end" {
+            if data.get("connection_id").is_some()
+                || data.get("control_binding").is_some()
+                || data.get("offer_subjects").is_some()
+            {
+                return Ok(false);
+            }
+            None
+        } else {
+            Some(text("connection_id")?)
+        },
     }
     .permits(c, actor, None, None)
 }
@@ -107,7 +125,7 @@ pub(crate) struct Acceptance<'a> {
     pub operation: &'a str,
     pub record: &'a str,
     pub session: &'a str,
-    pub connection: &'a str,
+    pub connection: Option<&'a str>,
 }
 
 impl Acceptance<'_> {
@@ -118,7 +136,12 @@ impl Acceptance<'_> {
         receipt: Option<&crate::RuntimeOffer>,
         wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<bool> {
-        if !connection_command(self.command) || !actor.permits(permission(self.command)) {
+        let session_end = self.command == "session.end";
+        if !scoped_command(self.command)
+            || !actor.permits(permission(self.command))
+            || self.connection.is_none() != session_end
+            || (session_end && (receipt.is_some() || wire.is_some()))
+        {
             return Ok(false);
         }
         let (record, conversation, participant, epoch, revision, session) = (
@@ -160,7 +183,19 @@ impl Acceptance<'_> {
         if original[MARKER] != true
             || original["state"] != "accepted"
             || original["accepted_revision"] != revision
-            || !matches_subjects(actor, &original)
+            || if session_end {
+                [
+                    "offer_subjects",
+                    "connection_id",
+                    "control_binding",
+                    "control_memberships",
+                ]
+                .iter()
+                .any(|key| original.get(*key).is_some())
+                    || !matches_names(actor, &original, "session_subjects")
+            } else {
+                !matches_subjects(actor, &original)
+            }
         {
             return Ok(false);
         }
@@ -168,7 +203,7 @@ impl Acceptance<'_> {
             || original["record_id"] != record
             || original["operation_id"] != self.operation
             || original["session_id"] != session
-            || original["connection_id"] != self.connection
+            || original.get("connection_id").and_then(Value::as_str) != self.connection
         {
             return Ok(false);
         }
@@ -196,7 +231,7 @@ impl Acceptance<'_> {
         ) {
             // Changed-intent conflicts identify an earlier operation.
             // Only a currently authorized caller can learn that distinction.
-            Ok(()) if self.command == "connection.offer" => Ok(true),
+            Ok(()) if session_end || self.command == "connection.offer" => Ok(true),
             Ok(()) => self.control(&original, receipt, wire),
             Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => Ok(false),
             Err(error) => Err(error),

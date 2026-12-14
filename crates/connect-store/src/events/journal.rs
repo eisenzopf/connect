@@ -330,7 +330,7 @@ fn project(
                 }
                 let visible = if data["command_type"]
                     .as_str()
-                    .is_some_and(crate::runtime_journal::offer::connection_command)
+                    .is_some_and(crate::runtime_journal::offer::scoped_command)
                 {
                     crate::runtime_journal::offer::visible(
                         c, actor, cid, &row.participant, epoch, &data,
