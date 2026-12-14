@@ -1,0 +1,582 @@
+use super::*;
+use crate::ids::TrackId;
+use crate::membership::tests::{a, cid, grant, orig, p, sid};
+
+fn c(x: &str) -> ConnectionId {
+    ConnectionId::new(x).unwrap()
+}
+
+fn audio() -> TrackId {
+    TrackId::new("audio").unwrap()
+}
+
+fn edge(src: &str, rx: &str) -> Edge {
+    Edge {
+        source: c(src),
+        receiver: c(rx),
+        track: audio(),
+    }
+}
+
+fn applied(answer: Result<Answer, Refusal>) -> Decision {
+    match answer {
+        Ok(Answer::Applied(d)) => *d,
+        other => panic!("expected applied, got {other:?}"),
+    }
+}
+
+fn opened(creator: &str, invited: &[&str]) -> (SessionMembership, Session, Decision) {
+    let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    let mut s = Session::new(16);
+    let d = applied(m.open(
+        &mut s,
+        &orig("open"),
+        grant(creator, 1),
+        invited.iter().map(|i| grant(i, 1)).collect(),
+    ));
+    (m, s, d)
+}
+
+fn revocation(who: &str, epoch: u64) -> Revocation {
+    Revocation {
+        original: orig("rm").id,
+        conversation: cid("c1"),
+        participant: p(who),
+        epoch,
+        sessions: vec![sid("s1")],
+    }
+}
+
+/// Alice calls Bob and Carol; Bob accepts; Alice and Bob talk.
+fn call() -> (SessionMembership, Session) {
+    let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+    applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
+    m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
+    m.attach(&mut s, &a("bob"), c("bob-1")).unwrap();
+    m.subscribe(&mut s, edge("alice-1", "bob-1")).unwrap();
+    m.subscribe(&mut s, edge("bob-1", "alice-1")).unwrap();
+    (m, s)
+}
+
+fn removed_edges(effects: &[Effect]) -> Vec<Edge> {
+    effects
+        .iter()
+        .flat_map(|e| match e {
+            Effect::FenceRoutes { removed, .. } => removed.clone(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn open_with_invitees_waits_for_acceptance_and_solo_starts_accepted() {
+    let (m, s, d) = opened("alice", &["bob"]);
+    assert_eq!(m.phase(), Phase::Invited);
+    assert!(matches!(
+        d.intent.unwrap().fact,
+        Fact::SessionOpened {
+            phase: Phase::Invited,
+            ..
+        }
+    ));
+    assert_eq!(
+        s.permit_of(&p("alice")),
+        None,
+        "nobody is permitted before acceptance"
+    );
+    let (m, s, _) = opened("alice", &[]);
+    assert_eq!(m.phase(), Phase::Accepted);
+    assert!(s.permit_of(&p("alice")).is_some());
+}
+
+#[test]
+fn open_replays_and_a_second_open_is_refused() {
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    assert_eq!(
+        m.open(
+            &mut s,
+            &orig("open"),
+            grant("alice", 1),
+            vec![grant("bob", 1)]
+        ),
+        Ok(Answer::Replay { revision: 0 })
+    );
+    assert_eq!(
+        m.open(&mut s, &orig("other"), grant("alice", 1), vec![]),
+        Err(Refusal::WrongState)
+    );
+}
+
+#[test]
+fn a_reserved_owner_refuses_everything_but_open_and_records_revocations() {
+    let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    let mut s = Session::new(4);
+    assert_eq!(
+        m.accept(&mut s, &orig("x"), &a("bob"), Some(0)),
+        Err(Refusal::WrongState)
+    );
+    assert_eq!(m.attach(&mut s, &a("bob"), c("b")), Err(Refusal::Forbidden));
+    assert_eq!(m.revoke(&mut s, &revocation("bob", 1)).intent, None);
+    assert_eq!(m.closed_epoch(&p("bob")), 1);
+    assert_eq!(
+        m.open(&mut s, &orig("o"), grant("alice", 1), vec![grant("bob", 1)]),
+        Err(Refusal::StaleEpoch)
+    );
+    assert_eq!(m.phase(), Phase::Reserved, "refusal changed nothing");
+}
+
+#[test]
+fn grants_for_another_scope_are_refused() {
+    let mut m = SessionMembership::new(cid("c1"), sid("s1"), SessionLimits::default());
+    let mut s = Session::new(4);
+    let mut g = grant("bob", 1);
+    g.session = sid("s2");
+    assert_eq!(
+        m.open(&mut s, &orig("o"), grant("alice", 1), vec![g]),
+        Err(Refusal::WrongScope)
+    );
+}
+
+#[test]
+fn nobody_attaches_before_acceptance_and_strangers_never_do() {
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    assert_eq!(
+        m.attach(&mut s, &a("alice"), c("x")),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(
+        s.attach(c("x"), p("alice")),
+        Err(MoveError::NotPermitted),
+        "the route owner itself refuses, whoever calls"
+    );
+    applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
+    assert_eq!(
+        m.attach(&mut s, &a("mallory"), c("m")),
+        Err(Refusal::Forbidden)
+    );
+    assert_eq!(s.attach(c("m"), p("mallory")), Err(MoveError::NotPermitted));
+    assert!(m.attach(&mut s, &a("alice"), c("x")).is_ok());
+}
+
+#[test]
+fn stale_expected_revision_and_digest_conflicts_are_refused() {
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    assert_eq!(
+        m.accept(&mut s, &orig("acc"), &a("bob"), Some(5)),
+        Err(Refusal::StaleRevision)
+    );
+    assert_eq!(
+        m.accept(&mut s, &orig("acc"), &a("bob"), None),
+        Err(Refusal::StaleRevision)
+    );
+    applied(m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)));
+    assert_eq!(
+        m.accept(&mut s, &orig("acc"), &a("bob"), Some(0)),
+        Ok(Answer::Replay { revision: 1 })
+    );
+    let other = Original {
+        id: orig("acc").id,
+        digest: "different".into(),
+    };
+    assert_eq!(
+        m.accept(&mut s, &other, &a("bob"), Some(1)),
+        Err(Refusal::Conflict)
+    );
+}
+
+#[test]
+fn unguarded_callers_cannot_restore_a_revoked_route() {
+    let (mut m, mut s) = call();
+    m.revoke(&mut s, &revocation("bob", 1));
+    // Bob's attachment was retired; a caller holding an old programme
+    // (as handoff restoration does) tries to put Bob's routes back.
+    assert_eq!(
+        s.subscribe(edge("alice-1", "bob-1")),
+        Err(MoveError::UnknownAttachment)
+    );
+    // An attachment of Bob's that is still live cannot get routes either.
+    assert_eq!(s.attach(c("bob-2"), p("bob")), Err(MoveError::NotPermitted));
+    // set_programme clips: the permitted part of a change still applies.
+    let (mut m, mut s) = call();
+    applied(m.accept(&mut s, &orig("acc2"), &a("carol"), Some(1)));
+    m.attach(&mut s, &a("carol"), c("carol-1")).unwrap();
+    // Bob's second device reached the route owner directly; this owner
+    // does not record it, so it stays live after the revocation.
+    s.attach(c("bob-side"), p("bob")).unwrap();
+    m.revoke(&mut s, &revocation("bob", 1));
+    s.set_programme(
+        &c("alice-1"),
+        &[(c("bob-side"), audio()), (c("carol-1"), audio())],
+    )
+    .unwrap();
+    assert!(s.edges().any(|e| *e == edge("carol-1", "alice-1")));
+    assert!(s.edges().all(|e| e.source != c("bob-side")));
+}
+
+#[test]
+fn send_withdrawal_keeps_what_a_participant_hears() {
+    let (mut m, mut s) = call();
+    applied(m.set_role(
+        &mut s,
+        &orig("r"),
+        &a("alice"),
+        Some(1),
+        &p("bob"),
+        Role::observer(),
+    ));
+    assert!(
+        s.edges().any(|e| *e == edge("alice-1", "bob-1")),
+        "still hears Alice"
+    );
+    assert!(s.edges().all(|e| e.source != c("bob-1")), "no longer heard");
+    assert_eq!(
+        s.subscribe(edge("bob-1", "alice-1")),
+        Err(MoveError::NotPermitted)
+    );
+    // Receive-only withdrawal by the route owner: Bob still speaks.
+    let (_, mut s) = call();
+    s.permit(
+        &p("bob"),
+        Some(Permit {
+            epoch: 1,
+            may_send: true,
+            may_receive: false,
+        }),
+    );
+    assert!(s.edges().any(|e| *e == edge("bob-1", "alice-1")));
+    assert!(s.edges().all(|e| e.receiver != c("bob-1")));
+}
+
+#[test]
+fn leave_fences_the_leaver_in_the_same_turn_and_spares_others() {
+    let (mut m, mut s) = call();
+    assert_eq!(
+        m.attach(&mut s, &a("carol"), c("carol-1")),
+        Err(Refusal::Forbidden),
+        "invited is not present"
+    );
+    applied(m.accept(&mut s, &orig("acc2"), &a("carol"), Some(1)));
+    m.attach(&mut s, &a("carol"), c("carol-1")).unwrap();
+    m.subscribe(&mut s, edge("alice-1", "carol-1")).unwrap();
+    let d = applied(m.leave(&mut s, &orig("l"), &a("bob"), Some(2), &p("bob")));
+    let removed = removed_edges(&d.effects);
+    assert!(removed.contains(&edge("alice-1", "bob-1")));
+    assert!(removed.contains(&edge("bob-1", "alice-1")));
+    s.publish_routes();
+    let view = s.route_view().current();
+    assert!(!view.admits(&c("alice-1"), &c("bob-1"), &audio()));
+    assert!(view.fences_send("bob-1") && view.fences_receive("bob-1"));
+    assert!(view.admits(&c("alice-1"), &c("carol-1"), &audio()));
+    assert_eq!(
+        d.releases,
+        vec![Release {
+            session: sid("s1"),
+            participant: p("bob"),
+            epoch: 1
+        }]
+    );
+    assert_eq!(m.phase(), Phase::Accepted);
+    assert_eq!(s.permit_of(&p("bob")), None);
+}
+
+#[test]
+fn revocation_removes_and_fences_at_once_and_closes_the_epoch() {
+    let (mut m, mut s) = call();
+    let r = revocation("bob", 1);
+    let d = m.revoke(&mut s, &r);
+    assert_eq!(m.presence(&p("bob")).unwrap().state, PresenceState::Removed);
+    assert!(removed_edges(&d.effects).contains(&edge("alice-1", "bob-1")));
+    assert!(matches!(
+        d.intent.as_ref().unwrap().fact,
+        Fact::ParticipantRemoved { ending: None, .. }
+    ));
+    assert!(d.releases.is_empty(), "the conversation already dropped it");
+    s.publish_routes();
+    assert!(s.route_view().current().fences_send("bob-1"));
+    assert_eq!(m.revoke(&mut s, &r).intent, None, "repeat changes nothing");
+    let rev = m.revision();
+    assert_eq!(
+        m.invite(&orig("re"), &a("alice"), Some(rev), vec![grant("bob", 1)]),
+        Err(Refusal::StaleEpoch)
+    );
+    applied(m.invite(&orig("re2"), &a("alice"), Some(rev), vec![grant("bob", 2)]));
+}
+
+#[test]
+fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
+    use crate::moves::{MoveRequest, MoveVariant};
+    use crate::session::{AdmitOutcome, Direction, TrackKey};
+    let (mut m, mut s) = call();
+    m.attach(&mut s, &a("bob"), c("bob-2")).unwrap();
+    let rx = TrackKey {
+        track: audio(),
+        direction: Direction::Receive,
+    };
+    let AdmitOutcome::Accepted(effects) = s
+        .admit(MoveRequest {
+            expected_revision: 1,
+            original: orig("mv").id,
+            digest: "d".into(),
+            variant: MoveVariant::ReplaceAttachment {
+                participant: p("bob"),
+                old: c("bob-1"),
+                new: c("bob-2"),
+            },
+            required: vec![rx.clone()],
+            deadline: 100,
+            drain: None,
+            durable: false,
+            successor_may_receive: [c("alice-1")].into(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let generation = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .unwrap();
+    s.observe_ready(&orig("mv").id, &rx, generation);
+    s.begin_cut(&orig("mv").id, 10).unwrap();
+    let d = m.revoke(&mut s, &revocation("bob", 1));
+    assert!(
+        d.effects.iter().any(|e| matches!(
+            e,
+            Effect::FenceSenders { senders } if senders.contains(&c("bob-1"))
+        )),
+        "the in-flight incumbent stops sending in this turn"
+    );
+    assert!(!s.attachment(&c("bob-1")).unwrap().sends);
+    assert!(!s.attachment(&c("bob-2")).unwrap().sends);
+}
+
+#[test]
+fn revocation_fences_attachments_this_owner_did_not_record() {
+    // An attachment of Bob's admitted by Session's gate directly (not
+    // through this owner) still loses every route at revocation.
+    let (mut m, mut s) = call();
+    s.attach(c("bob-side"), p("bob")).unwrap();
+    s.subscribe(edge("alice-1", "bob-side")).unwrap();
+    s.subscribe(edge("bob-side", "alice-1")).unwrap();
+    let d = m.revoke(&mut s, &revocation("bob", 1));
+    let removed = removed_edges(&d.effects);
+    assert!(removed.contains(&edge("alice-1", "bob-side")));
+    assert!(removed.contains(&edge("bob-side", "alice-1")));
+    assert!(!s.attachment(&c("bob-side")).unwrap().sends);
+    assert_eq!(
+        s.subscribe(edge("alice-1", "bob-side")),
+        Err(MoveError::NotPermitted)
+    );
+}
+
+#[test]
+fn removing_the_last_live_participant_fences_now_and_ends_only_after_grace_and_join() {
+    let (mut m, mut s, _) = opened("alice", &[]);
+    m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
+    let d = m.revoke(&mut s, &revocation("alice", 1));
+    assert_eq!(m.phase(), Phase::Accepted);
+    assert!(d.intent.is_some());
+    let timer = m.grace_timer().unwrap().clone();
+    assert_eq!(timer.at, 30_000);
+    assert!(m.grace_expiry(&mut s, &timer, false).is_err());
+    s.at(timer.at);
+    assert!(m.grace_expiry(&mut s, &timer, true).is_err());
+    m.grace_expiry(&mut s, &timer, false).unwrap();
+    assert!(m
+        .grace_joined(&mut s, &timer, &orig("lost").id, false)
+        .is_err());
+    let ended = m
+        .grace_joined(&mut s, &timer, &orig("lost").id, true)
+        .unwrap();
+    assert!(matches!(
+        ended.intent.unwrap().fact,
+        Fact::SessionEnded { by: None, .. }
+    ));
+    assert!(m
+        .grace_joined(&mut s, &timer, &orig("lost").id, true)
+        .is_err());
+    assert_eq!(m.phase(), Phase::Ended(EndKind::Ended));
+    assert!(d.effects.iter().any(
+        |e| matches!(e, Effect::FenceRoutes { senders, .. } if senders.contains(&c("alice-1")))
+    ));
+    assert_eq!(
+        m.end(&mut s, &orig("e"), &a("alice"), Some(1), "bye"),
+        Err(Refusal::Ended)
+    );
+}
+
+#[test]
+fn reject_by_the_last_invitee_ends_as_rejected_cancel_ends_as_cancelled() {
+    let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+    let d = applied(m.reject(&mut s, &orig("r1"), &a("bob"), None, "busy"));
+    assert!(matches!(
+        d.intent.unwrap().fact,
+        Fact::InvitationRejected { ending: None, .. }
+    ));
+    let d = applied(m.reject(&mut s, &orig("r2"), &a("carol"), None, "busy"));
+    assert!(matches!(
+        d.intent.unwrap().fact,
+        Fact::InvitationRejected {
+            ending: Some(Ending {
+                kind: EndKind::Rejected,
+                ..
+            }),
+            ..
+        }
+    ));
+    assert_eq!(d.releases.len(), 2, "carol and the creator released");
+
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    assert_eq!(
+        m.cancel(&mut s, &orig("c"), &a("bob"), None, "x"),
+        Err(Refusal::Forbidden)
+    );
+    applied(m.cancel(&mut s, &orig("c"), &a("alice"), None, "changed my mind"));
+    assert_eq!(m.phase(), Phase::Ended(EndKind::Cancelled));
+    assert_eq!(m.live_participants(), 0);
+}
+
+#[test]
+fn cancel_after_acceptance_needs_end() {
+    let (mut m, mut s) = call();
+    assert_eq!(
+        m.cancel(&mut s, &orig("c"), &a("alice"), Some(1), "x"),
+        Err(Refusal::WrongState)
+    );
+    let d = applied(m.end(&mut s, &orig("e"), &a("bob"), Some(1), "done"));
+    assert_eq!(removed_edges(&d.effects).len(), 2);
+    assert_eq!(s.edges().count(), 0);
+    assert!(s.attachment(&c("alice-1")).is_some_and(|x| !x.sends));
+    assert_eq!(s.permit_of(&p("alice")), None);
+}
+
+#[test]
+fn observer_cannot_be_a_source_and_promotion_reopens_sending() {
+    let (mut m, mut s) = call();
+    let d = applied(m.set_role(
+        &mut s,
+        &orig("r"),
+        &a("alice"),
+        Some(1),
+        &p("bob"),
+        Role::observer(),
+    ));
+    assert!(d
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::FenceRoutes { senders, .. } if senders == &vec![c("bob-1")])));
+    assert!(!m.permits(&p("bob"), Permission::Send));
+    assert!(m.permits(&p("bob"), Permission::Receive));
+    assert_eq!(
+        m.subscribe(&mut s, edge("bob-1", "alice-1")),
+        Err(Refusal::Forbidden)
+    );
+    m.attach(&mut s, &a("bob"), c("bob-2")).unwrap();
+    assert!(
+        !s.attachment(&c("bob-2")).unwrap().sends,
+        "an Observer attaches muted"
+    );
+    // Promotion: both attachments send again in this turn, no reattach.
+    let d = applied(m.set_role(
+        &mut s,
+        &orig("r2"),
+        &a("alice"),
+        Some(2),
+        &p("bob"),
+        Role::participant(),
+    ));
+    assert!(d.effects.iter().any(|e| matches!(e, Effect::Hint { .. })));
+    assert!(s.attachment(&c("bob-1")).unwrap().sends);
+    assert!(s.attachment(&c("bob-2")).unwrap().sends);
+    m.subscribe(&mut s, edge("bob-1", "alice-1")).unwrap();
+    s.publish_routes();
+    assert!(s
+        .route_view()
+        .current()
+        .admits(&c("bob-1"), &c("alice-1"), &audio()));
+}
+
+#[test]
+fn leave_for_someone_else_needs_a_manager() {
+    let (mut m, mut s) = call();
+    assert_eq!(
+        m.leave(&mut s, &orig("l"), &a("bob"), Some(1), &p("alice")),
+        Err(Refusal::Forbidden)
+    );
+    let d = applied(m.leave(&mut s, &orig("l"), &a("alice"), Some(1), &p("bob")));
+    assert!(matches!(
+        d.intent.unwrap().fact,
+        Fact::ParticipantLeft { by: Some(ref by), .. } if *by == p("alice")
+    ));
+}
+
+#[test]
+fn membership_is_not_public_presence_and_duplicates_never_restart_grace() {
+    let (mut m, mut s, _) = opened("alice", &[]);
+    let actor = a("alice");
+    let participant = p("alice");
+    m.attach(&mut s, &actor, c("a")).unwrap();
+    m.attach(&mut s, &actor, c("b")).unwrap();
+    assert_eq!(s.public_devices(&participant), 0);
+    assert_eq!(s.public_participants(), 0);
+    let g = s.attachment(&c("a")).unwrap().generation;
+    assert!(m.public_flow(&mut s, &c("a"), g + 1).is_err());
+    assert!(s.public_flow(&c("a"), &participant, 2, g).is_err());
+    assert!(m.public_flow(&mut s, &c("a"), g).unwrap());
+    assert!(!m.public_flow(&mut s, &c("a"), g).unwrap());
+    let other = s.attachment(&c("b")).unwrap().generation;
+    assert!(!m.public_flow(&mut s, &c("b"), other).unwrap());
+    assert_eq!(s.public_devices(&participant), 2);
+    assert_eq!(s.public_participants(), 1);
+    m.detach(&mut s, &c("a"));
+    assert_eq!(s.public_devices(&participant), 1);
+    assert!(m.grace_timer().is_none());
+    s.at(100);
+    m.detach(&mut s, &c("b"));
+    let first = m.grace_timer().unwrap().clone();
+    assert_eq!(first.at, 30_100);
+    assert_eq!(s.public_devices(&participant), 0);
+    assert!(m.public_flow(&mut s, &c("b"), other).is_err());
+    s.at(101);
+    m.detach(&mut s, &c("b"));
+    assert_eq!(m.grace_timer(), Some(&first));
+    m.attach(&mut s, &actor, c("new")).unwrap();
+    let new = s.attachment(&c("new")).unwrap().generation;
+    assert!(m.public_flow(&mut s, &c("new"), new).unwrap());
+    assert!(m.grace_timer().is_none());
+    m.detach(&mut s, &c("new"));
+    let next = m.grace_timer().unwrap().clone();
+    s.at(next.at);
+    assert!(m.grace_expiry(&mut s, &first, false).is_err());
+    assert_eq!(m.grace_timer(), Some(&next));
+    m.grace_expiry(&mut s, &next, false).unwrap();
+    assert!(m
+        .grace_joined(&mut s, &first, &orig("wrong").id, true)
+        .is_err());
+    m.grace_joined(&mut s, &next, &orig("ended").id, true)
+        .unwrap();
+}
+
+#[test]
+fn rejoining_before_the_deadline_still_requires_verified_flow_in_time() {
+    let (mut m, mut s, _) = opened("alice", &[]);
+    m.attach(&mut s, &a("alice"), c("old")).unwrap();
+    let g = s.attachment(&c("old")).unwrap().generation;
+    m.public_flow(&mut s, &c("old"), g).unwrap();
+    m.detach(&mut s, &c("old"));
+    let timer = m.grace_timer().unwrap().clone();
+    s.at(timer.at - 1);
+    m.attach(&mut s, &a("alice"), c("new")).unwrap();
+    assert_eq!(m.grace_timer(), Some(&timer));
+    let ready = s.attachment(&c("new")).unwrap().generation;
+    s.at(timer.at);
+    assert!(m.attach(&mut s, &a("alice"), c("too-late")).is_err());
+    assert!(m.public_flow(&mut s, &c("new"), ready).is_err());
+    assert_eq!(s.public_participants(), 0);
+    m.grace_expiry(&mut s, &timer, false).unwrap();
+    assert!(m.public_flow(&mut s, &c("new"), ready).is_err());
+    assert_eq!(s.public_participants(), 0);
+}

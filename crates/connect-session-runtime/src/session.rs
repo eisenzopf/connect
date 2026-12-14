@@ -5,6 +5,7 @@
 //! touches storage. Work is proportional to the named attachments and their
 //! edges, never to the size of the deployment.
 mod admission;
+mod appearance;
 mod authority;
 mod cut;
 #[cfg(test)]
@@ -73,6 +74,7 @@ pub enum AttachmentState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
+    pub membership_epoch: u64,
     pub participant: ParticipantId,
     /// Advances on every role or lifecycle change of this attachment.
     pub generation: u64,
@@ -231,6 +233,7 @@ pub struct SessionWork {
 pub struct Session {
     model: crate::RuntimeModel,
     attachments: HashMap<ConnectionId, Attachment>,
+    appearances: appearance::Appearances,
     edges: BTreeSet<Edge>,
     by_connection: HashMap<ConnectionId, BTreeSet<Edge>>,
     epochs: HashMap<ParticipantId, u64>,
@@ -289,6 +292,7 @@ impl Session {
         Self {
             model,
             attachments: HashMap::new(),
+            appearances: Default::default(),
             edges: BTreeSet::new(),
             by_connection: HashMap::new(),
             epochs: HashMap::new(),
@@ -473,6 +477,7 @@ impl Session {
         // closed reopens below if the new permit allows sending.
         let mut send_reopens = false;
         if permit.map(|p| p.epoch) != before.map(|p| p.epoch) {
+            self.forget_appearance(participant);
             send_reopens = self.withdrawn.remove(participant).is_some_and(|w| w.0);
         }
         match permit {
@@ -636,6 +641,10 @@ impl Session {
             (Some(Floor::Private(_)), _) | (_, Some(Floor::Private(_))) => false,
             _ => true,
         }
+    }
+
+    pub(crate) fn owner_tick(&self) -> u64 {
+        self.now
     }
 
     /// The owner's clock for this turn. `Runtime::turn` (and `fire_due`

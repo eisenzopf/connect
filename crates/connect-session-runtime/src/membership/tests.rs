@@ -345,6 +345,7 @@ impl World {
                         s,
                         SessionLimits {
                             participants: 4,
+                            reconnect_grace_ms: 3,
                             originals: 32,
                         },
                     ),
@@ -412,7 +413,36 @@ impl World {
                 let msg = self.queue.swap_remove(self.rng.below(self.queue.len()));
                 self.deliver(msg);
             }
-            22 => self.now += 1 + self.rng.below(5) as u64,
+            22 => {
+                self.now += 1 + self.rng.below(5) as u64;
+                for l in &mut self.sessions {
+                    let Some(timer) = l
+                        .membership
+                        .grace_timer()
+                        .cloned()
+                        .filter(|t| t.at <= self.now)
+                    else {
+                        continue;
+                    };
+                    l.routes.at(self.now);
+                    l.clock = self.now;
+                    let effects = l
+                        .membership
+                        .grace_expiry(&mut l.routes, &timer, false)
+                        .unwrap();
+                    self.routes_fenced += fenced(&effects);
+                    let end = l
+                        .membership
+                        .grace_joined(&mut l.routes, &timer, &orig("expired").id, true)
+                        .unwrap();
+                    assert!(matches!(
+                        end.intent.unwrap().fact,
+                        Fact::SessionEnded { .. }
+                    ));
+                    self.queue
+                        .extend(end.releases.into_iter().map(Msg::Release));
+                }
+            }
             23 => self.replay_last(),
             _ => {}
         }
@@ -560,6 +590,9 @@ impl World {
             }
             17 => {
                 if m.attach(&mut l.routes, &actor, connection.clone()).is_ok() {
+                    let generation = l.routes.attachment(&connection).unwrap().generation;
+                    m.public_flow(&mut l.routes, &connection, generation)
+                        .unwrap();
                     l.connections.push(connection);
                 }
                 return;
@@ -722,7 +755,7 @@ fn check_step(w: &World) -> Result<(), String> {
         let s = m.session();
         let live = m
             .presences()
-            .filter(|(_, p)| matches!(p.state, PresenceState::Invited | PresenceState::Present))
+            .filter(|(_, p)| matches!(p.state, PresenceState::Invited | PresenceState::Accepted))
             .count();
         if live != m.live_participants() {
             return Err(format!(
@@ -810,7 +843,7 @@ fn check_step(w: &World) -> Result<(), String> {
         for (p, presence) in m.presences() {
             if !matches!(
                 presence.state,
-                PresenceState::Invited | PresenceState::Present
+                PresenceState::Invited | PresenceState::Accepted
             ) {
                 continue;
             }
@@ -841,7 +874,7 @@ fn check_quiescent(w: &World) -> Result<(), String> {
         for (p, presence) in m.presences() {
             let live = matches!(
                 presence.state,
-                PresenceState::Invited | PresenceState::Present
+                PresenceState::Invited | PresenceState::Accepted
             );
             let current = w
                 .conv
@@ -863,7 +896,7 @@ fn check_quiescent(w: &World) -> Result<(), String> {
 #[test]
 fn random_histories_keep_membership_routes_and_epochs_consistent() {
     let mut totals = (0u64, 0u64, 0u64, 0u64, 0u64);
-    for seed in 1..=400u64 {
+    for seed in 1..=800u64 {
         let mut w = World::new(seed);
         for step in 0..400 {
             w.step();

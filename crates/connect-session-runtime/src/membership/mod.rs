@@ -44,7 +44,8 @@ mod tests;
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
 pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
 pub use lifecycle::{
-    EndKind, Permission, Phase, Presence, PresenceState, SessionLimits, SessionMembership,
+    EndKind, GraceTimer, Permission, Phase, Presence, PresenceState, SessionLimits,
+    SessionMembership,
 };
 pub use load::{Loading, Snapshot};
 
