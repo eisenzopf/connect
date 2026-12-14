@@ -59,8 +59,9 @@ impl Waiting {
             }
             let deadline = self.due.first_key_value().map(|(at, _)| *at);
             let item = if let Some(at) = deadline {
+                // Rotate priority between ready retries and fresh work.
+                // An unavailable backlog must not starve another Session.
                 tokio::select! {
-                    biased;
                     _ = stop.cancelled() => return None,
                     _ = tokio::time::sleep_until(at) => {
                         let mut first = self.due.first_entry()?;
@@ -122,6 +123,9 @@ pub(super) async fn store_worker(
                 job
             }
         };
+        if stop.is_cancelled() {
+            return;
+        }
         let StoreWork::Effect(slot, mut effect, ticket) = job.item;
         let reservation = matches!(effect, Effect::RecordIntent { .. });
         let mut attempt = 0;

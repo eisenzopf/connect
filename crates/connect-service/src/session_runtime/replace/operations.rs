@@ -124,7 +124,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         slot: SlotRef,
         original: &OriginalId,
     ) -> Result<AcceptView, ReplaceRefusal> {
-        self.accepted_status(slot, original)
+        let digest = self
+            .carriers
+            .lock()
+            .get(original)
+            .map(|entry| entry.record.digest.clone())
+            .ok_or(ReplaceRefusal::Stopped)?;
+        self.accepted_status(slot, original, &digest)
             .await
             .map(|(view, _)| view)
     }
@@ -136,26 +142,38 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         &self,
         slot: SlotRef,
         original: &OriginalId,
+        digest: &str,
     ) -> Result<(AcceptView, ReplaceStatus), ReplaceRefusal> {
-        let waiting = {
-            let mut live = self.carriers.lock();
-            let entry = live.get_mut(original).ok_or(ReplaceRefusal::Stopped)?;
-            if entry.accept_settled {
-                None
-            } else {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                entry.accept_waiters.push(tx);
-                Some(rx)
-            }
+        let reply = |result: Result<AcceptedRef, ReplaceRefusal>| {
+            self.matching_status(slot, original, Some(&result?))
+                .ok_or(ReplaceRefusal::Stopped)
         };
-        if let Some(rx) = waiting {
-            match tokio::time::timeout(ACCEPT_WAIT, rx).await {
-                Ok(Ok(())) => {}
-                _ => return Err(ReplaceRefusal::Stopped),
+        let mut waiting = {
+            let mut live = self.carriers.lock();
+            let entry = live
+                .get_mut(original)
+                .filter(|e| e.slot == slot)
+                .ok_or(ReplaceRefusal::Stopped)?;
+            if entry.record.digest != digest {
+                return Err(ReplaceRefusal::Conflict);
             }
+            if entry.accept_settled {
+                let result = entry.acceptance();
+                drop(live);
+                return reply(result);
+            }
+            entry
+                .accept_waiters
+                .get_or_insert_with(|| tokio::sync::watch::channel(Err(ReplaceRefusal::Stopped)).0)
+                .subscribe()
+        };
+        match tokio::time::timeout(ACCEPT_WAIT, waiting.changed()).await {
+            Ok(Ok(())) => {
+                let result = waiting.borrow().clone();
+                reply(result)
+            }
+            _ => Err(ReplaceRefusal::Stopped),
         }
-        self.view_status(slot, original)
-            .ok_or(ReplaceRefusal::Stopped)
     }
 
     /// The record view of an accepted live replace, if it is accepted.
@@ -170,11 +188,23 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         slot: SlotRef,
         original: &OriginalId,
     ) -> Option<(AcceptView, ReplaceStatus)> {
+        self.matching_status(slot, original, None)
+    }
+
+    fn matching_status(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        expected: Option<&AcceptedRef>,
+    ) -> Option<(AcceptView, ReplaceStatus)> {
         self.progress(slot, original, |entry, underlying| {
             let accepted = entry
                 .accepted
                 .as_ref()
                 .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted))?;
+            if expected.is_some_and(|first| first != accepted) {
+                return None;
+            }
             Some((
                 AcceptView {
                     record_id: accepted.record_id.clone(),
@@ -185,14 +215,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 Self::status_of(entry, underlying),
             ))
         })?
-    }
-
-    /// Why the accepted record was refused, once its write ended.
-    pub(crate) fn accept_refused(&self, original: &OriginalId) -> Option<ReplaceRefusal> {
-        self.carriers
-            .lock()
-            .get(original)
-            .and_then(|entry| entry.accept_refused)
     }
 
     /// Resolve the original under its exact tenant, principal and public ID.

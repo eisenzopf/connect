@@ -17,12 +17,12 @@
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 mod deadlines;
 mod durable_lane;
-use durable_lane::store_worker;
 use connect_session_runtime::{
     route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
     Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
     Session, SessionKey, SlotRef, TrackId, TrackKey,
 };
+use durable_lane::store_worker;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,

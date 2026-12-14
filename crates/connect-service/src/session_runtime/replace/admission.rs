@@ -133,7 +133,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                         created_at: wall_ms().map_or(0, |ms| i64::try_from(ms / 1000).unwrap_or(0)),
                         accept_settled: false,
                         accept_refused: None,
-                        accept_waiters: Vec::new(),
+                        accept_waiters: None,
                     },
                 );
             }

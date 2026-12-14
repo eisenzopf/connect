@@ -254,17 +254,26 @@ struct Live {
     /// The accepted record's write ended (committed, replayed or refused).
     accept_settled: bool,
     accept_refused: Option<ReplaceRefusal>,
-    /// Submits waiting for the accepted record; woken once, never polled.
-    accept_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+    /// One lazy notification per original. Dropped callers unsubscribe
+    /// without keeping a sender per retry through an uncertain write.
+    accept_waiters: Option<tokio::sync::watch::Sender<Result<AcceptedRef, ReplaceRefusal>>>,
 }
 
 impl Live {
+    fn acceptance(&self) -> Result<AcceptedRef, ReplaceRefusal> {
+        self.accepted
+            .as_ref()
+            .or_else(|| self.replayed.as_ref().map(|r| &r.accepted))
+            .cloned()
+            .ok_or(self.accept_refused.unwrap_or(ReplaceRefusal::Stopped))
+    }
+
     fn settle_accept(&mut self, refused: Option<ReplaceRefusal>) {
         self.reservation = None;
         self.accept_settled = true;
         self.accept_refused = refused;
-        for waiter in self.accept_waiters.drain(..) {
-            let _ = waiter.send(());
+        if let Some(signal) = self.accept_waiters.take() {
+            let _ = signal.send(self.acceptance());
         }
     }
 }

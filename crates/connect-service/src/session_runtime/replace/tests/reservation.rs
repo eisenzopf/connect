@@ -217,3 +217,64 @@ async fn shutdown_joins_the_reservation_lane_without_inventing_a_reply() {
     );
     check_fenced(&r);
 }
+#[tokio::test]
+async fn abandoning_reply_waiters_does_not_retain_one_sender_per_retry() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    let r = rig();
+    let request = begin(&r, 60_000);
+    let id = o("pending");
+    eventually("issued", || {
+        r.sink.pending.calls.load(Ordering::Acquire) >= 1
+    })
+    .await;
+    let receivers = || {
+        r.carriers
+            .lock()
+            .get(&id)
+            .unwrap()
+            .accept_waiters
+            .as_ref()
+            .map(|s| s.receiver_count())
+    };
+    assert_eq!(receivers(), None);
+    let other = r
+        .replacer
+        .owner()
+        .open(SessionKey {
+            tenant: TenantId::new("tnt").unwrap(),
+            session: SessionId::new("foreign").unwrap(),
+        })
+        .unwrap();
+    assert!(matches!(
+        r.replacer.accepted(other, &id).await,
+        Err(ReplaceRefusal::Stopped)
+    ));
+    assert_eq!(receivers(), None);
+    assert!(matches!(
+        r.replacer.accepted_status(r.slot, &id, "changed").await,
+        Err(ReplaceRefusal::Conflict)
+    ));
+    assert_eq!(receivers(), None);
+    for _ in 0..2_048 {
+        let mut wait = Box::pin(r.replacer.accepted(r.slot, &id));
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        assert_eq!(receivers(), Some(1));
+        drop(wait);
+        assert_eq!(receivers(), Some(0));
+    }
+    let (a, b, ()) = tokio::join!(
+        r.replacer.accepted(r.slot, &id),
+        r.replacer.accepted(r.slot, &id),
+        async {
+            eventually("two live waiters", || receivers() == Some(2)).await;
+            r.sink.pending.hold.store(false, Ordering::Release);
+        }
+    );
+    let expected = r.replacer.stored(&request.key).unwrap().unwrap().accepted;
+    assert_eq!(a.unwrap().record_id, expected.record_id);
+    assert_eq!(b.unwrap().record_id, expected.record_id);
+    assert_eq!(receivers(), None);
+    assert_eq!(r.sink.writes().accepts, 1);
+    r.stop.cancel();
+}
