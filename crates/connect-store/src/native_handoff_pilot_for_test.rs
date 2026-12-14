@@ -18,6 +18,7 @@ use std::{
 };
 
 static ACTIVE: ArcSwapOption<Run> = ArcSwapOption::const_empty();
+pub use connect_durable::statement_probe;
 static REGISTRATION: Mutex<()> = Mutex::new(());
 
 /// The standalone live process runs one test. In a full parallel Store unit suite,

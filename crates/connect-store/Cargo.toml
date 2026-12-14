@@ -9,7 +9,7 @@ publish = false
 
 [features]
 memory-diagnostics = ["test-support"]
-test-support = []
+test-support = ["connect-durable/test-support"]
 
 [dependencies]
 arc-swap.workspace = true

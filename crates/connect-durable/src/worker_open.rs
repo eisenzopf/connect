@@ -93,6 +93,8 @@ fn open_connection(path: &Path, config: &Config, ephemeral: bool) -> Result<Conn
         flags |= OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
     }
     let mut connection = Connection::open_with_flags(path, flags).map_err(storage)?;
+    #[cfg(feature = "test-support")]
+    crate::statement_probe::attach(&mut connection);
     connection
         .busy_timeout(config.busy_timeout)
         .map_err(storage)?;
@@ -141,6 +143,12 @@ fn checkpointer(
 ) -> Result<std::sync::mpsc::SyncSender<()>> {
     let connection =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage)?;
+    #[cfg(feature = "test-support")]
+    let connection = {
+        let mut connection = connection;
+        crate::statement_probe::attach(&mut connection);
+        connection
+    };
     connection
         .busy_timeout(config.busy_timeout)
         .map_err(storage)?;

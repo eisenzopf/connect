@@ -13,6 +13,8 @@ thread_local! {
 }
 
 fn traced(sql: &str) {
+    #[cfg(feature = "test-support")]
+    crate::statement_probe::record(sql);
     STATEMENTS.set(STATEMENTS.get() + 1);
     let head = sql.trim_start().as_bytes();
     let control = [
