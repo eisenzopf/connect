@@ -39,8 +39,8 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeController, RuntimeControllerMembership, RuntimeOperationGuard,
-    RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeController, RuntimeControllerMembership, RuntimeOffer, RuntimeOperationGuard,
+    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]
@@ -213,6 +213,7 @@ pub struct PeerAuthorityRequest {
     pub command: PeerCommand,
 }
 pub struct PeerAuthorityGuard {
+    offer_issuer: Option<Box<connection_projection::Issuer>>,
     successor: Option<Arc<connection_media::SignedSuccessor>>,
     credential_witness: Option<RuntimeCredentialWitness>,
     membership: Option<crate::runtime_membership::Generation>,
@@ -1232,6 +1233,7 @@ impl Store {
                 &owner,
             )?;
             let proof = PeerAuthorityGuard {
+                offer_issuer: connection_projection::Issuer::capture(request, &metadata, &key),
                 successor,
                 credential_witness,
                 membership,

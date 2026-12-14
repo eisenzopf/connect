@@ -94,6 +94,10 @@ fn negotiation_until(c: &Connection, store: &Store, sid: &str) -> Result<Option<
     }
     Ok(None)
 }
+pub(crate) fn expired(deadline: i64) -> bool {
+    !chart::in_time(chrono::Utc::now().timestamp_millis(), deadline)
+}
+
 pub(crate) fn permit_offer(c: &Connection, store: &Store, sid: &str) -> Result<()> {
     let deadline: Option<i64> = c
         .query_row_cached(
@@ -106,9 +110,7 @@ pub(crate) fn permit_offer(c: &Connection, store: &Store, sid: &str) -> Result<(
         .flatten();
     // Existing operation replays are resolved by their original before this
     // fresh-admission gate. A pending negotiation cannot admit another one.
-    if deadline.is_some_and(|d| !chart::in_time(chrono::Utc::now().timestamp_millis(), d))
-        && !connected_now(c, store, sid)?
-    {
+    if deadline.is_some_and(expired) && !connected_now(c, store, sid)? {
         return Err(Error::new(
             "conflict",
             "Session reconnect grace expired; a new invitation is required",

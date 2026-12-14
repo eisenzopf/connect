@@ -12,8 +12,9 @@ fn active(tail: &str) -> String {
     format!("SELECT {cols},room.tenant_id,source.id,
        a.participant_id,i.id,a.membership_epoch,
        (p.active=1 AND i.revoked=0 AND p.membership_epoch=a.membership_epoch AND i.tenant_id=room.tenant_id),
-       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json
+       CASE WHEN sp.state='present' THEN sp.role END,p.kind,p.role,cap.capabilities_json,b.deadline_millis
 FROM sessions s
+LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
 JOIN conversations room ON room.id=s.conversation_id
 LEFT JOIN session_control sc ON sc.session_id=s.id AND sc.conversation_id=s.conversation_id
 JOIN identities initiator ON initiator.id=s.initiator_id AND initiator.tenant_id=room.tenant_id
@@ -42,6 +43,7 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
         view: Box::new(projected::decode(row)?),
         tenant: row.get(17)?,
         source: row.get(18)?,
+        reconnect_deadline: row.get(27)?,
         original: HashMap::new(),
         identities: HashSet::new(),
         generation: Generation(Arc::new(AtomicBool::new(true))),

@@ -145,25 +145,61 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
     sql.push_str(&format!(
         "CREATE TEMP TRIGGER IF NOT EXISTS connect_session_projection
         AFTER UPDATE OF state,state_revision,topology_revision,updated_at,ended_reason,media ON main.sessions
+        WHEN OLD.state IS NOT NEW.state OR OLD.state_revision IS NOT NEW.state_revision
+          OR OLD.topology_revision IS NOT NEW.topology_revision OR OLD.updated_at IS NOT NEW.updated_at
+          OR OLD.ended_reason IS NOT NEW.ended_reason OR OLD.media IS NOT NEW.media
         BEGIN SELECT {change}('session-view',NEW.id,NULL); END;
         CREATE TEMP TRIGGER IF NOT EXISTS connect_room_projection
         AFTER UPDATE OF revision ON main.conversations WHEN OLD.revision IS NOT NEW.revision
         BEGIN SELECT {change}('conversation-view',NEW.id,NULL); END;
-        CREATE TEMP TRIGGER IF NOT EXISTS connect_accepted_projection
-        AFTER UPDATE OF capabilities_json ON main.session_presence_capabilities
-        WHEN OLD.capabilities_json IS NOT NEW.capabilities_json
-        BEGIN SELECT {change}('session-view',NEW.session_id,NULL); END;"
+        "
     ));
-    for table in ["main_sessions", "session_control"] {
+    for (table, fields) in [
+        ("main_sessions", &["session_id", "conversation_id"][..]),
+        (
+            "session_control",
+            &[
+                "session_id",
+                "conversation_id",
+                "intent",
+                "capabilities_json",
+                "codec_preferences_json",
+            ][..],
+        ),
+        (
+            "session_presence_capabilities",
+            &[
+                "session_id",
+                "participant_id",
+                "membership_epoch",
+                "capabilities_json",
+            ][..],
+        ),
+        (
+            "session_reconnect_boundaries",
+            &["session_id", "deadline_millis"][..],
+        ),
+    ] {
+        let changes = fields
+            .iter()
+            .map(|name| format!("OLD.{name} IS NOT NEW.{name}"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+
         for (event, row) in [
             ("insert", "NEW"),
             ("delete", "OLD"),
             ("update", "OLD"),
             ("update", "NEW"),
         ] {
+            let condition = match (event, row) {
+                ("update", "OLD") => "OLD.session_id IS NOT NEW.session_id",
+                ("update", "NEW") => changes.as_str(),
+                _ => "1",
+            };
             sql.push_str(&format!(
                 "CREATE TEMP TRIGGER IF NOT EXISTS connect_{table}_projection_{event}_{row}
-                AFTER {event} ON main.{table}
+                AFTER {event} ON main.{table} WHEN {condition}
                 BEGIN SELECT {change}('session-view',{row}.session_id,NULL); END;"
             ));
         }
@@ -182,12 +218,13 @@ mod tests {
             CREATE TABLE connections(id TEXT PRIMARY KEY,session_id,state,generation,observed_runtime_id,readiness_json);
             CREATE TABLE endpoints(id TEXT PRIMARY KEY,revision);
             INSERT INTO endpoints VALUES('e',1);
-            CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision);
+            CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision,state,state_revision,updated_at,ended_reason,media);
             CREATE TABLE audience_resources(kind,id);
             CREATE TABLE session_connected_presence(session_id);
-            CREATE TABLE session_presence_capabilities(session_id,capabilities_json);
-            CREATE TABLE main_sessions(session_id);
-            CREATE TABLE session_control(session_id);
+            CREATE TABLE session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json);
+            CREATE TABLE session_reconnect_boundaries(session_id,deadline_millis);
+            CREATE TABLE main_sessions(session_id,conversation_id);
+            CREATE TABLE session_control(session_id,conversation_id,intent,capabilities_json,codec_preferences_json);
             CREATE TABLE conversations(id,revision);
             CREATE TABLE session_participants(session_id,participant_id);
             CREATE TABLE native_connection_lifetimes(connection_id,retired,generation,runtime_epoch);
@@ -197,7 +234,7 @@ mod tests {
             CREATE TABLE native_consultation_returns(operation_record_id);
             CREATE TABLE native_replacements(operation_record_id);
             CREATE TABLE native_handoffs(operation_record_id);
-            INSERT INTO sessions VALUES('s',1),('other',1);
+            INSERT INTO sessions(id,topology_revision) VALUES('s',1),('other',1);
             INSERT INTO connections VALUES('a','s','ready',1,'epoch','{\"stream_revision\":1}');
             INSERT INTO operations VALUES('orig','s','session.handoff',0,30,0,'accepted');
         ").unwrap();
@@ -244,16 +281,21 @@ mod tests {
         ",
         )
         .unwrap();
+        let mut events = seen.lock().unwrap().clone();
+        // SQLite does not specify the relative order of AFTER triggers on
+        // the same statement. Earlier, independent writes stay ordered.
+        assert_eq!(events.len(), 7);
+        events[5..].sort();
         assert_eq!(
-            *seen.lock().unwrap(),
+            events,
             vec![
                 ("owner-session".into(), "other".into(), None),
                 ("owner-connection".into(), "a".into(), None),
                 ("owner-operation".into(), "orig".into(), None),
                 ("owner-endpoint".into(), "e".into(), None),
                 ("owner-move".into(), "s".into(), Some("orig".into())),
-                ("session-view".into(), "s".into(), None),
                 ("owner-session".into(), "s".into(), None),
+                ("session-view".into(), "s".into(), None),
             ]
         );
     }
