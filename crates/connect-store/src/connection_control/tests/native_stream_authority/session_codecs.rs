@@ -713,6 +713,14 @@ fn a_full_notification_pool_cannot_hide_committed_legacy_codec_work() {
         "capacity-exceeded"
     );
     let mut work = f.store.native_work_cursor().unwrap();
+    assert!(
+        !work.pending(),
+        "an empty installation owes no deferred scan"
+    );
+    let connection = f.store.connection().unwrap();
+    let busy = f.store.native_work_cursor().unwrap();
+    drop(connection);
+    assert!(busy.pending(), "startup contention must retain recovery");
     work.begin_scan();
     assert!(!f.store.native_media_work_pending().unwrap());
     let (op, _, _) = queue(&f, &manager, "lost-codec-hint");
@@ -723,6 +731,6 @@ fn a_full_notification_pool_cannot_hide_committed_legacy_codec_work() {
     assert!(!work.pending(), "historical replay cannot enqueue work");
     // A newly started coordinator must still take its initial scan.
     let restarted = f.store.native_work_cursor().unwrap();
-    assert!(!restarted.pending());
+    assert!(restarted.pending());
     assert!(f.store.native_media_work_pending().unwrap());
 }

@@ -20,16 +20,18 @@ impl Source {
     fn listen(self: &Arc<Self>) -> NativeWorkCursor {
         NativeWorkCursor {
             source: self.clone(),
+            startup: false,
             observed: self.generation.load(Ordering::Acquire),
         }
     }
 }
 
-/// A private position for one coordinator. Start with a journal scan, even
-/// when this cursor is new and there are no further commits.
+/// A private position for one coordinator. Its bounded initial journal
+/// check requests a full recovery scan whenever work cannot be excluded.
 pub struct NativeWorkCursor {
     source: Arc<Source>,
     observed: u64,
+    startup: bool,
 }
 
 impl NativeWorkCursor {
@@ -37,10 +39,11 @@ impl NativeWorkCursor {
     /// snapshot. Later work remains due even if the scan returns empty.
     pub fn begin_scan(&mut self) {
         self.observed = self.source.generation.load(Ordering::Acquire);
+        self.startup = false;
     }
 
     pub fn pending(&self) -> bool {
-        self.observed != self.source.generation.load(Ordering::Acquire)
+        self.startup || self.observed != self.source.generation.load(Ordering::Acquire)
     }
 
     /// No await consumes the cursor. A cancelled waiter cannot eat the
@@ -55,7 +58,15 @@ impl NativeWorkCursor {
 
 impl Store {
     pub fn native_work_cursor(&self) -> Result<NativeWorkCursor> {
-        Ok(self.require_runtime_owner()?.native_work.listen())
+        let owner = self.require_runtime_owner()?;
+        // Listen before the initial read. This is installed once with the
+        // worker. A busy startup reader still owes the full recovery scan.
+        let mut cursor = owner.native_work.listen();
+        cursor.startup = self.initial_native_media_work().unwrap_or(true);
+        if !owner.current() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        Ok(cursor)
     }
 }
 

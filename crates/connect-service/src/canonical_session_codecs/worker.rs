@@ -32,7 +32,7 @@ pub(super) async fn run(
     let mut interval = tokio::time::interval(Duration::from_millis(100));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut retirement = std::pin::pin!(retirement_hint(&store, false));
-    let mut schedule = Schedule::default();
+    let mut schedule = Schedule::startup(work.pending());
     let mut recovery = tokio::time::Instant::now();
     let Some(mut commits) = runtime.upgrade().map(|host| host.media.commits()) else {
         return;

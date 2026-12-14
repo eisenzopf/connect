@@ -8,7 +8,19 @@ const PENDING: &str = "SELECT
     EXISTS(SELECT 1 FROM native_stream_operations WHERE closed=0)
     OR EXISTS(SELECT 1 FROM session_codec_targets WHERE state IN ('queued','preparing','unknown'))";
 
+// At startup even a batch whose last target settled may still need its
+// original operation observed. Any prior batch justifies one full pass.
+const STARTUP: &str = "SELECT
+    EXISTS(SELECT 1 FROM native_stream_operations WHERE closed=0)
+    OR EXISTS(SELECT 1 FROM session_codec_batches)";
+
 impl Store {
+    pub(crate) fn initial_native_media_work(&self) -> Result<bool> {
+        self.try_connection()?
+            .query_row(STARTUP, [], |row| row.get(0))
+            .map_err(|_| Error::storage())
+    }
+
     /// Confirm whether a scan must keep the recovery clock running.
     /// An open but uncertain original may still require another pass.
     pub fn native_media_work_pending(&self) -> Result<bool> {
@@ -34,23 +46,27 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE native_stream_operations(parent_record_id,closed);
             CREATE UNIQUE INDEX native_stream_single_open ON native_stream_operations(parent_record_id) WHERE closed=0;
+            CREATE TABLE session_codec_batches(id);
             CREATE TABLE session_codec_targets(state,batch_record_id);
             CREATE INDEX session_codec_pending ON session_codec_targets(state,batch_record_id);
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
             INSERT INTO native_stream_operations SELECT i,1 FROM n;
             INSERT INTO session_codec_targets SELECT 'updated',parent_record_id FROM native_stream_operations;").unwrap();
-        let read = || {
-            let mut q = c.prepare(PENDING).unwrap();
+        let bounded = |sql| {
+            let mut q = c.prepare(sql).unwrap();
             let found: bool = q.query_row([], |row| row.get(0)).unwrap();
             assert_eq!(q.get_status(StatementStatus::FullscanStep), 0);
             let steps = q.get_status(StatementStatus::VmStep);
             assert!(steps < 100, "{steps} steps");
             found
         };
+        let read = || bounded(PENDING);
+        assert!(!bounded(STARTUP));
         assert!(!read());
         c.execute("INSERT INTO native_stream_operations VALUES(10001,0)", [])
             .unwrap();
         assert!(read());
+        assert!(bounded(STARTUP));
         c.execute(
             "UPDATE native_stream_operations SET closed=1 WHERE closed=0",
             [],
@@ -66,6 +82,10 @@ mod tests {
             c.execute("DELETE FROM session_codec_targets WHERE state=?1", [state])
                 .unwrap();
         }
+        assert!(!read());
+        assert!(!bounded(STARTUP));
+        c.execute("INSERT INTO session_codec_batches SELECT parent_record_id FROM native_stream_operations", []).unwrap();
+        assert!(bounded(STARTUP));
         assert!(!read());
     }
 }
