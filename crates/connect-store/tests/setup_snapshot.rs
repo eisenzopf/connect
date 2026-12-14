@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use connect_connector_api::{manifest::Manifest, Descriptor};
 use connect_protocol::{Operation, Outcome};
-use connect_store::{Scope, Store};
+use connect_store::{SchemaStep, Scope, Store};
 #[test]
 fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -35,21 +35,34 @@ fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation()
     let saved_path = tmp.path().join("snapshot.db");
     let saved = store.backup(&saved_path).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
+    // Unowned writers cannot stage drift, even with no runtime open on the
+    // raw connection. Use only the registered fixture writer below.
+    for mutation in [
+        "UPDATE contact_pairings SET attempts=attempts+1",
+        "UPDATE connector_manifests SET manifest='{}'",
+    ] {
+        let error = connection.execute(mutation, []).unwrap_err();
+        assert!(
+            error.to_string().contains("connect_store_writer_guard_v1"),
+            "{error}"
+        );
+        assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
+    }
     // No journal or request row changes: detect each setup table independently.
-    connection
-        .execute("UPDATE contact_pairings SET attempts=attempts+1", [])
+    store
+        .apply_schema_fixture_for_test(SchemaStep::IncrementSnapshotPairing)
         .unwrap();
     assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
     assert_eq!(
         Store::migrate(&path, &saved_path, &saved).unwrap_err().code,
         "unsupported-schema"
     );
-    connection
-        .execute("UPDATE contact_pairings SET attempts=attempts-1", [])
+    store
+        .apply_schema_fixture_for_test(SchemaStep::RestoreSnapshotPairing)
         .unwrap();
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
-    connection
-        .execute("UPDATE connector_manifests SET manifest='{}'", [])
+    store
+        .apply_schema_fixture_for_test(SchemaStep::ChangeSnapshotManifest)
         .unwrap();
     assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
     assert_eq!(

@@ -23,6 +23,9 @@ pub enum SchemaStep {
     Remove,
     RejoinWithoutEpoch,
     Rejoin,
+    IncrementSnapshotPairing,
+    RestoreSnapshotPairing,
+    ChangeSnapshotManifest,
 }
 
 impl Store {
@@ -76,6 +79,9 @@ impl Store {
             SchemaStep::Remove => "UPDATE participants SET active=0 WHERE participant_id='part_bob'",
             SchemaStep::RejoinWithoutEpoch => "UPDATE participants SET active=1 WHERE participant_id='part_bob'",
             SchemaStep::Rejoin => "UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_bob'",
+            SchemaStep::IncrementSnapshotPairing => "UPDATE contact_pairings SET attempts=1 WHERE attempts=0 AND state='pending' AND (SELECT count(*) FROM contact_pairings)=1",
+            SchemaStep::RestoreSnapshotPairing => "UPDATE contact_pairings SET attempts=0 WHERE attempts=1 AND state='pending' AND (SELECT count(*) FROM contact_pairings)=1",
+            SchemaStep::ChangeSnapshotManifest => "UPDATE connector_manifests SET manifest='{}' WHERE name='snapshot-fixture'",
         };
         tx.execute_batch(statement)?;
         tx.commit()
