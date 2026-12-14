@@ -41,6 +41,9 @@ pub(crate) enum DurableOutcome {
     /// The accepted original is still waiting for an adapter outcome.
     /// Its exact ticket moved from the queue to the pending settlement.
     Deferred,
+    /// The terminal turn reached the writer before its reservation.
+    /// The ordered lane retains this ticket until RecordIntent arrives.
+    AwaitingIntent,
 }
 
 /// The answer to an admission. Its effects have already been routed.
@@ -501,7 +504,9 @@ impl SessionRuntime {
             // Neither the owner nor the writer requested cancellation.
             DurableOutcome::Refused => self.turn(slot, |s| ((), s.reserve_refused(original))),
             // The worker still owns this exact reservation.
-            DurableOutcome::Unknown | DurableOutcome::Deferred => return,
+            DurableOutcome::Unknown | DurableOutcome::Deferred | DurableOutcome::AwaitingIntent => {
+                return
+            }
         };
     }
 }

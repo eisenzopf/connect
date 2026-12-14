@@ -10,6 +10,53 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         grant: &ReplaceGrant,
         submit: ReplaceSubmit,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
+        let (original, request) = self.reserve_command(slot, grant, submit)?;
+        let Some(request) = request else {
+            return Ok(self.status(slot, &original));
+        };
+        // Resolve receive permissions, attach the candidate and decide in
+        // one owner turn. A rejected intent leaves no unowned candidate.
+        let decision = self
+            .owner
+            .turn(slot, |s| match s.admit_replacement(request) {
+                Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
+                // A Session receipt can outlive the global service window.
+                // The journal lookup preceding admission already handles
+                // accepted originals. A Session replay here has no writer
+                // to wake our waiter, so release our fresh reservation.
+                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => {
+                    (Err(MoveError::Conflict), Vec::new())
+                }
+                Err(refused) => (Err(refused), Vec::new()),
+            });
+        let refused = match decision {
+            Ok(Ok(())) => return Ok(self.status(slot, &original)),
+            Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
+            Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
+            Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
+            Ok(Err(_)) => ReplaceRefusal::Invalid,
+            Err(_) => ReplaceRefusal::Stopped,
+        };
+        // Not admitted: nothing was written, so nothing stays reserved.
+        let mut live = self.carriers.lock();
+        if live
+            .get(&original)
+            .is_some_and(|l| l.accepted.is_none() && l.replayed.is_none())
+        {
+            live.remove(&original);
+            self.carriers.capacity().release(&original);
+        }
+        Err(refused)
+    }
+
+    /// Reserve capacity once before the Session turn. Existing originals
+    /// have no new request and must never dispatch a second intent.
+    pub(super) fn reserve_command(
+        &self,
+        slot: SlotRef,
+        grant: &ReplaceGrant,
+        submit: ReplaceSubmit,
+    ) -> Result<(OriginalId, Option<MoveRequest>), ReplaceRefusal> {
         if !grant.may_replace
             || grant
                 .credential_expires_at
@@ -53,7 +100,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 // Only the submitter that inserted the reservation may
                 // enter admission. Concurrent retries await the same accept.
                 drop(live);
-                return Ok(self.status(slot, &original));
+                return Ok((original, None));
             } else {
                 let tenant =
                     capacity_tenant(submit.key.keys.tenant).ok_or(ReplaceRefusal::Invalid)?;
@@ -139,8 +186,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 );
             }
         }
-        // Resolve receive permissions, attach the candidate and decide in
-        // one owner turn. A rejected intent leaves no unowned candidate.
         let request = MoveRequest {
             expected_revision,
             original: original.clone(),
@@ -166,36 +211,6 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             durable: true,
             successor_may_receive: Default::default(),
         };
-        let decision = self
-            .owner
-            .turn(slot, |s| match s.admit_replacement(request) {
-                Ok(connect_session_runtime::AdmitOutcome::Accepted(effects)) => (Ok(()), effects),
-                // A Session receipt can outlive the global service window.
-                // The journal lookup preceding admission already handles
-                // accepted originals. A Session replay here has no writer
-                // to wake our waiter, so release our fresh reservation.
-                Ok(connect_session_runtime::AdmitOutcome::Replay(_)) => {
-                    (Err(MoveError::Conflict), Vec::new())
-                }
-                Err(refused) => (Err(refused), Vec::new()),
-            });
-        let refused = match decision {
-            Ok(Ok(())) => return Ok(self.status(slot, &original)),
-            Ok(Err(MoveError::Conflict | MoveError::StaleRevision)) => ReplaceRefusal::Conflict,
-            Ok(Err(MoveError::NotPermitted)) => ReplaceRefusal::Forbidden,
-            Ok(Err(MoveError::Busy)) => ReplaceRefusal::Busy,
-            Ok(Err(_)) => ReplaceRefusal::Invalid,
-            Err(_) => ReplaceRefusal::Stopped,
-        };
-        // Not admitted: nothing was written, so nothing stays reserved.
-        let mut live = self.carriers.lock();
-        if live
-            .get(&original)
-            .is_some_and(|l| l.accepted.is_none() && l.replayed.is_none())
-        {
-            live.remove(&original);
-            self.carriers.capacity().release(&original);
-        }
-        Err(refused)
+        Ok((original, Some(request)))
     }
 }

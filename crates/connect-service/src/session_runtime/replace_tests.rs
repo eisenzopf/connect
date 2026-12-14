@@ -450,3 +450,6 @@ mod reservation;
 
 #[path = "replace/tests/telephone_review.rs"]
 mod telephone_review;
+
+#[path = "replace/tests/ordering.rs"]
+mod ordering;
