@@ -18,6 +18,7 @@ struct Observation {
     generation: u64,
     identity: Arc<str>,
     origin: Weak<NativeMediaOrigin>,
+    claimed_candidate: bool,
 }
 
 struct Series {
@@ -159,6 +160,7 @@ impl Publications {
                             topology_revision: cut.topology,
                             target: cut.target,
                             current_identity: current.then(|| cut.identity.to_string()),
+                            claimed_candidate: cut.claimed_candidate,
                         }
                     })
                     .collect()
@@ -251,6 +253,7 @@ impl SessionRuntime {
                 generation: a.generation,
                 identity: bound.identity,
                 origin: Arc::downgrade(&origin),
+                claimed_candidate: origin.runtime_claimed_candidate(),
             },
         )
     }

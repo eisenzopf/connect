@@ -88,6 +88,7 @@ fn decode(
     Ok(RuntimePublication {
         topology_revision: receipt.session_revision,
         current_identity: None,
+        claimed_candidate: scope.candidate_connection_id.is_some(),
         target: ConnectionState {
             connection_id: receipt.connection_id,
             session_id: sid.into(),

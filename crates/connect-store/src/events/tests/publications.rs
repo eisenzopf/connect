@@ -48,10 +48,11 @@ fn setup() -> (Fixture, Arc<AtomicUsize>) {
                         replaces: Some(source.into()),
                     },
                     current_identity: alive.then(|| identity.clone()),
+                    claimed_candidate: read.load(Ordering::Acquire) == 5,
                 };
                 let cuts = match read.load(Ordering::Acquire) {
                     0 => Ok(Vec::new()),
-                    1 => Ok(vec![cut(1, "second", &old, true)]),
+                    1 | 5 => Ok(vec![cut(1, "second", &old, true)]),
                     2 => Ok(vec![
                         cut(1, "second", &old, false),
                         cut(2, "third", "second", true),
@@ -191,4 +192,55 @@ fn the_target_must_still_be_verified_on_the_page_that_discloses_it() {
     let frozen = all_pages(&f, first);
     assert_eq!(states(&frozen), [("source-connection", "retired", 2, None)]);
     assert_eq!(states(&f.snapshot(0, 100).items), states(&frozen));
+}
+
+#[test]
+fn only_the_explicit_retired_candidate_can_transfer_its_public_id() {
+    let (f, active) = setup();
+    let participant = f.participant(0);
+    let sid = f
+        .snapshot(0, 100)
+        .items
+        .into_iter()
+        .find_map(|s| match s {
+            SnapshotItem::Session(s) => Some(s.id),
+            _ => None,
+        })
+        .unwrap();
+    {
+        let c = f.conversation_fixture_writer();
+        c.execute(
+            "INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,revision)
+             VALUES('second',?1,?2,1,?3,'tnt_default','target-endpoint',2,'retired',1)",
+            params![sid,participant,f.ids[0]]
+        ).unwrap();
+    }
+    // An existing row, even a retired one, does not establish custody.
+    let read = || {
+        f.store
+            .conversation_snapshot(&f.keys[0], &f.cid, SnapshotQuery::default())
+    };
+    assert!(read().is_err());
+    active.store(5, Ordering::Release);
+    let page = all_pages(&f, f.snapshot(0, 1));
+    assert_eq!(states(&page).len(), 2);
+    assert_eq!(
+        states(&page)
+            .into_iter()
+            .filter(|(id, ..)| *id == "second")
+            .collect::<Vec<_>>(),
+        [("second", "ready", 2, Some(21))]
+    );
+    {
+        let c = f.conversation_fixture_writer();
+        c.execute(
+            "UPDATE connections SET revision=revision+1 WHERE id='second'",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(
+        read().is_err(),
+        "a different retired generation cannot transfer"
+    );
 }

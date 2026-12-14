@@ -32,6 +32,7 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
         generation,
         identity: "owner".into(),
         origin: Weak::new(),
+        claimed_candidate: false,
         target: ConnectionState {
             connection_id: "public".into(),
             session_id: "session".into(),

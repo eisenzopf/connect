@@ -12,6 +12,9 @@ pub struct RuntimePublication {
     pub topology_revision: u64,
     pub target: ConnectionState,
     pub current_identity: Option<String>,
+    /// The original admission named a pending public Connection. Its
+    /// preparing generation must already have been retired before adoption.
+    pub claimed_candidate: bool,
 }
 
 type Live = dyn Fn(i64, &str, &str) -> Result<Option<Vec<RuntimePublication>>> + Send + Sync;
@@ -127,6 +130,27 @@ pub(super) fn visible(
     Ok(identity.is_some_and(|id| actor.permits_recipient(&id)))
 }
 
+fn transferred(item: &SnapshotItem, cut: &RuntimePublication) -> bool {
+    let SnapshotItem::Connection(old) = item else {
+        return false;
+    };
+    let next = &cut.target;
+    cut.claimed_candidate
+        && old.connection_id == next.connection_id
+        && old.session_id == next.session_id
+        && old.participant_id == next.participant_id
+        && old.membership_epoch == next.membership_epoch
+        && old.endpoint_id == next.endpoint_id
+        && old.device_id == next.device_id
+        && old.state == "retired"
+        && old.generation == 2
+        && old.revision == 1
+        && old.stream_revision.is_none()
+        && old.replaces.is_none()
+        && next.generation >= 2
+        && next.revision == 2
+}
+
 fn retire(state: &mut ConnectionState) -> Result<()> {
     if state.state != "retired" {
         state.generation = state.generation.checked_add(1).ok_or_else(Error::storage)?;
@@ -187,12 +211,13 @@ impl Reader {
         let mut retired = HashSet::new();
         let mut changed = HashSet::new();
         for cut in chain {
+            let existing = index.get(&cut.target.connection_id).copied();
+            if existing.is_some_and(|n| !transferred(&items[n], &cut)) {
+                return Err(Error::storage());
+            }
             let mut target = cut.target;
             let old = target.replaces.as_ref().ok_or_else(Error::storage)?;
-            if old == &target.connection_id
-                || index.contains_key(&target.connection_id)
-                || !retired.insert(old.clone())
-            {
+            if old == &target.connection_id || !retired.insert(old.clone()) {
                 return Err(Error::storage());
             }
             // A missing old endpoint can mean a revoked device or a restricted
@@ -225,9 +250,13 @@ impl Reader {
                     continue;
                 }
             }
-            index.insert(target.connection_id.clone(), items.len());
             changed.insert(target.connection_id.clone());
-            items.push(SnapshotItem::Connection(target));
+            if let Some(n) = existing {
+                items[n] = SnapshotItem::Connection(target);
+            } else {
+                index.insert(target.connection_id.clone(), items.len());
+                items.push(SnapshotItem::Connection(target));
+            }
         }
         // A retired physical generation cannot keep its stream observations.
         items.retain(|item|!matches!(item,SnapshotItem::Stream(s) if s.connection_id.as_ref().is_some_and(|v|retired.contains(v))));
