@@ -1,0 +1,572 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 35331cbe0303212ac0c2d2563178283fc9e33e89..ff2108ce24c4ad39b8392de48da99c05bdb9f707 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -366,7 +366,7 @@ struct ConnectionLifecycleState {
+     replacement_reservation: Option<u128>,
+     peer_admission: Option<Arc<crate::peer_admission::PeerRoutePermit>>,
+     peer_origin: Option<uuid::Uuid>,
+-    peer_preparation: Option<peer_native::NativePreparationScope>,
++    peer_preparation: Option<Box<peer_native::Pending>>,
+     generation: u64,
+     active: bool,
+     retired: bool,
+@@ -1800,6 +1800,7 @@ pub struct Orchestrator {
+     /// or on explicit [`end_session`] + later close.
+     sessions: Arc<crate::staged_streams::metadata_release::SignalMap<SessionId, Arc<crate::staged_streams::metadata_release::ReleaseRwLock<Session>>>>,
+     peer_sessions: Arc<Mutex<peer_sessions::PeerSessionRegistry>>,
++    pending_peer_routes: Arc<peer_native::PendingIndex>,
+     participant_sessions:
+         Arc<crate::staged_streams::metadata_release::SignalMap<SessionId, Arc<participant_control::ManagedParticipantSession>>>,
+     managed_participant_connections:
+@@ -2212,6 +2213,7 @@ impl Orchestrator {
+             conversations: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             peer_sessions: Arc::new(Mutex::new(Default::default())),
++            pending_peer_routes: Arc::new(Default::default()),
+             participant_sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             managed_participant_connections: Arc::new(DashMap::new()),
+             externally_projected_sessions: Arc::new(Mutex::new(HashSet::new())),
+@@ -2298,6 +2300,7 @@ impl Orchestrator {
+             conversations: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             peer_sessions: Arc::new(Mutex::new(Default::default())),
++            pending_peer_routes: Arc::new(Default::default()),
+             participant_sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             managed_participant_connections: Arc::new(DashMap::new()),
+             externally_projected_sessions: Arc::new(Mutex::new(HashSet::new())),
+@@ -4767,6 +4770,7 @@ impl Orchestrator {
+             let removed = self.connections.remove(&ticket.connection_id)?;
+             lifecycle.active = false;
+             lifecycle.retired = true;
++            lifecycle.peer_preparation = None;
+             if let Some(permit) = &lifecycle.peer_admission {
+                 permit.retire_delivery();
+             }
+@@ -5614,6 +5618,7 @@ impl Orchestrator {
+                 let lifecycle_generation = state.generation;
+                 state.active = false;
+                 state.retired = true;
++                state.peer_preparation = None;
+                 if let Some(permit) = &state.peer_admission {
+                     permit.retire_delivery();
+                 }
+@@ -5714,6 +5719,7 @@ impl Orchestrator {
+                 })?;
+             lifecycle.active = false;
+             lifecycle.retired = true;
++            lifecycle.peer_preparation = None;
+             if let Some(permit) = &lifecycle.peer_admission {
+                 permit.retire_delivery();
+             }
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+index b7e7ccc28e746f488a297c401dd80a744a133838..e6d7283531c5490e389f1d26a15a40ce61d847f3 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native.rs
+@@ -8,6 +8,9 @@ use crate::{
+ };
+ use std::any::Any;
+ 
++mod pending;
++pub(super) use pending::{Pending, PendingIndex};
++
+ #[derive(Clone, PartialEq, Eq)]
+ pub(super) struct NativePreparationScope {
+     session: SessionId,
+@@ -213,7 +216,10 @@ impl PreparedPeerNativeConnection {
+         if !state.active
+             || state.retired
+             || state.peer_origin != Some(self.peer.incarnation())
+-            || state.peer_preparation.as_ref() != Some(&self.scope)
++            || state
++                .peer_preparation
++                .as_ref()
++                .is_none_or(|pending| pending.scope != self.scope)
+         {
+             return Err(PeerNativeError::Closed);
+         }
+@@ -248,27 +254,27 @@ fn identifier(value: &str) -> bool {
+ }
+ impl Orchestrator {
+     pub(super) fn retire_native_session_connections(&self, session: &SessionId) {
+-        let routes = self
+-            .connection_lifecycles
+-            .iter()
+-            .filter_map(|entry| {
+-                let state = entry.lock().unwrap_or_else(|p| p.into_inner());
+-                if state.active
+-                    && !state.retired
+-                    && state
+-                        .peer_preparation
+-                        .as_ref()
+-                        .is_some_and(|scope| &scope.session == session)
+-                {
+-                    state.peer_origin.map(|peer| (entry.key().clone(), peer))
+-                } else {
+-                    None
+-                }
+-            })
+-            .collect::<Vec<_>>();
+-        if let Some(owner) = self.self_weak.get().and_then(Weak::upgrade) {
+-            for (connection, peer) in routes {
+-                owner.retire_peer_admission_route(&connection, peer);
++        // Session closing serializes with preparation via peer_sessions.
++        // Drop the index guard before touching any lifecycle or adapter.
++        let Some(owner) = self.self_weak.get().and_then(Weak::upgrade) else {
++            return;
++        };
++        for route in self.pending_peer_routes.snapshot(session) {
++            let current = self
++                .connection_lifecycles
++                .get(&route.connection)
++                .is_some_and(|entry| {
++                    let state = entry.lock().unwrap_or_else(|p| p.into_inner());
++                    state.active
++                        && !state.retired
++                        && state.peer_origin == Some(route.peer)
++                        && state
++                            .peer_preparation
++                            .as_ref()
++                            .is_some_and(|pending| pending.original(session, &route))
++                });
++            if current {
++                owner.retire_peer_admission_route(&route.connection, route.peer);
+             }
+         }
+     }
+@@ -460,17 +466,23 @@ impl Orchestrator {
+             let permit =
+                 peer.reserve(self, &intent.session, &intent.connection, intent.transport)?;
+             let cancellation = permit.cancellation();
++            let scope = NativePreparationScope {
++                session: intent.session.clone(),
++                participant: authority.actor.participant().clone(),
++                epoch: authority.actor.epoch(),
++                endpoint: authority.endpoint.endpoint().clone(),
++            };
++            let preparation = self.pending_peer_routes.register(
++                scope.clone(),
++                &intent.connection,
++                peer.incarnation(),
++            )?;
+             let next = ConnectionLifecycleState {
+                 dtmf_sequence: std::sync::OnceLock::new(),
+                 replacement_reservation: None,
+                 peer_admission: Some(permit),
+                 peer_origin: Some(peer.incarnation()),
+-                peer_preparation: Some(NativePreparationScope {
+-                    session: intent.session.clone(),
+-                    participant: authority.actor.participant().clone(),
+-                    epoch: authority.actor.epoch(),
+-                    endpoint: authority.endpoint.endpoint().clone(),
+-                }),
++                peer_preparation: Some(preparation),
+                 generation: 1,
+                 active: true,
+                 retired: false,
+@@ -506,12 +518,7 @@ impl Orchestrator {
+                 owner: Arc::downgrade(self),
+                 peer: peer.clone(),
+                 intent: intent.clone(),
+-                scope: NativePreparationScope {
+-                    session: intent.session.clone(),
+-                    participant: authority.actor.participant().clone(),
+-                    epoch: authority.actor.epoch(),
+-                    endpoint: authority.endpoint.endpoint().clone(),
+-                },
++                scope,
+                 retained: false,
+                 webrtc,
+             };
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
+index 4968d78dd5cbd7c6e93a214b27c690d212df41c0..0d3843bbb3be7466d27f7c443102e3623069dcdd 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests.rs
+@@ -1,5 +1,6 @@
+ //! Actual retained managed runtime -> original Core adapter preparation hook.
+-//! Dormant error-only adapters allocate no transport/codec/media resources.
++//! Dormant adapters allocate no transport, codec or media resources.
++mod retirement;
+ use super::*;
+ use chrono::Utc;
+ use crate::{adapter::*,capability::{CapabilityDescriptor,NegotiatedCodecs},identity::{CredentialKind,IdentityAssurance},ids::{DeviceId,EndpointId},message::Message,peer_admission::PeerAdmissionOwner,relationships::IdentityBinding,staged_streams::{MediaPolicy,MediaScope,MediaAuthorityLease,OriginalVideoFrame,SourceFrameRealm},orchestrator::participant_control::ParticipantLimits,stream::MediaStream};
+@@ -15,12 +16,13 @@ struct Authority(PeerNativeAuthority);
+ impl PeerNativeAuthorityLease for Authority {fn authority(&self)->&PeerNativeAuthority {&self.0}}
+ struct HookAdapter {
+     transport:Transport,
++    routes:retirement::Dormant,
+     observed:Mutex<Vec<Option<SourceFrameRealm>>>,
+     _events:tokio::sync::mpsc::Sender<AdapterEvent>,
+     receiver:Mutex<Option<tokio::sync::mpsc::Receiver<AdapterEvent>>>,
+ }
+ impl HookAdapter {
+-    fn new(transport:Transport)->Arc<Self> {let(events,receiver)=tokio::sync::mpsc::channel(2);Arc::new(Self {transport,observed:Mutex::new(Vec::new()),_events:events,receiver:Mutex::new(Some(receiver))})}
++    fn new(transport:Transport)->Arc<Self> {let(events,receiver)=tokio::sync::mpsc::channel(2);Arc::new(Self {transport,routes:Default::default(),observed:Mutex::new(Vec::new()),_events:events,receiver:Mutex::new(Some(receiver))})}
+     fn record(&self,realm:Option<SourceFrameRealm>)->crate::Result<ConnectionHandle> {self.observed.lock().unwrap().push(realm);Err(RvoipError::NotImplemented("dormant hook observed; no physical allocation"))}
+ }
+ #[async_trait::async_trait]
+@@ -28,11 +30,13 @@ impl ConnectionAdapter for HookAdapter {
+     fn transport(&self)->Transport {self.transport}
+     fn kind(&self)->AdapterKind {AdapterKind::Interop}
+     fn lifecycle_capabilities(&self)->AdapterLifecycleCapabilities {AdapterLifecycleCapabilities {authoritative_liveness:true,..Default::default()}}
+-    fn is_connection_live(&self,_:&ConnectionId)->bool {false}
++    fn is_connection_live(&self,id:&ConnectionId)->bool {self.routes.live(id,None)}
++    fn is_peer_native_preparation_current(&self,id:&ConnectionId,peer:&Arc<PeerAdmission>)->bool {self.routes.live(id,Some(peer))}
++    fn is_peer_webrtc_preparation_current(&self,id:&ConnectionId,peer:&Arc<PeerAdmission>)->bool {self.routes.live(id,Some(peer))}
+     fn supports_peer_native_preparation(&self)->bool {true}
+     fn supports_peer_webrtc_preparation(&self)->bool {true}
+-    fn prepare_peer_native_connection(&self,request:&NativeConnectionRequest)->crate::Result<ConnectionHandle> {self.record(request.source_frame_realm())}
+-    fn prepare_peer_webrtc_connection(&self,request:&WebRtcConnectionRequest)->crate::Result<ConnectionHandle> {self.record(request.source_frame_realm())}
++    fn prepare_peer_native_connection(&self,request:&NativeConnectionRequest)->crate::Result<ConnectionHandle> {self.prepare(request)}
++    fn prepare_peer_webrtc_connection(&self,request:&WebRtcConnectionRequest)->crate::Result<ConnectionHandle> {self.prepare(&request.0)}
+     async fn originate(&self,_:OriginateRequest)->crate::Result<ConnectionHandle> {Err(RvoipError::NotImplemented("fixture"))}
+     async fn accept(&self,_:ConnectionId)->crate::Result<()> {Ok(())}
+     async fn reject(&self,_:ConnectionId,_:RejectReason)->crate::Result<()> {Ok(())}
+@@ -81,6 +85,7 @@ async fn retained_runtime_realm_is_frozen_in_core_native_and_webrtc_request_befo
+         // Original Core retirement tasks, not a fresh route or manual permit
+         // replacement, release the exact failed preparations before oracles.
+         tokio::time::timeout(std::time::Duration::from_secs(2),async {while owner.peer().snapshot().connections!=0 {tokio::task::yield_now().await}}).await.unwrap();
++        assert!(f.orch.pending_peer_routes.snapshot(&sid).is_empty());
+         let n=native.observed.lock().unwrap();let w=rtc.observed.lock().unwrap();
+         assert_eq!(n.len(),1);assert_eq!(w.len(),1);
+         let a=n[0].as_ref().unwrap();let b=w[0].as_ref().unwrap();
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/retirement.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/retirement.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a926416fca7510b5aa2de56065f854171bdfbb60
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native/frame_realm_tests/retirement.rs
+@@ -0,0 +1,197 @@
++//! Exercise both production preparation hooks with dormant in-process handles.
++//! No adapter streams are created. The original cancellation closes a handle.
++use super::*;
++use crate::connection::{Connection, TransportHandle};
++use std::{sync::mpsc, time::Duration};
++
++#[derive(Default)]
++pub(super) struct Dormant(Mutex<HashMap<ConnectionId, (uuid::Uuid, CancellationToken)>>);
++
++impl Dormant {
++    pub(super) fn live(&self, id: &ConnectionId, peer: Option<&Arc<PeerAdmission>>) -> bool {
++        self.0
++            .lock()
++            .unwrap()
++            .get(id)
++            .is_some_and(|(physical, token)| {
++                !token.is_cancelled() && peer.is_none_or(|other| *physical == other.incarnation())
++            })
++    }
++}
++
++struct Retain;
++
++impl HookAdapter {
++    pub(super) fn prepare(
++        &self,
++        request: &NativeConnectionRequest,
++    ) -> crate::Result<ConnectionHandle> {
++        if request.context::<Retain>().is_none() {
++            return self.record(request.source_frame_realm());
++        }
++        let intent = request.intent();
++        let old = self.routes.0.lock().unwrap().insert(
++            intent.connection.clone(),
++            (request.peer().incarnation(), request.cancellation()),
++        );
++        assert!(old.is_none());
++        Ok(ConnectionHandle::new(Connection {
++            id: intent.connection.clone(),
++            session_id: intent.session.clone(),
++            participant_id: request.participant().clone(),
++            transport: intent.transport,
++            direction: Direction::Inbound,
++            state: ConnectionState::Connecting,
++            capabilities: CapabilityDescriptor::default(),
++            negotiated_codecs: NegotiatedCodecs::default(),
++            streams: Vec::new(),
++            messaging_enabled: false,
++            transport_handle: TransportHandle(Arc::new(())),
++            opened_at: Utc::now(),
++            closed_at: None,
++        }))
++    }
++}
++
++#[tokio::test]
++async fn session_end_ignores_unrelated_locked_lifecycle_and_only_cancels_its_dormant_routes() {
++    let f = Fixture::new().await;
++    let sid = f
++        .orch
++        .start_session(f.conversation.clone(), SessionMedium::Voice, vec![])
++        .await
++        .unwrap();
++    let mut actor = principal("alice");
++    actor.expires_at = Some(Utc::now() + chrono::Duration::minutes(5));
++    actor.assurance = IdentityAssurance::Identified {
++        credential_kind: CredentialKind::Oidc,
++    };
++    let member = f.policy.0.read().unwrap().members[&participant("alice")].clone();
++    let identity =
++        IdentityBinding::from_authenticated(&actor, member.identity().clone(), Utc::now()).unwrap();
++    let device = DeviceId::new();
++    let owner = PeerAdmissionOwner::new(
++        &actor,
++        member.identity().clone(),
++        device.clone(),
++        CancellationToken::new(),
++        Default::default(),
++    )
++    .unwrap();
++    let mut handles = Vec::new();
++    for transport in [Transport::Quic, Transport::WebRtc] {
++        let adapter = HookAdapter::new(transport);
++        f.orch.register(adapter.clone()).unwrap();
++        let mut endpoint = EndpointBinding::provision(
++            identity.clone(),
++            EndpointId::new(),
++            device.clone(),
++            transport,
++            "fixture".into(),
++        )
++        .unwrap();
++        endpoint
++            .verify(&identity, "fixture-proof".into(), Utc::now())
++            .unwrap();
++        let authority = Authority(PeerNativeAuthority {
++            actor: member.clone(),
++            endpoint,
++            may_prepare: true,
++        });
++        for session in [&sid, &f.session] {
++            let connection = ConnectionId::new();
++            let peer = owner.peer();
++            let id = if transport == Transport::WebRtc {
++                f.orch
++                    .prepare_peer_webrtc_connection(
++                        peer,
++                        &actor,
++                        PeerWebRtcIntent {
++                            session: session.clone(),
++                            connection,
++                        },
++                        &authority,
++                        Arc::new(Retain),
++                    )
++                    .unwrap()
++                    .retain(&actor, &authority)
++            } else {
++                f.orch
++                    .prepare_peer_native_connection(
++                        peer,
++                        &actor,
++                        PeerNativeIntent {
++                            session: session.clone(),
++                            connection,
++                            transport,
++                        },
++                        &authority,
++                        Arc::new(Retain),
++                    )
++                    .unwrap()
++                    .retain(&actor, &authority)
++            }
++            .unwrap();
++            handles.push((adapter.clone(), session.clone(), id));
++        }
++    }
++
++    // An old all-lifecycle scan blocks on the parked tombstone. The guard
++    // always leaves before joining the worker, even on a negative result.
++    let unrelated = ConnectionId::new();
++    f.orch.retire_untracked_connection_id(&unrelated);
++    for _ in 0..8191 {
++        f.orch.retire_untracked_connection_id(&ConnectionId::new());
++    }
++    let parked = f
++        .orch
++        .connection_lifecycles
++        .get(&unrelated)
++        .unwrap()
++        .value()
++        .clone();
++    let completed = std::thread::scope(|scope| {
++        let guard = parked.lock().unwrap();
++        let (sent, received) = mpsc::channel();
++        let core = f.orch.clone();
++        scope.spawn(move || {
++            core.retire_native_session_connections(&SessionId::new());
++            let _ = sent.send(());
++        });
++        let completed = received.recv_timeout(Duration::from_secs(3)).is_ok();
++        drop(guard);
++        completed
++    });
++    let prepared = f.orch.pending_peer_routes.snapshot(&sid).len();
++    let intact = handles
++        .iter()
++        .all(|(adapter, _, id)| adapter.is_connection_live(id));
++    let first = f.orch.end_session(sid.clone(), EndReason::Normal).await;
++    let isolated = handles
++        .iter()
++        .all(|(adapter, session, id)| adapter.is_connection_live(id) == (*session != sid));
++    let removed = f.orch.pending_peer_routes.snapshot(&sid).is_empty();
++    let surviving = f.orch.pending_peer_routes.snapshot(&f.session).len();
++    let second = f
++        .orch
++        .end_session(f.session.clone(), EndReason::Normal)
++        .await;
++    let released = tokio::time::timeout(Duration::from_secs(3), async {
++        while owner.peer().snapshot().connections != 0 {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await;
++    assert!(
++        completed,
++        "Session end inspected an unrelated retained lifecycle"
++    );
++    assert_eq!(prepared, 2);
++    assert!(intact && first.is_ok() && isolated && removed);
++    assert_eq!(surviving, 2);
++    assert!(second.is_ok() && released.is_ok());
++    assert!(f.orch.pending_peer_routes.snapshot(&f.session).is_empty());
++    assert!(handles
++        .iter()
++        .all(|(adapter, _, id)| !adapter.is_connection_live(id)));
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/peer_native/pending.rs b/crates/foundation/rvoip-core/src/orchestrator/peer_native/pending.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..84cc121f89936e916fa9d6f28336d5b2902584a1
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/peer_native/pending.rs
+@@ -0,0 +1,131 @@
++//! Only dormant peer preparations belong here. Managed admission transfers
++//! their permit and drops the registration. No adapter or lifecycle lock
++//! may be acquired under a Session bucket.
++use super::{NativePreparationScope, PeerNativeError};
++use crate::ids::{ConnectionId, SessionId};
++use dashmap::DashMap;
++use std::{
++    collections::{hash_map::Entry, HashMap},
++    ops::Deref,
++    sync::Arc,
++};
++use uuid::Uuid;
++
++pub(super) struct Route {
++    pub(super) connection: ConnectionId,
++    pub(super) peer: Uuid,
++}
++
++#[derive(Default)]
++pub(in crate::orchestrator) struct PendingIndex {
++    by_session: DashMap<SessionId, HashMap<ConnectionId, Arc<Route>>>,
++}
++
++// Owned only by the lifecycle. Neither the caller's candidate nor a route
++// snapshot extends registration. No Arc points back to Core or a permit.
++pub(in crate::orchestrator) struct Pending {
++    pub(super) scope: NativePreparationScope,
++    index: Arc<PendingIndex>,
++    route: Arc<Route>,
++}
++
++impl std::fmt::Debug for Pending {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        self.scope.fmt(f)
++    }
++}
++
++impl Deref for Pending {
++    type Target = NativePreparationScope;
++    fn deref(&self) -> &Self::Target {
++        &self.scope
++    }
++}
++
++impl PendingIndex {
++    pub(super) fn register(
++        self: &Arc<Self>,
++        scope: NativePreparationScope,
++        connection: &ConnectionId,
++        peer: Uuid,
++    ) -> Result<Box<Pending>, PeerNativeError> {
++        let mut routes = self.by_session.entry(scope.session.clone()).or_default();
++        let Entry::Vacant(entry) = routes.entry(connection.clone()) else {
++            return Err(PeerNativeError::Conflict);
++        };
++        let route = Arc::new(Route {
++            connection: connection.clone(),
++            peer,
++        });
++        entry.insert(route.clone());
++        Ok(Box::new(Pending {
++            scope,
++            index: self.clone(),
++            route,
++        }))
++    }
++
++    pub(super) fn snapshot(&self, session: &SessionId) -> Vec<Arc<Route>> {
++        self.by_session
++            .get(session)
++            .map(|bucket| bucket.values().cloned().collect())
++            .unwrap_or_default()
++    }
++}
++
++impl Pending {
++    pub(super) fn original(&self, session: &SessionId, route: &Arc<Route>) -> bool {
++        self.scope.session == *session && Arc::ptr_eq(&self.route, route)
++    }
++}
++
++impl Drop for Pending {
++    fn drop(&mut self) {
++        self.index
++            .by_session
++            .remove_if_mut(&self.scope.session, |_, routes| {
++                if routes
++                    .get(&self.route.connection)
++                    .is_some_and(|r| Arc::ptr_eq(r, &self.route))
++                {
++                    routes.remove(&self.route.connection);
++                }
++                routes.is_empty()
++            });
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::ids::{EndpointId, ParticipantId};
++
++    #[test]
++    fn stale_snapshot_cannot_name_a_rebound_route_even_with_the_same_physical_id() {
++        let index = Arc::new(PendingIndex::default());
++        let sid = SessionId::new();
++        let scope = NativePreparationScope {
++            session: sid.clone(),
++            participant: ParticipantId::new(),
++            epoch: 1,
++            endpoint: EndpointId::new(),
++        };
++        let id = ConnectionId::new();
++        let peer = Uuid::new_v4();
++        let first = index.register(scope.clone(), &id, peer).unwrap();
++        let stale = index.snapshot(&sid).pop().unwrap();
++        assert!(first.original(&sid, &stale));
++        assert!(matches!(
++            index.register(scope.clone(), &id, peer),
++            Err(PeerNativeError::Conflict)
++        ));
++        // Transfer to managed admission drops only this registration.
++        drop(first);
++        assert!(index.by_session.is_empty());
++        let second = index.register(scope, &id, peer).unwrap();
++        assert!(!second.original(&sid, &stale));
++        assert!(second.original(&sid, &index.snapshot(&sid)[0]));
++        drop(second);
++        assert!(index.by_session.is_empty());
++    }
++}

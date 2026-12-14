@@ -1,0 +1,698 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index ff2108ce24c4ad39b8392de48da99c05bdb9f707..6ba05b2e90bf01eb84418ae8b169a98fa641b256 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -6573,8 +6573,7 @@ impl Orchestrator {
+         self.retire_native_session_connections(&session_id);
+         // Retire direct fanout and reverse lookup before any cleanup wait too.
+         self.drop_session_subscriptions(&session_id);
+-        self.sessions_by_connection
+-            .retain(|_, sid| sid != &session_id);
++        self.sessions_by_connection.retire_session(&session_id);
+         self.end_managed_participant_session(&session_id).await?;
+ 
+         // No suspension follows this completion decision. Only one concurrent
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+index ff151426c2d182c58836ba88fe714baa6a2a54c6..db05979fd11e8dcc1e0d81039d23b7ffb497aae6 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received.rs
+@@ -2,87 +2,20 @@
+ use super::*;
+ use std::{
+     collections::HashMap,
+-    ops::Deref,
+     sync::{atomic::AtomicU64, Mutex},
+     time::{Instant as StdInstant, SystemTime},
+ };
+ use tokio::sync::mpsc;
++mod bindings;
++mod compound;
++#[cfg(test)]
++mod retirement_tests;
+ /// All supported binding mutations invalidate registered source epochs, even
+ /// if a connection later returns to the same Session/Participant (ABA).
+ #[derive(Default)]
+ pub(in crate::orchestrator) struct DtmfBindingIndex {
+     map: DashMap<ConnectionId, SessionId>,
+-    epochs: Mutex<HashMap<ConnectionId, Weak<AtomicU64>>>,
+-}
+-impl Deref for DtmfBindingIndex {
+-    type Target = DashMap<ConnectionId, SessionId>;
+-    fn deref(&self) -> &Self::Target {
+-        &self.map
+-    }
+-}
+-impl DtmfBindingIndex {
+-    fn invalidate(&self, id: &ConnectionId) {
+-        let mut epochs = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
+-        if let Some(token) = epochs.get(id).and_then(Weak::upgrade) {
+-            let _ = token.fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1));
+-        } else {
+-            epochs.remove(id);
+-        }
+-    }
+-    fn token(&self, id: &ConnectionId) -> std::result::Result<Arc<AtomicU64>, DtmfWriteError> {
+-        let mut epochs = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
+-        epochs.retain(|_, v| v.strong_count() > 0);
+-        if let Some(old) = epochs.get(id).and_then(Weak::upgrade) {
+-            return Ok(old);
+-        }
+-        if epochs.len() >= 1024 {
+-            return Err(DtmfWriteError::NotReady);
+-        }
+-        let token = Arc::new(AtomicU64::new(1));
+-        epochs.insert(id.clone(), Arc::downgrade(&token));
+-        Ok(token)
+-    }
+-    pub(in crate::orchestrator) fn insert(
+-        &self,
+-        id: ConnectionId,
+-        sid: SessionId,
+-    ) -> Option<SessionId> {
+-        self.invalidate(&id);
+-        self.map.insert(id, sid)
+-    }
+-    pub(in crate::orchestrator) fn remove(
+-        &self,
+-        id: &ConnectionId,
+-    ) -> Option<(ConnectionId, SessionId)> {
+-        self.invalidate(id);
+-        self.map.remove(id)
+-    }
+-    pub(in crate::orchestrator) fn remove_if(
+-        &self,
+-        id: &ConnectionId,
+-        predicate: impl FnOnce(&ConnectionId, &SessionId) -> bool,
+-    ) -> Option<(ConnectionId, SessionId)> {
+-        self.map.remove_if(id, |k, v| {
+-            let remove = predicate(k, v);
+-            if remove {
+-                self.invalidate(k);
+-            }
+-            remove
+-        })
+-    }
+-    pub(in crate::orchestrator) fn retain(
+-        &self,
+-        mut predicate: impl FnMut(&ConnectionId, &mut SessionId) -> bool,
+-    ) {
+-        self.map.retain(|k, v| {
+-            let old = v.clone();
+-            let keep = predicate(k, v);
+-            if !keep || *v != old {
+-                self.invalidate(k);
+-            }
+-            keep
+-        });
+-    }
++    epochs: Mutex<bindings::Bindings>,
+ }
+ /// One exact logical index transition. Repeated keys describe a sequential
+ /// transition (including remove+insert of the SAME key), not a second guard.
+@@ -103,78 +36,6 @@ impl BindingCommit<'_> {
+         if let Some(apply)=self.apply.take() {apply();}
+     }
+ }
+-impl DtmfBindingIndex {
+-    pub(in crate::orchestrator) fn try_compound_change<'a>(
+-        &'a self,
+-        changes: &[BindingChange],
+-    ) -> std::result::Result<BindingCommit<'a>, crate::staged_streams::StreamControlError> {
+-        use crate::staged_streams::StreamControlError;
+-        use std::collections::{BTreeMap, BTreeSet};
+-        use std::hash::BuildHasher;
+-        if changes.is_empty() { return Ok(BindingCommit { apply: None }); }
+-        let mut combined = BTreeMap::<ConnectionId, (Option<SessionId>, Option<SessionId>, usize)>::new();
+-        for change in changes {
+-            if let Some((_, last, invalidations)) = combined.get_mut(&change.connection) {
+-                if *last != change.before { return Err(StreamControlError::Authority); }
+-                *last = change.after.clone();
+-                *invalidations += 1;
+-            } else {
+-                combined.insert(change.connection.clone(), (change.before.clone(), change.after.clone(), 1));
+-            }
+-        }
+-        let mut epochs = match self.epochs.try_lock() {
+-            Ok(value) => value,
+-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+-            Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::MetadataBusy),
+-        };
+-        // Deduplicate BEFORE acquisition: two keys can share a shard, and one
+-        // replacement can be represented by two operations on the same key.
+-        let indices = combined.keys().map(|id| self.map.determine_map(id)).collect::<BTreeSet<_>>();
+-        let mut guards = Vec::with_capacity(indices.len());
+-        for index in indices {
+-            let guard = self.map.shards()[index].try_write().ok_or(StreamControlError::MetadataBusy)?;
+-            guards.push((index, guard));
+-        }
+-        let hasher = self.map.hasher().clone();
+-        let mut prepared = Vec::with_capacity(combined.len());
+-        let mut reserve = vec![0usize; guards.len()];
+-        for (id, (before, after, invalidations)) in combined {
+-            let hash = hasher.hash_one(&id);
+-            let shard = self.map.determine_map(&id);
+-            let position = guards.binary_search_by_key(&shard, |(index, _)| *index).expect("exact deduplicated shard");
+-            let actual = guards[position].1.get(hash, |(key, _)| key == &id).map(|(_, value)| value.get().clone());
+-            if actual != before { return Err(StreamControlError::Authority); }
+-            if after.is_some() && actual.is_none() { reserve[position] += 1; }
+-            prepared.push((id, after, invalidations, hash, position));
+-        }
+-        // Any allocation is before the first model/index/route publication.
+-        // The already-held mutation closure below performs no lock acquisition.
+-        for ((_, shard), additional) in guards.iter_mut().zip(reserve) {
+-            shard.try_reserve(additional, |(key, _)| hasher.hash_one(key))
+-                .map_err(|_| StreamControlError::Model(crate::stream_lifecycle::MediaTransitionError::Capacity))?;
+-        }
+-        Ok(BindingCommit { apply: Some(Box::new(move || {
+-            for (id, after, invalidations, hash, position) in prepared {
+-                if let Some(token) = epochs.get(&id).and_then(Weak::upgrade) {
+-                    // Preserve the number of original per-operation epoch
+-                    // invalidations even when one physical shard/key is held.
+-                    for _ in 0..invalidations {
+-                        let _ = token.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| value.checked_add(1));
+-                    }
+-                } else { epochs.remove(&id); }
+-                let shard = &mut guards[position].1;
+-                match after {
+-                    Some(value) => match shard.get_mut(hash, |(key, _)| key == &id) {
+-                        Some((_, original)) => *original = dashmap::SharedValue::new(value),
+-                        None => { shard.insert(hash, (id, dashmap::SharedValue::new(value)), |(key, _)| hasher.hash_one(key)); }
+-                    },
+-                    None => { shard.remove_entry(hash, |(key, _)| key == &id); }
+-                }
+-            }
+-        })) })
+-    }
+-}
+-
+ struct Stamp {
+     core: Weak<Orchestrator>,
+     adapter: Weak<dyn ConnectionAdapter>,
+@@ -675,7 +536,7 @@ mod binding_tests {
+             let token = index.token(&ConnectionId::new()).unwrap();
+             drop(token);
+         }
+-        assert!(index.epochs.lock().unwrap().len() <= 1);
++        assert!(index.epochs.lock().unwrap().tokens.len() <= 1);
+     }
+ }
+ 
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b43f8bc0da7967a9402858841143e467d42789b
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/bindings.rs
+@@ -0,0 +1,143 @@
++//! The reverse memberships share the existing epoch guard. A partial bind
++//! may outlive its Session.connections entry. Only this index knows which
++//! logical DTMF bindings must be retired and which epochs to invalidate.
++use super::*;
++use dashmap::mapref::entry::Entry;
++use std::collections::HashSet;
++
++pub(super) type Sessions = HashMap<SessionId, HashSet<ConnectionId>>;
++
++#[derive(Default)]
++pub(super) struct Bindings {
++    pub(super) tokens: HashMap<ConnectionId, Weak<AtomicU64>>,
++    pub(super) sessions: Sessions,
++}
++
++impl Bindings {
++    pub(super) fn invalidate(&mut self, id: &ConnectionId, count: usize) {
++        if let Some(token) = self.tokens.get(id).and_then(Weak::upgrade) {
++            // Preserve repeated operations, including remove + insert ABA.
++            for _ in 0..count {
++                let _ =
++                    token.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1));
++            }
++        } else {
++            self.tokens.remove(id);
++        }
++    }
++
++    pub(super) fn unlink(&mut self, sid: &SessionId, id: &ConnectionId) {
++        if let Some(ids) = self.sessions.get_mut(sid) {
++            ids.remove(id);
++            if ids.is_empty() {
++                self.sessions.remove(sid);
++            }
++        }
++    }
++}
++
++impl DtmfBindingIndex {
++    // Expose only reads. A Deref to the raw DashMap permits mutations that
++    // bypass both epoch invalidation and the Session reverse memberships.
++    pub(in crate::orchestrator) fn get(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<dashmap::mapref::one::Ref<'_, ConnectionId, SessionId>> {
++        self.map.get(id)
++    }
++
++    pub(in crate::orchestrator) fn contains_key(&self, id: &ConnectionId) -> bool {
++        self.map.contains_key(id)
++    }
++
++    pub(super) fn token(
++        &self,
++        id: &ConnectionId,
++    ) -> std::result::Result<Arc<AtomicU64>, DtmfWriteError> {
++        let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
++        state.tokens.retain(|_, v| v.strong_count() > 0);
++        if let Some(old) = state.tokens.get(id).and_then(Weak::upgrade) {
++            return Ok(old);
++        }
++        if state.tokens.len() >= 1024 {
++            return Err(DtmfWriteError::NotReady);
++        }
++        let token = Arc::new(AtomicU64::new(1));
++        state.tokens.insert(id.clone(), Arc::downgrade(&token));
++        Ok(token)
++    }
++
++    // Blocking mutations take one shard before the epoch guard. Compound
++    // mutations take epochs first but only try shards, never wait on one.
++    pub(in crate::orchestrator) fn insert(
++        &self,
++        id: ConnectionId,
++        sid: SessionId,
++    ) -> Option<SessionId> {
++        let entry = self.map.entry(id.clone());
++        let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
++        state.invalidate(&id, 1);
++        if let Entry::Occupied(slot) = &entry {
++            if slot.get() != &sid {
++                state.unlink(slot.get(), &id);
++            }
++        }
++        state.sessions.entry(sid.clone()).or_default().insert(id);
++        match entry {
++            Entry::Occupied(mut slot) => Some(slot.insert(sid)),
++            Entry::Vacant(slot) => {
++                slot.insert(sid);
++                None
++            }
++        }
++    }
++
++    pub(in crate::orchestrator) fn remove(
++        &self,
++        id: &ConnectionId,
++    ) -> Option<(ConnectionId, SessionId)> {
++        let entry = self.map.entry(id.clone());
++        let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
++        // Explicit removal always invalidates, even for an unbound source.
++        state.invalidate(id, 1);
++        match entry {
++            Entry::Occupied(slot) => {
++                state.unlink(slot.get(), id);
++                Some(slot.remove_entry())
++            }
++            Entry::Vacant(_) => None,
++        }
++    }
++
++    pub(in crate::orchestrator) fn remove_if(
++        &self,
++        id: &ConnectionId,
++        predicate: impl FnOnce(&ConnectionId, &SessionId) -> bool,
++    ) -> Option<(ConnectionId, SessionId)> {
++        self.map.remove_if(id, |k, v| {
++            if !predicate(k, v) {
++                return false;
++            }
++            let mut state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
++            state.invalidate(k, 1);
++            state.unlink(v, k);
++            true
++        })
++    }
++
++    pub(in crate::orchestrator) fn retire_session(&self, session: &SessionId) {
++        // Core already marked this Session Ending. Keep the bucket visible
++        // to other finalizers until each individual binding is withdrawn.
++        // Never hold epochs while waiting on a shard.
++        let ids = {
++            let state = self.epochs.lock().unwrap_or_else(|p| p.into_inner());
++            let Some(ids) = state.sessions.get(session) else {
++                return;
++            };
++            ids.iter().cloned().collect::<Vec<_>>()
++        };
++        for id in ids {
++            self.remove_if(&id, |_, current| current == session);
++        }
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ac64ba95c98746846df474198851d8ec48f0e79
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/compound.rs
+@@ -0,0 +1,169 @@
++//! Preflight both sides of every managed binding update. Preparing or
++//! abandoning a cut publishes no membership and no epoch invalidation.
++use super::{
++    bindings::{Bindings, Sessions},
++    *,
++};
++
++#[derive(Default)]
++struct Delta {
++    additions: Sessions,
++    removals: Vec<(SessionId, ConnectionId)>,
++}
++impl Delta {
++    fn record(&mut self, id: &ConnectionId, before: Option<SessionId>, after: &Option<SessionId>) {
++        if &before == after {
++            return;
++        }
++        if let Some(previous) = before {
++            self.removals.push((previous, id.clone()));
++        }
++        if let Some(next) = after {
++            self.additions
++                .entry(next.clone())
++                .or_default()
++                .insert(id.clone());
++        }
++    }
++    fn reserve(
++        &self,
++        sessions: &mut Sessions,
++    ) -> std::result::Result<(), std::collections::TryReserveError> {
++        let mut missing = 0;
++        for (sid, ids) in &self.additions {
++            if let Some(bucket) = sessions.get_mut(sid) {
++                bucket.try_reserve(ids.len())?;
++            } else {
++                missing += 1;
++            }
++        }
++        sessions.try_reserve(missing)
++    }
++    fn apply(self, state: &mut Bindings) {
++        // Install additions first. Removing the last member of a replaced
++        // bucket first would discard its preflighted capacity.
++        for (sid, ids) in self.additions {
++            if let Some(bucket) = state.sessions.get_mut(&sid) {
++                for id in ids {
++                    bucket.insert(id);
++                }
++            } else {
++                state.sessions.insert(sid, ids);
++            }
++        }
++        for (sid, id) in self.removals {
++            state.unlink(&sid, &id);
++        }
++    }
++}
++
++impl DtmfBindingIndex {
++    pub(in crate::orchestrator) fn try_compound_change<'a>(
++        &'a self,
++        changes: &[BindingChange],
++    ) -> std::result::Result<BindingCommit<'a>, crate::staged_streams::StreamControlError> {
++        use crate::staged_streams::StreamControlError;
++        use std::collections::{BTreeMap, BTreeSet};
++        use std::hash::BuildHasher;
++        if changes.is_empty() {
++            return Ok(BindingCommit { apply: None });
++        }
++        let mut combined =
++            BTreeMap::<ConnectionId, (Option<SessionId>, Option<SessionId>, usize)>::new();
++        for change in changes {
++            if let Some((_, last, invalidations)) = combined.get_mut(&change.connection) {
++                if *last != change.before {
++                    return Err(StreamControlError::Authority);
++                }
++                *last = change.after.clone();
++                *invalidations += 1;
++            } else {
++                combined.insert(
++                    change.connection.clone(),
++                    (change.before.clone(), change.after.clone(), 1),
++                );
++            }
++        }
++        let mut epochs = match self.epochs.try_lock() {
++            Ok(value) => value,
++            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++            Err(std::sync::TryLockError::WouldBlock) => {
++                return Err(StreamControlError::MetadataBusy)
++            }
++        };
++        // Deduplicate BEFORE acquisition: two keys can share a shard, and one
++        // replacement can be represented by two operations on the same key.
++        let indices = combined
++            .keys()
++            .map(|id| self.map.determine_map(id))
++            .collect::<BTreeSet<_>>();
++        let mut guards = Vec::with_capacity(indices.len());
++        for index in indices {
++            let guard = self.map.shards()[index]
++                .try_write()
++                .ok_or(StreamControlError::MetadataBusy)?;
++            guards.push((index, guard));
++        }
++        let hasher = self.map.hasher().clone();
++        let mut prepared = Vec::with_capacity(combined.len());
++        let mut delta = Delta::default();
++        let mut reserve = vec![0usize; guards.len()];
++        for (id, (before, after, invalidations)) in combined {
++            let hash = hasher.hash_one(&id);
++            let shard = self.map.determine_map(&id);
++            let position = guards
++                .binary_search_by_key(&shard, |(index, _)| *index)
++                .expect("exact deduplicated shard");
++            let actual = guards[position]
++                .1
++                .get(hash, |(key, _)| key == &id)
++                .map(|(_, value)| value.get().clone());
++            if actual != before {
++                return Err(StreamControlError::Authority);
++            }
++            if after.is_some() && actual.is_none() {
++                reserve[position] += 1;
++            }
++            delta.record(&id, before, &after);
++            prepared.push((id, after, invalidations, hash, position));
++        }
++        // Any allocation is before the first model/index/route publication.
++        // The already-held mutation closure below performs no lock acquisition.
++        for ((_, shard), additional) in guards.iter_mut().zip(reserve) {
++            shard
++                .try_reserve(additional, |(key, _)| hasher.hash_one(key))
++                .map_err(|_| {
++                    StreamControlError::Model(
++                        crate::stream_lifecycle::MediaTransitionError::Capacity,
++                    )
++                })?;
++        }
++        delta.reserve(&mut epochs.sessions).map_err(|_| {
++            StreamControlError::Model(crate::stream_lifecycle::MediaTransitionError::Capacity)
++        })?;
++        Ok(BindingCommit {
++            apply: Some(Box::new(move || {
++                delta.apply(&mut epochs);
++                for (id, after, invalidations, hash, position) in prepared {
++                    epochs.invalidate(&id, invalidations);
++                    let shard = &mut guards[position].1;
++                    match after {
++                        Some(value) => match shard.get_mut(hash, |(key, _)| key == &id) {
++                            Some((_, original)) => *original = dashmap::SharedValue::new(value),
++                            None => {
++                                shard.insert(
++                                    hash,
++                                    (id, dashmap::SharedValue::new(value)),
++                                    |(key, _)| hasher.hash_one(key),
++                                );
++                            }
++                        },
++                        None => {
++                            shard.remove_entry(hash, |(key, _)| key == &id);
++                        }
++                    }
++                }
++            })),
++        })
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a8886c31c9aa0781815ab1bc1ada03980ee2694
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/dtmf_routing/received/retirement_tests.rs
+@@ -0,0 +1,169 @@
++use super::*;
++use std::{sync::mpsc as channel, time::Duration};
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn session_end_retires_partial_binding_without_touching_an_unrelated_locked_shard() {
++    let core = Orchestrator::new(crate::config::Config::default());
++    let conversation = core
++        .open_conversation(
++            TenantId::new(),
++            ConversationPolicy::Persistent,
++            HashMap::new(),
++        )
++        .await
++        .unwrap();
++    let target = core
++        .start_session(conversation, SessionMedium::Voice, vec![])
++        .await
++        .unwrap();
++    let index = &core.sessions_by_connection;
++
++    // One reverse-only binding. A stale forward entry happens to point at
++    // a different Session's current binding and must not invalidate it.
++    let partial = ConnectionId::new();
++    index.insert(partial.clone(), target.clone());
++    let token = index.token(&partial).unwrap();
++    let original = token.load(Ordering::Acquire);
++    let foreign = (0..4096)
++        .map(|i| ConnectionId::from_string(format!("other-{i}")))
++        .find(|id| index.map.determine_map(id) != index.map.determine_map(&partial))
++        .unwrap();
++    let other = SessionId::new();
++    index.insert(foreign.clone(), other.clone());
++    let unaffected = index.token(&foreign).unwrap();
++    let expected = unaffected.load(Ordering::Acquire);
++    core.session(&target)
++        .unwrap()
++        .write()
++        .unwrap()
++        .connections
++        .insert(
++            foreign.clone(),
++            ConnectionRef {
++                id: foreign.clone(),
++                participant_id: ParticipantId::new(),
++            },
++        );
++    for _ in 0..8192 {
++        index.insert(ConnectionId::new(), SessionId::new());
++    }
++
++    // A full retain necessarily waits on this shard. Always release it
++    // before joining, including on the failing baseline.
++    let completed = std::thread::scope(|scope| {
++        let held = index.map.shards()[index.map.determine_map(&foreign)].write();
++        let (done, receipt) = channel::channel();
++        let owner = core.clone();
++        let handle = tokio::runtime::Handle::current();
++        let sid = target.clone();
++        scope.spawn(move || {
++            handle
++                .block_on(owner.end_session(sid, EndReason::Normal))
++                .unwrap();
++            let _ = done.send(());
++        });
++        let completed = receipt.recv_timeout(Duration::from_secs(3)).is_ok();
++        drop(held);
++        completed
++    });
++    assert!(
++        completed,
++        "Session end touched an unrelated DTMF binding shard"
++    );
++    assert_eq!(core.session_of(&partial), None);
++    assert_eq!(core.session_of(&foreign), Some(other));
++    assert_eq!(token.load(Ordering::Acquire), original + 1);
++    assert_eq!(unaffected.load(Ordering::Acquire), expected);
++    assert_eq!(index.map.len(), 8193);
++    core.end_session(target, EndReason::Normal).await.unwrap();
++    assert_eq!(token.load(Ordering::Acquire), original + 1);
++}
++
++fn change(id: &ConnectionId, from: Option<&SessionId>, to: Option<&SessionId>) -> BindingChange {
++    BindingChange {
++        connection: id.clone(),
++        before: from.cloned(),
++        after: to.cloned(),
++    }
++}
++
++#[test]
++fn cancelled_and_committed_compound_rebindings_retire_only_the_current_epochs() {
++    for cancel in [true, false] {
++        let index = DtmfBindingIndex::default();
++        let first = SessionId::new();
++        let next = SessionId::new();
++        let old = ConnectionId::new();
++        let new = ConnectionId::new();
++        let moved = ConnectionId::new();
++        index.insert(old.clone(), first.clone());
++        index.insert(moved.clone(), first.clone());
++        let current = index.token(&old).unwrap();
++        let replacement = index.token(&new).unwrap();
++        let changed = index.token(&moved).unwrap();
++        let changes = [
++            change(&old, Some(&first), None),
++            change(&new, None, Some(&first)),
++            change(&moved, Some(&first), None),
++            change(&moved, None, Some(&next)),
++        ];
++        let mutation = index.try_compound_change(&changes).unwrap();
++        if cancel {
++            drop(mutation);
++        } else {
++            mutation.commit();
++        }
++        index.retire_session(&first);
++        assert!(!index.contains_key(&old));
++        assert!(!index.contains_key(&new));
++        assert_eq!(current.load(Ordering::Acquire), 2);
++        if cancel {
++            assert!(!index.contains_key(&moved));
++            assert_eq!(replacement.load(Ordering::Acquire), 1);
++            assert_eq!(changed.load(Ordering::Acquire), 2);
++        } else {
++            assert_eq!(index.get(&moved).unwrap().value(), &next);
++            assert_eq!(replacement.load(Ordering::Acquire), 3);
++            assert_eq!(changed.load(Ordering::Acquire), 3);
++            index.retire_session(&next);
++            assert_eq!(changed.load(Ordering::Acquire), 4);
++        }
++        assert!(index.map.is_empty());
++        assert!(index.epochs.lock().unwrap().sessions.is_empty());
++    }
++}
++
++#[test]
++fn ordinary_rebinding_and_conditional_removal_keep_membership_and_epoch_together() {
++    let index = DtmfBindingIndex::default();
++    let id = ConnectionId::new();
++    let session = SessionId::new();
++    let other = SessionId::new();
++    index.insert(id.clone(), session.clone());
++    let epoch = index.token(&id).unwrap();
++    assert_eq!(
++        index.insert(id.clone(), other.clone()),
++        Some(session.clone())
++    );
++    assert!(index
++        .remove_if(&id, |_, current| current == &session)
++        .is_none());
++    index.retire_session(&session);
++    assert_eq!(epoch.load(Ordering::Acquire), 2);
++    assert_eq!(index.remove(&id), Some((id.clone(), other.clone())));
++    assert!(index.epochs.lock().unwrap().sessions.is_empty());
++    index.insert(id.clone(), session.clone());
++    index
++        .try_compound_change(&[
++            change(&id, Some(&session), None),
++            change(&id, None, Some(&session)),
++        ])
++        .unwrap()
++        .commit();
++    index.retire_session(&other);
++    assert_eq!(epoch.load(Ordering::Acquire), 6);
++    index.retire_session(&session);
++    assert_eq!(epoch.load(Ordering::Acquire), 7);
++    assert!(!index.contains_key(&id));
++    assert!(index.epochs.lock().unwrap().sessions.is_empty());
++}
