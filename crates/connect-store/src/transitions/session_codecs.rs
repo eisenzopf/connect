@@ -1,6 +1,7 @@
 //! Durable Session policy work. Frozen jobs and status are metadata, never a
 //! substitute for current manager, actual physical origin and media authority.
 use super::*;
+mod pending;
 use connect_protocol::{
     session_codecs::{ReconciliationCounts, ReconciliationOutcome, ReconciliationReference},
     session_control::{Action, Request, SessionView},

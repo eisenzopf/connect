@@ -1,6 +1,7 @@
 //! Stage one command against the published Session connection. Replaying
 //! an original never reserves another slot or obtains an engine handle.
 use super::*;
+mod chart;
 use crate::{
     canonical_native::{finish_journal, Reply},
     peer_authority::Grant,
@@ -13,6 +14,7 @@ use crate::{
 use connect_durable as durable;
 use connect_protocol::transitions::{OperationAction, OperationRecord};
 use connect_session_runtime::connection::OfferOutcome;
+use connect_session_runtime::connection::{ControlEffect, ControlTurn};
 use connect_store::{ControlSlot, PeerOperationClaim, PreparedControl};
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +28,7 @@ pub(crate) struct Armed {
     pub(crate) registered: Registered,
     pub(crate) stop: CancellationToken,
     slot: ControlSlot,
+    turn: Option<ControlTurn>,
     capacity: StreamHold,
 }
 
@@ -128,13 +131,15 @@ impl Armed {
         Instant::now() + Duration::from_millis(remaining)
     }
 
-    pub(crate) fn committing(&mut self) -> Result<()> {
+    pub(crate) fn committing(&mut self, runtime: &Runtime, action: ControlEffect) -> Result<()> {
+        let turn = self.permit(runtime, action)?;
         let (handle, effect) = self.open.begun()?;
         self.slot.dispatch(&self.prepared, handle, effect)?;
         if let Err(error) = self.registered.committing() {
             self.slot.no_effect();
             return Err(error);
         }
+        self.turn = Some(turn);
         Ok(())
     }
 
@@ -144,6 +149,7 @@ impl Armed {
         pending: Pending<durable::OperationRecord>,
     ) -> Result<Reply> {
         let committed = finish_journal(runtime, &self.open, pending).await?;
+        self.observe_applied(&committed)?;
         self.registered
             .publish_control(committed, &self.prepared, &mut self.slot)?;
         let result = self
@@ -272,6 +278,7 @@ impl Runtime {
             registered,
             stop,
             slot,
+            turn: None,
             capacity,
         };
         if !armed.prepared.revision_matches() {

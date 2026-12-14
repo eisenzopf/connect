@@ -116,6 +116,12 @@ impl Open {
         Ok(done)
     }
 
+    /// Check the already-settled original. The dispatch lease itself has
+    /// closed by this point and must never be requested for observation.
+    pub(crate) fn observed_control(&self, row: &durable::OperationRecord) -> bool {
+        self.attempt.acknowledged() && self.committed.get() == Some(row) && self.owns(row)
+    }
+
     pub(super) fn owns(&self, row: &durable::OperationRecord) -> bool {
         row.op == self.op()
             && row.accepted_at == self.handle.accepted_at()

@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Live controls on the second physical generation, through the normal
 //! signed QUIC client. No Store reads or fixture-side activation.
 #![allow(clippy::unwrap_used)]
