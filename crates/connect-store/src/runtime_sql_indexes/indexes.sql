@@ -32,3 +32,12 @@ CREATE INDEX IF NOT EXISTS idle_open_voice
 CREATE INDEX IF NOT EXISTS idle_open_sip
     ON sip_legs(conversation_id)
     WHERE state NOT IN ('ended','cancelled','failed','forbidden');
+CREATE INDEX IF NOT EXISTS pending_retention_order
+    ON record_retention_jobs(cutoff, uuid)
+    WHERE state='pending';
+CREATE INDEX IF NOT EXISTS idle_open_sessions
+    ON sessions(conversation_id)
+    WHERE state NOT IN ('ended','rejected','cancelled','failed');
+CREATE INDEX IF NOT EXISTS idle_open_operations
+    ON operations(conversation_id)
+    WHERE ledger_version=1 AND state NOT IN ('completed','cancelled','failed');

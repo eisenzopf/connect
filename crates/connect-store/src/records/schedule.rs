@@ -4,7 +4,7 @@ use super::*;
 
 const NEXT: &str = "SELECT
     EXISTS(SELECT 1 FROM session_record_intents WHERE state='pending'),
-    EXISTS(SELECT 1 FROM record_retention_jobs WHERE state='pending'),
+    EXISTS(SELECT 1 FROM record_retention_jobs INDEXED BY one_pending_record_retention WHERE state='pending'),
     (SELECT retention_due FROM session_records
      WHERE deleted=0 AND retention_due IS NOT NULL
      ORDER BY retention_due,uuid LIMIT 1)";
