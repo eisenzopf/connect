@@ -49,6 +49,7 @@ fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
             | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe
+            | durable::Command::StreamReconcile
     ) {
         return Some(Reservation {
             tenant: super::replace::capacity_tenant(record.tenant().get())?,
@@ -135,6 +136,7 @@ async fn recover_with_cost(
                     | durable::Command::CapabilityAdvertise
                     | durable::Command::StreamSubscribe
                     | durable::Command::StreamUnsubscribe
+                    | durable::Command::StreamReconcile
                         if record.source.is_some() =>
                     {
                         super::offer_journal::source(record)?;

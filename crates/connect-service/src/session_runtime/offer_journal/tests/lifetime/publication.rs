@@ -183,13 +183,15 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             historical.respond(&query).unwrap().state,
             OperationState::Committing
         );
-        let racing = registry.after_read(&key, id.clone(), row.clone()).unwrap();
+        let racing = registry
+            .after_read(&key, id.clone(), row.clone(), db.ids())
+            .unwrap();
         assert_eq!(
             racing.respond(&query).unwrap().state,
             OperationState::Committing
         );
         assert!(registry
-            .after_read(&key, "other".into(), row.clone())
+            .after_read(&key, "other".into(), row.clone(), db.ids())
             .is_err());
         for field in 0..4 {
             let mut changed = row.clone();
@@ -199,7 +201,9 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
                 2 => changed.owner_epoch += 1,
                 _ => changed.command = durable::Command::ConnectionEnd,
             }
-            assert!(registry.after_read(&key, id.clone(), changed).is_err());
+            assert!(registry
+                .after_read(&key, id.clone(), changed, db.ids())
+                .is_err());
         }
         assert_eq!(
             held.respond(&query).unwrap().state,
@@ -260,7 +264,7 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
         drop(proof);
         let replay = admission.reserve(&db, store.clone()).await.unwrap().value;
         assert!(matches!(replay,Reservation::Replay(ref prior) if prior==&row));
-        let cold = registry.after_read(&key, id, row).unwrap();
+        let cold = registry.after_read(&key, id, row, db.ids()).unwrap();
         let historical = store
             .admit_session_control_peer(&signed, &wait(), Some(&cold.scope))
             .unwrap()

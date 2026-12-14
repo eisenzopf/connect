@@ -31,6 +31,7 @@ pub(super) fn kind(command: Command, digest: [u8; 32]) -> durable::Result<Kind> 
         Command::CapabilityAdvertise => Kind::Advertise(digest),
         Command::StreamSubscribe => Kind::Subscribe(digest),
         Command::StreamUnsubscribe => Kind::Unsubscribe(digest),
+        Command::StreamReconcile => Kind::Reconcile(digest),
         _ => return Err(durable::Error::Invalid("unsupported Session operation")),
     })
 }
@@ -54,6 +55,10 @@ impl Admission {
             Wire::Advertise => Authority::Advertise(actor),
             Wire::Subscribe => Authority::Subscribe(actor),
             Wire::Unsubscribe => Authority::Unsubscribe(actor),
+            Wire::Reconcile => Authority::Reconcile {
+                actor,
+                subscription: plan.subscription_key()?.ok_or_else(Error::forbidden)?,
+            },
             _ => return Err(Error::forbidden()),
         };
         let audience = plan.audience();
@@ -63,10 +68,7 @@ impl Admission {
             operation: wire.operation_id.clone(),
             digest: audience.request_digest(),
             ready: None,
-            parent: Some(Arc::new(connect_store::ControlBinding::new(
-                plan.reference()?,
-                audience.request_digest(),
-            )?)),
+            parent: Some(Arc::new(plan.binding()?)),
             source: durable::OperationSource {
                 conversation_id: wire.conversation_id.clone(),
                 session_id: wire.session_id.clone(),
@@ -96,7 +98,8 @@ impl Admission {
                 Some(
                     a @ (Authority::Advertise(_)
                     | Authority::Subscribe(_)
-                    | Authority::Unsubscribe(_)),
+                    | Authority::Unsubscribe(_)
+                    | Authority::Reconcile { .. }),
                 ),
                 false,
             ) => {
@@ -112,6 +115,7 @@ impl Admission {
                 match a {
                     Authority::Subscribe(_) => Ok(Command::StreamSubscribe),
                     Authority::Unsubscribe(_) => Ok(Command::StreamUnsubscribe),
+                    Authority::Reconcile { .. } => Ok(Command::StreamReconcile),
                     Authority::Advertise(_) => Ok(Command::CapabilityAdvertise),
                     _ => Err(invalid),
                 }
@@ -184,6 +188,7 @@ pub(super) fn details(
         Command::CapabilityAdvertise => return catalog::details(bytes, source, generation),
         Command::StreamSubscribe => Wire::Subscribe,
         Command::StreamUnsubscribe => Wire::Unsubscribe,
+        Command::StreamReconcile => Wire::Reconcile,
         _ => return Err(Error::storage()),
     };
     let observed: SelectionObservation =

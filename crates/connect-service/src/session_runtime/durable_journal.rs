@@ -52,6 +52,7 @@ pub(crate) fn closeout_entry(
             | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe
+            | durable::Command::StreamReconcile
     ) {
         return crate::session_runtime::offer_journal::terminal(record, record_id, recipient);
     }

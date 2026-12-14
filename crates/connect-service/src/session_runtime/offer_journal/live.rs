@@ -171,9 +171,10 @@ impl Operations {
         key: &OperationKey,
         id: String,
         row: super::durable::OperationRecord,
+        ids: &super::durable::IdCodec,
     ) -> Result<Observation> {
         let Some(live) = self.observe(key)? else {
-            return Observation::stored(key, id, row);
+            return Observation::projected(key, id, row, None, Some(ids));
         };
         let Status::Live(active) = &live.status else {
             return Err(Error::forbidden());
@@ -244,7 +245,10 @@ impl Operations {
             session_id: Some(scope.session.clone()),
             connection_id: Some(scope.source.clone()),
             expected_revision: request.source.expected_revision,
-            subscription_record_id: None,
+            subscription_record_id: request
+                .source
+                .subscription()
+                .map(|op| writer.ids().encode(op)),
             state: OperationState::Preparing,
             revision: scope.accepted_revision,
             created_at: open.handle.accepted_at() / 1000,

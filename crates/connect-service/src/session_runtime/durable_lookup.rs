@@ -28,9 +28,10 @@ impl Lookup for DurableBinding {
             | durable::Command::ConnectionUpdate
             | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
-            | durable::Command::StreamUnsubscribe => {
-                RuntimeObservation::Offer(self.offers.after_read(key, id, row)?)
-            }
+            | durable::Command::StreamUnsubscribe
+            | durable::Command::StreamReconcile => RuntimeObservation::Offer(
+                self.offers.after_read(key, id, row, self.durable.ids())?,
+            ),
             _ => return Err(Error::forbidden()),
         }))
     }
