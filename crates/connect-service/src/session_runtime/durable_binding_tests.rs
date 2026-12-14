@@ -629,3 +629,6 @@ fn a_journal_append_to_a_missing_conversation_is_refused() {
 
 #[path = "durable_effect_tests.rs"]
 mod effects;
+
+#[path = "durable_result_tests.rs"]
+mod results;

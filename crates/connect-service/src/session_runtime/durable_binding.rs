@@ -22,9 +22,9 @@
 //! Methods block on the worker; they run on the service's durable lane
 //! (`spawn_blocking`), never in an owner turn or on a media path.
 //!
-//! Durable states (schema v3): a deadline is the close-out Failed `expired`
+//! Durable states: a deadline is the close-out Failed `expired`
 //! (Unknown if an attempt was already sent); a cancel is `cancelled`. The
-//! client failure code travels in the outcome payload (`{"code": ..}`) beside
+//! client failure code travels in the outcome payload (`{"problem": ..}`) beside
 //! the coarse stored [`durable::FailureCode`].
 //!
 //! Keys: `tenant_k` and `principal_k` are assigned once at provisioning
@@ -167,16 +167,22 @@ impl DurableBinding {
         accepted: &AcceptedRef,
         outcome: &Finish,
     ) -> Result<DurableRecord, DurableError> {
-        let stored = self
-            .read_stored(&accepted.key)?
+        let row = self
+            .read_operation(&accepted.key)?
             .ok_or(DurableError::NotOpen)?;
-        if stored.accepted != *accepted || !stored.state.is_final() {
-            return Err(DurableError::NotOpen);
-        }
-        let same = stored.outcome.as_ref().is_some_and(|done| {
-            done == outcome || (done.code().is_some() && done.code() == outcome.code())
-        });
-        if !same {
+        // The first send advances the row exactly once. Further attempts
+        // leave it Committing. An additional reconciliation revision is
+        // outside the original finish and cannot answer as its retry.
+        let begun = match row.revision.checked_sub(row.accepted_revision) {
+            Some(1) => false,
+            Some(2) => true,
+            _ => return Err(DurableError::NotOpen),
+        };
+        let stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        if stored.accepted != *accepted
+            || !stored.state.is_final()
+            || stored.outcome.as_ref() != Some(mapping::terminal(outcome, begun))
+        {
             return Err(DurableError::NotOpen);
         }
         Ok(stored)
@@ -184,7 +190,10 @@ impl DurableBinding {
 
     /// The stored record of `key` (status and replay after this process
     /// finished it, or after a restart): one read on the unique key.
-    fn read_stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
+    fn read_operation(
+        &self,
+        key: &OperationKey,
+    ) -> Result<Option<durable::OperationRecord>, DurableError> {
         let (owner, operation) = (owner_key(key), key.operation.clone());
         let found = self
             .runtime
@@ -196,9 +205,7 @@ impl DurableBinding {
             .map_err(error)?;
         // Only replace records answer here; other commands' operations
         // belong to their own owners.
-        Ok(found
-            .filter(|record| record.command == durable::Command::ConnectionReplace)
-            .map(|record| record_of(&record, key, &self.record_id(record.op))))
+        Ok(found.filter(|record| record.command == durable::Command::ConnectionReplace))
     }
 }
 
@@ -209,7 +216,10 @@ use mapping::{command_of, entries_of, error, finish_in, owner_key, provider_of, 
 
 impl DurableSink for DurableBinding {
     fn stored(&self, key: &OperationKey) -> Result<Option<DurableRecord>, DurableError> {
-        self.read_stored(key)
+        self.read_operation(key)?
+            .map(|record| record_of(&record, key, &self.record_id(record.op)))
+            .transpose()
+            .map_err(error)
     }
 
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
@@ -268,11 +278,11 @@ impl DurableSink for DurableBinding {
                 );
                 Ok(Accept::New(accepted))
             }
-            Ok(durable::Accept::Replay(existing)) => Ok(Accept::Replay(record_of(
-                &existing,
-                &record.key,
-                &self.record_id(existing.op),
-            ))),
+            Ok(durable::Accept::Replay(existing)) => {
+                record_of(&existing, &record.key, &self.record_id(existing.op))
+                    .map(Accept::Replay)
+                    .map_err(error)
+            }
             Err(durable::Error::Conflict(_)) => Ok(Accept::Conflict),
             Err(other) => Err(error(other)),
         }
@@ -399,7 +409,7 @@ impl DurableSink for DurableBinding {
                     _ => return Err(durable::Error::Invalid("expected a terminal outcome")),
                 }
             }
-            let view = record_of(&finished, &key, &record_id);
+            let view = record_of(&finished, &key, &record_id)?;
             let entries = entries_of(&finished, &view, &conversation, &notes)?;
             // The entries commit with the finish, or neither does.
             writer.append_in(tx, &entries)?;
