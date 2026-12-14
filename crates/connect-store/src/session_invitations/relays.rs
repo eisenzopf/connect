@@ -8,7 +8,7 @@ fn original(
 ) -> Result<(String, String, String, String)> {
     c.query_row("SELECT owner_id,operation_id,conversation_id,session_id FROM session_invitation_sources WHERE id=?1",[&source.source],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
 }
-pub(crate) fn outcome(
+fn outcome(
     c: &Connection,
     source: &SessionInvitationSource,
 ) -> Result<Option<SessionInvitationDecisionOutcome>> {
@@ -22,13 +22,29 @@ pub(crate) fn scopes(
     actor: &Actor,
     source: &SessionInvitationSource,
 ) -> Result<Vec<AuthorityScope>> {
+    authorize(store, c, actor, source).map(|p| p.scopes)
+}
+
+struct Authorized {
+    operation: String,
+    outcome: SessionInvitationDecisionOutcome,
+    scopes: Vec<AuthorityScope>,
+}
+
+fn authorize(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    source: &SessionInvitationSource,
+) -> Result<Authorized> {
     if !source.owner.current() || source.runtime != store.runtime_epoch {
         return Err(Error::forbidden());
     }
     let (owner, operation, cid, sid) = original(c, source)?;
-    if actor.identity_id != owner || outcome(c, source)?.is_none() {
+    if actor.identity_id != owner {
         return Err(Error::forbidden());
     }
+    let outcome = outcome(c, source)?.ok_or_else(Error::forbidden)?;
     let receipt = crate::operations::receipts::receipt(c, &owner, &operation)?
         .ok_or_else(Error::forbidden)?;
     crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None)?;
@@ -45,7 +61,11 @@ pub(crate) fn scopes(
     for id in receipt.resources {
         scopes.push(AuthorityScope::identity(&id, AuthorityMode::Read)?);
     }
-    AuthorityScope::merged(&scopes)
+    Ok(Authorized {
+        operation,
+        outcome,
+        scopes: AuthorityScope::merged(&scopes)?,
+    })
 }
 impl Store {
     /// Protected selection by the actual mapped caller, original operation and
@@ -82,14 +102,10 @@ impl Store {
         let c = self.connection()?;
         self.require_peer_source(&c, peer, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
-        let needed = scopes(self, &c, &actor, source)?;
-        if !self.authority_covers(Self::peer_scopes(peer), &needed) {
+        let read = authorize(self, &c, &actor, source)?;
+        if !self.authority_covers(Self::peer_scopes(peer), &read.scopes) {
             return Err(Error::forbidden());
         }
-        let (_, operation, _, _) = original(&c, source)?;
-        Ok((
-            operation,
-            outcome(&c, source)?.ok_or_else(Error::forbidden)?,
-        ))
+        Ok((read.operation, read.outcome))
     }
 }

@@ -146,16 +146,24 @@ pub(crate) fn scopes(
     actor: &Actor,
     source: &SessionInvitationSource,
 ) -> Result<Vec<AuthorityScope>> {
-    if !source.owner.current()
-        || source.runtime != store.runtime_epoch
-        || load(c, source)?.is_none()
-    {
+    authorize(store, c, actor, source).map(|(_, scopes)| scopes)
+}
+
+fn authorize(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    source: &SessionInvitationSource,
+) -> Result<(SessionInvitationCancellation, Vec<AuthorityScope>)> {
+    if !source.owner.current() || source.runtime != store.runtime_epoch {
         return Err(Error::forbidden());
     }
+    let receipt = load(c, source)?.ok_or_else(Error::forbidden)?;
     // Resolved metadata still requires both original and current source access,
     // current inviter/target epochs and the recipient's current ceiling. Only
     // the pending-state predicate is replaced by the immutable cancellation.
-    metadata_state(c, actor, source, true).map(|(_, scopes)| scopes)
+    let (_, scopes) = metadata_state(c, actor, source, true)?;
+    Ok((receipt, scopes))
 }
 impl Store {
     /// Protected runtime metadata only; no recipient authorization is retained.
@@ -182,10 +190,10 @@ impl Store {
         let c = self.connection()?;
         self.require_peer_source(&c, peer, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
-        let needed = scopes(self, &c, &actor, source)?;
+        let (receipt, needed) = authorize(self, &c, &actor, source)?;
         if !self.authority_covers(Self::peer_scopes(peer), &needed) {
             return Err(Error::forbidden());
         }
-        load(&c, source)?.ok_or_else(Error::forbidden)
+        Ok(receipt)
     }
 }
