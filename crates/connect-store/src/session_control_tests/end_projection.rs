@@ -171,6 +171,26 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
             Ok((row.get::<_,String>(0)?,row.get::<_,u64>(1)?,row.get::<_,u64>(2)?,row.get::<_,u64>(3)?,row.get::<_,u64>(4)?))
         }).unwrap()
     };
+    let held_reader = store.connection().unwrap();
+    let released = grant.writer_release();
+    let busy = writer
+        .finish_session_end(
+            handle.clone(),
+            &signal,
+            grant.clone(),
+            |_| -> d::Result<RuntimeJournalEntry> {
+                panic!("a contended writer must not start the projection")
+            },
+        )
+        .await;
+    assert!(matches!(busy, Err(d::Error::Busy)));
+    assert!(signal.permits_session_end(&handle));
+    // Deliberately release before parking. The original wake cannot be lost.
+    drop(held_reader);
+    released(&crate::AuthorityWait::new(std::time::Duration::from_secs(
+        1,
+    )))
+    .unwrap();
     let initial = observe();
     assert_eq!(initial, ("accepted".into(), 1, 0, 0, 0));
     let failed = writer

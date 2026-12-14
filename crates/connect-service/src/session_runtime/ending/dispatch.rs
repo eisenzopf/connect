@@ -129,17 +129,37 @@ impl Dispatch {
         let Ok(final_grant) = self.reacquire(runtime.media.store.clone()).await else {
             return self.uncertain(runtime, handle, effect).await;
         };
-        let recipient = self.key.owner.clone();
-        let id = writer.ids().encode(handle.op());
-        let committed = writer
-            .finish_session_end(handle.clone(), &signal, Arc::new(final_grant), move |row| {
-                terminal(row, &id, &recipient)
-            })
-            .await;
-        let (row, proof) = match committed {
-            Ok(done) => done,
-            Err(_) => return self.uncertain(runtime, handle, effect).await,
+        let projection = Arc::new(final_grant);
+        let (row, proof) = loop {
+            let recipient = self.key.owner.clone();
+            let id = writer.ids().encode(handle.op());
+            let released = projection.writer_release();
+            let committed = writer
+                .finish_session_end(handle.clone(), &signal, projection.clone(), move |row| {
+                    terminal(row, &id, &recipient)
+                })
+                .await;
+            match committed {
+                Ok(done) => break done,
+                Err(d::Error::Busy) if projection.current() && Instant::now() < self.cutoff => {
+                    // The worker never waits on an owner of the Store mutex.
+                    // Retry this SQL commit only, never the physical dispatch.
+                    let wait =
+                        AuthorityWait::new(self.cutoff.saturating_duration_since(Instant::now()));
+                    let _cancel = wait.cancel_on_drop();
+                    if matches!(
+                        tokio::task::spawn_blocking(move || released(&wait)).await,
+                        Ok(Ok(()))
+                    ) {
+                        continue;
+                    }
+                }
+                Err(_) => {}
+            }
+            drop(projection);
+            return self.uncertain(runtime, handle, effect).await;
         };
+        drop(projection);
         joined.committed(&signal, &row, proof)?;
         runtime
             .consultation_audiences

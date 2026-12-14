@@ -110,12 +110,24 @@ impl RuntimeSessionEnd {
     }
 
     pub fn vacant(&self) -> Result<bool> {
-        Ok(self.current() && !self.scope.enrolled
+        Ok(self.current()
+            && !self.scope.enrolled
             && self.owner.session_offers.vacant(&self.request.session_id)?)
     }
 
     pub fn current(&self) -> bool {
         self.owner.current() && self.scope.generation.current() && self.expires > crate::now()
+    }
+
+    /// Sample before submitting a settlement. Only a busy reply uses the
+    /// returned waiter, on a blocking lane outside the durable worker. A
+    /// release racing the response is remembered by the signal generation.
+    pub fn writer_release(
+        &self,
+    ) -> impl FnOnce(&crate::AuthorityWait) -> Result<()> + Send + 'static {
+        let signal = self.store.sql_released.clone();
+        let seen = signal.seen();
+        move |wait| wait.block(&signal, seen, false)
     }
 
     fn enter(
