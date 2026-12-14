@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e`
+Model SHA-256 `d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -234,3 +234,6 @@ Model SHA-256 `72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e`
 | ORCH-END/offer-reserve-refused-ending | connection.offer-reserve-refused | Connection.transport ∈ {ending} | correlated, notApplied | Connection.transport = ended |  | contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md | COS-T08 |
 | ORCH-END/connection.end-declared | connection.end | Connection.transport ∈ {declared} | currentAuthority, currentRevision | Connection.transport = ended |  | contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md | COS-T08 |
 | ORCH-END/connection.end-reserving | connection.end | Connection.transport ∈ {reserving} | currentAuthority, currentRevision | Connection.transport = ending |  | contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md | COS-T08 |
+| ORCH-REPLACE/preparation-refused | move.preparation-refused | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, notApplied | Connection.selection = incumbent; Operation.notice = absent | adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md | COS-T04 |
+| ORCH-REPLACE/preparation-withdrawn | move.preparation-withdrawn | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, currentBinding | Connection.selection = incumbent; Operation.notice = absent | authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md | COS-T04 |
+| ORCH-REPLACE/preparation-expired | move.preparation-expired | Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved} | correlated, currentBinding, prepareTimerMatches, prepareExpired | Connection.selection = incumbent; Operation.notice = absent | authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation, journal.settleOriginal | contracts/device-replacement.md | COS-T04 |

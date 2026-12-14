@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 const CATALOG: &str = include_str!("../../../orchestration/native-handoff-recovery.json");
 const V1: &[u8] = include_bytes!("../../../orchestration/history/v1.yaml");
 const V2: &[u8] = include_bytes!("../../../orchestration/history/v2.yaml");
+const INITIAL_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-initial.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
 const REVIEW: &str =
     include_str!("../../../docs/developer/orchestration-readiness/design-reviews.json");
@@ -176,6 +177,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let releases: Value = serde_json::from_str(CATALOG).unwrap();
     let two = release(&releases, 2);
     let three = release(&releases, 3);
+    let original_three = sha(INITIAL_V3);
+    assert_ne!(original_three, three);
     assert_ne!(one, two);
     assert_ne!(two, three);
     assert_eq!(
@@ -190,7 +193,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     assert_eq!(catalog.predecessors(2, two).unwrap(), [(1, one.as_str())]);
     assert_eq!(
         catalog.predecessors(3, three).unwrap(),
-        [(1, one.as_str()), (2, two)]
+        [(1, one.as_str()), (2, two), (3, original_three.as_str())]
     );
     assert!(supports_native_handoff_recovery(1, &one));
     match MODEL_VERSION {
@@ -199,6 +202,11 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             assert_eq!(active["model_version"], json!(3));
             assert!(supports_native_handoff_recovery(2, two));
             assert!(supports_native_handoff_recovery(3, three));
+            assert!(supports_native_handoff_recovery(3, &original_three));
+            assert!(!supports_native_handoff_recovery(2, &original_three));
+            assert!(catalog.predecessors(3, &original_three).is_err());
+            let initial: Value = serde_json::from_slice(INITIAL_V3).unwrap();
+            assert_superset(&initial, &active, &BTreeSet::new());
         }
         version => panic!("review release {version} against its native recovery policy"),
     }
@@ -231,6 +239,12 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
 #[test]
 fn duplicate_or_unreviewed_recovery_edges_fail_the_build() {
     let original: Value = serde_json::from_str(CATALOG).unwrap();
+    for (index, value) in [(0, sha(INITIAL_V3)), (2, "0".repeat(64)), (2, sha(ACTIVE))] {
+        let mut forged = original.clone();
+        forged["models"][index]["readable_original_sha256"] = json!(value);
+        let policy: Catalog = serde_json::from_value(forged).unwrap();
+        assert!(policy.predecessors(3, MODEL_HASH).is_err());
+    }
     let v1 = &original["models"][0];
     let v2 = &original["models"][1];
     let reject = |mutated: Value| {

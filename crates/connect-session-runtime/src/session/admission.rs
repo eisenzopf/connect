@@ -270,7 +270,7 @@ impl Session {
 
     /// The adapter definitely refused to prepare the successor.
     pub fn prepare_refused(&mut self, original: &OriginalId) -> Vec<Effect> {
-        self.abandon(original, Event::MovePrepareRefused)
+        self.abandon(original, Event::MovePreparationRefused)
     }
 
     // ---- readiness ------------------------------------------------------

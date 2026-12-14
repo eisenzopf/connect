@@ -110,11 +110,11 @@ impl Flow {
                 Event::MoveReserved | Event::MoveReserveRefused if self.phase.is_terminal() => {
                     self.phase.clone()
                 }
-                Event::MoveReserveRefused | Event::MovePrepareRefused => MovePhase::Refused,
+                Event::MoveReserveRefused | Event::MovePreparationRefused => MovePhase::Refused,
                 Event::MoveCancel | Event::MoveSessionEnded => MovePhase::Cancelled,
-                Event::MoveReservationExpired | Event::MovePrepareDeadline => MovePhase::Expired,
+                Event::MoveReservationExpired | Event::MovePreparationExpired => MovePhase::Expired,
                 Event::MoveReservationWithdrawn
-                | Event::MoveTargetWithdrawn
+                | Event::MovePreparationWithdrawn
                 | Event::MoveCutUnpublishedWithdrawn => MovePhase::Revoked,
                 _ => return Err(Refusal::OutOfState),
             },

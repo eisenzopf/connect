@@ -1416,6 +1416,32 @@
       "origin": "normalized-control-input",
       "source": "move.old-revoked"
     },
+    "move.preparation-expired": {
+      "fields": {
+        "binding": "token",
+        "custody": "token",
+        "now": "u64",
+        "timer": "token"
+      },
+      "origin": "normalized",
+      "source": "move.preparation-expired"
+    },
+    "move.preparation-refused": {
+      "fields": {
+        "custody": "token",
+        "definitelyNotApplied": "bool"
+      },
+      "origin": "normalized-control-input",
+      "source": "move.preparation-refused"
+    },
+    "move.preparation-withdrawn": {
+      "fields": {
+        "binding": "token",
+        "custody": "token"
+      },
+      "origin": "normalized",
+      "source": "move.preparation-withdrawn"
+    },
     "move.prepare-deadline": {
       "fields": {
         "binding": "token",
@@ -2488,7 +2514,7 @@
       "right": null
     }
   },
-  "model_sha256": "72bd0ef495451e6244c0efb14ec160dbd624d83c7d2d7fd581eaa7ecdc3be44e",
+  "model_sha256": "d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -8986,6 +9012,108 @@
       "id": "ORCH-END/connection.end-reserving",
       "on": "connection.end",
       "proof": "COS-T08"
+    },
+    {
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/native-activation-profile.md",
+        "contracts/native-media-profile.md",
+        "contracts/webrtc-ice-restart.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "emit": [
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-REPLACE",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "notApplied"
+      ],
+      "id": "ORCH-REPLACE/preparation-refused",
+      "on": "move.preparation-refused",
+      "proof": "COS-T04"
+    },
+    {
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "contract_paths": [
+        "contracts/device-replacement.md",
+        "contracts/native-activation-profile.md",
+        "contracts/native-media-profile.md",
+        "contracts/webrtc-ice-restart.md",
+        "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-REPLACE",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding"
+      ],
+      "id": "ORCH-REPLACE/preparation-withdrawn",
+      "on": "move.preparation-withdrawn",
+      "proof": "COS-T04"
+    },
+    {
+      "assign": {
+        "Connection.selection": "incumbent",
+        "Operation.notice": "absent"
+      },
+      "contract_paths": [
+        "contracts/device-replacement.md"
+      ],
+      "emit": [
+        "authority.fenceCandidate",
+        "adapter.discardCandidate",
+        "executor.releaseOriginalReservation",
+        "journal.settleOriginal"
+      ],
+      "family": "ORCH-REPLACE",
+      "from": {
+        "Connection.selection": [
+          "preparing"
+        ],
+        "Operation.notice": [
+          "reserved"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "prepareTimerMatches",
+        "prepareExpired"
+      ],
+      "id": "ORCH-REPLACE/preparation-expired",
+      "on": "move.preparation-expired",
+      "proof": "COS-T04"
     }
   ],
   "wire_bindings": {
