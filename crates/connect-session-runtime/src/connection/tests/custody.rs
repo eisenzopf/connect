@@ -262,6 +262,72 @@ fn allowed() -> std::sync::Arc<dyn Fn(u64) -> OfferAuthority + Send + Sync> {
 }
 
 #[test]
+fn terminal_session_fences_media_but_preserves_each_offer_until_exact_release() {
+    let (mut session, generation) = bound_session();
+    let active = session
+        .accepted_offer(spec("1"), request("1"), generation, allowed())
+        .unwrap();
+    session.answer_offer(&active, answer(1)).unwrap();
+    session.ready_offer(&active, ready_report()).unwrap();
+    let second_generation = session.attach(cid("core-2"), pid("alice")).unwrap();
+    let pending = session
+        .accepted_offer(spec("2"), request("2"), second_generation, allowed())
+        .unwrap();
+    let (mut other, foreign_generation) = bound_session();
+    let foreign = other
+        .accepted_offer(spec("1"), request("1"), foreign_generation, allowed())
+        .unwrap();
+
+    session.end();
+    for id in ["core-1", "core-2"] {
+        let attachment = session.attachment(&cid(id)).unwrap();
+        assert_eq!(attachment.state, crate::AttachmentState::Retired);
+        assert!(!attachment.sends);
+    }
+    assert!(session.answer_offer(&pending, answer(1)).is_err());
+    assert!(
+        !session.can_release(),
+        "terminal command evicted bound offers"
+    );
+    assert_eq!(session.release_offer(&foreign), Observed::Stale);
+    let retired = applied(session.release_offer(&active));
+    assert!(matches!(
+        durables(&retired)[..],
+        [Durable::Retired {
+            fact: ConnectionFact {
+                generation: 2,
+                revision: 3,
+                state: ConnectionState::Retired,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert!(
+        !session.can_release(),
+        "one pending negotiation still owns its ticket"
+    );
+    assert_eq!(session.release_offer(&active), Observed::Stale);
+    assert!(!session.can_release());
+    let abandoned = applied(session.release_offer(&pending));
+    assert!(matches!(
+        durables(&abandoned)[..],
+        [Durable::Finished {
+            fact: ConnectionFact {
+                generation: 2,
+                revision: 2,
+                state: ConnectionState::Retired,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert!(session.can_release());
+    assert_eq!(session.release_offer(&pending), Observed::Stale);
+    assert!(session.can_release());
+}
+
+#[test]
 fn session_turn_accepts_only_its_own_offer_before_the_deadline() {
     let (mut a, g) = bound_session();
     let (mut b, g2) = bound_session();
