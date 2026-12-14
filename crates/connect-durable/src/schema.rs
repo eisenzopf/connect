@@ -17,6 +17,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         5,
         include_str!("../migrations/005_installation_fingerprint.sql"),
     ),
+    (
+        6,
+        include_str!("../migrations/006_replacement_authority.sql"),
+    ),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.

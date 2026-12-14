@@ -204,6 +204,7 @@ pub(crate) fn admission(
             digest: digest(command)?,
             conversation: old.conversation.to_string(),
             conversation_k,
+            authority: None,
             session: command.session_id.clone(),
             participant,
             old: old.runtime,

@@ -81,15 +81,7 @@ pub struct AcceptIntent<'a> {
     pub journal: Option<i64>,
 }
 
-/// Public source carried by the runtime. A stored operation must still
-/// identify its original resources after the Session has stopped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationSource {
-    pub conversation_id: String,
-    pub session_id: String,
-    pub connection_id: Option<String>,
-    pub expected_revision: Option<u64>,
-}
+use crate::OperationSource;
 
 /// Proof that this process accepted an operation and has not finished it.
 /// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it. It carries
@@ -296,13 +288,22 @@ pub struct PurgeReport {
     pub cost: crate::Cost,
 }
 
-const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_conversation_k,o.conversation_id,o.session_id,o.connection_id,o.expected_revision,o.committing_at,o.accepted_revision";
-const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,committing_at,accepted_revision";
+// Terminal writes already know the state, code and time. Return only
+// the values the caller does not have, including the immutable subjects.
+const CORE: &str = "op_k,tenant_k,command,digest,session_k,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,accepted_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id";
+const KEY: &str = "owner_k,operation_id";
+const STATUS: &str = "state,code,finished_at,committing_at";
+const OUTCOME: &str = "CASE WHEN finished_at IS NOT NULL THEN (SELECT outcome FROM durable_operation_outcomes x WHERE x.op_k=o.op_k) END";
 
-fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
-    let accepted_at: i64 = r.get(13)?;
-    let finished_at: Option<i64> = r.get(14)?;
-    let committing_at: Option<i64> = r.get(20)?;
+fn record(
+    r: &Row<'_>,
+    key: (i64, Vec<u8>),
+    state: OperationState,
+    code: Option<FailureCode>,
+    finished_at: Option<i64>,
+    committing_at: Option<i64>,
+) -> rusqlite::Result<OperationRecord> {
+    let accepted_at: i64 = r.get(9)?;
     let updated_at = finished_at
         .or(committing_at)
         .unwrap_or(accepted_at)
@@ -310,59 +311,71 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     Ok(OperationRecord {
         op: OpKey(r.get(0)?),
         owner: PrincipalKey {
-            key: r.get(1)?,
-            tenant: r.get(2)?,
+            key: key.0,
+            tenant: r.get(1)?,
         },
-        operation_id: r.get(3)?,
-        command: r.get(4)?,
-        digest: r.get(5)?,
-        session: r.get::<_, Option<i64>>(6)?.map(SessionKey),
-        state: r.get(7)?,
-        code: r.get(8)?,
-        revision: r.get(9)?,
-        owner_epoch: r.get(10)?,
-        terminal_reserve: r.get(11)?,
-        expires_at: r.get(12)?,
+        operation_id: key.1,
+        command: r.get(2)?,
+        digest: r.get(3)?,
+        session: r.get::<_, Option<i64>>(4)?.map(SessionKey),
+        revision: r.get(5)?,
+        owner_epoch: r.get(6)?,
+        terminal_reserve: r.get(7)?,
+        expires_at: r.get(8)?,
         accepted_at,
+        journal: r.get(10)?,
+        source: OperationSource::from_row(r)?,
+        accepted_revision: r.get(15)?,
+        state,
+        code,
         finished_at,
         updated_at,
-        accepted_revision: r.get(21)?,
-        source: match r.get::<_, Option<String>>(16)? {
-            Some(conversation_id) => Some(OperationSource {
-                conversation_id,
-                session_id: r.get(17)?,
-                connection_id: r.get(18)?,
-                expected_revision: r.get(19)?,
-            }),
-            None => None,
-        },
-        journal: r.get(15)?,
         outcome: None,
     })
 }
 
-fn with_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
-    let mut found = record(r)?;
-    found.outcome = r.get(22)?;
+fn terminal_record(
+    row: &Row<'_>,
+    state: OperationState,
+    code: Option<FailureCode>,
+    finished_at: i64,
+) -> rusqlite::Result<OperationRecord> {
+    record(
+        row,
+        (row.get(22)?, row.get(23)?),
+        state,
+        code,
+        Some(finished_at),
+        None,
+    )
+}
+
+fn with_outcome(r: &Row<'_>, key: (i64, Vec<u8>)) -> rusqlite::Result<OperationRecord> {
+    let mut found = record(r, key, r.get(22)?, r.get(23)?, r.get(24)?, r.get(25)?)?;
+    found.outcome = r.get(26)?;
     Ok(found)
+}
+
+fn keyed_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
+    with_outcome(r, (r.get(27)?, r.get(28)?))
 }
 
 fn read(c: &Connection, owner: i64, operation_id: &[u8]) -> Result<Option<OperationRecord>> {
     c.prepare_cached(&format!(
-        "SELECT {COLUMNS},x.outcome FROM durable_operations o LEFT JOIN durable_operation_outcomes x ON x.op_k=o.op_k WHERE o.owner_k=?1 AND o.operation_id=?2"
+        "SELECT {CORE},{STATUS},{OUTCOME} FROM durable_operations o WHERE o.owner_k=?1 AND o.operation_id=?2"
     ))
     .map_err(storage)?
-    .query_row(params![owner, operation_id], with_outcome)
+    .query_row(params![owner, operation_id], |row|with_outcome(row,(owner,operation_id.to_vec())))
     .optional()
     .map_err(storage)
 }
 
 pub(crate) fn read_by_key(c: &Connection, op: i64) -> Result<Option<OperationRecord>> {
     c.prepare_cached(&format!(
-        "SELECT {COLUMNS},x.outcome FROM durable_operations o LEFT JOIN durable_operation_outcomes x ON x.op_k=o.op_k WHERE o.op_k=?1"
+        "SELECT {CORE},{STATUS},{OUTCOME},{KEY} FROM durable_operations o WHERE o.op_k=?1"
     ))
     .map_err(storage)?
-    .query_row([op], with_outcome)
+    .query_row([op], keyed_outcome)
     .optional()
     .map_err(storage)
 }
@@ -436,18 +449,13 @@ impl Tx<'_> {
         intent: AcceptIntent<'_>,
         source: Option<&OperationSource>,
     ) -> Result<Accept> {
-        let mut source_bytes = 0;
-        if let Some(source) = source {
-            check::id(&source.conversation_id, "conversation_id")?;
-            check::id(&source.session_id, "session_id")?;
-            check::optional_id(source.connection_id.as_deref(), "connection_id")?;
-            if let Some(revision) = source.expected_revision {
-                check::to_i64(revision, "expected_revision")?;
-            }
-            source_bytes = 16
-                + source.conversation_id.len()
-                + source.session_id.len()
-                + source.connection_id.as_ref().map_or(0, String::len);
+        let source_bytes = source
+            .map(OperationSource::bound_bytes)
+            .transpose()?
+            .unwrap_or_default();
+        let authority = source.and_then(|s| s.authority.as_ref());
+        if authority.is_some() && intent.command != Command::ConnectionReplace {
+            return Err(Error::Invalid("replacement authority on another command"));
         }
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
@@ -470,7 +478,7 @@ impl Tx<'_> {
         let op = self.keys.op + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) ON CONFLICT(operation_id,owner_k) DO NOTHING")
             .map_err(storage)?
             .execute(params![
                 op,
@@ -489,6 +497,12 @@ impl Tx<'_> {
                 source.map(|s| s.session_id.as_str()),
                 source.and_then(|s| s.connection_id.as_deref()),
                 source.and_then(|s| s.expected_revision),
+                authority.map(|a| a.actor_participant_id.as_str()),
+                authority.map(|a| a.actor_epoch),
+                authority.map(|a| a.initiator_identity.as_str()),
+                authority.map(|a| a.retained_identity.as_str()),
+                authority.map(|a| a.retained_connection_id.as_str()),
+                authority.and_then(|a| a.candidate_connection_id.as_deref()),
             ])
             .map_err(storage)?;
         if inserted == 1 {
@@ -570,13 +584,14 @@ impl Tx<'_> {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
+        let finished_at = now_ms();
         let mut finished = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 RETURNING {RETURNING}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 RETURNING {CORE},{KEY}"))
             .map_err(storage)?
             .query_row(
-                params![accepted.op, check::to_i64(accepted.revision, "revision")?, state, code, now_ms()],
-                record,
+                params![accepted.op, check::to_i64(accepted.revision, "revision")?, state, code, finished_at],
+                |row| terminal_record(row,state,code,finished_at),
             )
             .optional()
             .map_err(storage)?
@@ -607,13 +622,14 @@ impl Tx<'_> {
             (OperationState::Committing, Close::Unknown) => (OperationState::Unknown, None),
             _ => return Err(Error::Invalid("close-out does not apply to that state")),
         };
+        let finished_at = now_ms();
         let closed = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?4,code=?5,finished_at=?6,revision=revision+1 WHERE op_k=?1 AND state=?2 AND revision=?3 RETURNING {RETURNING}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?4,code=?5,finished_at=?6,revision=revision+1 WHERE op_k=?1 AND state=?2 AND revision=?3 RETURNING {CORE},{KEY}"))
             .map_err(storage)?
             .query_row(
-                params![op.0, from, check::to_i64(from_revision, "revision")?, state, code, now_ms()],
-                record,
+                params![op.0, from, check::to_i64(from_revision, "revision")?, state, code, finished_at],
+                |row| terminal_record(row,state,code,finished_at),
             )
             .optional()
             .map_err(storage)?
@@ -633,13 +649,14 @@ impl Tx<'_> {
     ) -> Result<OperationRecord> {
         let (state, code, payload) = outcome.parts();
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
+        let finished_at = now_ms();
         let mut settled = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 AND state=6 RETURNING {RETURNING}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 AND state=6 RETURNING {CORE},{KEY}"))
             .map_err(storage)?
             .query_row(
-                params![op.0, check::to_i64(from_revision, "revision")?, state, code, now_ms()],
-                record,
+                params![op.0, check::to_i64(from_revision, "revision")?, state, code, finished_at],
+                |row| terminal_record(row,state,code,finished_at),
             )
             .optional()
             .map_err(storage)?
@@ -838,9 +855,9 @@ impl Reads<'_> {
     /// owner epoch included. Reads only the partial index.
     pub fn unfinished_operations(&self) -> Result<Vec<OperationRecord>> {
         self.sql
-            .prepare_cached(&format!("SELECT {COLUMNS},NULL FROM durable_operations o WHERE o.state IN (1,2,6) ORDER BY o.op_k"))
+            .prepare_cached(&format!("SELECT {CORE},{STATUS},NULL,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k"))
             .map_err(storage)?
-            .query_map([], with_outcome)
+            .query_map([], keyed_outcome)
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage)

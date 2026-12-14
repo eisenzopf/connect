@@ -79,6 +79,7 @@ fn accept_in(
         session: "ses".into(),
         connection: Some("conn-1".to_owned()),
         expected_revision: Some(7),
+        authority: None,
         terminal_reserve: 3,
         expires_at,
     };

@@ -19,6 +19,7 @@
 //!
 //! The service binds the trait to `connect-durable`
 //! ([`super::durable_binding::DurableBinding`]); tests use [`MemorySink`].
+pub(crate) use connect_durable::ReplacementAuthority;
 pub(crate) use connect_session_runtime::binding::DurableKeys;
 use connect_session_runtime::OriginalId;
 use std::collections::HashMap;
@@ -62,6 +63,7 @@ pub(crate) struct AcceptRecord {
     pub(crate) session: String,
     pub(crate) connection: Option<String>,
     pub(crate) expected_revision: Option<u64>,
+    pub(crate) authority: Option<ReplacementAuthority>,
     /// The terminal reserve admission took (connect-durable column).
     pub(crate) terminal_reserve: u16,
     /// The command's deadline, Unix milliseconds; recovery closes an
@@ -183,6 +185,7 @@ pub(crate) struct DurableRecord {
     pub(crate) session_id: Option<String>,
     pub(crate) connection_id: Option<String>,
     pub(crate) expected_revision: Option<u64>,
+    pub(crate) authority: Option<ReplacementAuthority>,
     /// Public operation timestamps, in Unix seconds.
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
@@ -321,11 +324,13 @@ impl DurableSink for MemorySink {
         let mut inner = self.lock();
         inner.injected()?;
         if let Some(existing) = inner.records.get(&record.key) {
-            return Ok(if existing.digest == record.digest {
-                Accept::Replay(existing.clone())
-            } else {
-                Accept::Conflict
-            });
+            return Ok(
+                if existing.digest == record.digest && existing.authority == record.authority {
+                    Accept::Replay(existing.clone())
+                } else {
+                    Accept::Conflict
+                },
+            );
         }
         inner.next += 1;
         let accepted = AcceptedRef {
@@ -342,6 +347,7 @@ impl DurableSink for MemorySink {
                 session_id: Some(record.session.clone()),
                 connection_id: record.connection.clone(),
                 expected_revision: record.expected_revision,
+                authority: record.authority.clone(),
                 created_at: accepted.created_at,
                 updated_at: accepted.created_at,
                 expires_at: record.expires_at.map(|ms| ms / 1000),
@@ -440,6 +446,7 @@ mod tests {
             session: "ses".into(),
             connection: Some("conn-1".to_owned()),
             expected_revision: Some(7),
+            authority: None,
             terminal_reserve: 1,
             expires_at: None,
         }

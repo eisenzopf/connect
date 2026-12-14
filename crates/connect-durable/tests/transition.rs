@@ -109,6 +109,15 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         session_id: "session".into(),
         connection_id: Some("conn".into()),
         expected_revision: Some(25),
+        authority: Some(ReplacementAuthority {
+            actor_participant_id: "part-owner".into(),
+            actor_epoch: 5,
+            initiator_identity: "initiator".into(),
+            retained_identity: "retained".into(),
+            source_connection_id: "conn".into(),
+            retained_connection_id: "other".into(),
+            candidate_connection_id: Some("candidate".into()),
+        }),
     };
     let intended = source.clone();
     let accept = durable
