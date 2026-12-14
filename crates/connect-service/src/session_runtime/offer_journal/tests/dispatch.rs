@@ -15,6 +15,64 @@ use rvoip_uctp::v2::Envelope;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+#[test]
+fn a_registered_replay_requires_the_original_get_scope_without_cancelling() {
+    use connect_protocol::transitions::OperationAction;
+    let f = readiness::Fixture::new();
+    let open = f.open("offer-1");
+    let live = readiness::register(&open);
+    let current = connect_store::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: "offer-1".into(),
+        },
+        conversation_id: Some(f.world.conversation.clone()),
+        session_id: Some("session".into()),
+        connection_id: Some("connection-1".into()),
+    };
+    let before = live.status(&current).unwrap();
+    let changes: &[fn(&mut connect_store::PeerOperationClaim)] = &[
+        |claim| claim.session_id = Some("other".into()),
+        |claim| claim.connection_id = Some("other".into()),
+        |claim| claim.conversation_id = Some("other".into()),
+        |claim| {
+            claim.action = OperationAction::Get {
+                operation_id: "other".into(),
+            }
+        },
+        |claim| {
+            claim.action = OperationAction::Cancel {
+                operation_id: "cancel".into(),
+                target_operation_id: "offer-1".into(),
+                reason: None,
+            }
+        },
+    ];
+    for change in changes {
+        let mut wrong = current.clone();
+        change(&mut wrong);
+        assert!(live.status(&wrong).is_err());
+    }
+    let after = live.status(&current).unwrap();
+    assert_eq!(before.record_id, after.record_id);
+    assert_eq!(before.revision, after.revision);
+    assert!(!after.cancel_requested);
+    let row = f.row("offer-1");
+    assert!(open.request.matches_record(&row));
+    let mut changed = row.clone();
+    let durable::OperationAuthority::Offer(actor) = Arc::make_mut(changed.source.as_mut().unwrap())
+        .authority
+        .as_mut()
+        .unwrap()
+    else {
+        panic!()
+    };
+    actor.actor_epoch += 1;
+    assert!(!open.request.matches_record(&changed));
+    let mut changed = row.clone();
+    changed.journal = Some(row.journal.unwrap() + 1);
+    assert!(!open.request.matches_record(&changed));
+}
+
 async fn issue(world: &TestStore, scope: Scope) -> (ValidatedBearer, StoreCredentialBinding) {
     let expiry = chrono::Utc::now().timestamp() + 600;
     let key = world.store.issue(&world.owner, scope, expiry).unwrap();

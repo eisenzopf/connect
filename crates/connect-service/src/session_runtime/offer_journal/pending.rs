@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin};
 type Work<T> = Pin<Box<dyn Future<Output = durable::Result<durable::Done<T>>> + Send>>;
 
 #[must_use]
-pub(crate) struct Pending<T>(Option<Work<T>>);
+pub(crate) struct Pending<T>(pub(super) Option<Work<T>>);
 
 impl<T> Pending<T> {
     pub(crate) async fn wait(&mut self) -> durable::Result<durable::Done<T>> {

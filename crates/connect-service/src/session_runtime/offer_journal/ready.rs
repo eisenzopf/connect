@@ -22,6 +22,19 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn matches_origin(&self, origin: &connect_store::NativeMediaOrigin) -> bool {
+        origin.runtime_connection_id() == self.runtime && origin.generation() == self.generation
+    }
+
+    pub(super) fn matches_release(
+        &self,
+        fact: &connect_session_runtime::connection::ConnectionFact,
+    ) -> bool {
+        fact.endpoint.as_str() == self.endpoint
+            && self.generation.checked_add(1) == Some(fact.generation)
+            && fact.revision == 3
+    }
+
     pub(super) fn capture(view: &PeerConnectionProjection) -> Result<Self> {
         let mut offered = HashMap::new();
         for stream in view.offer["streams_offered"]
@@ -120,6 +133,7 @@ impl Open {
         bindings: &[CodecBinding],
     ) -> Result<Vec<u8>> {
         if !self.attempt.activating()
+            || (self.request.audience.is_some() && self.attempt.registered.get() != Some(&true))
             || !self.request.matches_ready(ready)
             || bindings.len() != ready.streams.len()
             || !(1..=32).contains(&bindings.len())

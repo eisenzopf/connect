@@ -140,7 +140,7 @@ impl Open {
                 let event = terminal(&record, &id, &open.request.identity)?;
                 let mut entries = Vec::with_capacity(1 + open.request.subjects.len());
                 entries.push(event);
-                if open.attempt.registered.get().is_some() {
+                if *open.attempt.registered.get_or_init(|| false) {
                     let audience = open
                         .request
                         .audience

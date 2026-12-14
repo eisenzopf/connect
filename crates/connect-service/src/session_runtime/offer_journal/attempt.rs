@@ -18,7 +18,7 @@ pub(super) struct Attempt {
     started: AtomicBool,
     issued: OnceLock<Issued>,
     acknowledged: AtomicBool,
-    pub(super) registered: OnceLock<()>,
+    pub(super) registered: OnceLock<bool>,
     pub(super) retirement: OnceLock<(u64, u64)>,
     pub(super) retired: AtomicBool,
     pub(super) answer: OnceLock<Answer>,
