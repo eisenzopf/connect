@@ -134,7 +134,7 @@ impl Probes {
             self.guest.measure(host_period, start, end),
             async {
                 if let Some(ms) = cadence {
-                    quality_sample(room, ms, end).await;
+                    quality_sample(room, ms, end, matches!(audio, Audio::Muted)).await;
                 }
             },
         );
@@ -151,7 +151,25 @@ impl Probes {
     }
 }
 
-async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
+// Native quality counts locally accepted datagrams. The independent
+// signed ingress probe checks that muted packets reach Core and are all
+// rejected, while the reverse direction still carries the other marker.
+fn assert_traffic(stream: &Value, muted: bool) {
+    for key in ["packets_sent", "bitrate_bps"] {
+        assert!(
+            stream[key].as_u64().unwrap() > 0,
+            "no {key} in full quality interval"
+        );
+    }
+    let received = stream["packets_received"].as_u64().unwrap();
+    if muted {
+        assert_eq!(received, 0, "muted source counted as accepted ingress");
+    } else {
+        assert!(received > 0, "no packets_received in full quality interval");
+    }
+}
+
+async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant, muted: bool) {
     let since = chrono::Utc::now();
     let mut previous: Option<(Envelope, Instant)> = None;
     loop {
@@ -189,12 +207,7 @@ async fn quality_sample(room: &mut Room, interval_ms: u64, end: Instant) {
                     delta.abs_diff(Duration::from_millis(actual)) <= Duration::from_millis(350)
                 );
             }
-            for key in ["packets_sent", "packets_received", "bitrate_bps"] {
-                assert!(
-                    stream[key].as_u64().unwrap() > 0,
-                    "no {key} in full quality interval"
-                );
-            }
+            assert_traffic(stream, muted);
             return;
         }
         previous = Some((frame, now));
