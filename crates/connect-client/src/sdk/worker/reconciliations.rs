@@ -78,7 +78,7 @@ pub(super) fn remember(
     cache: &std::sync::Mutex<NativeCache>,
     key: &OperationKey,
     p: &Value,
-) -> Result<RoutingWaiters> {
+) -> Result<Option<SelectorReceipt>> {
     if p["operation_id"].as_str() != Some(key.operation_id.as_str()) {
         return Err(bad(key));
     }
@@ -89,13 +89,13 @@ pub(super) fn remember(
     }
     let mut cache = cache.lock().map_err(|_| bad(key))?;
     let Some(entry) = exact(&mut cache, key)? else {
-        return Ok(Default::default());
+        return Ok(None);
     };
     let Some(index) = entry.selectors.iter().position(|o| o.key == *key) else {
-        return Ok(Default::default());
+        return Ok(None);
     };
     let Some(value) = p.get("record_id") else {
-        return Ok(Default::default());
+        return Ok(None);
     };
     let record: OperationRecordId = serde_json::from_value(value.clone()).map_err(|_| bad(key))?;
     if entry
@@ -109,14 +109,43 @@ pub(super) fn remember(
     if origin.record.as_ref().is_some_and(|old| old != &record) {
         return Err(bad(key));
     }
-    origin.record = Some(record);
-    if !origin.completed && p["state"] == "completed" {
-        origin.completed = true;
-        // Let the caller finish checking and projecting this signed selection
-        // before rechecking the child against its installed predecessor.
-        return Ok(std::mem::take(&mut entry.routing_waiters));
+    if origin.record.is_none() {
+        origin.record = Some(record.clone());
     }
-    Ok(Default::default())
+    Ok(
+        (!origin.completed && p["state"] == "completed").then(|| SelectorReceipt {
+            key: key.clone(),
+            record,
+        }),
+    )
+}
+
+/// Reserving the host ID blocks a conflicting replay but cannot authorize
+/// reconciliation. Publication records a checked completed receipt. Local
+/// binding adoption is separate and the child must recheck its own bindings.
+pub(super) struct SelectorReceipt {
+    key: OperationKey,
+    record: OperationRecordId,
+}
+
+impl SelectorReceipt {
+    pub(super) fn publish(self, cache: &std::sync::Mutex<NativeCache>) -> Result<()> {
+        let mut cache = cache.lock().map_err(|_| bad(&self.key))?;
+        let Some(entry) = exact(&mut cache, &self.key)? else {
+            return Ok(());
+        };
+        let Some(origin) = entry.selectors.iter_mut().find(|o| o.key == self.key) else {
+            return Ok(());
+        };
+        if origin.record.as_ref() != Some(&self.record) {
+            return Err(bad(&self.key));
+        }
+        if !origin.completed {
+            origin.completed = true;
+            entry.routing_waiters.changed();
+        }
+        Ok(())
+    }
 }
 struct Journal {
     record: OperationRecordId,

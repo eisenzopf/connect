@@ -8,7 +8,13 @@ pub(super) async fn complete(
     writer: &mut quinn::SendStream,
     signer: &Sig9421Signer,
     request: &Envelope,
+    reject: bool,
+    revision: usize,
 ) {
+    let mut result = selection();
+    if reject {
+        result["connection_id"] = json!("foreign-connection");
+    }
     write(
         writer,
         signer,
@@ -16,7 +22,7 @@ pub(super) async fn complete(
         "operation.updated",
         json!({
             "operation_id":"selector","record_id":"opr_selector","command_type":"stream.subscribe",
-            "expected_revision":1,"state":"completed","revision":2,"result":selection()
+            "expected_revision":1,"state":"completed","revision":revision,"result":result
         }),
         true,
     )
@@ -36,14 +42,18 @@ impl Wake for Flag {
 enum Edge {
     Idle,
     Completed,
+    Malformed,
     Cancelled,
     Deadline,
     Closed,
 }
 
 async fn observe(edge: Edge) {
-    let (client, c, selector, host, sent) =
-        submitting(super::super::Case::Journal(Case::PendingSelector)).await;
+    let case = match edge {
+        Edge::Malformed => Case::MalformedParent,
+        _ => Case::PendingSelector,
+    };
+    let (client, c, selector, host, sent) = submitting(super::super::Case::Journal(case)).await;
     let wait = options();
     let signal = wait.signal.clone();
     let mut events = client
@@ -80,6 +90,51 @@ async fn observe(edge: Edge) {
                 "parked catch-up polled itself"
             );
             drop(next);
+        }
+        Edge::Malformed => {
+            tokio::time::resume();
+            assert_eq!(
+                selector.status(options()).await.unwrap_err().kind,
+                sdk::ErrorKind::Protocol
+            );
+            // Force a local recheck independently of the worker wake. A
+            // mismatched completion cannot have published a parent grant.
+            assert!(
+                next.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending(),
+                "malformed parent released the child"
+            );
+            assert!(c.native_reconciliation().unwrap().is_none());
+            assert_eq!(
+                c.native_negotiation()
+                    .unwrap()
+                    .unwrap()
+                    .stream_revision
+                    .get(),
+                1
+            );
+            flag.0.store(false, Ordering::Release);
+            selector.wait(options()).await.unwrap();
+            assert!(flag.0.load(Ordering::Acquire));
+            let fact = next.await.unwrap().unwrap();
+            assert_eq!(fact.cursor.as_str(), "journal-after");
+            assert_eq!(
+                c.native_reconciliation().unwrap().unwrap().phase,
+                Phase::Recorded
+            );
+            assert_eq!(
+                c.native_negotiation()
+                    .unwrap()
+                    .unwrap()
+                    .stream_revision
+                    .get(),
+                3
+            );
+            assert_eq!(events.cursor().unwrap().as_str(), "journal-after");
+            events.close().await.unwrap();
+            close(client, host).await;
+            return;
         }
         Edge::Completed => {
             // Keep virtual time fixed while the loopback peer writes a real
@@ -164,4 +219,9 @@ async fn the_original_delivery_deadline_bounds_local_contention() {
 #[tokio::test]
 async fn closing_the_client_cancels_an_armed_journal_catch_up() {
     observe(Edge::Closed).await
+}
+
+#[tokio::test]
+async fn a_malformed_parent_completion_cannot_publish_the_pending_child() {
+    observe(Edge::Malformed).await
 }

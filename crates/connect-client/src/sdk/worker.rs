@@ -328,13 +328,12 @@ impl Shared {
                                     if let Err(error)=observe_end(&owned_native,&owned_media,&key,&frame){break error.kind;}
                                 }
                                 if let Some((key,intent,expected,frame))=updating {
-                                    let _selector = if super::selections::is_command(&key.command) {
-                                        match reconciliations::remember(&owned_native,&key,&frame.original()["payload"]) {
-                                            Ok(waiters) => Some(waiters),
-                                            Err(error) => break error.kind,
-                                        }
-                                    } else { None };
-                                    if let Err(error)=if super::selections::is_command(&key.command) {selections::observe(&owned_native,&owned_media,&key,expected,&frame)}else{controls::observe(&owned_native,&owned_media,&key,&intent,expected,&frame)}{break error.kind;}
+                                    let observed = if super::selections::is_command(&key.command) {
+                                        selections::observe(&owned_native,&owned_media,&key,Some(expected),&frame)
+                                    } else {
+                                        controls::observe(&owned_native,&owned_media,&key,&intent,expected,&frame)
+                                    };
+                                    if let Err(error) = observed {break error.kind;}
                                 }
                             }
                             match accepted {
@@ -495,12 +494,12 @@ impl Shared {
             None => Ok(None),
         }
     }
-    pub(super) fn remember_selector(
+    pub(super) fn observe_selector(
         &self,
         key: &OperationKey,
-        p: &Value,
-    ) -> Result<reconciliations::RoutingWaiters> {
-        reconciliations::remember(&self.native, key, p)
+        frame: &crate::canonical::Envelope,
+    ) -> Result<()> {
+        selections::observe(&self.native, &self.media, key, None, frame)
     }
     pub(super) fn observe_reconciliation(&self, key: &OperationKey, p: &Value) -> Result<()> {
         reconciliations::observe(&self.native, &self.media, key, p)

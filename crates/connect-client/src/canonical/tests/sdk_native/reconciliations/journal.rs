@@ -5,6 +5,7 @@ mod blocked;
 pub(in crate::canonical) enum Case {
     Normal,
     PendingSelector,
+    MalformedParent,
     NoCapture,
     EqualNoCapture,
     Duplicate,
@@ -126,7 +127,7 @@ pub(super) async fn emit(
                     signer,
                     &request,
                     true,
-                    if matches!(case, Case::PendingSelector) {
+                    if matches!(case, Case::PendingSelector | Case::MalformedParent) {
                         "accepted"
                     } else {
                         "completed"
@@ -153,7 +154,7 @@ pub(super) async fn emit(
             }
             "conversation.subscribe" => page(case, writer, reader, signer, &request).await,
             "operation.get" if request.original()["payload"]["operation_id"] == "selector" => {
-                if matches!(case, Case::PendingSelector) {
+                if matches!(case, Case::PendingSelector | Case::MalformedParent) {
                     assert_eq!(queries, 1);
                     parent_reads += 1;
                     if parent_reads == 1 {
@@ -168,8 +169,12 @@ pub(super) async fn emit(
                         )
                         .await;
                     } else {
-                        assert_eq!(parent_reads, 2);
-                        blocked::complete(writer, signer, &request).await;
+                        let reject = matches!(case, Case::MalformedParent) && parent_reads == 2;
+                        assert!(
+                            parent_reads == 2
+                                || matches!(case, Case::MalformedParent) && parent_reads == 3
+                        );
+                        blocked::complete(writer, signer, &request, reject, parent_reads).await;
                     }
                     continue;
                 }
@@ -208,7 +213,7 @@ pub(super) async fn emit(
                     current(case, 1, writer, signer, &previous).await;
                 }
                 current(case, queries, writer, signer, &request).await;
-                if matches!(case, Case::PendingSelector) {
+                if matches!(case, Case::PendingSelector | Case::MalformedParent) {
                     signal.notify_one();
                 }
             }
@@ -218,9 +223,13 @@ pub(super) async fn emit(
             ),
         }
     }
-    if matches!(case, Case::PendingSelector) {
+    if matches!(case, Case::PendingSelector | Case::MalformedParent) {
         assert_eq!(permission_reads, 1, "one authorization for this fact");
-        assert!((1..=2).contains(&parent_reads));
+        if matches!(case, Case::MalformedParent) {
+            assert_eq!(parent_reads, 3);
+        } else {
+            assert!((1..=2).contains(&parent_reads));
+        }
     }
     assert_eq!(
         queries,

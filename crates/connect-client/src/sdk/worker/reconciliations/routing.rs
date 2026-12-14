@@ -20,12 +20,6 @@ impl RoutingWaiters {
     }
 }
 
-impl Drop for RoutingWaiters {
-    fn drop(&mut self) {
-        self.changed();
-    }
-}
-
 impl NativeConnection {
     pub(in crate::sdk::worker) fn observe_revision(&mut self, revision: StreamRevision) {
         if revision.get() > self.known_revision.get() {

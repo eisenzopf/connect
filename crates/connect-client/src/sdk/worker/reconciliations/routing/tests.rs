@@ -28,6 +28,23 @@ struct Pending {
 
 impl Pending {
     fn new() -> Self {
+        let (owner, parent) = Self::awaiting_parent();
+        owner.receipt(&parent).publish(&owner.cache).unwrap();
+        owner
+    }
+    fn receipt(&self, parent: &OperationKey) -> SelectorReceipt {
+        remember(
+            &self.cache,
+            parent,
+            &json!({
+                "operation_id":"subscription","command_type":"stream.subscribe",
+                "record_id":"opr_parent","state":"completed"
+            }),
+        )
+        .unwrap()
+        .unwrap()
+    }
+    fn awaiting_parent() -> (Self, OperationKey) {
         let mut entries = NativeCache::new();
         let media = media::Inbox::default();
         let owner = owned(&mut entries, &media, "first", 7);
@@ -39,7 +56,6 @@ impl Pending {
             scope: owner.scope.clone(),
         };
         issued(&cache, &parent).unwrap();
-        drop(remember(&cache, &parent, &json!({"operation_id":"subscription","command_type":"stream.subscribe","record_id":"opr_parent","state":"completed"})).unwrap());
         let j = Journal {
             record: "opr_auto".parse().unwrap(),
             parent: "opr_parent".parse().unwrap(),
@@ -51,14 +67,17 @@ impl Pending {
             "connection_id":"first","command_type":"stream.reconcile","connection_generation":1,
             "expected_revision":1,"stream_revision":2,"resources_changed":false,"stream_bindings":null
         }), &owner).unwrap();
-        Self {
-            cache,
-            media,
-            owner,
-            other,
-            j,
-            out,
-        }
+        (
+            Self {
+                cache,
+                media,
+                owner,
+                other,
+                j,
+                out,
+            },
+            parent,
+        )
     }
 
     fn change(&self, f: impl FnOnce(&mut NativeConnection)) {
@@ -155,4 +174,76 @@ async fn retiring_the_exact_connection_releases_a_wait_before_its_first_poll() {
     let entry = &cache[owner.owner.scope.connection_id.as_ref().unwrap()];
     assert!(entry.ended);
     assert_eq!(entry.known_revision.get(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reserved_parent_does_not_grant_even_to_a_late_observer() {
+    let (owner, parent) = Pending::awaiting_parent();
+    let mut before = Box::pin(owner.observe().unwrap());
+    let unprojected = owner.receipt(&parent);
+    let mut during = Box::pin(owner.observe().unwrap());
+    drop(unprojected);
+    let after = owner.observe().unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(before.as_mut().poll(&mut cx).is_pending());
+    assert!(during.as_mut().poll(&mut cx).is_pending());
+    owner.change(|entry| {
+        assert!(!entry.selectors[0].completed);
+        assert!(entry.reconciliation.is_none());
+        assert_eq!(entry.known_revision.get(), 1);
+    });
+    owner.receipt(&parent).publish(&owner.cache).unwrap();
+    tokio::time::timeout(Duration::ZERO, before).await.unwrap();
+    tokio::time::timeout(Duration::ZERO, during).await.unwrap();
+    tokio::time::timeout(Duration::ZERO, after).await.unwrap();
+    assert!(owner.observe().is_none());
+}
+
+#[test]
+fn invalid_parent_scope_or_revision_cannot_even_reserve_an_unissued_record() {
+    let (owner, parent) = Pending::awaiting_parent();
+    let update = |expected: Option<u64>, reported: u64, id: &str| {
+        let frame = Envelope::from_value(json!({
+            "v":2,"type":"operation.updated","id":"response","ts":chrono::Utc::now(),
+            "cid":"room","sid":"session","connid":"first","in_reply_to":"read",
+            "payload":{
+                "operation_id":"subscription","command_type":"stream.subscribe",
+                "record_id":"opr_parent","expected_revision":reported,"state":"completed","revision":2,
+                "result":{
+                    "connection_id":id,"command_type":"stream.subscribe","connection_generation":1,
+                    "expected_revision":1,"stream_revision":2,"resources_changed":false,"stream_bindings":null
+                }
+            }
+        })).unwrap();
+        crate::sdk::worker::selections::observe(
+            &owner.cache,
+            &owner.media,
+            &parent,
+            expected,
+            &frame,
+        )
+    };
+    for (expected, reported, id) in [
+        (None, 2, "first"),
+        (Some(1), 2, "first"),
+        (Some(2), 1, "first"),
+        (None, 1, "other"),
+    ] {
+        assert_eq!(
+            update(expected, reported, id).unwrap_err().kind,
+            ErrorKind::Protocol
+        );
+        owner.change(|entry| {
+            assert!(entry.selectors[0].record.is_none());
+            assert!(!entry.selectors[0].completed);
+            assert_eq!(entry.known_revision.get(), 1);
+        });
+        assert!(owner.observe().is_some());
+    }
+    update(None, 1, "first").unwrap();
+    owner.change(|entry| {
+        assert_eq!(entry.selectors[0].record.as_ref(), Some(&owner.j.parent));
+        assert!(entry.selectors[0].completed);
+        assert_eq!(entry.known_revision.get(), 2);
+    });
 }

@@ -361,7 +361,7 @@ pub(super) fn observe(
     cache: &std::sync::Mutex<NativeCache>,
     media: &media::Inbox,
     key: &OperationKey,
-    expected: u64,
+    expected: Option<u64>,
     frame: &crate::canonical::Envelope,
 ) -> Result<()> {
     let crate::canonical::Payload::OperationUpdated(update) = frame.payload() else {
@@ -372,21 +372,32 @@ pub(super) fn observe(
     {
         return Err(fail(key));
     }
-    match serde_json::to_value(update.state)
-        .map_err(|_| fail(key))?
-        .as_str()
-    {
-        Some("completed") => {
-            let out = super::super::selections::parse(
-                update.result.as_ref().ok_or_else(|| fail(key))?,
-                key,
-            )?;
-            if out.expected_revision != expected {
-                return Err(fail(key));
-            }
-            record(cache, media, key, &out)
+    let state = serde_json::to_value(update.state).map_err(|_| fail(key))?;
+    let checked = if state == "completed" {
+        let out =
+            super::super::selections::parse(update.result.as_ref().ok_or_else(|| fail(key))?, key)?;
+        if expected.is_some_and(|revision| revision != out.expected_revision)
+            || update
+                .expected_revision
+                .is_some_and(|revision| revision != out.expected_revision)
+        {
+            return Err(fail(key));
         }
-        Some("failed" | "cancelled") => codecs::failed(cache, key),
-        _ => Ok(()),
+        Some(out)
+    } else {
+        None
+    };
+
+    // Both direct and recovered updates follow this order. A parser error
+    // cannot reserve a parent and a failed projection never publishes one.
+    let parent = reconciliations::remember(cache, key, &frame.original()["payload"])?;
+    if let Some(out) = checked {
+        record(cache, media, key, &out)?;
+        if let Some(parent) = parent {
+            parent.publish(cache)?;
+        }
+    } else if matches!(state.as_str(), Some("failed" | "cancelled")) {
+        codecs::failed(cache, key)?;
     }
+    Ok(())
 }
