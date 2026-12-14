@@ -156,6 +156,7 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
     let prepared = book.prepare(spec("1")).unwrap();
     assert!(durables(&prepared).is_empty(), "prepare is not durable");
     assert!(matches!(prepared[..], [ConnectionEffect::Hint { .. }]));
+    assert_eq!(book.get(&cid("c-1")).unwrap().fact.revision, 1);
     all.extend(prepared);
 
     let offered = accepted(book.offer(request("1"), 0).unwrap());
@@ -189,6 +190,7 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
         }] => {
             assert_eq!(fact.state, ConnectionState::Ready);
             assert_eq!(fact.generation, 1);
+            assert_eq!(fact.revision, 2);
             assert_eq!(fact.stream_revision, Some(1));
             assert_eq!(r.streams, answer(1).streams);
             assert_eq!(recipients, &book.recipients_of(&cid("c-1")));
@@ -219,11 +221,33 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
             assert_eq!(*cause, RetireCause::Ended);
             assert_eq!(fact.state, ConnectionState::Retired);
             assert_eq!(fact.generation, 2, "retirement advances the generation");
+            assert_eq!(fact.revision, 3);
+            assert_eq!(fact.stream_revision, None);
         }
         ref other => panic!("{other:?}"),
     }
     all.extend(retired);
 
+    let view = book.get(&cid("c-1")).unwrap();
+    assert!(view.observed_at.is_none() && view.readiness.is_none() && view.answer.is_none());
+    assert_eq!(
+        view.offer.unwrap().phase,
+        OfferPhase::Finished(OfferOutcome::Completed)
+    );
+    assert_eq!(
+        book.ready(&rid("core-1"), a, ready_report(), 8),
+        Observed::Stale
+    );
+    assert!(matches!(
+        durables(&all)[1],
+        Durable::Finished {
+            readiness: Some(Readiness {
+                stream_revision: 1,
+                ..
+            }),
+            ..
+        }
+    ));
     assert_eq!(durables(&all).len(), 3);
     assert_eq!(
         book.stats(),
@@ -590,6 +614,12 @@ fn adapter_refusal_and_drop_are_distinct_outcomes() {
         durables(&refused)[..],
         [Durable::Finished {
             outcome: OfferOutcome::Refused,
+            fact: ConnectionFact {
+                generation: 2,
+                revision: 2,
+                stream_revision: None,
+                ..
+            },
             ..
         }]
     ));
@@ -618,6 +648,8 @@ fn uncertain_negotiation_finishes_unknown_and_retires_on_later_release() {
             outcome: OfferOutcome::Unknown,
             fact: ConnectionFact {
                 state: ConnectionState::Unknown,
+                generation: 1,
+                revision: 2,
                 ..
             },
             ..
@@ -641,6 +673,12 @@ fn uncertain_negotiation_finishes_unknown_and_retires_on_later_release() {
         durables(&retired)[..],
         [Durable::Retired {
             cause: RetireCause::Ended,
+            fact: ConnectionFact {
+                generation: 2,
+                revision: 3,
+                stream_revision: None,
+                ..
+            },
             ..
         }]
     ));

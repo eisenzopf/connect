@@ -138,6 +138,11 @@ impl<B> Entry<B> {
     fn retire_now(&mut self, cause: RetireCause) -> (ConnectionFact, bool) {
         self.generation += 1;
         let was_bound = self.attempt.take().is_some();
+        // The Finished result owns the historical Ready observation.
+        // It is never evidence for the new, retired generation.
+        self.answer = None;
+        self.readiness = None;
+        self.observed_at = None;
         self.retire = Some(cause);
         (self.publish(ConnectionState::Retired), was_bound)
     }
