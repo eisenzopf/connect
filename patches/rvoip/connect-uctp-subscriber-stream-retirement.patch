@@ -1,0 +1,1044 @@
+diff --git a/crates/foundation/rvoip-core/src/adapter.rs b/crates/foundation/rvoip-core/src/adapter.rs
+index e4da0585e4f55cee84325bbb20aaad1701b554e6..4aee20dbb42c0c1ae60b92bd1ea3c2b6eacffdf7 100644
+--- a/crates/foundation/rvoip-core/src/adapter.rs
++++ b/crates/foundation/rvoip-core/src/adapter.rs
+@@ -801,12 +801,14 @@ pub trait ConnectionAdapter: Send + Sync {
+     /// `Orchestrator::fanout_frame` falls back to the legacy
+     /// pick-by-kind behavior when this returns `NotImplemented`, so
+     /// single-publisher rooms keep working everywhere.
++    /// Successful allocation transfers a lease that retires this exact
++    /// registration on unsubscribe, including late completion after removal.
+     async fn allocate_subscriber_stream(
+         &self,
+         _subscriber: ConnectionId,
+         _kind: crate::stream::StreamKind,
+         _codec: crate::capability::CodecInfo,
+-    ) -> Result<Arc<dyn MediaStream>> {
++    ) -> Result<crate::subscriptions::SubscriberStream> {
+         Err(RvoipError::NotImplemented(
+             "ConnectionAdapter::allocate_subscriber_stream",
+         ))
+diff --git a/crates/foundation/rvoip-core/src/subscriptions.rs b/crates/foundation/rvoip-core/src/subscriptions.rs
+index 372336af34f401de08a1715f02382d09382d18ed..0754d25271cb2597692a59f4a65c6d8988174f72 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions.rs
+@@ -24,6 +24,7 @@ use dashmap::DashMap;
+ use crate::ids::{ConnectionId, SessionId, StreamId};
+ 
+ pub(crate) mod delivery;
++pub use delivery::SubscriberStream;
+ mod routes;
+ pub use routes::SessionSubscriptions;
+ 
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/delivery.rs b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+index 7791e908b9199f4fce2246f158ee1e2cd5746223..481d4d6fa1a4154decc8ffb6215ae9c8e9b6e7da 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+@@ -10,20 +10,47 @@ use tokio::sync::mpsc::{error::TrySendError, Sender};
+ 
+ type Stream = Arc<dyn MediaStream>;
+ 
+-// Drop the actual stream handles after table and listener locks are gone.
+-pub(super) type Released = Vec<Stream>;
++/// Exclusive ownership of one adapter allocation. A borrowed fallback
++/// stream never gets a lease. Frame senders may clone the stream handle,
++/// but only the registration owner can remove the physical route.
++#[must_use = "dropping the lease retires the subscriber stream"]
++pub struct SubscriberStream {
++    stream: Stream,
++    retire: Option<Box<dyn FnOnce() + Send + Sync>>,
++}
++
++impl SubscriberStream {
++    /// The callback must synchronously revoke the exact adapter registration
++    /// and leave transport-specific joins with the original peer.
++    pub fn new(stream: Stream, retire: impl FnOnce() + Send + Sync + 'static) -> Self {
++        Self {
++            stream,
++            retire: Some(Box::new(retire)),
++        }
++    }
++}
+ 
+-#[derive(Clone)]
+-enum State {
++impl Drop for SubscriberStream {
++    fn drop(&mut self) {
++        if let Some(retire) = self.retire.take() {
++            retire();
++        }
++    }
++}
++
++// Drop leases only after all table and listener locks are gone.
++pub(super) type Released = Vec<SubscriberStream>;
++
++enum State<S> {
+     Vacant,
+-    Cached(Stream),
++    Cached(S),
+     Closed,
+ }
+ 
+ pub(crate) struct Delivery {
+     pub(crate) listener: ConnectionId,
+     allocation: tokio::sync::Mutex<()>,
+-    state: Mutex<State>,
++    state: Mutex<State<SubscriberStream>>,
+ }
+ impl Delivery {
+     pub(super) fn new(listener: ConnectionId) -> Self {
+@@ -34,8 +61,12 @@ impl Delivery {
+         }
+     }
+ 
+-    fn current(&self) -> State {
+-        self.state.lock().expect("subscription poisoned").clone()
++    fn current(&self) -> State<Stream> {
++        match &*self.state.lock().expect("subscription poisoned") {
++            State::Closed => State::Closed,
++            State::Vacant => State::Vacant,
++            State::Cached(lease) => State::Cached(lease.stream.clone()),
++        }
+     }
+ 
+     // A cold route may have concurrent senders. Only the winner can ask
+@@ -58,7 +89,7 @@ impl Delivery {
+             State::Cached(stream) => return Ok(Some(stream)),
+             State::Vacant => {}
+         }
+-        let stream = match adapter
++        let lease = match adapter
+             .allocate_subscriber_stream(self.listener.clone(), kind, codec())
+             .await
+         {
+@@ -77,7 +108,8 @@ impl Delivery {
+         if matches!(*state, State::Closed) {
+             return Ok(None);
+         }
+-        *state = State::Cached(stream.clone());
++        let stream = lease.stream.clone();
++        *state = State::Cached(lease);
+         Ok(Some(stream))
+     }
+ 
+@@ -93,12 +125,14 @@ impl Delivery {
+         let mut state = self.state.lock().expect("subscription poisoned");
+         match &*state {
+             State::Closed => return None,
+-            State::Cached(original) if !Arc::ptr_eq(original, stream) => return None,
++            State::Cached(original) if !Arc::ptr_eq(&original.stream, stream) => return None,
+             _ => {}
+         }
+         let sent = tx.try_send(frame.clone());
+         if matches!(sent, Err(TrySendError::Closed(_))) {
+-            *state = State::Vacant;
++            let released = std::mem::replace(&mut *state, State::Vacant);
++            drop(state);
++            drop(released);
+         }
+         Some(sent)
+     }
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame.rs b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+index ceca7a5b869d1d09f5df5bcd28a480b03f1ba391..24cede0d64e319fac12656e2df81792a066efd9d 100644
+--- a/crates/foundation/rvoip-core/tests/fanout_frame.rs
++++ b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+@@ -89,6 +89,7 @@ impl MediaStream for StubMediaStream {
+ // ---------------------------------------------------------------- StubAdapter
+ 
+ struct StubAdapter {
++    releases: Arc<std::sync::atomic::AtomicUsize>,
+     refuse: std::sync::atomic::AtomicBool,
+     plans: retirement::Allocations,
+     streams: Arc<dashmap::DashMap<ConnectionId, Vec<Arc<dyn MediaStream>>>>,
+@@ -99,6 +100,7 @@ impl StubAdapter {
+     fn new() -> (Arc<Self>, mpsc::Sender<AdapterEvent>) {
+         let (tx, rx) = mpsc::channel(64);
+         let adapter = Arc::new(Self {
++            releases: Default::default(),
+             refuse: Default::default(),
+             plans: Default::default(),
+             streams: Arc::new(dashmap::DashMap::new()),
+@@ -146,14 +148,22 @@ impl ConnectionAdapter for StubAdapter {
+         listener: ConnectionId,
+         _: StreamKind,
+         _: CodecInfo,
+-    ) -> Result<Arc<dyn MediaStream>> {
++    ) -> Result<rvoip_core::subscriptions::SubscriberStream> {
+         if self.refuse.swap(false, std::sync::atomic::Ordering::AcqRel) {
+             return Err(RvoipError::Adapter("refused allocation".into()));
+         }
+-        self.plans
++        let stream = self
++            .plans
+             .take(&listener, false)
+             .await
+-            .ok_or(RvoipError::NotImplemented("no planned stream"))
++            .ok_or(RvoipError::NotImplemented("no planned stream"))?;
++        let releases = self.releases.clone();
++        Ok(rvoip_core::subscriptions::SubscriberStream::new(
++            stream,
++            move || {
++                releases.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
++            },
++        ))
+     }
+     async fn streams(&self, conn: ConnectionId) -> Result<Vec<Arc<dyn MediaStream>>> {
+         if let Some(stream) = self.plans.take(&conn, true).await {
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+index ee00788117e12a9f2855d6aee2be52cfb837d1b0..38f1f014be5952a873265f6b18bca5aa33494c50 100644
+--- a/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
++++ b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+@@ -162,6 +162,9 @@ async fn run(removal: Retire, fallback: bool) {
+     resume.send(()).unwrap();
+     assert_eq!(timeout(LIMIT, &mut first).await.unwrap(), 0);
+     assert!(old.try_recv().is_err() && old.is_closed());
++    let count = || adapter.releases.load(std::sync::atomic::Ordering::Acquire);
++    let old_releases = usize::from(!fallback);
++    assert_eq!(count(), old_releases);
+     assert!(current.try_recv().is_err());
+     add();
+     assert_eq!(
+@@ -189,8 +192,10 @@ async fn run(removal: Retire, fallback: bool) {
+     assert!(unexpected.try_recv().is_err());
+     core.drop_session_subscriptions(&sid);
+     assert!(current.is_closed() && !stable.is_closed());
++    assert_eq!(count(), old_releases + 1);
+     core.drop_session_subscriptions(&other);
+     assert!(stable.is_closed());
++    assert_eq!(count(), old_releases + 2);
+     assert_eq!(core.active_direct_listener_count(), 0);
+ }
+ 
+@@ -253,4 +258,48 @@ async fn concurrent_first_frames_share_one_stream_after_refusal_and_cancellation
+     assert!(fallback.try_recv().is_err());
+     core.drop_session_subscriptions(&sid);
+     assert!(target.is_closed() && !fallback.is_closed());
++    assert_eq!(
++        adapter.releases.load(std::sync::atomic::Ordering::Acquire),
++        1
++    );
++}
++
++#[tokio::test]
++async fn backpressure_keeps_the_lease_and_a_closed_queue_releases_it_once() {
++    let core = Orchestrator::new(Config::default());
++    let (adapter, events) = StubAdapter::new();
++    core.register(adapter.clone()).unwrap();
++    let id = listener(&core, &events).await;
++    let sid = SessionId::new();
++    let publisher = ConnectionId::new();
++    let stream = StreamId::new();
++    core.try_add_direct_subscriptions(&sid, &id, &[(publisher.clone(), stream.clone())])
++        .unwrap();
++    let send = || {
++        core.fanout_frame(
++            &sid,
++            &publisher,
++            &stream,
++            frame(StreamKind::Audio, b"frame"),
++        )
++    };
++    let count = || adapter.releases.load(std::sync::atomic::Ordering::Acquire);
++    let mut first = adapter.plans.plan(&id, false, None);
++    for _ in 0..first.max_capacity() {
++        assert_eq!(send().await, 1);
++    }
++    assert_eq!(send().await, 0);
++    assert_eq!(count(), 0);
++    first.try_recv().unwrap();
++    assert_eq!(send().await, 1);
++    drop(first);
++    assert_eq!(send().await, 0);
++    assert_eq!(count(), 1);
++    let mut second = adapter.plans.plan(&id, false, None);
++    assert_eq!(send().await, 1);
++    assert_eq!(&second.try_recv().unwrap().payload[..], b"frame");
++    assert_eq!(count(), 1);
++    core.drop_session_subscriptions(&sid);
++    assert!(second.is_closed());
++    assert_eq!(count(), 2);
+ }
+diff --git a/crates/uctp/rvoip-quic/src/adapter.rs b/crates/uctp/rvoip-quic/src/adapter.rs
+index daf83984da19e5a076b83002c3cc3e14ecf649b5..41d0af4d9241676c429ea97dcf29cc7d4964f4f1 100644
+--- a/crates/uctp/rvoip-quic/src/adapter.rs
++++ b/crates/uctp/rvoip-quic/src/adapter.rs
+@@ -662,7 +662,7 @@ impl ConnectionAdapter for UctpQuicAdapter {
+         subscriber: ConnectionId,
+         kind: rvoip_core::stream::StreamKind,
+         codec: rvoip_core::capability::CodecInfo,
+-    ) -> RvoipResult<Arc<dyn MediaStream>> {
++    ) -> RvoipResult<rvoip_core::subscriptions::SubscriberStream> {
+         let route = self
+             .route(&subscriber)
+             .ok_or_else(|| RvoipError::ConnectionNotFound(subscriber.clone()))?;
+@@ -677,6 +677,35 @@ impl ConnectionAdapter for UctpQuicAdapter {
+         let local_id = reservation.local_id();
+         let stream_id = StreamId::new();
+ 
++        // Announce the new stream to the peer via `stream.opened` per
++        // CONVERSATION_PROTOCOL.md §7.4 / §10.1 multi-party note.
++        // strm_id is a fresh wire-level identifier — the peer treats it
++        // as opaque; what matters is the stream_local_id pairing.
++        let stream_info = payloads::stream::StreamInfo {
++            strm_id: stream_id.to_string(),
++            kind: match kind {
++                rvoip_core::stream::StreamKind::Audio => "audio".into(),
++                rvoip_core::stream::StreamKind::Video => "video".into(),
++                rvoip_core::stream::StreamKind::Data => "data".into(),
++            },
++            codec: serde_json::to_value(&codec)
++                .map_err(|error| RvoipError::Adapter(error.to_string()))?,
++            direction: "recvonly".into(), // server → subscriber
++            stream_local_id: local_id.get(),
++            opened_at: chrono::Utc::now(),
++        };
++        let opened_env = UctpEnvelope::new(
++            MessageType::StreamOpened,
++            serde_json::to_value(payloads::stream::StreamOpened {
++                stream: stream_info,
++            })
++            .map_err(|e| RvoipError::Adapter(format!("encode stream.opened: {e}")))?,
++        )
++        .with_sid(route.sid.clone())
++        .with_connid(
++            rvoip_uctp::adapter_helpers::require_bound_wire_connection(&route.binding)?.to_string(),
++        );
++
+         // The stream is outbound from the server's perspective: the
+         // server packs MediaFrames from the publisher and sends them on
+         // this stream to the subscriber. Direction::Outbound makes the
+@@ -722,65 +751,15 @@ impl ConnectionAdapter for UctpQuicAdapter {
+             Arc::clone(&stream_dyn),
+             stream.inbound_tx(),
+         );
+-        if let Err(error) = reservation.commit(registration) {
+-            let _ = stream.close().await;
+-            return Err(RvoipError::Adapter(format!(
+-                "register QUIC media stream: {error}"
+-            )));
+-        }
+-
+-        // Also expose via `adapter.streams(connid)` for consumers that
+-        // enumerate streams (bridge_connections, ad-hoc routing).
+-        route
+-            .streams
+-            .insert(stream_id.clone(), Arc::clone(&stream_dyn));
+-        if route.route_cancel.is_cancelled() {
+-            route.streams.remove(&stream_id);
+-            route.media_router.remove_local_id(local_id);
+-            let _ = stream.close().await;
+-            return Err(RvoipError::InvalidState(
+-                "UCTP route ended during allocation",
+-            ));
+-        }
+-
+-        // Announce the new stream to the peer via `stream.opened` per
+-        // CONVERSATION_PROTOCOL.md §7.4 / §10.1 multi-party note.
+-        // strm_id is a fresh wire-level identifier — the peer treats it
+-        // as opaque; what matters is the stream_local_id pairing.
+-        let stream_info = payloads::stream::StreamInfo {
+-            strm_id: stream_id.to_string(),
+-            kind: match kind {
+-                rvoip_core::stream::StreamKind::Audio => "audio".into(),
+-                rvoip_core::stream::StreamKind::Video => "video".into(),
+-                rvoip_core::stream::StreamKind::Data => "data".into(),
+-            },
+-            codec: serde_json::to_value(&codec)
+-                .map_err(|error| RvoipError::Adapter(error.to_string()))?,
+-            direction: "recvonly".into(), // server → subscriber
+-            stream_local_id: local_id.get(),
+-            opened_at: chrono::Utc::now(),
+-        };
+-        let opened_env = UctpEnvelope::new(
+-            MessageType::StreamOpened,
+-            serde_json::to_value(payloads::stream::StreamOpened {
+-                stream: stream_info,
+-            })
+-            .map_err(|e| RvoipError::Adapter(format!("encode stream.opened: {e}")))?,
+-        )
+-        .with_sid(route.sid.clone())
+-        .with_connid(
+-            rvoip_uctp::adapter_helpers::require_bound_wire_connection(&route.binding)?.to_string(),
+-        );
+-        if route.out_tx.try_send(opened_env).is_err() {
+-            route.streams.remove(&stream_id);
+-            route.media_router.remove_local_id(local_id);
+-            let _ = stream.close().await;
+-            return Err(RvoipError::Adapter(
+-                "peer signaling channel closed or backpressured".into(),
+-            ));
+-        }
+-
+-        Ok(stream_dyn)
++        reservation
++            .publish_subscriber(
++                registration,
++                &route.streams,
++                &route.route_cancel,
++                &route.out_tx,
++                opened_env,
++            )
++            .await
+     }
+ 
+     async fn send_message(&self, conn: ConnectionId, message: Message) -> RvoipResult<()> {
+diff --git a/crates/uctp/rvoip-quic/src/server.rs b/crates/uctp/rvoip-quic/src/server.rs
+index 31104fac7fa07ac3b803af18d96ea8e475fb9daa..fbe623d4b9ad30218b8feae8edd2545a49c06683 100644
+--- a/crates/uctp/rvoip-quic/src/server.rs
++++ b/crates/uctp/rvoip-quic/src/server.rs
+@@ -1086,7 +1086,7 @@ async fn spawn_peer_session(
+         media_guard_token.cancelled().await;
+     });
+ 
+-    let _ = rvoip_uctp::state::supervise_peer_tasks_with_media_cancel(
++    let supervisor = rvoip_uctp::state::supervise_peer_tasks_with_media_cancel(
+         Arc::clone(&coord),
+         vec![
+             inbound_pump,
+@@ -1098,8 +1098,8 @@ async fn spawn_peer_session(
+         ],
+         drain_grace,
+         media_cancel.clone(),
+-    )
+-    .await;
++    );
++    media_router.supervise_subscriber_closes(supervisor).await;
+     media_cancel.cancel();
+     conn.close(quinn::VarInt::from_u32(0), b"UCTP peer session ended");
+     if tokio::time::timeout(drain_grace, &mut media_reader)
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+index 4aebdcaa29c5c80145c716b8aee4b90224462ac1..9b59714595cc9a3271ea4975ea26e2ed0e50e5bd 100644
+--- a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+@@ -22,6 +22,8 @@ use rvoip_core::stream::{MediaFrame, MediaStream, StreamKind};
+ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+ 
++mod subscribers;
++
+ /// An original receive prepared under exact engine generations. The physical
+ /// reader owns this object, its bounded queue and every retry. None means only
+ /// definite unpublished metadata exclusion or full queue capacity, under the
+@@ -455,6 +457,9 @@ impl std::error::Error for PeerMediaRouterError {}
+ 
+ #[derive(Default)]
+ struct RouterState {
++    // Bounded by the non-reusable peer-local u16 namespace. The peer
++    // supervisor owns pump joins even after an unsubscribe handler returns.
++    closing_subscribers: std::collections::VecDeque<Arc<PeerMediaBinding>>,
+     shutdown: bool,
+     /// Stored as `u32` so 65,536 is an unambiguous exhausted sentinel.
+     next_local_id: u32,
+@@ -483,6 +488,7 @@ impl RouterState {
+ /// once per state change. RTP, RTCP and feedback read the published bindings
+ /// without entering that mutation lock.
+ pub struct PeerMediaRouter {
++    close_ready: tokio::sync::Notify,
+     state: Mutex<RouterState>,
+     published: ArcSwap<HashMap<NonZeroU16, Arc<PeerMediaBinding>>>,
+     cancel: CancellationToken,
+@@ -706,7 +712,7 @@ impl PeerMediaRouter {
+         for (_, reservation) in state.reservations.drain() {
+             reservation.cancel();
+         }
+-        let removed: Vec<_> = state.by_local_id.drain().map(|(_, value)| value).collect();
++        let mut removed: Vec<_> = state.by_local_id.drain().map(|(_, value)| value).collect();
+         for binding in &removed {
+             binding.retired.store(true, Ordering::Release);
+         }
+@@ -714,9 +720,11 @@ impl PeerMediaRouter {
+         state.by_session.clear();
+         state.by_connection.clear();
+         state.frame_realms.clear();
++        let live = removed.len();
++        removed.extend(state.closing_subscribers.drain(..));
+         self.publish(&state);
+         drop(state);
+-        cancel_all(&removed);
++        cancel_all(&removed[..live]);
+         removed
+     }
+ 
+@@ -789,6 +797,7 @@ impl PeerMediaRouter {
+ impl Default for PeerMediaRouter {
+     fn default() -> Self {
+         Self {
++            close_ready: tokio::sync::Notify::new(),
+             state: Mutex::new(RouterState::active()),
+             published: ArcSwap::from_pointee(HashMap::new()),
+             cancel: CancellationToken::new(),
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router/subscribers.rs b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router/subscribers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..53ff572c9a5aafc4e76d782ce4cc60c6db570425
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router/subscribers.rs
+@@ -0,0 +1,139 @@
++//! Raw QUIC and WebTransport announce one stream per direct subscription.
++//! The owning subscription releases its exact physical registration. The
++//! existing peer task drives close futures and owns any tail on shutdown.
++use super::*;
++use crate::UctpEnvelope;
++use dashmap::{mapref::entry::Entry, DashMap};
++use rvoip_core::{error::RvoipError, subscriptions::SubscriberStream};
++use std::future::Future;
++
++type Streams = Arc<DashMap<StreamId, Arc<dyn MediaStream>>>;
++
++impl PeerMediaReservation {
++    /// Publish a dedicated, already-constructed subscriber stream. A failed
++    /// announcement takes the same cleanup path as a late allocation.
++    pub async fn publish_subscriber(
++        self,
++        registration: PeerMediaRegistration,
++        streams: &Streams,
++        route_cancel: &CancellationToken,
++        signaling: &mpsc::Sender<UctpEnvelope>,
++        opened: UctpEnvelope,
++    ) -> rvoip_core::error::Result<SubscriberStream> {
++        let stream = registration.stream.clone();
++        let router = self.router.upgrade();
++        let binding = match self.commit(registration) {
++            Ok(binding) => binding,
++            Err(error) => {
++                let _ = stream.close().await;
++                return Err(RvoipError::Adapter(format!(
++                    "register UCTP media stream: {error}"
++                )));
++            }
++        };
++        let router = router.expect("successful commit retained its router");
++        let installed = {
++            // No concurrent teardown can remove and then reinsert this
++            // public ID between validating the binding and installing it.
++            let state = router.state.lock();
++            if !state.owns_subscriber(&binding) || route_cancel.is_cancelled() {
++                false
++            } else if let Entry::Vacant(slot) = streams.entry(binding.route.stream_id.clone()) {
++                slot.insert(stream.clone());
++                true
++            } else {
++                false
++            }
++        };
++        if !installed {
++            router.retire_subscriber(&binding, None);
++            return Err(RvoipError::InvalidState(
++                "UCTP subscriber route no longer available",
++            ));
++        }
++
++        let weak_router = Arc::downgrade(&router);
++        let streams = Arc::downgrade(streams);
++        let cancellation = binding.cancellation_token();
++        let lease = SubscriberStream::new(stream, move || {
++            if let Some(router) = weak_router.upgrade() {
++                router.retire_subscriber(&binding, streams.upgrade().as_ref());
++            }
++        });
++        if route_cancel.is_cancelled() || cancellation.is_cancelled() {
++            return Err(RvoipError::InvalidState(
++                "UCTP route ended during allocation",
++            ));
++        }
++        signaling.try_send(opened).map_err(|_| {
++            RvoipError::Adapter("peer signaling channel closed or backpressured".into())
++        })?;
++        Ok(lease)
++    }
++}
++
++impl RouterState {
++    fn owns_subscriber(&self, binding: &Arc<PeerMediaBinding>) -> bool {
++        self.by_local_id
++            .get(&binding.local_id)
++            .is_some_and(|current| Arc::ptr_eq(current, binding))
++    }
++}
++
++impl PeerMediaRouter {
++    fn retire_subscriber(&self, original: &Arc<PeerMediaBinding>, streams: Option<&Streams>) {
++        let mut state = self.state.lock();
++        if !state.owns_subscriber(original) {
++            // A terminal teardown that already took this binding owns its
++            // close. Never look up a successor by Session/Connection/Stream.
++            return;
++        }
++        let binding = remove_one(&mut state, original.local_id).expect("matched exact binding");
++        if let Some(streams) = streams {
++            streams.remove_if(&binding.route.stream_id, |_, s| {
++                Arc::ptr_eq(s, binding.stream())
++            });
++        }
++        state.closing_subscribers.push_back(binding);
++        self.publish(&state);
++        drop(state);
++        original.cancel();
++        self.close_ready.notify_one();
++    }
++
++    async fn next_subscriber_close(&self) -> Arc<PeerMediaBinding> {
++        loop {
++            if let Some(binding) = self.state.lock().closing_subscribers.pop_front() {
++                return binding;
++            }
++            self.close_ready.notified().await;
++        }
++    }
++
++    /// Drive retirements without a per-stream task. The supervisor always
++    /// keeps polling while a pump exits. If the peer ends during a close,
++    /// finish that join and leave queued bindings to the peer's shutdown().
++    pub async fn supervise_subscriber_closes<T>(&self, supervisor: impl Future<Output = T>) -> T {
++        tokio::pin!(supervisor);
++        loop {
++            let binding = tokio::select! {
++                biased;
++                result = &mut supervisor => return result,
++                binding = self.next_subscriber_close() => binding,
++            };
++            let close = binding.stream().clone().close();
++            tokio::pin!(close);
++            let (result, peer) = tokio::select! {
++                biased;
++                peer = &mut supervisor => (close.await, Some(peer)),
++                result = &mut close => (result, None),
++            };
++            if let Err(error) = result {
++                tracing::warn!(%error,"UCTP subscriber media close failed");
++            }
++            if let Some(peer) = peer {
++                return peer;
++            }
++        }
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/tests/multi_party_media.rs b/crates/uctp/rvoip-uctp/tests/multi_party_media.rs
+index 04749987a36816151cb543f2ee3d41171836ac43..35dbef8de7561efdaedec5028ad0217338a838b3 100644
+--- a/crates/uctp/rvoip-uctp/tests/multi_party_media.rs
++++ b/crates/uctp/rvoip-uctp/tests/multi_party_media.rs
+@@ -294,7 +294,7 @@ async fn fanout_routes_media_from_publisher_to_subscriber_over_quic() {
+         .send(invite("sess_b", "part_b_subscriber"))
+         .await
+         .unwrap();
+-    let _subscriber_connid = loop {
++    let subscriber_connid = loop {
+         if let Ok(Ok(Event::ConnectionInbound { connection_id, .. })) =
+             tokio::time::timeout(Duration::from_secs(5), events.recv()).await
+         {
+@@ -313,7 +313,7 @@ async fn fanout_routes_media_from_publisher_to_subscriber_over_quic() {
+         .send(connection_ready("sess_b", "conn_wire_b"))
+         .await
+         .unwrap();
+-    let _subscriber_published_stream = wait_for_stream_opened(&mut in_b).await;
++    let subscriber_published_stream = wait_for_stream_opened(&mut in_b).await;
+ 
+     // The offered wire Stream ID is the actual server-side Stream ID.
+     let publisher_streams = quic_adapter
+@@ -390,13 +390,19 @@ async fn fanout_routes_media_from_publisher_to_subscriber_over_quic() {
+     // mirroring how a real client would learn it.
+     let subscriber_fanout_stream = wait_for_stream_opened(&mut in_b).await;
+     let subscriber_local_id = subscriber_fanout_stream.stream_local_id;
++    let existing = StreamId::from_string(subscriber_published_stream.strm_id);
++    let allocated = StreamId::from_string(subscriber_fanout_stream.strm_id);
++    let before = quic_adapter.streams(subscriber_connid.clone()).await.unwrap();
++    let retained = before.iter().find(|s| s.id() == existing).unwrap().clone();
++    let outgoing = before.iter().find(|s| s.id() == allocated).unwrap().frames_out();
++    assert!(!outgoing.is_closed());
+     assert!(
+         subscriber_local_id >= 2,
+         "MP3c must allocate a fresh local_id (got {})",
+         subscriber_local_id
+     );
+     let subscriber_client_stream = QuicDatagramMediaStream::start(
+-        StreamId::from_string(subscriber_fanout_stream.strm_id),
++        allocated.clone(),
+         StreamKind::Audio,
+         default_codec(),
+         rvoip_core::connection::Direction::Inbound,
+@@ -468,6 +474,12 @@ async fn fanout_routes_media_from_publisher_to_subscriber_over_quic() {
+         .expect("unsubscribe reply timeout")
+         .expect("subscriber signaling closed");
+     assert_eq!(ack.msg_type, MessageType::Ack);
++    let after = quic_adapter.streams(subscriber_connid).await.unwrap();
++    assert!(after.iter().all(|s| s.id() != allocated));
++    assert!(after.iter().any(|s| Arc::ptr_eq(s, &retained)));
++    tokio::time::timeout(Duration::from_secs(2), outgoing.closed())
++        .await
++        .expect("the exact subscriber pump never exited");
+     publisher_out
+         .send(MediaFrame {
+             source_clock: None,
+diff --git a/crates/uctp/rvoip-uctp/tests/peer_media_router.rs b/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
+index e42304ac85282e934391061fd2f805849f4407e8..2647915ab7abacc61c4a383b83c3d4a9209c5fe2 100644
+--- a/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
+@@ -14,7 +14,11 @@ use rvoip_uctp::substrate::{
+ };
+ use tokio::sync::mpsc;
+ 
++#[path = "peer_media_router/subscribers.rs"]
++mod subscribers;
++
+ struct TestMediaStream {
++    gate: Option<Arc<subscribers::CloseGate>>,
+     id: StreamId,
+     output: mpsc::Sender<MediaFrame>,
+ }
+@@ -22,7 +26,7 @@ struct TestMediaStream {
+ impl TestMediaStream {
+     fn new(id: StreamId) -> Arc<Self> {
+         let (output, _receiver) = mpsc::channel(4);
+-        Arc::new(Self { id, output })
++        Arc::new(Self { id, output, gate: None })
+     }
+ }
+ 
+@@ -63,6 +67,9 @@ impl MediaStream for TestMediaStream {
+     }
+ 
+     async fn close(self: Arc<Self>) -> CoreResult<()> {
++        if let Some(gate) = &self.gate {
++            gate.close().await;
++        }
+         Ok(())
+     }
+ }
+diff --git a/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs b/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c5522f964e078255844aad2dc9747da0cdfc10d
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs
+@@ -0,0 +1,189 @@
++use super::*;
++use dashmap::DashMap;
++use rvoip_core::subscriptions::SubscriberStream;
++use rvoip_uctp::{MessageType, UctpEnvelope};
++use std::time::Duration;
++use tokio::time::timeout;
++use tokio_util::sync::CancellationToken;
++
++type Streams = Arc<DashMap<StreamId, Arc<dyn MediaStream>>>;
++const LIMIT: Duration = Duration::from_secs(3);
++
++#[derive(Default)]
++pub(super) struct CloseGate {
++    started: CancellationToken,
++    resume: CancellationToken,
++}
++
++impl CloseGate {
++    pub(super) async fn close(&self) {
++        assert!(!self.started.is_cancelled(), "double close");
++        self.started.cancel();
++        self.resume.cancelled().await;
++    }
++}
++
++fn route() -> PeerMediaRouteKey {
++    PeerMediaRouteKey::new(SessionId::new(), ConnectionId::new(), StreamId::new())
++}
++
++async fn publish(
++    router: &Arc<PeerMediaRouter>,
++    key: &PeerMediaRouteKey,
++    streams: &Streams,
++    signaling: &mpsc::Sender<UctpEnvelope>,
++    route_cancel: &CancellationToken,
++    gate: Option<Arc<CloseGate>>,
++) -> CoreResult<SubscriberStream> {
++    let reservation = router.reserve().unwrap();
++    let mut stream = TestMediaStream::new(key.stream_id.clone());
++    Arc::get_mut(&mut stream).unwrap().gate = gate;
++    let mut registration = registration(owner("alice"), key.clone());
++    registration.stream = stream;
++    let opened=UctpEnvelope::new(MessageType::StreamOpened,serde_json::json!({
++        "stream": {"strm_id":key.stream_id.to_string(),"stream_local_id":reservation.local_id().get()}
++    })).with_sid("s").with_connid("c");
++    reservation
++        .publish_subscriber(registration, streams, route_cancel, signaling, opened)
++        .await
++}
++
++#[tokio::test]
++async fn late_old_lease_cannot_reclaim_a_replacement_with_the_same_public_ids() {
++    let router = PeerMediaRouter::new();
++    let streams = Streams::default();
++    let (tx, mut rx) = mpsc::channel(2);
++    let key = route();
++    let active = CancellationToken::new();
++    let old = publish(&router, &key, &streams, &tx, &active, None)
++        .await
++        .unwrap();
++    let first = rx.try_recv().unwrap();
++    assert_eq!(first.msg_type, MessageType::StreamOpened);
++    let removed = router.remove_route(&key).unwrap();
++    streams.remove(&key.stream_id);
++    removed.stream().clone().close().await.unwrap();
++    let next = publish(&router, &key, &streams, &tx, &active, None)
++        .await
++        .unwrap();
++    let second = rx.try_recv().unwrap();
++    assert_eq!(second.msg_type, MessageType::StreamOpened);
++    assert_ne!(first.payload, second.payload);
++    let current = router.lookup_route(&key).unwrap();
++    assert_ne!(removed.local_id(), current.local_id());
++    drop(old);
++    assert!(router.lookup(removed.local_id()).is_none());
++    assert!(Arc::ptr_eq(&router.lookup_route(&key).unwrap(), &current));
++    assert!(!current.is_cancelled());
++    assert!(Arc::ptr_eq(
++        streams.get(&key.stream_id).unwrap().value(),
++        current.stream()
++    ));
++    drop(next);
++    assert!(router.lookup_route(&key).is_none());
++    assert!(current.is_cancelled());
++    assert!(streams.is_empty());
++    assert!(rx.try_recv().is_err());
++    let tail = router.shutdown();
++    assert_eq!(tail.len(), 1);
++    assert!(Arc::ptr_eq(&tail[0], &current));
++    current.stream().clone().close().await.unwrap();
++}
++
++#[tokio::test]
++async fn peer_completion_does_not_detach_a_taken_join_or_drop_a_queued_close() {
++    let router = PeerMediaRouter::new();
++    let streams = Streams::default();
++    let (tx, mut rx) = mpsc::channel(2);
++    let key = route();
++    let sibling = route();
++    let active = CancellationToken::new();
++    let gate = Arc::new(CloseGate::default());
++    let lease = publish(&router, &key, &streams, &tx, &active, Some(gate.clone()))
++        .await
++        .unwrap();
++    let retained = publish(&router, &sibling, &streams, &tx, &active, None)
++        .await
++        .unwrap();
++    assert!(rx.try_recv().is_ok() && rx.try_recv().is_ok());
++    let finish = CancellationToken::new();
++    let observed = CancellationToken::new();
++    let supervisor = router.supervise_subscriber_closes(async {
++        finish.cancelled().await;
++        observed.cancel();
++        17
++    });
++    tokio::pin!(supervisor);
++    drop(lease);
++    tokio::select! {
++        _ = &mut supervisor =>panic!("peer returned before its pump exited"),
++        result=timeout(LIMIT,gate.started.cancelled())=>result.unwrap(),
++    }
++    assert!(router.lookup_route(&key).is_none());
++    let other = router.lookup_route(&sibling).unwrap();
++    assert!(!other.is_cancelled());
++    finish.cancel();
++    tokio::select! {
++        _ = &mut supervisor =>panic!("close lost during peer shutdown"),
++        result=timeout(LIMIT,observed.cancelled())=>result.unwrap(),
++    }
++    drop(retained);
++    assert!(other.is_cancelled());
++    gate.resume.cancel();
++    assert_eq!(timeout(LIMIT, &mut supervisor).await.unwrap(), 17);
++    let tail = router.shutdown();
++    assert_eq!(tail.len(), 1);
++    assert!(Arc::ptr_eq(&tail[0], &other));
++    other.stream().clone().close().await.unwrap();
++    assert!(streams.is_empty());
++}
++
++#[tokio::test]
++async fn announcement_refusal_and_collision_undo_only_the_attempt() {
++    for reason in ["full", "closed", "cancelled", "occupied"] {
++        let router = PeerMediaRouter::new();
++        let streams = Streams::default();
++        let (tx, mut rx) = mpsc::channel(1);
++        let key = route();
++        let sibling = commit_route(&router, owner("bob"), route());
++        let active = CancellationToken::new();
++        let sentinel: Arc<dyn MediaStream> = TestMediaStream::new(key.stream_id.clone());
++        match reason {
++            "full" => tx
++                .try_send(UctpEnvelope::new(MessageType::Ack, serde_json::json!({})))
++                .unwrap(),
++            "closed" => rx.close(),
++            "cancelled" => active.cancel(),
++            "occupied" => {
++                streams.insert(key.stream_id.clone(), sentinel.clone());
++            }
++            _ => unreachable!(),
++        }
++        assert!(
++            publish(&router, &key, &streams, &tx, &active, None)
++                .await
++                .is_err(),
++            "{reason}"
++        );
++        assert!(router.lookup_route(&key).is_none());
++        assert!(router.snapshot().reserved_local_ids.is_empty());
++        assert!(!sibling.is_cancelled());
++        if reason == "occupied" {
++            assert!(Arc::ptr_eq(
++                streams.get(&key.stream_id).unwrap().value(),
++                &sentinel
++            ));
++        } else {
++            assert!(streams.is_empty());
++        }
++        if reason == "full" {
++            assert_eq!(rx.try_recv().unwrap().msg_type, MessageType::Ack);
++        }
++        assert!(rx.try_recv().is_err());
++        let tail = router.shutdown();
++        assert_eq!(tail.len(), 2);
++        for binding in tail {
++            binding.stream().clone().close().await.unwrap();
++        }
++    }
++}
+diff --git a/crates/uctp/rvoip-websocket/src/adapter.rs b/crates/uctp/rvoip-websocket/src/adapter.rs
+index 9c167fbb643a6da0babbea9418316fed2177bee2..e55003db80d9646d977d85d8df7dc5f52b52061d 100644
+--- a/crates/uctp/rvoip-websocket/src/adapter.rs
++++ b/crates/uctp/rvoip-websocket/src/adapter.rs
+@@ -543,7 +543,7 @@ impl ConnectionAdapter for UctpWsAdapter {
+         _subscriber: ConnectionId,
+         _kind: rvoip_core::stream::StreamKind,
+         _codec: rvoip_core::capability::CodecInfo,
+-    ) -> RvoipResult<Arc<dyn MediaStream>> {
++    ) -> RvoipResult<rvoip_core::subscriptions::SubscriberStream> {
+         // Multi-party MP3c local_id rewriting on WS rides on the
+         // `webrtc-rs` co-located PeerConnection (see media_bridge.rs)
+         // — that integration is v0.x-deferred pending webrtc-rs 1.0.
+diff --git a/crates/uctp/rvoip-webtransport/src/adapter.rs b/crates/uctp/rvoip-webtransport/src/adapter.rs
+index f1313da31ea76c66d65b3995a1c447306153a0ef..8b1dd9fbe9658e9efb6f02e74876cab1a771b2d0 100644
+--- a/crates/uctp/rvoip-webtransport/src/adapter.rs
++++ b/crates/uctp/rvoip-webtransport/src/adapter.rs
+@@ -561,7 +561,7 @@ impl ConnectionAdapter for UctpWtAdapter {
+         subscriber: ConnectionId,
+         kind: rvoip_core::stream::StreamKind,
+         codec: rvoip_core::capability::CodecInfo,
+-    ) -> RvoipResult<Arc<dyn MediaStream>> {
++    ) -> RvoipResult<rvoip_core::subscriptions::SubscriberStream> {
+         let route = self
+             .route(&subscriber)
+             .ok_or_else(|| RvoipError::ConnectionNotFound(subscriber.clone()))?;
+@@ -578,23 +578,6 @@ impl ConnectionAdapter for UctpWtAdapter {
+         let local_id = reservation.local_id();
+         let stream_id = StreamId::new();
+ 
+-        let stream = crate::media_stream::WebTransportDatagramMediaStream::start_with_cancel(
+-            stream_id.clone(),
+-            kind,
+-            codec.clone(),
+-            rvoip_core::connection::Direction::Outbound,
+-            local_id.get(),
+-            route.session.clone(),
+-            reservation.cancellation_token(),
+-        );
+-        if route.route_cancel.is_cancelled() {
+-            drop(reservation);
+-            let _ = stream.close().await;
+-            return Err(RvoipError::InvalidState(
+-                "UCTP route ended during allocation",
+-            ));
+-        }
+-
+         let stream_info = payloads::stream::StreamInfo {
+             strm_id: stream_id.to_string(),
+             kind: match kind {
+@@ -623,6 +606,23 @@ impl ConnectionAdapter for UctpWtAdapter {
+         .with_sid(route.sid.clone())
+         .with_connid(wire_connection_id.to_string());
+ 
++        let stream = crate::media_stream::WebTransportDatagramMediaStream::start_with_cancel(
++            stream_id.clone(),
++            kind,
++            codec.clone(),
++            rvoip_core::connection::Direction::Outbound,
++            local_id.get(),
++            route.session.clone(),
++            reservation.cancellation_token(),
++        );
++        if route.route_cancel.is_cancelled() {
++            drop(reservation);
++            let _ = stream.close().await;
++            return Err(RvoipError::InvalidState(
++                "UCTP route ended during allocation",
++            ));
++        }
++
+         let stream_dyn: Arc<dyn MediaStream> = Arc::clone(&stream) as Arc<dyn MediaStream>;
+         let registration = rvoip_uctp::substrate::PeerMediaRegistration::new(
+             route.binding.owner().clone(),
+@@ -634,35 +634,15 @@ impl ConnectionAdapter for UctpWtAdapter {
+             Arc::clone(&stream_dyn),
+             stream.inbound_tx(),
+         );
+-        let binding = match reservation.commit(registration) {
+-            Ok(binding) => binding,
+-            Err(error) => {
+-                let _ = stream.close().await;
+-                return Err(peer_media_router_error(error));
+-            }
+-        };
+-        route
+-            .streams
+-            .insert(stream_id.clone(), Arc::clone(&stream_dyn));
+-        if route.route_cancel.is_cancelled() {
+-            route.streams.remove(&stream_id);
+-            route.media_router.remove_local_id(binding.local_id());
+-            let _ = stream.close().await;
+-            return Err(RvoipError::InvalidState(
+-                "UCTP route ended during allocation",
+-            ));
+-        }
+-
+-        if route.out_tx.try_send(opened_env).is_err() {
+-            route.streams.remove(&stream_id);
+-            route.media_router.remove_local_id(binding.local_id());
+-            let _ = stream.close().await;
+-            return Err(RvoipError::Adapter(
+-                "peer signaling channel closed or backpressured".into(),
+-            ));
+-        }
+-
+-        Ok(stream_dyn)
++        reservation
++            .publish_subscriber(
++                registration,
++                &route.streams,
++                &route.route_cancel,
++                &route.out_tx,
++                opened_env,
++            )
++            .await
+     }
+ 
+     async fn send_message(&self, conn: ConnectionId, message: Message) -> RvoipResult<()> {
+diff --git a/crates/uctp/rvoip-webtransport/src/server.rs b/crates/uctp/rvoip-webtransport/src/server.rs
+index 1571369979a944aefec160727f65b4e281102b76..355f214ba494b8226efc0b93d3235e641af989ae 100644
+--- a/crates/uctp/rvoip-webtransport/src/server.rs
++++ b/crates/uctp/rvoip-webtransport/src/server.rs
+@@ -1057,7 +1057,7 @@ async fn spawn_peer_session(
+         media_guard_token.cancelled().await;
+     });
+ 
+-    let _ = rvoip_uctp::state::supervise_peer_tasks_with_media_cancel(
++    let supervisor = rvoip_uctp::state::supervise_peer_tasks_with_media_cancel(
+         Arc::clone(&coord),
+         vec![
+             inbound_pump,
+@@ -1069,8 +1069,8 @@ async fn spawn_peer_session(
+         ],
+         drain_grace,
+         media_cancel.clone(),
+-    )
+-    .await;
++    );
++    media_router.supervise_subscriber_closes(supervisor).await;
+     media_cancel.cancel();
+     conn.close(quinn::VarInt::from_u32(0), b"UCTP peer session ended");
+     let mut media_reader = media_reader;

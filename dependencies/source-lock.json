@@ -4082,6 +4082,12 @@
       "path": "patches/rvoip/connect-core-opus-fixture-history.patch",
       "sha256": "8ac532d28a22e0f3d952f12bec1b40e9a62ca1a08de7deacbd93f6ca110ecff5",
       "source": "Use the production ReleaseMutex for history in the Opus warm-cut test fixture."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-uctp-subscriber-stream-retirement.patch",
+      "sha256": "101cb5a554440375ef63d4054c9d3af219b48505eda1e2f49a7688b26cf25e59",
+      "source": "Retire only the exact QUIC or WebTransport subscriber binding and stream, joining its pump on the owning peer. Preserve unsubscribe acknowledgements, borrowed streams and same-ID replacements."
     }
   ]
 }
