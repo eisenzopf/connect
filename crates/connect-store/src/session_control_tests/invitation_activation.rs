@@ -16,8 +16,10 @@ fn two_waiters_share_the_owner_and_a_failed_refresh_cannot_activate_either() {
     let waker_b = Waker::from(notify_b.clone());
     let mut cx_a = Context::from_waker(&waker_a);
     let mut cx_b = Context::from_waker(&waker_b);
-    let mut a = pin!(source.cancellation_hint(SID).unwrap());
-    let mut b = pin!(source.cancellation_hint(SID).unwrap());
+    let mut a = pin!(source.watch(SID).unwrap().invalidated());
+    let mut b = pin!(source.watch(SID).unwrap().invalidated());
+    let in_flight = source.watch(SID).unwrap();
+    assert!(in_flight.current());
     {
         let c = f.store.connection().unwrap();
         assert!(a.as_mut().poll(&mut cx_a).is_pending());
@@ -40,13 +42,17 @@ fn two_waiters_share_the_owner_and_a_failed_refresh_cannot_activate_either() {
         assert_eq!(notify_b.0.load(Ordering::Relaxed), 1);
         assert!(a.as_mut().poll(&mut cx_a).is_ready());
         assert!(b.as_mut().poll(&mut cx_b).is_ready());
-        assert!(source.cancellation_hint(SID).is_none());
+        assert!(source.watch(SID).is_none());
     }
     assert!(f
         .store
         .session_invitation_cancellation_template(&source)
         .unwrap()
         .is_none());
+    assert_eq!(
+        f.store.session_invitation_resolution(&source).unwrap(),
+        None
+    );
     // A later successful owner turn may install a new generation.
     f.apply(
         0,
@@ -59,9 +65,16 @@ fn two_waiters_share_the_owner_and_a_failed_refresh_cannot_activate_either() {
             },
         ),
     );
-    assert!(source.cancellation_hint(SID).is_some());
+    let restored = source.watch(SID).unwrap();
+    assert!(restored.current());
+    assert!(
+        !in_flight.current(),
+        "an old physical reply cannot use the new owner"
+    );
     owner.retire();
-    assert!(source.cancellation_hint(SID).is_none());
+    assert!(!restored.current());
+    assert!(source.watch(SID).is_none());
+    assert!(f.store.session_invitation_resolution(&source).is_err());
 }
 
 fn decline(f: &Fixture, revision: u64) {
@@ -105,8 +118,8 @@ fn only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite()
     let calls = Arc::new(Wakes::default());
     let waker = Waker::from(calls.clone());
     let mut cx = Context::from_waker(&waker);
-    let mut resolved = pin!(first.cancellation_hint(SID).unwrap());
-    let mut unrelated = pin!(other.cancellation_hint(SID).unwrap());
+    let mut resolved = pin!(first.watch(SID).unwrap().invalidated());
+    let mut unrelated = pin!(other.watch(SID).unwrap().invalidated());
     assert!(resolved.as_mut().poll(&mut cx).is_pending());
     assert!(unrelated.as_mut().poll(&mut cx).is_pending());
 
@@ -173,15 +186,15 @@ fn only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite()
     assert_eq!(calls.0.load(Ordering::Relaxed), 1);
     assert!(resolved.as_mut().poll(&mut cx).is_ready());
     assert!(unrelated.as_mut().poll(&mut cx).is_pending());
-    assert!(first.cancellation_hint(SID).is_none());
+    assert!(first.watch(SID).is_none());
     let newer = reinvite(&f, 2);
     assert_ne!(newer.invitation_id(), first.invitation_id());
     assert_eq!(
         newer.target_membership_epoch(),
         first.target_membership_epoch()
     );
-    assert!(first.cancellation_hint(SID).is_none());
-    let mut replacement = pin!(newer.cancellation_hint(SID).unwrap());
+    assert!(first.watch(SID).is_none());
+    let mut replacement = pin!(newer.watch(SID).unwrap().invalidated());
     assert!(replacement.as_mut().poll(&mut cx).is_pending());
     assert_eq!(calls.0.load(Ordering::Relaxed), 1);
 
@@ -229,8 +242,8 @@ fn startup_uses_one_indexed_load_even_with_repeated_earlier_invitations() {
         f.store.load_runtime_memberships().unwrap();
         let mut c = f.store.connection().unwrap();
         c.trace(None);
-        assert!(current.cancellation_hint(SID).is_some());
-        assert_eq!(original.cancellation_hint(SID).is_some(), history == 0);
+        assert!(current.watch(SID).is_some());
+        assert_eq!(original.watch(SID).is_some(), history == 0);
         let mut queries = QUERIES.take();
         assert_eq!(queries.len(), 1, "the load issued a statement per target");
         let sql = queries.remove(0);

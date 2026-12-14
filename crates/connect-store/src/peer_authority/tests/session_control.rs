@@ -1,6 +1,8 @@
 use super::*;
 use connect_protocol::session_control::{Action, Request};
 use serde_json::json;
+#[path = "invitation_resolutions.rs"]
+mod invitation_resolutions;
 fn request(f: &Fixture) -> Request {
     let target = f.store.create_identity("session-target").unwrap().id;
     let Outcome::Conversation(room) = f
@@ -679,6 +681,10 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
     assert_eq!(original.reason_code, 487);
     assert_eq!(original.reason, "request-cancelled");
     assert_eq!(original.session_id, "owned-invitation-session");
+    assert_eq!(
+        f.store.session_invitation_resolution(&claim.source).unwrap(),
+        Some(crate::SessionInvitationResolution::Cancelled(original))
+    );
     drop(proof);
     let mut decision = f.request.clone();
     decision.command = PeerCommand::SessionInvitationDecision(claim);

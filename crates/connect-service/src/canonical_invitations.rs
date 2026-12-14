@@ -15,6 +15,8 @@ use std::{sync::Arc, time::Duration};
 mod callers;
 pub(crate) use callers::{Caller, Callers};
 mod delivery;
+mod resolution;
+use resolution::Reply;
 
 impl Service {
     pub fn install_canonical_invitation_routes(
@@ -37,51 +39,63 @@ impl Service {
         request: Envelope,
         deadline: tokio::time::Instant,
         stop: tokio_util::sync::CancellationToken,
-    ) -> Result<VerifiedRouteReply> {
-        let sid = request.scope(rvoip_uctp::v2::Scope::Session)
-            .ok_or_else(Error::forbidden)?.to_owned();
+    ) -> Result<Reply> {
+        let sid = request
+            .scope(rvoip_uctp::v2::Scope::Session)
+            .ok_or_else(Error::forbidden)?
+            .to_owned();
         // Register before IO so even a decision made while the request is
         // being sent wakes this route. An absent owner cannot start delivery.
-        let change = source.cancellation_hint(&sid).ok_or_else(Error::forbidden)?;
-        let submitted = route
-            .begin_request(request, deadline)
-            .await
-            .map_err(|_| Error::forbidden())?;
+        let Some(watch) = source.watch(&sid) else {
+            return self
+                .resolved_invitation(source, None)
+                .await
+                .map(Reply::Saved);
+        };
+        let submitted = match route.begin_request(request, deadline).await {
+            Ok(submitted) => submitted,
+            Err(_) if !watch.current() => {
+                return self
+                    .resolved_invitation(source, None)
+                    .await
+                    .map(Reply::Saved);
+            }
+            Err(_) => return Err(Error::forbidden()),
+        };
         let request_id = submitted.envelope_id().as_str().to_owned();
         let observed = submitted.wait_reply();
         // Keep the original exchange alive through any correlated cancellation.
         tokio::pin!(observed);
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Err(Error::forbidden()),
-            _ = change => (),
-            reply = &mut observed => return reply.map_err(|_| Error::forbidden()),
-        }
-        // A withdrawal is not evidence of cancellation. Only the immutable
-        // fact for this exact source can supply a correlated notification.
-        if self
-            .send_invitation_cancellation(route, source, &request_id)
-            .await?
-        {
-            return Err(Error::new("conflict", "Original invitation cancelled"));
-        }
-        Err(Error::forbidden())
+        let reply = resolution::receive(
+            stop,
+            watch.invalidated(),
+            &mut observed,
+            self.resolved_invitation(source, Some((route, &request_id))),
+        )
+        .await?;
+        Ok(match reply {
+            Reply::Saved(saved) => Reply::Saved(saved),
+            Reply::Physical(reply) => Reply::Physical((reply, watch)),
+        })
     }
-    async fn send_invitation_cancellation(
+    async fn resolved_invitation(
         &self,
-        route: &rvoip_uctp::v2::reachability::RouteHandle,
         source: &SessionInvitationSource,
-        request_id: &str,
-    ) -> Result<bool> {
+        sent: Option<(&rvoip_uctp::v2::reachability::RouteHandle, &str)>,
+    ) -> Result<Box<connect_store::SessionInvitationDecisionOutcome>> {
+        use connect_store::SessionInvitationResolution;
         let store = self.store.clone();
         let original = source.clone();
-        let cancelled = tokio::task::spawn_blocking(move || {
-            store.session_invitation_cancellation_template(&original)
-        })
-        .await
-        .map_err(|_| Error::storage())??;
-        let Some(cancelled) = cancelled else {
-            return Ok(false);
+        let receipt =
+            tokio::task::spawn_blocking(move || store.session_invitation_resolution(&original))
+                .await
+                .map_err(|_| Error::storage())??;
+        let (cancelled, route, request_id) = match (receipt, sent) {
+            (Some(SessionInvitationResolution::Decided(saved)), _) => return Ok(saved),
+            (Some(SessionInvitationResolution::Cancelled(value)), Some((route, id))) => {
+                (value, route, id)
+            }
+            _ => return Err(Error::forbidden()),
         };
         let envelope = Envelope::from_value(json!({"v":2,"type":"session.cancel","id":format!("env_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),"cid":cancelled.conversation_id,"sid":cancelled.session_id,"operation_id":source.invitation_id(),"in_reply_to":request_id,"payload":{"by":cancelled.by_participant_id,"reason_code":cancelled.reason_code,"reason":cancelled.reason}})).map_err(|_|Error::storage())?;
         // One bounded hint attempt; uncertainty never retries the mutation.
@@ -92,14 +106,18 @@ impl Service {
                 tokio::time::Instant::now() + Duration::from_secs(2),
             )
             .await;
-        Ok(true)
+        Err(Error::new("conflict", "Original invitation cancelled"))
     }
     async fn commit_session_invitation(
         &self,
         source: SessionInvitationSource,
         observed: VerifiedRouteReply,
+        watch: connect_store::SessionInvitationWatch,
     ) -> Result<connect_store::SessionInvitationDecisionOutcome> {
-        if !observed.current() || observed.identity().as_str() != source.target_identity_id() {
+        if !watch.current()
+            || !observed.current()
+            || observed.identity().as_str() != source.target_identity_id()
+        {
             return Err(Error::forbidden());
         }
         // A correlated observation is not an ordinary command, but committing
@@ -147,13 +165,13 @@ impl Service {
         let wait = AuthorityWait::new(Duration::from_secs(2));
         let _cancel = wait.cancel_on_drop();
         tokio::task::spawn_blocking(move || {
-            if !observed.current() {
+            if !watch.current() || !observed.current() {
                 return Err(Error::forbidden());
             }
             let proof = store.admit_peer_authority(&request, &wait)?;
             let binding = StoreCredentialBinding::from_validated(&store, &credential)?;
             store.apply_session_invitation_decision(binding.credential_id(), claim, &proof, &|| {
-                observed.current()
+                watch.current() && observed.current()
             })
         })
         .await

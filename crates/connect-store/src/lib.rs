@@ -212,7 +212,8 @@ pub use session_invitations::decisions::{
 };
 pub use session_invitations::{
     SessionInvitationBatch, SessionInvitationCancellation, SessionInvitationMetadata,
-    SessionInvitationOffer, SessionInvitationRead, SessionInvitationSource,
+    SessionInvitationOffer, SessionInvitationRead, SessionInvitationResolution,
+    SessionInvitationSource, SessionInvitationWatch,
 };
 mod journal_append;
 mod runtime_journal;
