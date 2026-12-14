@@ -127,7 +127,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (_, _, projection) = self.prepared_connection_at(&tx, credential, proof)?;
+        let projection = self.prepared_connection_at(&tx, credential, proof)?.view;
         let binding = &projection.connection;
         if ready.handoff_preparation != projection.handoff_preparation
             || ready.private_consultation != projection.private_consultation

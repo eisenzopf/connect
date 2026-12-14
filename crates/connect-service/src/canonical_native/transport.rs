@@ -4,8 +4,8 @@
 use super::*;
 use crate::canonical_media::Connection;
 use connect_session_runtime::{
-    connection as model, ConnectionId as PublicId, Negotiation, OriginalId,
-    ParticipantId as Member, SlotRef, TrackId,
+    connection as model, ConnectionId as PublicId, Negotiation, ParticipantId as Member, SlotRef,
+    TrackId,
 };
 use rvoip_core::stream_lifecycle::{NegotiatedStream, ReadyMediaBinding, StreamDirection};
 
@@ -72,6 +72,7 @@ impl Transport {
         runtime: &Runtime,
         entry: &Arc<Connection>,
         lease: &NativeOfferLease,
+        prepared: &connect_store::PreparedOffer,
         physical: &Physical,
         deadline: Instant,
     ) -> Result<Option<Self>> {
@@ -83,8 +84,13 @@ impl Transport {
         }
         let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;
         let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
-        let (digest, credentials) = lease.acceptance().ok_or_else(Error::forbidden)?;
-        if !credentials.current_in(&runtime.media.store)
+        let (_, credentials) = lease.acceptance().ok_or_else(Error::forbidden)?;
+        let admission = crate::session_runtime::offer_journal::Admission::from_signed(
+            prepared,
+            lease.expires_at(),
+        )?;
+        if !admission.matches_lease(lease)
+            || !credentials.current_in(&runtime.media.store)
             || lease.connection_id() != entry.origin.connection_id()
             || lease.runtime_connection_id() != entry.origin.runtime_connection_id()
             || lease.generation() != entry.origin.generation()
@@ -95,7 +101,7 @@ impl Transport {
         let connection = PublicId::new(lease.connection_id()).map_err(denied)?;
         // The record is scoped to the authenticated principal and operation.
         // Two participants may use the same wire operation ID.
-        let original = OriginalId::new(lease.record_id()).map_err(denied)?;
+        let original = admission.original()?;
         let streams = entry
             .plan
             .selected()
@@ -127,7 +133,7 @@ impl Transport {
         let request = model::OfferRequest {
             original,
             connection,
-            digest: digest.into(),
+            digest: admission.scoped_digest().into(),
             deadline: sessions.now().saturating_add(remaining.as_millis() as u64),
         };
         let credentials = credentials.clone();

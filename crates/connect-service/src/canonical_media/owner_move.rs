@@ -28,7 +28,7 @@ pub(crate) struct NativeMove {
     pub(super) retiring: AtomicBool,
     pub(super) retirement_handed_off: AtomicBool,
     pub(super) watch: super::owner_revocation::Watch,
-    pub(super) video: Option<super::owner_video::Video>,
+    pub(super) video: Option<Box<super::owner_video::Video>>,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,

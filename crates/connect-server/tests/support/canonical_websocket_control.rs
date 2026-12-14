@@ -104,7 +104,10 @@ async fn socket(
         .await
         .map_err(|_| "TLS/upgrade deadline".to_string())?
 }
+#[path = "canonical_websocket_control/release_retries.rs"]
+mod release_retries;
 struct Peer {
+    releases: Option<release_retries::Releases>,
     socket: Socket,
     signer: Sig9421Signer,
     verifier: Sig9421Verifier,
@@ -138,6 +141,7 @@ impl Peer {
             },
         );
         let mut peer = Self {
+            releases: None,
             socket: socket(f, MOUNT, &[ORIGIN], true).await.unwrap(),
             signer,
             verifier: Sig9421Verifier::new(Arc::new(resolver)),
@@ -183,7 +187,7 @@ impl Peer {
         .unwrap();
         id
     }
-    async fn read(&mut self) -> Envelope {
+    async fn read_verified(&mut self) -> Envelope {
         let text = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match self.socket.next().await {

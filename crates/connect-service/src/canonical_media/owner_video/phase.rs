@@ -9,9 +9,7 @@ impl NativeMove {
         let Some(video) = self.video.as_ref().filter(|v| v.reserved.is_some()) else {
             return Ok(None);
         };
-        if video.resources.negotiated.get().is_none()
-            || (video.public.cut.get().is_some() && !video.public.armed.load(Ordering::Acquire))
-        {
+        if video.resources.negotiated.get().is_none() {
             return Ok(None);
         }
         video.observation(self, false).map(Some)
@@ -76,7 +74,6 @@ impl Video {
             .public
             .cut
             .get()
-            .filter(|_| self.public.armed.load(Ordering::Acquire))
             .ok_or_else(|| Error::new("not-ready", "Original B has no public cut"))?;
         let phase = wire::Phase::CutBoundPostF {
             profile: wire::PROFILE.into(),
@@ -122,7 +119,7 @@ impl Video {
             phase.validate(&c)?;
             return Ok(phase);
         }
-        if !self.public.armed.load(Ordering::Acquire) {
+        if self.public.cut.get().is_none() {
             let phase = wire::Phase::NegotiatedNeverFed {
                 profile: wire::PROFILE.into(),
                 reservation_id: c.intent.reservation_id.clone(),

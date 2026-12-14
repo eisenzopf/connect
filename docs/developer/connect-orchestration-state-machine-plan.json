@@ -10754,7 +10754,7 @@
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
       },
       "v3_local_integration": {
-        "date": "2026-12-13",
+        "date": "2026-12-14",
         "branch": "codex/connect-runtime-v3",
         "host": "Mac Studio, macOS arm64, local isolated fixtures",
         "status": "Integration in progress. No production cutover accepted. No G6-058 cell, requirement or blocker disposition changed.",
@@ -11347,12 +11347,115 @@
               "root/verify-2a1e4067-unit.log": "ebd34a8756e376812c0408e9deb0b45cf62ada396f3606077c380efe2827658d",
               "root/core-2a1e4067.log": "a6f6e1d08bb3744b8ae2d7c55bf9b3d57f17f5e8b44da7c4f4da31e7d26e5569"
             }
+          },
+          {
+            "commit": "6414793ba1a0149df3bbf4216f7ce8795cb0e1b4",
+            "scope": "Bounded dispatch, lifetime invalidation and SIP custody",
+            "observed": "221 selected service tests passed, 298 filtered. Includes the ordered receipt and discarded SIP job controls. No public command or provider qualification.",
+            "local_evidence_sha256": {
+              "root/service-proof-6414793b.log": "3fae523db40d7492cd38d4cf7f6d999555b6dbc6685904b99776a115db027c6b"
+            }
+          },
+          {
+            "commit": "bb686f1377b9a75c7c2f0e801b57e839fa321e3e",
+            "scope": "Ordinary offer Session dispatch before the restart correction",
+            "observed": "Signed behaviour_connection_offer passed 9 of 11. Same-ID unanswered retry timed out. The unconfirmed restart lacked an acceptable terminal disposition. Existing Store acceptance and result writes were still active.",
+            "local_evidence_sha256": {
+              "root/offers-bb686f13.log": "422d92f603c5bf1587fd475d54012f68f18a38d67342aa367396c3323b35c733"
+            }
+          },
+          {
+            "commit": "4eeefba54e5bd70ecacbb3ca466a0fd00edaa3bc",
+            "scope": "Prior-epoch interruption and rollback controls",
+            "observed": "4 selected Store tests passed, 2147 filtered. Includes late inconsistent absence, rollback and preservation of cancellation. A matching terminal result alone does not establish physical continuity.",
+            "local_evidence_sha256": {
+              "root/verify-4eeefba5-unit.log": "cf8205a9b658e4b9cb44d529df2bbef9fa996f960719c0b9ab438780e434bad8"
+            }
+          },
+          {
+            "commit": "ca79b135f170239229d1da862a09cfa0d75c9999",
+            "scope": "Signed offer after prior-epoch cleanup correction",
+            "observed": "10 of 11 public cases passed, including unconfirmed restart, client rejoin, membership loss, cancellation and permission changes. F1 unanswered retry still failed with a control-stream timeout. No test ignored or filtered.",
+            "local_evidence_sha256": {
+              "root/offers-ca79b135.log": "17863013b5921deff52b335b2eebeb881fff3752627f56dac863a81d429b5434",
+              "root/offers-ca79b135-prep.log": "b8a6b7970b9acb9960315b54d731ce9ffa908a6783a52661fd9ef95e4ccb759b"
+            }
+          },
+          {
+            "commit": "1ccd478d780088d962c225bdce255b63c2175ca4",
+            "scope": "SIP reservation and physical Call-ID lifetime controls",
+            "observed": "76 selected local checks passed, 410 filtered on the isolated author branch. Real muted dispatch, provider and full telephone transfer remain unqualified.",
+            "local_evidence_sha256": {
+              "proof/sip-call-1ccd478d.log": "6d79b30e2928e326a9e9b3f26a949bbea0c3c5564703bc2507f4d4f07cd70629"
+            }
+          },
+          {
+            "commit": "e79c021c684d535773c56c7773d9599079041348",
+            "scope": "Lost SIP BEGIN receipts before reconciliation",
+            "observed": "Two faults reproduced by the independent proof author. The lost dial reply left NotOpen and the lost cut reply stranded Submitting. 107 other selected checks passed, 380 filtered.",
+            "local_evidence_sha256": {
+              "proof/sip-writer-red-e79c021c.log": "3a4990b17de015488fe746cba1e106257d35062e2ac6fab21722b5ce1bd13e46"
+            }
+          },
+          {
+            "commit": "d5efc8a1b29bc17f5924aace8c6a5482f2244212",
+            "scope": "Isolated signed WebRTC target and VP8 decoder probes",
+            "observed": "One local audio and one local AV case passed, each with 142 filtered. Includes signed private and public observations with independent FFmpeg decoding. Subsequent repeated probes reported intermittent release failures. No stability, continuity or matrix credit.",
+            "local_evidence_sha256": {
+              "owner/vp8-owned7-audio.log": "6f8c7598bc1537a27fc2d6a15d6a704c93942d800c7d42b35c1ddc9adc202dce",
+              "owner/vp8-owned7-av.log": "1df071fc10845cf19fe52ab0c4135af14ff4c6bdb58d987b52e8cf6a2a24ecb9"
+            }
+          },
+          {
+            "commit": "b7057fadcac9b9f0494f73f425683dc8745cefb2",
+            "scope": "Session, media, orchestration and durable crate integration",
+            "observed": "650 tests passed in 37 suites, 5 ignored. This checks composition of the Session offer and directed video changes independently of the server.",
+            "local_evidence_sha256": {
+              "root/core-b7057fad.log": "f036ea95ef72a41371f95b72a26ab18347c06977eef0cacda40f0f5e88010b85"
+            }
+          },
+          {
+            "commit": "ea5424f2b686ff24259fefc0428f5061bb35232f",
+            "scope": "Native offer event authorization through the real Store page",
+            "observed": "83 selected tests passed, 4 ignored, 2065 filtered. Includes original Session access, operation and offer grants, missing recipients, changed epoch and mismatched acceptance link. The earlier 10c46002 test did not compile due to helper visibility.",
+            "local_evidence_sha256": {
+              "root/verify-10c46002-unit.log": "fe9cb7ba3f99643b0b7f5ad6c6202621974956bc31843979a95e6f5dc2a5256d",
+              "root/verify-ea5424f2-unit.log": "f11146a38b67388cbaae51521d593dfc09aba8fcd79b7295b47d966fe815a7bb"
+            }
+          },
+          {
+            "commit": "f593750ab95dfc2eb7eec7774c1ee4cddf4e9a7a",
+            "scope": "Lost dial and cut receipt controls after same-attempt checks",
+            "observed": "58 selected service controls passed on a 9883a448 overlay, 441 filtered, plus 18 targeted durable tests. Seven durable binding source digests matched the integration tree. The combined service run below independently exercises the same cases.",
+            "local_evidence_sha256": {
+              "journal/begin/review.log": "6ac00bf0ba266d4e454d9a1182759e91a1b55f791ac7b00502664e9e429d044e",
+              "journal/begin/review.sha": "fff5eaaf44d29c5074a44576873a56076cebee6042e18c5cfd167b82dfa810b8",
+              "journal/begin/sources.log": "99e6eb7846c3a4117dcc595b2fd4286bd945ac9c050ca73524783949a89abda6"
+            }
+          },
+          {
+            "commit": "540678d57a2d3e09cf965e561a5ba8d7b81117a0",
+            "scope": "Offer journal, recovery, failed worker custody and SIP receipt integration",
+            "observed": "239 selected service checks passed, 297 filtered. Real SQLite rollback on failed admission or finish append, committed replay, reboot interruption, preserved operation key, changed audience refusal and stale completion refusal. The isolated transaction meter recorded 5 data statements per acceptance and 5 per finish, excluding transaction control and live connection publication. This writer is staged. Signed production dispatch still uses the Store result path.",
+            "local_evidence_sha256": {
+              "root/service-proof-540678d5.log": "a7adec51b3337f6984019a897920aa91cdf08d2753b5f6a1d336b45ea6ba2bf0",
+              "root/service-proof-540678d5-prep.log": "929126d4dabb75ee9004c26c8569640c70bb679db89dd5fad98a71904247538a"
+            }
+          },
+          {
+            "commit": "7706dc72480cdc2524aa43a0692355441a574860",
+            "scope": "Signed guest preparation and checked durable keys",
+            "observed": "85 Store checks passed, 4 ignored and 2064 filtered. A guest whose Session initiator differs retained its own checked durable keys even with modified public metadata. The test checks all four original recipients and matching command digest. Prior b5f441ae fixture failed to compile due to an assertion requiring Debug for redacted input.",
+            "local_evidence_sha256": {
+              "root/verify-b5f441ae-unit.log": "a90ea6a5ac194d193022a467260045bffdb112b6409a5e4678d373f8dad6e942",
+              "root/verify-7706dc72-unit.log": "cf7c448ebb19226e8c16eff99f5851607d9aaecacf0161608f5782227c7f1177"
+            }
           }
         ],
         "open": [
-          "Verify ordinary native offers and recovery through the normal signed SDK. Resolve the same-ID retry timeout and unsupported legacy maintenance selector while retaining historical mappings.",
-          "Trace the intermittent private decoder, incumbent audio, cancellation, refusal and candidate failures. Qualify actual publication for WebRTC, video, SIP and the ordinary native path independently.",
-          "Move the existing offer acceptance and terminal writer to the reduced journal. Prove real no-Store-DML operation and cleanup before any command removal. Continue remaining commands, event-driven wakeups, retention and scale controls."
+          "Resolve F1 without resubmitting physical work. Rerun public offers including restart, guest provisioning and credential turnover on the composed server.",
+          "Verify actual journal worker uncertainty and durable scope across shutdown. Move ordinary offer acceptance, current operation reads, cancellation and terminal publication together. Delete obsolete writers, tables and tests at the verified command switch.",
+          "Trace physical private decoder, cancellation, candidate and release failures. Require repeatable decoded continuity and fewer than 100 statements through cleanup, with zero Store DML. Continue the remaining command families, event-driven execution, code reduction and scale evidence under the existing hold."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

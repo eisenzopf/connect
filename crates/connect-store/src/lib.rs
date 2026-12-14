@@ -153,7 +153,7 @@ pub use peer_authority::{
     NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
     NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
     NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard, PeerAuthorityRequest,
-    PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand,
+    PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand, PreparedOffer,
     PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand, PeerSessionProjection,
     PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
     SipAudienceOrigin, SipAudienceRead,

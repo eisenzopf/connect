@@ -9,12 +9,18 @@ pub(super) type Producer = (CancellationToken, tokio::task::JoinHandle<u64>);
 pub(super) struct Marker {
     hz: Arc<AtomicU32>,
     video: Arc<Mutex<Vec<u8>>>,
+    paused: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Marker {
+    pub(super) fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+    }
+
     pub(super) fn select(&self, hz: f32, video: &[u8]) {
         // Change input to the SAME encoder/track/task; never rewrap an old RTP packet.
         self.hz.store(hz.to_bits(), Ordering::Release);
         *self.video.lock().unwrap() = video.to_vec();
+        self.paused.store(false, Ordering::Release);
     }
 }
 pub(super) fn producers(
@@ -24,7 +30,9 @@ pub(super) fn producers(
 ) -> (Vec<Producer>, Marker) {
     let audio_hz = Arc::new(AtomicU32::new(hz.to_bits()));
     let input = Arc::new(Mutex::new(frame));
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let marker = Marker {
+        paused: paused.clone(),
         hz: audio_hz.clone(),
         video: input.clone(),
     };
@@ -86,6 +94,9 @@ pub(super) fn producers(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {biased; _=stop.cancelled()=>break, _=tick.tick()=>{}}
+            if paused.load(Ordering::Acquire) {
+                continue;
+            }
             let frame = input.lock().unwrap().clone();
             let mut packet = rvoip_webrtc::media::vp8_rtp_packet_for_ssrc(
                 video_ssrc,
@@ -314,7 +325,7 @@ pub(super) async fn picture_once_before(
     };
     decode(frame, expected, label, dir, color, cutoff).await;
 }
-async fn decode(
+pub(super) async fn decode(
     frame: MediaFrame,
     expected: &[u8],
     label: &str,

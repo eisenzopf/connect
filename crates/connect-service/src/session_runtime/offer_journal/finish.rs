@@ -7,17 +7,20 @@ impl Open {
         self.handle.op()
     }
 
-    pub(crate) async fn finish(
+    pub(super) async fn finish(
         &self,
-        writer: &durable::Durable,
+        writer: &Arc<durable::Durable>,
         journal: Arc<dyn JournalWriter>,
         outcome: durable::Outcome<'static>,
     ) -> durable::Result<durable::Done<durable::OperationRecord>> {
+        if !self.writer.ptr_eq(&Arc::downgrade(writer)) {
+            return Err(durable::Error::Conflict("foreign offer writer"));
+        }
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let id = writer.ids().encode(self.op());
         let open = self.clone();
         let done = writer
-            .write(move |tx| {
+            .write_retained(move |tx| {
                 let record = tx.finish_kept(&open.handle, outcome)?;
                 let event = terminal(&record, &id, &open.identity)?;
                 journal.append_in(tx, &[event])?;

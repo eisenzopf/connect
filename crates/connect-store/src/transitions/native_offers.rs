@@ -366,10 +366,11 @@ impl Store {
             return Ok(record);
         }
         crate::session_reconnect::permit_offer(&tx, self, &wire.session_id)?;
-        let (preparation, _, view) = self.prepared_connection_at(&tx, credential, proof)?;
-        let resources:String=tx.query_row_cached("SELECT resources_json FROM operation_control_receipts WHERE operation_record_id=?1", [&preparation],|r|r.get(0)).map_err(|_|Error::storage())?;
-        let recipients: Vec<String> =
-            serde_json::from_str(&resources).map_err(|_| Error::storage())?;
+        let prepared = self.prepared_connection_at(&tx, credential, proof)?;
+        let preparation = prepared.preparation;
+        let view = prepared.view;
+        let recipients = prepared.recipients;
+        let resources = serde_json::to_string(&recipients).map_err(|_| Error::storage())?;
         let reserve = recipients.len() as u64 + 1;
         capacity(&tx, self, 2)?; // root and the first explicit cancel decision
         if !crate::conversations::capacity(&tx, 1 + 2 * reserve + 2, 0, self)? {
@@ -445,7 +446,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (_, _, view) = self.prepared_connection_at(&tx, credential, proof)?;
+        let view = self.prepared_connection_at(&tx, credential, proof)?.view;
         let attempt = format!("nattempt_{}", uuid::Uuid::new_v4().simple());
         let effect = format!("neffect_{}", uuid::Uuid::new_v4().simple());
         // Wire operation IDs are owner-scoped; effect correlation keys are

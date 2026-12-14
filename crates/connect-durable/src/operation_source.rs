@@ -22,8 +22,10 @@ pub enum OperationAuthority {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfferAuthority {
+    // The participant that signed connection.offer may be an invited guest.
     pub actor_participant_id: String,
     pub actor_epoch: u64,
+    /// Issuer of this offer. The Session may have a different initiator.
     pub initiator_identity: String,
 }
 

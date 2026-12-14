@@ -135,6 +135,9 @@ impl ParticipantPolicy for Policy {
         if let Some(i) = held.downcast_ref::<super::owner_continuation::Invocation>() {
             return i.role_control(self, scope);
         }
+        if let Some(i) = held.downcast_ref::<super::owner_telephone::scene::Scene>() {
+            return i.role(self, scope);
+        }
         if let Some(i) = held.downcast_ref::<super::owner_telephone::control::Invocation>() {
             return i.control(self, scope);
         }

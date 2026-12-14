@@ -129,7 +129,7 @@ impl Policy {
         original: bool,
         phases: &mut [Option<Arc<PublicationProgress>>; 2],
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if let Some(staged) = self.staged_targets.get(scope.connection)? {
+        if let Some(staged) = self.staged_targets.active(scope.connection)? {
             return staged.lease(scope, None, matches!(scope.purpose, MediaPurpose::Receive { .. }));
         }
         // Registry leaves load immutable Published maps. They cannot report

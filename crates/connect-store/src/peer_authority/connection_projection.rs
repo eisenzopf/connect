@@ -26,29 +26,71 @@ pub struct PeerConnectionProjection {
     pub publication_suspended: bool,
 }
 
+/// Facts read under the signed peer's original preparation grant. The
+/// opaque fields prevent the command layer from supplying a different
+/// principal, conversation address or set of recipients to the writer.
+pub struct PreparedOffer {
+    pub(crate) preparation: String,
+    pub(crate) view: PeerConnectionProjection,
+    intent: connect_protocol::connection_control::OfferIntent,
+    pub(crate) recipients: Vec<String>,
+    keys: Option<(i64, i64)>,
+    expires_at: i64,
+}
+
+impl PreparedOffer {
+    pub fn view(&self) -> &PeerConnectionProjection {
+        &self.view
+    }
+    pub fn intent(&self) -> &connect_protocol::connection_control::OfferIntent {
+        &self.intent
+    }
+    pub fn recipients(&self) -> &[String] {
+        &self.recipients
+    }
+    pub fn keys(&self) -> Option<(i64, i64)> {
+        self.keys
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+    pub fn digest(&self) -> Result<String> {
+        let mut intent = self.intent.clone();
+        intent.normalize()?;
+        let (hash, _) = crate::transitions::digest(
+            &serde_json::to_value(&intent).map_err(|_| Error::storage())?,
+        )?;
+        Ok(hash)
+    }
+}
+
 impl Store {
     pub fn project_connection_with_peer(
         &self,
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<PeerConnectionProjection> {
+        Ok(self.project_offer_with_peer(credential, proof)?.view)
+    }
+    pub fn project_offer_with_peer(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<PreparedOffer> {
         let c = self.connection()?;
-        crate::authority_facts::steady(&c, |tx| {
-            let (_, _, view) = self.prepared_connection_at(tx, credential, proof)?;
-            Ok(view)
-        })
+        crate::authority_facts::steady(&c, |tx| self.prepared_connection_at(tx, credential, proof))
     }
     pub(crate) fn prepared_connection_at(
         &self,
         c: &Connection,
         credential: &str,
         proof: &PeerAuthorityGuard,
-    ) -> Result<(String, PrepareRequest, PeerConnectionProjection)> {
+    ) -> Result<PreparedOffer> {
         let PeerCommand::NativeConnectionOffer(intent) = &proof.request.command else {
             return Err(Error::forbidden());
         };
-        self.require_peer_source(c, proof, credential)?;
-        let actor = crate::identity::actor_from_connection(c, credential)?;
+        let binding = self.require_peer_binding(c, proof, credential)?;
+        let actor = binding.actor;
         let preparation = PrepareRequest::new(intent.clone(), "projection-only".into());
         let saved = crate::operations::receipts::receipt(
             c,
@@ -79,7 +121,26 @@ impl Store {
             true,
         )?;
         self.require_peer_source(c, proof, credential)?;
-        Ok((record.record_id, request.clone(), projection))
+        if proof.native_member()
+            != Some((
+                projection.connection.participant_id.as_str(),
+                projection.connection.membership_epoch,
+            ))
+            || saved
+                .resources
+                .iter()
+                .any(|id| !actor.permits_recipient(id))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(PreparedOffer {
+            preparation: record.record_id,
+            view: projection,
+            intent: request.intent.clone(),
+            recipients: saved.resources,
+            keys: binding.durable_keys,
+            expires_at: proof.expires_at(),
+        })
     }
 }
 

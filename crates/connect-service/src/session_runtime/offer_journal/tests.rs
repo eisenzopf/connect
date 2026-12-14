@@ -1,3 +1,4 @@
+mod receipts;
 use super::*;
 use crate::session_runtime::{
     durable_open::{self, TestStore, TEST_KEYS},
@@ -117,7 +118,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         .enable_all()
         .build()
         .unwrap();
-    let db = durable::Durable::open(&path, durable_open::test_config(1)).unwrap();
+    let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(1)).unwrap());
     durable_open::test_provision_as(&db, &rt, &world.owner);
     let refused = Arc::new(FailAfterInsert(world.store.clone()));
     let write =
@@ -162,7 +163,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         accepted.cost.data_statements(),
         done.cost.data_statements()
     );
-    db.close();
+    Arc::try_unwrap(db).ok().unwrap().close();
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
         .enable_all()
         .build()
         .unwrap();
-    let first = durable::Durable::open(&path, durable_open::test_config(1)).unwrap();
+    let first = Arc::new(durable::Durable::open(&path, durable_open::test_config(1)).unwrap());
     durable_open::test_provision_as(&first, &rt, &world.owner);
     let Reservation::New(old) = rt
         .block_on(request.clone().reserve(&first, world.store.clone()))
@@ -186,8 +187,8 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     else {
         panic!()
     };
-    first.close();
-    let db = durable::Durable::open(&path, durable_open::test_config(2)).unwrap();
+    Arc::try_unwrap(first).ok().unwrap().close();
+    let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(2)).unwrap());
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,
@@ -231,5 +232,5 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
         .map(|e| e["data"]["data"]["state"].as_str().unwrap())
         .collect();
     assert_eq!(states, ["accepted", "failed", "accepted", "cancelled"]);
-    db.close();
+    Arc::try_unwrap(db).ok().unwrap().close();
 }
