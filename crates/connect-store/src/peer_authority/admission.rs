@@ -335,8 +335,13 @@ impl Store {
                         origin.participant_id().to_owned(),
                         origin.membership_epoch(),
                     ))
-                } else if let (Some(runtime_replacement::Subject::Offer(o)), Some(_)) =
-                    (replacement, native_cid)
+                } else if let (
+                    Some(
+                        runtime_replacement::Subject::Offer(o)
+                        | runtime_replacement::Subject::ControlConflict(o),
+                    ),
+                    Some(_),
+                ) = (replacement, native_cid)
                 {
                     Some((o.participant.clone(), o.epoch))
                 } else if let Some(cid) = native_cid {
@@ -372,6 +377,9 @@ impl Store {
             let offer_access = match replacement {
                 Some(runtime_replacement::Subject::Control(origin)) => {
                     Some(OfferAccess::Fresh(origin.clone()))
+                }
+                Some(runtime_replacement::Subject::ControlConflict(_)) => {
+                    Some(OfferAccess::Conflict)
                 }
                 Some(runtime_replacement::Subject::Offer(o)) => Some(OfferAccess::Receipt {
                     record: o.record.clone(),

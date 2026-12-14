@@ -337,6 +337,29 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         "original recipients are still required"
     );
     assert!(matches!(grant(&f,&changed,Some(&original)),Err(e) if e.code=="conflict"));
+    let refuse = |request: &crate::PeerAuthorityRequest| {
+        f.store.admit_session_control_conflict(
+            request,
+            &AuthorityWait::new(Duration::from_secs(1)),
+            &original,
+        )
+    };
+    let denial = refuse(&changed).unwrap();
+    assert!(denial.current() && denial.rejected_session_control());
+    assert_eq!(denial.offer_record(), None);
+    assert!(f.store.prepare_session_control(&denial).is_err());
+    drop(denial);
+    assert!(
+        refuse(&signed).is_err(),
+        "an identical retry is not a conflict"
+    );
+    let mut hidden = changed.clone();
+    hidden.credentials = alternate.credentials.clone();
+    hidden.key_id = alternate.key_id.clone();
+    assert!(
+        refuse(&hidden).is_err(),
+        "a narrowed audience cannot learn a conflict"
+    );
     original.command = RuntimeConnectionCommand::Offer;
     assert!(grant(&f, &signed, Some(&original)).is_err());
     original.command = RuntimeConnectionCommand::End(prepared.audience().request_digest());

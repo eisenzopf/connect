@@ -279,6 +279,12 @@ async fn a_held_observation_sees_success_only_after_the_stream_or_quality_receip
             assert!(
                 matches!(store.admit_session_control_peer(&signed,&wait(),Some(&cold.scope)),Err(error) if error.code=="conflict")
             );
+            let denial = store
+                .admit_session_control_conflict(&signed, &wait(), &cold.scope)
+                .unwrap();
+            assert!(denial.rejected_session_control());
+            assert!(denial.offer_record().is_none());
+            assert!(store.prepare_session_control(&denial).is_err());
         }
     }
 }
