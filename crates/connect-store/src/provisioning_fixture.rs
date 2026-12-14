@@ -1,0 +1,134 @@
+//! Isolated Gate 6 fixture changes using real Store write units. No
+//! connection, mutable grant or caller-supplied SQL leaves the Store.
+use crate::{AuthorityMode, AuthorityScope, Store};
+use rusqlite::{params, TransactionBehavior};
+
+#[derive(Clone, Copy, Debug)]
+pub enum ProvisioningStep<'a> {
+    OtherTenant,
+    ForeignCredentialTenant,
+    EmptyConversations,
+    ExpireIdentityReceipt,
+    ExpireCredentialReceipt,
+    HealthOnly(&'a str),
+    DropRecipients(&'a str),
+    DropAdmin(&'a str),
+    Revoke(&'a str),
+    RestoreRevokedEndpoint(&'a str),
+    RebindRevokedEndpoint(&'a str),
+}
+
+impl Store {
+    pub fn apply_provisioning_fixture_for_test(
+        &self,
+        owner: &str,
+        step: ProvisioningStep<'_>,
+    ) -> rusqlite::Result<()> {
+        use ProvisioningStep::*;
+        let write = AuthorityMode::Write;
+        let mut scopes = vec![AuthorityScope::identity(owner, write).expect("fixture owner")];
+        match step {
+            OtherTenant => {
+                scopes.push(AuthorityScope::identity("id_other", write).expect("other principal"))
+            }
+            ForeignCredentialTenant => scopes.push(
+                AuthorityScope::identity("id_credential_foreign", write)
+                    .expect("foreign principal"),
+            ),
+            EmptyConversations => {
+                for id in ["conv_one", "conv_two"] {
+                    scopes.push(
+                        AuthorityScope::conversation(id, write).expect("fixture conversation"),
+                    );
+                }
+            }
+            _ => {}
+        }
+        let held = self
+            .try_acquire_authority(&scopes)
+            .expect("fixture authority");
+        let mut c = self
+            .connection_with_authority(&held)
+            .expect("fixture writer");
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let update = |sql: &str, id: &str| -> rusqlite::Result<()> {
+            assert_eq!(tx.execute(sql, params![id, owner])?, 1, "fixture row");
+            Ok(())
+        };
+        match step {
+            OtherTenant => tx.execute_batch(
+                "INSERT INTO tenants(id) VALUES('tenant_other');
+                 INSERT INTO identities(id,alias,capabilities,tenant_id)
+                 VALUES('id_other','other','[]','tenant_other');",
+            ),
+            ForeignCredentialTenant => tx.execute_batch(
+                "INSERT INTO tenants(id) VALUES('credential_foreign');
+                 INSERT INTO identities(id,alias,capabilities,tenant_id)
+                 VALUES('id_credential_foreign','credential-foreign','[]','credential_foreign');",
+            ),
+            EmptyConversations => {
+                tx.execute_batch("INSERT INTO conversations(id) VALUES('conv_one'),('conv_two');")
+            }
+            ExpireIdentityReceipt | ExpireCredentialReceipt => update(
+                "UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL
+                 WHERE operation_id=?1 AND owner_id=?2",
+                if matches!(step, ExpireIdentityReceipt) {
+                    "tombstone"
+                } else {
+                    "credential-revoke"
+                },
+            ),
+            HealthOnly(id) => update(
+                r#"UPDATE credentials SET operations='["health"]' WHERE id=?1 AND identity_id=?2"#,
+                id,
+            ),
+            DropRecipients(id) => update(
+                "UPDATE credentials SET recipients='[]' WHERE id=?1 AND identity_id=?2",
+                id,
+            ),
+            DropAdmin(id) => update(
+                r#"UPDATE credentials SET operations='["health"]',recipients='["*"]'
+                   WHERE id=?1 AND identity_id=?2"#,
+                id,
+            ),
+            Revoke(id) => update(
+                "UPDATE credentials SET revoked=1 WHERE id=?1 AND identity_id=?2",
+                id,
+            ),
+            RestoreRevokedEndpoint(id) => update(
+                "UPDATE endpoints SET verification_state='verified' WHERE id=?1 AND identity_id=?2",
+                id,
+            ),
+            RebindRevokedEndpoint(id) => update(
+                "UPDATE endpoints SET address='+12025550103' WHERE id=?1 AND identity_id=?2",
+                id,
+            ),
+        }?;
+        tx.commit()
+    }
+
+    /// Keep an actual expiry transaction open until the target writer is
+    /// admitted on another Store connection. No lock or SQL handle escapes.
+    pub fn with_credential_expiry_for_test<T>(
+        &self,
+        owner: &str,
+        credential: &str,
+        while_held: impl FnOnce() -> T,
+    ) -> rusqlite::Result<T> {
+        let held = self
+            .write_identity_authority(owner)
+            .expect("fixture identity writer");
+        let mut c = self.connection_with_authority(&held).expect("fixture unit");
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        assert_eq!(
+            tx.execute(
+                "UPDATE credentials SET expires_at=?3 WHERE id=?1 AND identity_id=?2",
+                params![credential, owner, crate::now() - 1]
+            )?,
+            1
+        );
+        let result = while_held();
+        tx.commit()?;
+        Ok(result)
+    }
+}
