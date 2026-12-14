@@ -85,6 +85,7 @@ async fn issue(
 async fn exercise(changed: bool, activate: bool) {
     let f = Fixture::new();
     let writer = open(&f);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let foreign = Fixture::new();
     let other = open(&foreign);
     assert!(f.store.bind_session_writer(&other).is_err());
