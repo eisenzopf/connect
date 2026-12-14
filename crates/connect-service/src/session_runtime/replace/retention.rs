@@ -10,7 +10,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     pub(super) fn release_terminal(&self, original: &OriginalId) {
-        let (plan, completed, negative, stamp) = {
+        let (scope, completed, negative, stamp) = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(original) else {
                 return;
@@ -28,15 +28,18 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             if completed
                 && entry
                     .scope
-                    .native
-                    .as_ref()
+                    .source_pair()
                     .is_some_and(|p| !p.retirement_started())
             {
                 // A draining receiver still needs this exact original.
                 return;
             }
             if completed {
-                entry.decoder_receipt=entry.scope.native.as_ref().and_then(|p|p.decoder_receipt());
+                entry.decoder_receipt = entry
+                    .scope
+                    .native
+                    .as_ref()
+                    .and_then(|p| p.decoder_receipt());
             }
             entry.closed = true;
             entry.media_effects = Vec::new();
@@ -46,23 +49,26 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             entry.route = None;
             entry.credential = String::new();
             entry.result_json = Arc::default();
-            let plan = std::mem::take(&mut entry.scope).native;
+            // Drop the private call, its route and the pair only after
+            // leaving this index. The source can drain past settlement.
+            let scope = std::mem::take(&mut entry.scope);
             // Only the committed result belonging to this live acceptance
             // can prove non-publication. A replay never owns the driver.
             let negative = entry
                 .finished
                 .as_ref()
                 .filter(|record| {
-                    !completed
+                    scope.native.is_some()
+                        && !completed
                         && entry.accepted.as_ref() == Some(&record.accepted)
                         && entry.replayed.is_none()
                         && matches!(record.state, DurableState::Cancelled | DurableState::Failed)
                 })
                 .map(|r| r.accepted.record_id.clone());
-            (plan, completed, negative, entry.result_json.clone())
+            (scope, completed, negative, entry.result_json.clone())
         };
         // Never enter Core or the target registry under the original index.
-        if let Some(plan) = plan {
+        if let Some(plan) = scope.source_pair() {
             if completed {
                 plan.release_preparation();
             } else {
@@ -72,6 +78,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 }
             }
         }
+        drop(scope);
         self.release_targets(std::iter::once(original.clone()));
         let limit = self.owner().map_or(1, |o| o.receipt_capacity);
         let mut live = self.lock();

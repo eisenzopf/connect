@@ -1,6 +1,6 @@
 //! Only one recorded dial may use the exact route. Retransmissions keep
 //! the original SIP From tag, Call-ID and parsed destination.
-use super::permit::Permit;
+use super::{line::Line, permit::Permit};
 use rvoip_sip_core::{Message, Method, Uri};
 use rvoip_sip_dialog::transaction::egress::{
     ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
@@ -13,6 +13,7 @@ pub(super) struct Invite {
     destination: Uri,
     recorded: OnceLock<String>,
     from: OnceLock<String>,
+    established: OnceLock<Weak<Line>>,
 }
 
 fn denied() -> Error {
@@ -26,6 +27,7 @@ impl Invite {
             destination: destination.parse::<Uri>().map_err(|_| denied())?,
             recorded: OnceLock::new(),
             from: OnceLock::new(),
+            established: OnceLock::new(),
         }))
     }
     pub(super) fn authorize(&self, call_id: &str) -> Result<()> {
@@ -33,6 +35,49 @@ impl Invite {
             return Err(denied());
         }
         self.recorded.set(call_id.to_owned()).map_err(|_| denied())
+    }
+
+    pub(super) fn establish(&self, line: &Arc<Line>, call_id: &str) -> Result<()> {
+        let permit = self.permit.upgrade().ok_or_else(denied)?;
+        let root = &permit.leg.pair;
+        if root.slot != line.slot
+            || root.candidate != line.connection
+            || permit.generation != line.issued
+            || !line.current()
+            || self.recorded.get().map(String::as_str) != Some(call_id)
+            || self.from.get().is_none_or(String::is_empty)
+            || root.prepared.get().is_none_or(|p| {
+                !p.is_committed() || p.prepared_binding().generation() != line.generation
+            })
+        {
+            return Err(denied());
+        }
+        self.established
+            .set(Arc::downgrade(line))
+            .map_err(|_| denied())
+    }
+
+    // The dialog may follow its Contact URI, but cannot start another initial
+    // request or use a different route, Call-ID or originating tag.
+    fn in_dialog(&self, message: &Message) -> Result<()> {
+        let Message::Request(request) = message else {
+            return Err(denied());
+        };
+        let expected = self.recorded.get().ok_or_else(denied)?;
+        let from = self.from.get().ok_or_else(denied)?;
+        if request.method() != Method::Invite
+            || request.call_id().map(|id| id.value()).as_deref() != Some(expected.as_str())
+            || request
+                .to()
+                .and_then(|to| to.tag())
+                .is_none_or(str::is_empty)
+            || request.from().and_then(|from| from.tag()) != Some(from.as_str())
+            || request.uri.host_port() != self.destination.host_port()
+            || request.uri.scheme != self.destination.scheme
+        {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     // Matching a request is necessary, but confers no permission to write.
@@ -69,6 +114,20 @@ impl ClientRequestWriteAuthority for Invite {
         scope: &ClientRequestWriteScope<'_>,
         mut io: ClientRequestWriteFuture<'_>,
     ) -> Result<TransportRoute> {
+        if let Some(established) = self.established.get() {
+            self.in_dialog(scope.message)?;
+            let line = established.upgrade().ok_or_else(denied)?;
+            return tokio::select! {
+                biased;
+                _=line.withdrawn()=>Err(denied()),
+                result=std::future::poll_fn(|cx|{
+                    if !line.active(){
+                        return std::task::Poll::Ready(Err(denied()));
+                    }
+                    io.as_mut().poll(cx)
+                })=>result,
+            };
+        }
         self.headers(scope.message)?;
         let permit = self.permit.upgrade().ok_or_else(denied)?;
         let pair = &permit.leg.pair;
@@ -114,12 +173,52 @@ mod tests {
     }
 
     #[test]
+    fn only_the_original_established_dialog_can_update_its_contact() {
+        let writer = Invite {
+            permit: Weak::new(),
+            destination: "sip:101@example.invalid".parse().unwrap(),
+            recorded: OnceLock::new(),
+            from: OnceLock::new(),
+            established: OnceLock::new(),
+        };
+        let update = request("INVITE", "102", "local", "alpha", ";tag=remote");
+        writer.authorize("local").unwrap();
+        assert!(writer.in_dialog(&update).is_err());
+        writer
+            .headers(&request("INVITE", "101", "local", "alpha", ""))
+            .unwrap();
+        writer.in_dialog(&update).unwrap();
+        for changed in [
+            request("INVITE", "101", "local", "beta", ";tag=remote"),
+            request("INVITE", "101", "other", "alpha", ";tag=remote"),
+            request("INVITE", "101", "local", "alpha", ""),
+            request("CANCEL", "101", "local", "alpha", ";tag=remote"),
+            request("BYE", "101", "local", "alpha", ";tag=remote"),
+        ] {
+            assert!(writer.in_dialog(&changed).is_err());
+        }
+        for uri in [
+            "sip:101@foreign.invalid",
+            "sip:101@example.invalid:5090",
+            "sips:101@example.invalid",
+        ] {
+            let mut changed = update.clone();
+            let Message::Request(ref mut request) = changed else {
+                unreachable!()
+            };
+            request.uri = uri.parse().unwrap();
+            assert!(writer.in_dialog(&changed).is_err());
+        }
+        writer.in_dialog(&update).unwrap();
+    }
+    #[test]
     fn first_dial_and_retransmissions_keep_the_same_recorded_call_and_initial_tag() {
         let writer = Invite {
             permit: Weak::new(),
             destination: "sip:101@example.invalid".parse().unwrap(),
             recorded: OnceLock::new(),
             from: OnceLock::new(),
+            established: OnceLock::new(),
         };
         let initial = request("INVITE", "101", "local", "alpha", "");
         assert!(writer.headers(&initial).is_err());

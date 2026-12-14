@@ -46,6 +46,8 @@ impl Permit {
     pub(crate) async fn invalidated(&self) {
         use super::super::owner_revocation::withdrawn;
         tokio::select! {
+            _ = self.leg.membership.invalidated() => {}
+            _ = self.leg.pair.endpoint.invalidated() => {}
             _ = withdrawn(&self.leg.account.witness) => {}
             _ = withdrawn(&self.leg.pair.controller) => {}
         }

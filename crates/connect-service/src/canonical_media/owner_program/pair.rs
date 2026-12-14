@@ -68,9 +68,9 @@ impl Pair {
         Self::stage_pair(
             &bound.root,
             attempt,
-            Successor::Telephone(Arc::downgrade(&bound.audio)),
+            Successor::Telephone(Arc::downgrade(&bound.audio.line)),
             bound.principal(&bound.root.candidate)?,
-            &bound.audio.routes,
+            &bound.audio.line.routes,
             edges,
             ports,
             |id| bound.owner(id),

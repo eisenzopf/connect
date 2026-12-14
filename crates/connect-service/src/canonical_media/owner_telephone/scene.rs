@@ -78,6 +78,7 @@ impl Scene {
         let audio = &self.audio;
         let principal = &audio.control.target.principal;
         if !std::ptr::eq(audio.policy.as_ptr(), policy)
+            || !audio.line.current()
             || !matches!(&self.phase,Phase::Signal(e) if e==scope.event)
             || !matches!(scope.source, DeviceReplacementSignalSource::Adapter(_))
             || scope.pending.intent() != audio.pending.intent()

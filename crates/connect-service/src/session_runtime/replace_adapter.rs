@@ -85,6 +85,19 @@ impl ServiceMedia {
         live: &ReplaceLive,
     ) {
         let Some(owner) = self.replacer() else { return };
+        let telephone = owner
+            .carriers
+            .lock()
+            .get(&original)
+            .is_some_and(|entry| entry.scope.telephone.is_some());
+        if telephone {
+            if let Some(call) =
+                super::telephone::Call::register(owner, slot, &original, &candidate, generation)
+            {
+                call.launch();
+            }
+            return;
+        }
         let request = {
             let index = owner.carriers.lock();
             index.get(&original).and_then(|entry| {
@@ -183,7 +196,7 @@ impl ReplaceMedia for ServiceMedia {
                         .lock()
                         .get(&original)
                         .filter(|entry| entry.slot == slot && entry.old == receiver)
-                        .and_then(|entry| entry.scope.native.clone())
+                        .and_then(|entry| entry.scope.source_pair().cloned())
                 });
                 if let Some(native) = native {
                     native.retire_source();

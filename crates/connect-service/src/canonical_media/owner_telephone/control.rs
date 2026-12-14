@@ -134,6 +134,11 @@ impl ParticipantReplacementLease for Invocation {
             &self.resolved,
         )
         .map_err(|_| deny())?;
+        // The managed route replaces both audio directions. Reject a
+        // receive-only grant at reservation, before a recorded dial.
+        if !grant.may_send_audio || !grant.may_receive_audio {
+            return Err(deny());
+        }
         Ok(ParticipantReplacementAuthority {
             actor: current_member(principal, &pair.source.original_view.session)
                 .map_err(|_| deny())?,

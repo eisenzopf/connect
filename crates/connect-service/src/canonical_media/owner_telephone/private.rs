@@ -22,9 +22,7 @@ impl PacketEpoch for Epoch {
             && !pair.cancel.is_cancelled()
             && tokio::time::Instant::now() < pair.deadline
             && chrono::Utc::now().timestamp() < audio.control.prepared.expires_at
-            && !leg.pair.endpoint.withdrawn()
-            && leg.membership.current()
-            && leg.account.witness.current()
+            && audio.line.current()
             && !audio.control.target.principal.is_expired()
             && pair.controller.current()
             && !pair.source.physical_retirement.peer_ended()

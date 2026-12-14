@@ -19,7 +19,7 @@ use std::{
 pub(crate) struct Audio {
     pub(in crate::canonical_media) policy: Weak<Policy>,
     pub(in crate::canonical_media) pending: PreparedParticipantReplacement,
-    pub(in crate::canonical_media) routes: Arc<Routes>,
+    pub(in crate::canonical_media) line: Arc<super::line::Line>,
     pub(super) control: Invocation,
     pub(super) context: Arc<rvoip_sip::SipDeviceReplacementContext>,
     pub(super) codec: CodecInfo,
@@ -79,10 +79,32 @@ impl Dialog {
         {
             return Err(Error::forbidden());
         }
-        let audio = Arc::new(Audio {
+        let session = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        let attachment = connect_session_runtime::ConnectionId::new(root.candidate.as_str())
+            .map_err(|_| Error::forbidden())?;
+        let audio = Arc::new_cyclic(|weak| Audio {
             policy: Arc::downgrade(&runtime.media),
             pending: handle.prepared_binding(),
-            routes: Default::default(),
+            line: Arc::new(super::line::Line {
+                policy: Arc::downgrade(&runtime.media),
+                private: weak.clone(),
+                routes: Arc::new(Routes::default()),
+                connection: root.candidate.clone(),
+                generation: handle.prepared_binding().generation(),
+                slot: root.slot,
+                attachment,
+                public: format!("conn_{}", uuid::Uuid::new_v4().simple()),
+                record: handle.intent().operation_id.clone(),
+                credential: permit.leg.account.witness.clone(),
+                session: Arc::downgrade(session),
+                stop: runtime.stop.child_token(),
+                endpoint: root.endpoint.clone(),
+                issued: permit.generation,
+                active: OnceLock::new(),
+                context: self.context.clone(),
+                membership: permit.leg.membership.clone(),
+                host: Arc::downgrade(&runtime),
+            }),
             control: self.held.clone(),
             context: self.context.clone(),
             codec: negotiated,
@@ -92,6 +114,7 @@ impl Dialog {
             activating: Mutex::new(()),
         });
         audio
+            .line
             .register(&runtime.media)
             .map_err(|_| Error::forbidden())?;
         let controller = self
@@ -155,16 +178,6 @@ impl Dialog {
     }
 }
 impl Audio {
-    pub(in crate::canonical_media) fn programme_current(&self) -> bool {
-        let leg = &self.control.permit.leg;
-        leg.membership.current()
-            && leg.account.witness.current()
-            && !leg.pair.endpoint.withdrawn()
-            && !self.control.target.principal.is_expired()
-            && self
-                .context
-                .route_attached(&leg.pair.candidate, self.pending.generation())
-    }
     fn format(&self) -> MediaFormat {
         MediaFormat::Encoded {
             name: codec(&self.codec.name),
