@@ -1,5 +1,4 @@
-//! A version needs no SQL while nothing is committed, and no write hides from
-//! it: not one by this process, and not one by a tool that ignores its lock.
+//! Each projected read seals its SQLite snapshot on the original observer.
 use super::*;
 use rusqlite::StatementStatus;
 const PRAGMAS: [&str; 2] = ["PRAGMA data_version", "PRAGMA schema_version"];
@@ -13,22 +12,13 @@ fn runs(c: &Connection) -> [i32; 2] {
 }
 
 #[test]
-fn an_unchanged_database_is_known_without_sql() {
+fn each_observation_reads_its_own_sqlite_counters() {
     let f = Fixture::new();
     let observation = f.store.packet_connections.observe().unwrap();
     let c = f.store.try_packet_connection(&observation).unwrap();
     let before = runs(&c);
     let first = version(&c, c.id()).unwrap();
-    for _ in 0..256 {
-        assert!(version(&c, c.id()).unwrap().same_database(first));
-    }
-    assert_eq!(runs(&c), before);
-    // Inside a transaction the snapshot can be older than the last commit, so
-    // SQLite has to say which one this connection reads.
-    let transaction = c.unchecked_transaction().unwrap();
-    version(&transaction, c.id()).unwrap();
-    version(&transaction, c.id()).unwrap();
-    drop(transaction);
+    assert!(version(&c, c.id()).unwrap().same_database(first));
     assert_eq!(runs(&c), before.map(|count| count + 2));
 }
 
@@ -69,20 +59,28 @@ fn a_version_changes_with_every_commit_here_and_every_write_from_outside() {
 }
 
 #[test]
-fn a_fact_read_right_after_a_write_is_read_again_once_the_log_is_older() {
+fn stable_compound_read_checks_only_capture_admission_and_completion() {
     let f = Fixture::new();
-    f.store.create_identity("other").unwrap();
-    let observation = f.store.packet_connections.observe().unwrap();
-    let c = f.store.try_packet_connection(&observation).unwrap();
-    let captured = version(&c, c.id()).unwrap();
-    std::thread::sleep(Duration::from_millis(30));
-    let later = version(&c, c.id()).unwrap();
-    assert!(later.same_database(captured), "nothing was committed");
-    assert!(!later.recent);
-    let soon = Version {
-        recent: true,
-        ..captured
-    };
-    assert!(!media_clock_matches(soon, later, i64::MAX));
-    assert!(media_clock_matches(later, later, i64::MAX));
+    let _clock = crate::test_clock::Clock::at(crate::now());
+    let _other_observers = f
+        .store
+        .packet_connections
+        .iter()
+        .skip(1)
+        .map(|slot| slot.lock().unwrap())
+        .collect::<Vec<_>>();
+    let counters = || runs(&f.store.packet_connections[0].lock().unwrap());
+    let before = counters();
+    let answer = f
+        .store
+        .try_current_packet_projection(
+            |c| {
+                f.derive(c)
+                    .map(|(value, scopes)| (value, scopes, crate::now() + 5))
+            },
+            |_, value, _, _| Ok(*value),
+        )
+        .unwrap();
+    assert_eq!(answer, 1);
+    assert_eq!(counters(), before.map(|n| n + 3));
 }

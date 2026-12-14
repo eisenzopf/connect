@@ -95,3 +95,83 @@ fn a_projected_guest_cannot_survive_the_installation_of_an_unrelated_roster() {
     assert!(routes.permit_of(&grant("host").participant).is_none());
     assert_eq!(routes.permit_of(&guest.participant).unwrap().epoch, 1);
 }
+
+/// Same one-Session sequence as Store's invitation_plan. This exercises
+/// ownership and correlation without constructing a Store or an SQL fixture.
+#[test]
+fn one_session_reinvite_rejects_the_old_reply_and_replays_without_another_decision() {
+    let mut routes = Session::new(8);
+    let mut owner = roster();
+    let guest = grant("first");
+    let target = Actor::member(guest.identity.clone());
+    let host = Actor::member(grant("host").identity);
+    owner
+        .open(
+            &mut routes,
+            &original("open"),
+            grant("host"),
+            vec![guest.clone(), grant("second"), grant("third")],
+        )
+        .unwrap();
+    let old = owner.pending_invitation(&target).unwrap();
+    owner
+        .reply(
+            &mut routes,
+            &original("accept"),
+            &target,
+            Some(0),
+            &old,
+            InvitationReply::Accept,
+        )
+        .unwrap();
+    owner
+        .leave(
+            &mut routes,
+            &original("leave"),
+            &target,
+            Some(1),
+            &guest.participant,
+        )
+        .unwrap();
+    assert!(routes.permit_of(&guest.participant).is_none());
+    let issue = original("reinvite");
+    let issued = owner
+        .invite(&mut routes, &issue, &host, Some(2), vec![guest.clone()])
+        .unwrap();
+    assert!(issued.decision().is_some());
+    assert_eq!(owner.revision(), 3);
+    assert_eq!(
+        owner
+            .invite(&mut routes, &issue, &host, Some(2), vec![guest.clone()])
+            .unwrap(),
+        Answer::Replay { revision: 3 }
+    );
+    assert!(owner
+        .reply(
+            &mut routes,
+            &original("stale"),
+            &target,
+            Some(3),
+            &old,
+            InvitationReply::Accept
+        )
+        .is_err());
+    assert_eq!(owner.revision(), 3);
+    assert!(routes.permit_of(&guest.participant).is_none());
+    let current = owner.pending_invitation(&target).unwrap();
+    owner
+        .reply(
+            &mut routes,
+            &original("accept-again"),
+            &target,
+            Some(3),
+            &current,
+            InvitationReply::Accept,
+        )
+        .unwrap();
+    assert_eq!(owner.revision(), 4);
+    assert_eq!(
+        routes.permit_of(&guest.participant).unwrap().epoch,
+        guest.epoch
+    );
+}

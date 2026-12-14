@@ -1,0 +1,229 @@
+//! Complete on the ordered worker. Only a lost commit result needs a
+//! second job. Never block the writer waiting for its own read.
+use super::*;
+use connect_durable::Done;
+use std::sync::{OnceLock, Weak};
+use tokio::runtime::Handle;
+
+type ResultReply = Result<Outcome, Refusal>;
+
+struct Receipt<P> {
+    runtime: Arc<Runtime>,
+    clock: Instant,
+    stamp: MembershipStamp,
+    slot: SlotRef,
+    /// A positive sequence proves COMMIT was possible. Keep the exact
+    /// owner refusal if precommit was attempted but denied.
+    precommit: Arc<OnceLock<Result<i64, Refusal>>>,
+    fact: Arc<Fact>,
+    publish: Option<P>,
+    reply: Option<oneshot::Sender<ResultReply>>,
+}
+
+// The request future only owns a receiver. Queue rejection, worker loss
+// and runtime shutdown cannot silently release a submitted command.
+impl<P> Receipt<P> {
+    fn sequence(&self) -> i64 {
+        self.precommit
+            .get()
+            .copied()
+            .and_then(Result::ok)
+            .unwrap_or(0)
+    }
+}
+
+impl<P> Drop for Receipt<P> {
+    fn drop(&mut self) {
+        if self.reply.is_some() {
+            let disposition = if self.sequence() == 0 {
+                MembershipWrite::RolledBack
+            } else {
+                MembershipWrite::Unknown
+            };
+            let _ = self
+                .runtime
+                .finish_membership(&self.stamp, tick(self.clock), disposition);
+        }
+    }
+}
+
+impl<P: FnOnce(SlotRef, Decision) + Send + 'static> Receipt<P> {
+    fn finish(mut self, disposition: MembershipWrite, outcome: ResultReply) {
+        let result = self
+            .runtime
+            .finish_membership(&self.stamp, tick(self.clock), disposition);
+        let Some(reply) = self.reply.take() else {
+            return;
+        };
+        let answer = match (outcome, result) {
+            (Ok(receipt), Ok(Some(decision))) => {
+                if let Some(publish) = self.publish.take() {
+                    publish(self.slot, decision);
+                }
+                Ok(receipt)
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            _ => Err(Refusal::Unavailable),
+        };
+        let _ = reply.send(answer);
+    }
+
+    fn committed(self, seq: i64, cost: Cost) {
+        if seq <= 0 || seq != self.sequence() {
+            self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
+            return;
+        }
+        let revision = self.fact.revision.unwrap_or_default() as u64;
+        self.finish(
+            MembershipWrite::Committed,
+            Ok(Outcome::Applied {
+                seq,
+                revision,
+                cost,
+            }),
+        );
+    }
+
+    fn observe(
+        self,
+        outcome: connect_durable::Result<Done<i64>>,
+        journal: Weak<Durable>,
+        handle: Handle,
+    ) {
+        match outcome {
+            Ok(done) => self.committed(done.value, done.cost),
+            Err(Storage::Storage | Storage::Closed) if self.sequence() > 0 => {
+                // This call runs on the dedicated writer thread. Retain a weak
+                // handle here so dropping the last Durable cannot join itself.
+                // A cancelled request does not cancel this bounded lookup.
+                handle.spawn(self.resolve(journal));
+            }
+            Err(error) => {
+                let refusal = match self.precommit.get() {
+                    Some(Err(refusal)) => *refusal,
+                    _ => match error {
+                        Storage::Forbidden(_) => Refusal::Forbidden,
+                        Storage::Conflict(_) => Refusal::Conflict,
+                        _ => Refusal::Unavailable,
+                    },
+                };
+                self.finish(MembershipWrite::RolledBack, Err(refusal));
+            }
+        }
+    }
+
+    async fn resolve(self, journal: Weak<Durable>) {
+        let seq = self.sequence();
+        let Some(journal) = journal.upgrade() else {
+            self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
+            return;
+        };
+        let expected = self.fact.clone();
+        let observed = journal
+            .read(move |read| {
+                let Phase::Immediate { mutation_id, .. } = &expected.phase else {
+                    return Err(Storage::Storage);
+                };
+                let Some(entry) =
+                    read.session_original(expected.tenant_k, expected.actor_k, mutation_id)?
+                else {
+                    return Ok(false);
+                };
+                // Includes canonical body, digest, scope, occurrence and every
+                // recipient epoch. Readers order a fact's deliveries by key.
+                if entry.seq != seq || entry.fact != *expected {
+                    return Err(Storage::Storage);
+                }
+                Ok(true)
+            })
+            .await;
+        match observed {
+            // The failed write supplied no meter receipt. Report the actual
+            // recovery read cost only, never a synthetic successful write.
+            Ok(done) if done.value => self.committed(seq, done.cost),
+            Ok(_) => self.finish(MembershipWrite::RolledBack, Err(Refusal::Unavailable)),
+            Err(_) => self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable)),
+        }
+    }
+}
+
+pub(super) async fn submit(
+    writer: &Writer,
+    slot: SlotRef,
+    stamp: MembershipStamp,
+    mut fact: Fact,
+    current: impl FnOnce() -> bool + Send + 'static,
+    publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
+) -> ResultReply {
+    let (reply, wait) = oneshot::channel();
+    fact.deliveries
+        .sort_unstable_by_key(|delivery| delivery.recipient_k);
+    let fact = Arc::new(fact);
+    let precommit = Arc::new(OnceLock::new());
+    let clock = writer.clock;
+    let owner = writer.runtime.clone();
+    let receipt = Receipt {
+        runtime: owner.clone(),
+        clock,
+        stamp: stamp.clone(),
+        slot,
+        precommit: precommit.clone(),
+        fact: fact.clone(),
+        publish: Some(publish),
+        reply: Some(reply),
+    };
+    let journal = Arc::downgrade(&writer.journal);
+    let handle = Handle::try_current().map_err(|_| Refusal::Unavailable)?;
+    writer
+        .journal
+        .try_write_observed(
+            move |tx| {
+                let appended = tx.append_session_facts(std::slice::from_ref(fact.as_ref()))?;
+                let seq = appended.first().copied().ok_or(Storage::Storage)?;
+                // Both INSERTs are still reversible at this point.
+                let authorized = current();
+                let gate = owner
+                    .precommit_membership(&stamp, tick(clock), authorized)
+                    .map(|_| seq);
+                precommit.set(gate).map_err(|_| Storage::Storage)?;
+                gate.map_err(|_| Storage::Forbidden("withdrawn membership"))
+            },
+            move |outcome| receipt.observe(outcome, journal, handle),
+        )
+        .map_err(|_| Refusal::Unavailable)?;
+    wait.await.map_err(|_| Refusal::Unavailable)?
+}
+
+/// Feed an uncertain completion to the production resolver after an actual
+/// append or rollback. A zero sequence models a job never admitted to COMMIT.
+#[cfg(test)]
+pub(super) async fn lost_result(
+    writer: &Writer,
+    slot: SlotRef,
+    stamp: MembershipStamp,
+    fact: Fact,
+    sequence: i64,
+    publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
+) -> ResultReply {
+    let (reply, wait) = oneshot::channel();
+    let receipt = Receipt {
+        runtime: writer.runtime.clone(),
+        clock: writer.clock,
+        stamp,
+        slot,
+        precommit: Arc::new(if sequence > 0 {
+            OnceLock::from(Ok(sequence))
+        } else {
+            OnceLock::new()
+        }),
+        fact: Arc::new(fact),
+        publish: Some(publish),
+        reply: Some(reply),
+    };
+    receipt.observe(
+        Err(Storage::Storage),
+        Arc::downgrade(&writer.journal),
+        Handle::current(),
+    );
+    wait.await.map_err(|_| Refusal::Unavailable)?
+}

@@ -83,6 +83,8 @@ fn one_writer_module_per_table() {
         ("durable_operation_purges", "operations.rs"),
         ("durable_tenant_purges", "operations.rs"),
         ("durable_journal_periods", "journal.rs"),
+        ("durable_journal_facts", "session_journal.rs"),
+        ("durable_journal_deliveries", "session_journal.rs"),
         ("durable_tenant_period_totals", "journal.rs"),
         ("durable_external_effects", "external_effects.rs"),
         ("durable_call_answers", "call_records.rs"),
@@ -141,6 +143,9 @@ fn one_writer_module_per_table() {
         // rows anywhere, and no DELETE outside retention and purge.
         for verb in [
             "UPDATE durable_journal_events",
+            "UPDATE durable_journal_facts",
+            "DELETE FROM durable_journal_facts",
+            "DELETE FROM durable_journal_deliveries ",
             "UPDATE durable_journal_deliveries",
             "UPDATE durable_call_answers",
             "UPDATE durable_call_ends",

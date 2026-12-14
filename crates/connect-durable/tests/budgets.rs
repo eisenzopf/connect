@@ -151,7 +151,7 @@ async fn replace_is_four_statements() {
 async fn every_write_has_a_measured_budget() {
     let durable = open(&db("budget-writes"));
     let fx = fixture(&durable).await;
-    let audience = principals(&durable, fx, "viewer", 256).await;
+    let audience = principals(&durable, fx, "viewer", 4096).await;
     let members = principals(&durable, fx, "member", 3).await;
     // Warm every statement once.
     for round in 0..3u32 {
@@ -280,13 +280,16 @@ async fn every_write_has_a_measured_budget() {
             exact("operation.reconcile", c, 1, steps::RECONCILE);
         }
 
-        // Journal facts at 1, 16 and 256 recipients.
+        // Cross the former 256-row split and include the full audience.
         for (n, ceiling) in [
             (1usize, steps::APPEND_1),
             (16, steps::APPEND_16),
             (256, steps::APPEND_256),
+            (257, steps::APPEND_256 + 24),
+            (4096, steps::APPEND_256 * 16),
         ] {
             let who = audience[..n].to_vec();
+            let start = std::time::Instant::now();
             let (_, c) = cost(&durable, move |tx| {
                 let r: Vec<Recipient> = who
                     .iter()
@@ -300,6 +303,10 @@ async fn every_write_has_a_measured_budget() {
             })
             .await;
             if last {
+                println!(
+                    "journal.append_{n} elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
                 exact(&format!("journal.append_{n}"), c, 2, ceiling);
             }
         }
@@ -426,8 +433,8 @@ async fn period_close_and_drop_budget() {
     report("period.close (1 tenant)", close.cost);
     assert_eq!(close.tenant_rows, 1);
     // One totals row, the catalog UPDATE, the next period's two tables and
-    // index, its catalog row: no scan of the period.
-    assert_eq!(close.cost.data_statements(), 6, "{:?}", close.cost);
+    // inline index, its catalog row: no scan of the period.
+    assert_eq!(close.cost.data_statements(), 5, "{:?}", close.cost);
     assert!(
         close.cost.vm_steps <= steps::PERIOD_CLOSE,
         "{:?}",

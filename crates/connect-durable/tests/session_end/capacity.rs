@@ -9,18 +9,23 @@ impl TransitionCapacity for One {
         &self,
         c: &Connection,
         op: OpKey,
+        accepted_revision: u64,
         subject: &OperationSource,
         receipts: i64,
     ) -> Result<()> {
         assert!(!c.is_autocommit());
         assert_eq!(subject, &source());
+        assert!(accepted_revision > 0);
         if receipts != 1 {
             return Err(Error::Busy);
         }
         assert!(self.0.lock().unwrap().replace(op).is_none());
         Ok(())
     }
-    fn reserve_offer(&self, _: &Connection, _: OpKey, _: u16, _: i64) -> Result<()> {
+    fn reserve_offer(&self, _: &Connection, _: OpKey, _: u64, _: u16, _: i64) -> Result<()> {
+        unreachable!()
+    }
+    fn reserve_replace(&self, _: &Connection, _: OpKey, _: u64, _: u16, _: i64) -> Result<()> {
         unreachable!()
     }
     fn retiring(&self, _: &OperationRecord, _: usize) -> Result<()> {

@@ -89,6 +89,7 @@ fn reinvitation_replaces_only_the_named_slots_even_after_original_replay_evictio
             grant("zoe", 1),
             grant("carol", 3),
             grant("dave", 4),
+            grant("amy", 1),
         ],
     ));
     applied(m.reject(&mut s, &orig("reject"), &a("device-owner"), Some(0), "busy"));
@@ -98,51 +99,73 @@ fn reinvitation_replaces_only_the_named_slots_even_after_original_replay_evictio
         manage_sessions: true,
         ..a("zoe")
     };
-    applied(m.invite(
+    // Inviting permits cancellation but has no additional-issue row.
+    assert_eq!(
+        m.invite(
+            &mut s,
+            &orig("too-soon"),
+            &manager,
+            Some(3),
+            vec![grant("carol", 4), bob.clone()],
+        ),
+        Err(Refusal::WrongState)
+    );
+    assert_eq!(m.revision(), 3);
+    applied(m.accept(&mut s, &orig("active"), &a("amy"), Some(3)));
+    let answer = applied(m.invite(
         &mut s,
         &orig("second"),
         &manager,
-        Some(3),
+        Some(4),
         vec![grant("carol", 4), bob],
     ));
     assert_eq!(m.replay(&orig("first"), &a("alice")), Ok(None));
-    let answer = applied(m.cancel(
-        &mut s,
-        &orig("cancel"),
-        &a("alice"),
-        Some(4),
-        cancel(&p("alice"), "withdrawn"),
-    ));
     let intent = answer.intent.unwrap();
     assert_eq!(
         intent.audience,
-        ["alice", "carol", "device-owner", "zoe"].map(ident)
+        ["alice", "amy", "carol", "device-owner", "zoe"].map(ident)
     );
-    let Fact::Cancelled { invitations, .. } = intent.fact else {
-        panic!("expected cancellation")
-    };
-    let actual: Vec<_> = invitations
-        .pending()
-        .map(|(to, source)| {
-            (
-                to.participant.as_str(),
+    assert_eq!(
+        m.cancel(
+            &mut s,
+            &orig("cancel"),
+            &a("alice"),
+            Some(5),
+            cancel(&p("alice"), "withdrawn"),
+        ),
+        Err(Refusal::WrongState)
+    );
+    let mut actual: Vec<_> = m
+        .presences()
+        .filter_map(|(participant, to)| {
+            let source = to.invitation.as_deref()?;
+            Some((
+                participant.as_str(),
                 to.identity.as_str(),
                 to.epoch,
                 source.original.as_str(),
                 source.issuer.as_str(),
                 source.revision,
-            )
+            ))
         })
         .collect();
+    actual.sort_unstable();
     assert_eq!(
         actual,
         [
-            ("bob", "device-owner", 2, "second", "zoe", 4),
-            ("carol", "carol", 4, "second", "zoe", 4),
+            ("bob", "device-owner", 2, "second", "zoe", 5),
+            ("carol", "carol", 4, "second", "zoe", 5),
             ("zoe", "zoe", 1, "first", "alice", 0),
         ]
     );
-    assert_eq!(answer.releases.len(), 4);
+    let EndDispatch::Join { ticket, .. } = m
+        .begin_end(&mut s, &orig("end"), &a("alice"), Some(5), 0, "done")
+        .unwrap()
+    else {
+        panic!("active session must join before release")
+    };
+    let ended = applied(m.end_joined(&mut s, &ticket, true));
+    assert_eq!(ended.releases.len(), 5);
     assert!(m.presences().all(|(_, p)| p.invitation.is_none()));
 }
 

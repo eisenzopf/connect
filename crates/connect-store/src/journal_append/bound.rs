@@ -42,24 +42,39 @@ pub(super) fn statement(rows: usize) -> Result<String> {
 const ROWS_OVERHEAD: usize = 10 + SKIP_PRESENT.len() + RETURNING.len();
 
 pub(super) fn append(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
-    let mut written = 0;
-    for batch in rows.chunks(JOURNAL_WRITE_BATCH) {
-        let sql = statement(batch.len())?;
+    // Normal deliveries use nine scalar parameters per row. Pack oversized
+    // batches into a single parameter so the bundled SQLite variable limit
+    // cannot force more writes. Keep the same guards, ordering and conflict
+    // semantics as the scalar path.
+    if rows.len() > 2048 {
+        let (destination, _) = APPEND_SQL.split_once('\n').ok_or_else(Error::storage)?;
+        let sql = format!(
+            "{destination}
+             SELECT value->>'id', value->>'recipient', value->>'conversation_id', value->>'kind',
+                    NULL, NULL, NULL, NULL, NULL, value->>'recipient_participant_id',
+                    value->>'recipient_epoch', CAST(strftime('%s','now') AS INTEGER),
+                    value->>'resource_revision', value->>'source_json', value->>'data_json'
+             FROM json_each(?1) WHERE true ORDER BY key{SKIP_PRESENT}{RETURNING}"
+        );
         let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
-        let values = batch.iter().flat_map(|row| -> [&dyn ToSql; 9] {
-            [
-                &row.id,
-                &row.recipient,
-                &row.conversation_id,
-                &row.kind,
-                &row.recipient_participant_id,
-                &row.recipient_epoch,
-                &row.resource_revision,
-                &row.source_json,
-                &row.data_json,
-            ]
-        });
-        written += insert_batch(&mut insert, params_from_iter(values), batch.len(), true)?;
+        let envelope = serde_json::to_string(rows).map_err(|_| Error::storage())?;
+        return insert_batch(&mut insert, [envelope], rows.len(), true);
     }
-    Ok(written)
+    let batch = rows;
+    let sql = statement(batch.len())?;
+    let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    let values = batch.iter().flat_map(|row| -> [&dyn ToSql; 9] {
+        [
+            &row.id,
+            &row.recipient,
+            &row.conversation_id,
+            &row.kind,
+            &row.recipient_participant_id,
+            &row.recipient_epoch,
+            &row.resource_revision,
+            &row.source_json,
+            &row.data_json,
+        ]
+    });
+    insert_batch(&mut insert, params_from_iter(values), batch.len(), true)
 }

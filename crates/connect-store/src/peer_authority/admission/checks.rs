@@ -2,17 +2,7 @@
 use super::*;
 
 fn device(c: &Connection, meta: &CredentialMetadata, d: &PeerDeviceClaim) -> Result<()> {
-    let key = [
-        &d.id,
-        &meta.actor.identity_id,
-        &meta.tenant_id,
-        &d.kind,
-        &d.platform,
-    ]
-    .map(|part| part.as_str());
-    let valid: bool = crate::authority_facts::read(c, "device", &key, || {
-        c.query_row_cached("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)", params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())
-    })?;
+    let valid: bool = c.query_row_cached("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)", params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())?;
     if valid {
         Ok(())
     } else {
@@ -38,6 +28,8 @@ pub(crate) fn checked(
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
     let checked = checked_for_admission(store, c, req, false, None, false)?;
+    // A direct authority check must also reject a still-pending invitation.
+    crate::session_invitations::cancellations::admission(c, &req.command)?;
     Ok((
         checked.metadata,
         checked.key,
@@ -80,24 +72,15 @@ pub(super) fn checked_for_admission(
             meta.tenant_id.clone(),
             meta.installation_id.clone(),
         ));
-        let key = if session_offer {
-            crate::peer_credentials::session_offer_key(
-                c,
-                &meta,
-                &req.device,
-                &req.key_id,
-                &req.algorithm,
-            )?
-        } else {
-            device(c, &meta, &req.device)?;
-            crate::peer_credentials::peer_signing_key(
-                c,
-                credential,
-                &meta.tenant_id,
-                &req.key_id,
-                &req.algorithm,
-            )?
-        };
+        // The same key lookup proves the signed Device's identity, type,
+        // platform, tenant and enrollment binding for every command.
+        let key = crate::peer_credentials::signed_device_key(
+            c,
+            &meta,
+            &req.device,
+            &req.key_id,
+            &req.algorithm,
+        )?;
         if key.identity_id != meta.actor.identity_id || key.device_id != req.device.id {
             return Err(Error::forbidden());
         }

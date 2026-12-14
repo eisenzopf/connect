@@ -25,7 +25,9 @@ impl Session {
         if conversation.is_empty() || conversation.len() > crate::ids::MAX_ID_BYTES {
             return Err(MoveError::InvalidRequest);
         }
-        if self.ended || self.membership_claimed
+        if self.ended
+            || self.membership_claimed
+            || self.roster.is_some()
             || self
                 .conversation()
                 .is_some_and(|current| current != conversation)

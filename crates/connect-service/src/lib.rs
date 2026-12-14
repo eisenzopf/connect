@@ -16,20 +16,20 @@ use std::sync::Arc;
 
 mod authenticated_operations;
 mod authentication;
-mod store_commits;
-mod idle_policy;
 mod back_reference;
 mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
 mod heap_diagnostics;
+mod idle_policy;
 mod record_context;
 mod runtime_retention;
+mod store_commits;
 pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
 mod canonical;
 mod canonical_assurance;
 mod canonical_capability_delivery;
-mod canonical_delivery_wait;
 mod canonical_conversations;
+mod canonical_delivery_wait;
 mod canonical_enrollment;
 mod canonical_http;
 mod canonical_media;
@@ -76,21 +76,23 @@ pub(crate) mod orchestration_owner;
 #[allow(dead_code)]
 mod session_runtime;
 #[cfg(feature = "test-support")]
-pub use session_runtime::offer_journal::catalog_probe::CatalogAckProbe;
-#[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
+#[cfg(feature = "test-support")]
+pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
 pub use connect_orchestration::compiler::MODEL_YAML;
 pub use connect_session_runtime::RuntimeModel;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
 pub use session_runtime::durable_open::durable_installation_for_backup;
+#[cfg(feature = "test-support")]
+pub use session_runtime::offer_journal::catalog_probe::CatalogAckProbe;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
 mod canonical_subscriptions;
-#[cfg(feature = "test-support")]
-pub mod session_update_pilot;
 mod canonical_transitions;
 mod peer_authority;
+#[cfg(feature = "test-support")]
+pub mod session_update_pilot;
 pub use peer_authority::StorePeerAuthority;
 mod identity_access;
 mod incoming_contacts;
@@ -339,7 +341,13 @@ impl Service {
     pub fn canonical_session_metadata_for_test(
         &self,
         session_id: &str,
-    ) -> Result<Arc<rvoip_core::staged_streams::metadata_release::ReleaseRwLock<rvoip_core::session::Session>>> {
+    ) -> Result<
+        Arc<
+            rvoip_core::staged_streams::metadata_release::ReleaseRwLock<
+                rvoip_core::session::Session,
+            >,
+        >,
+    > {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         let session = runtime
             .core
@@ -1174,7 +1182,8 @@ impl Service {
     /// A completed Session end returns its SessionControl result. An
     /// unresolved end returns the original DurableOperation for observation.
     pub async fn execute(&self, credential_id: String, operation: Operation) -> Result<Outcome> {
-        self.execute_with_expiry(credential_id, operation, None).await
+        self.execute_with_expiry(credential_id, operation, None)
+            .await
     }
 
     /// Register the wake hint before journal catch-up. Only a committed journal
@@ -1362,73 +1371,76 @@ impl Service {
         envelope: UctpEnvelope,
     ) -> crate::back_reference::Work<'a, std::result::Result<UctpEnvelope, ApplicationError>> {
         Box::pin(async move {
-        let result = if envelope.v != rvoip_uctp::UCTP_ENVELOPE_VERSION
-            || envelope.msg_type != MessageType::Unknown(REQUEST_TYPE.into())
-        {
-            Err(Error::new(
-                "invalid-request",
-                "Invalid application envelope",
-            ))
-        } else {
-            match envelope.decode_payload::<Request>() {
-                Ok(request)
-                    if request.profile == PROFILE
-                        && connect_protocol::application_api::response_kind(&request.operation)
+            let result = if envelope.v != rvoip_uctp::UCTP_ENVELOPE_VERSION
+                || envelope.msg_type != MessageType::Unknown(REQUEST_TYPE.into())
+            {
+                Err(Error::new(
+                    "invalid-request",
+                    "Invalid application envelope",
+                ))
+            } else {
+                match envelope.decode_payload::<Request>() {
+                    Ok(request)
+                        if request.profile == PROFILE
+                            && connect_protocol::application_api::response_kind(
+                                &request.operation,
+                            )
                             .is_none() =>
-                {
-                    Err(Error::new(
-                        "unsupported-command",
-                        "Use the canonical command API",
-                    ))
-                }
-                Ok(request)
-                    if request.profile == PROFILE
-                        && (envelope.cid.is_none()
-                            || envelope.cid.as_deref() == request.operation.conversation_id()) =>
-                {
-                    let operation = request.operation;
-                    let exchange_ref = diagnostic_ref(&envelope.id);
-                    let logical_ref = operation.request_id().map(diagnostic_ref);
-                    let credential_ref = diagnostic_ref(&context.principal.subject);
-                    let execution =
-                        self.execute_authenticated(context.principal, operation.clone());
-                    let waiting = matches!(
-                        operation,
-                        Operation::Inbox { .. }
-                            | Operation::ConversationEvents { .. }
-                            | Operation::SessionObservations { .. }
-                    ) || matches!(&operation, Operation::Task { request } if request.command.wait_ms().is_some());
-                    let result = if waiting {
-                        tokio::select! {
-                            result = execution => result,
-                            _ = context.closed.cancelled() => Err(Error::new("cancelled", "Physical peer closed; resume from the durable cursor")),
-                        }
-                    } else {
-                        execution.await
-                    };
-                    #[cfg(feature = "test-support")]
-                    if result.is_ok() {
-                        if let Some(id) = operation.request_id() {
-                            connect_store::fault_point("before-ack", id);
-                        }
+                    {
+                        Err(Error::new(
+                            "unsupported-command",
+                            "Use the canonical command API",
+                        ))
                     }
-                    tracing::info!(target:"connect_server::operations",operation=operation.name(),exchange_ref,logical_ref,credential_ref,status=result.as_ref().err().map_or("ok",|e|e.code.as_str()),"application operation completed");
-                    result
+                    Ok(request)
+                        if request.profile == PROFILE
+                            && (envelope.cid.is_none()
+                                || envelope.cid.as_deref()
+                                    == request.operation.conversation_id()) =>
+                    {
+                        let operation = request.operation;
+                        let exchange_ref = diagnostic_ref(&envelope.id);
+                        let logical_ref = operation.request_id().map(diagnostic_ref);
+                        let credential_ref = diagnostic_ref(&context.principal.subject);
+                        let execution =
+                            self.execute_authenticated(context.principal, operation.clone());
+                        let waiting = matches!(
+                            operation,
+                            Operation::Inbox { .. }
+                                | Operation::ConversationEvents { .. }
+                                | Operation::SessionObservations { .. }
+                        ) || matches!(&operation, Operation::Task { request } if request.command.wait_ms().is_some());
+                        let result = if waiting {
+                            tokio::select! {
+                                result = execution => result,
+                                _ = context.closed.cancelled() => Err(Error::new("cancelled", "Physical peer closed; resume from the durable cursor")),
+                            }
+                        } else {
+                            execution.await
+                        };
+                        #[cfg(feature = "test-support")]
+                        if result.is_ok() {
+                            if let Some(id) = operation.request_id() {
+                                connect_store::fault_point("before-ack", id);
+                            }
+                        }
+                        tracing::info!(target:"connect_server::operations",operation=operation.name(),exchange_ref,logical_ref,credential_ref,status=result.as_ref().err().map_or("ok",|e|e.code.as_str()),"application operation completed");
+                        result
+                    }
+                    _ => Err(Error::new("invalid-request", "Invalid application request")),
                 }
-                _ => Err(Error::new("invalid-request", "Invalid application request")),
-            }
-        };
-        let mut response = UctpEnvelope::new(
-            MessageType::Unknown(RESULT_TYPE.into()),
-            serde_json::to_value(Response {
-                profile: PROFILE.into(),
-                result,
-            })
-            .map_err(|_| ApplicationError::new(500, "response-encoding"))?,
-        );
-        response.cid = envelope.cid;
-        Ok(response)
-    })
+            };
+            let mut response = UctpEnvelope::new(
+                MessageType::Unknown(RESULT_TYPE.into()),
+                serde_json::to_value(Response {
+                    profile: PROFILE.into(),
+                    result,
+                })
+                .map_err(|_| ApplicationError::new(500, "response-encoding"))?,
+            );
+            response.cid = envelope.cid;
+            Ok(response)
+        })
     }
 }
 #[async_trait]

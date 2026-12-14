@@ -1,7 +1,7 @@
 //! Exact candidate stop notifications on coordinated Store writes.
 use super::*;
 mod credential;
-pub(crate) use credential::signed_metadata_change;
+
 mod private;
 
 pub(super) const CHANGE: &str = "connect_store_established_route_change_v1";
@@ -16,6 +16,7 @@ const MAX_CHANGES: usize = 16_384;
 /// tuple through the same callback, only when entering a native profile.
 /// AFTER avoids phantom changes on ignored inserts or upserts.
 pub(crate) fn install_endpoint_triggers(connection: &Connection) -> Result<()> {
+    credential::install_signed_metadata(connection)?;
     let verified =
         "NEW.verification_state='verified' AND NEW.transport IN ('quic','webtransport','webrtc')";
     let stage =
@@ -82,8 +83,11 @@ impl State {
                                 .is_some_and(|r| r.session_owners.is_empty())
                         {
                             let enrolled = relation == "owner-session"
-                                && state.slot.lock().is_ok_and(|slot| slot.owner.as_ref()
-                                    .is_some_and(|o| o.memberships.installed()));
+                                && state.slot.lock().is_ok_and(|slot| {
+                                    slot.owner
+                                        .as_ref()
+                                        .is_some_and(|o| o.memberships.installed())
+                                });
                             if !enrolled {
                                 return Ok(1);
                             }
@@ -164,19 +168,18 @@ impl State {
             return true;
         }
         let slot = &mut *slot;
-        // The next ordered writer must see this commit's journal and all
-        // changes to the tasks and authority rows that own legacy promises.
-        // SQLite still holds the writer lock. A failed commit only forces
-        // a fresh read, never publication of the uncommitted lower total.
+        // The ordered worker may resume as soon as SQLite releases the
+        // writer lock, before this Store unit reports its notifications.
         if let Some(owner) = &slot.owner {
-            owner.facts().session_budget().invalidate();
+            owner.facts().session_budget().preempt();
+        } else if slot.state_change.is_some() {
+            // Change::begin covers this guard's first unowned commit.
+            // A worker may have drawn new permits after that transaction.
+            crate::authority_facts::unowned_commit();
         }
         if slot.state_change.is_none() {
             // Before the new state can be seen, not after.
-            slot.state_change = Some(crate::authority_facts::Change::begin(
-                slot.owner.clone(),
-                crate::authority_facts::Kind::State,
-            ));
+            slot.state_change = Some(crate::authority_facts::Change::begin(slot.owner.clone()));
         }
         slot.pending_changes.commit(&mut slot.committed_changes);
         let mut changes = std::mem::take(&mut slot.established_changes);

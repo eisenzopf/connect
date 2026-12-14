@@ -30,10 +30,10 @@ fn owner(c: &Connection, cid: &str, sid: &str) -> Result<String> {
     crate::audience::source_owner(c, cid, ContentKind::Session, sid)?.ok_or_else(Error::forbidden)
 }
 pub(crate) fn manager(c: &Connection, actor: &Actor, r: &Request) -> Result<()> {
-    if owner(c, &r.conversation_id, &r.session_id)? == actor.identity_id
-        || actor.permits("session.manage")
-        || actor.permits("admin")
-    {
+    require_manager(actor, &owner(c, &r.conversation_id, &r.session_id)?)
+}
+fn require_manager(actor: &Actor, owner: &str) -> Result<()> {
+    if owner == actor.identity_id || actor.permits("session.manage") || actor.permits("admin") {
         Ok(())
     } else {
         Err(Error::forbidden())
@@ -45,13 +45,17 @@ fn own(
     r: &Request,
 ) -> Result<connect_protocol::membership::MemberView> {
     let own = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true)?;
+    check_issuer(r, &own)?;
+    Ok(own)
+}
+fn check_issuer(r: &Request, own: &connect_protocol::membership::MemberView) -> Result<()> {
     if r.by_participant
         .as_ref()
         .is_some_and(|by| by != &own.participant_id)
     {
         return Err(Error::forbidden());
     }
-    Ok(own)
+    Ok(())
 }
 fn appearance(c: &Connection, r: &Request, pid: &str, epoch: u64) -> Result<Option<String>> {
     c.query_row("SELECT state FROM session_participants WHERE session_id=?1 AND conversation_id=?2 AND participant_id=?3 AND membership_epoch=?4",params![r.session_id,r.conversation_id,pid,epoch],|row|row.get(0)).optional().map_err(|_|Error::storage())
@@ -92,47 +96,38 @@ pub(crate) fn admit(
             return Ok((scope.targets, None));
         }
     }
-    let own = own(c, actor, r)?;
-    let conversation = crate::conversations::authorized_conversation(c, actor, &r.conversation_id)?;
     // Recover the original local receipt before revalidating a new topology.
     // The common engine subsequently checks the normalized intent digest.
     if let Some(saved) = saved {
+        own(c, actor, r)?;
         crate::operations::receipts::check_receipt_authority(c, actor, &saved, None)?;
         if saved.conversation_id.as_deref() != Some(r.conversation_id.as_str()) {
             return Err(Error::forbidden());
         }
         return Ok((saved.resources, None));
     }
-    if conversation.closed {
-        return Err(Error::forbidden());
-    }
+    let (own, original_owner) =
+        crate::audience::session_issuer(c, actor, &r.conversation_id, &r.session_id)?;
+    check_issuer(r, &own)?;
     provider_role_supported(c, r)?;
-    let exists: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
-            [&r.session_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?;
     let mut identities = BTreeSet::from([actor.identity_id.clone()]);
     let mut issue = None;
-    if exists {
-        crate::sessions::get(c, &r.conversation_id, &r.session_id)?;
-        crate::audience::require_original(
-            c,
-            actor,
-            &r.conversation_id,
-            ContentKind::Session,
-            &r.session_id,
-        )?;
-        identities.insert(owner(c, &r.conversation_id, &r.session_id)?);
+    let exists = original_owner.is_some();
+    if let Some(owner) = &original_owner {
+        identities.insert(owner.clone());
     } else if !matches!(r.action, Action::Invite { .. }) {
         return Err(Error::forbidden());
     }
+    let check_manager = || {
+        require_manager(
+            actor,
+            original_owner.as_deref().ok_or_else(Error::forbidden)?,
+        )
+    };
     match &r.action {
         Action::Invite { participants, .. } => {
             if exists {
-                manager(c, actor, r)?;
+                check_manager()?;
                 if participants.is_empty() {
                     return Err(Error::new(
                         "invalid-request",
@@ -152,6 +147,7 @@ pub(crate) fn admit(
                     request: r.clone(),
                     issuer: own,
                     targets,
+                    new: !exists,
                 });
             }
         }
@@ -166,14 +162,14 @@ pub(crate) fn admit(
             if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
                 != Some("present")
             {
-                manager(c, actor, r)?;
+                check_manager()?;
             }
         }
         Action::Cancel { .. } | Action::Role { .. } | Action::Renegotiate { .. } => {
-            manager(c, actor, r)?
+            check_manager()?
         }
         Action::Leave { participant_id } if participant_id != &own.participant_id => {
-            manager(c, actor, r)?
+            check_manager()?
         }
         _ => (),
     }
@@ -337,13 +333,25 @@ fn apply_checked(
     r: &Request,
     store: &Store,
     own: connect_protocol::membership::MemberView,
-    targets: Option<Vec<connect_protocol::membership::MemberView>>,
+    invitation: Option<(Vec<connect_protocol::membership::MemberView>, bool)>,
     publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
 ) -> Result<Outcome> {
-    let current = view(c, &r.conversation_id, &r.session_id);
-    let new = matches!(&current,Err(error) if error.code=="forbidden")
-        && matches!(r.action, Action::Invite { .. });
-    let old = if new { None } else { Some(current?) };
+    // A fresh member invitation is consumed in its admitting transaction.
+    // Its exact global Session absence was checked with its issuer above.
+    let old = match &invitation {
+        Some((_, true)) if !c.is_autocommit() => None,
+        Some((_, false)) => Some(view(c, &r.conversation_id, &r.session_id)?),
+        _ => match view(c, &r.conversation_id, &r.session_id) {
+            Err(error)
+                if error.code == "forbidden" && matches!(r.action, Action::Invite { .. }) =>
+            {
+                None
+            }
+            other => Some(other?),
+        },
+    };
+    let new = old.is_none();
+    let targets = invitation.map(|(targets, _)| targets);
     if let Some(old) = &old {
         check_revision(r, old)?;
     } else if r.expected_revision.is_some() {
@@ -376,7 +384,10 @@ fn apply_checked(
                 return Err(conflict());
             }
             *publication = crate::session_invitations::cancellations::freeze(
-                c, r, &own, store.limits.participants,
+                c,
+                r,
+                &own,
+                store.limits.participants,
             )?;
             let changed=c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state='invited'",[&r.session_id]).map_err(|_|Error::storage())?;
             if changed == 0 {

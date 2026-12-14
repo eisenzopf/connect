@@ -694,6 +694,33 @@ impl Observers {
         }
     }
 
+    /// The background custodian waits for an actual guard release. A
+    /// concurrent closer or fresh live scope owns its own next transition.
+    /// Never queue for a slot under the state lock or another slot.
+    pub(crate) fn finish_retiring(&self) -> Result<()> {
+        loop {
+            match self.reap() {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) if error.code == "authority-busy" => {}
+                Err(error) => return Err(error),
+            }
+            let state = self
+                .0
+                .ownership
+                .state
+                .lock()
+                .map_err(|_| Error::storage())?;
+            if !matches!(state.phase, Phase::Retiring { closing: false, .. }) {
+                return Ok(());
+            }
+            drop(state);
+            for slot in &self.0.slots {
+                drop(slot.lock().map_err(|_| Error::storage())?);
+            }
+        }
+    }
+
     /// Only an existing owned blocking custodian or trusted physical admission
     /// may call this. Scope/query Drop only marks retirement, never closes SQLite.
     pub(crate) fn reap(&self) -> Result<bool> {

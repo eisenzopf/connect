@@ -2,6 +2,7 @@
 use super::*;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
+mod lifecycle;
 mod runtime;
 
 struct Fixture {
@@ -419,7 +420,8 @@ fn one_append_runs_one_statement() {
         c.trace(Some(traced));
         let result = crate::conversations::insert_event(&c, &f.ids[1], &f.cid, kind, None);
         c.trace(None);
-        crate::authority_facts::footprint::watch(&mut c);
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::watch(&mut c);
         result.unwrap();
         let lines = TRACED.with(|t| t.borrow().clone());
         let statements = lines

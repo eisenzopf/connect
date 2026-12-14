@@ -31,7 +31,9 @@ mod routes;
 mod session;
 mod slab;
 
-pub use directory::{ResidentCursor, Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef};
+pub use directory::{
+    ResidentCursor, Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef, WithdrawalStamp,
+};
 pub use host::{route, Dispatch, Host, Lane};
 pub use ids::{ConnectionId, InvalidId, OriginalId, ParticipantId, SessionId, TenantId, TrackId};
 pub use model::{ModelMismatch, RuntimeModel};

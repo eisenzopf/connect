@@ -1,7 +1,9 @@
 //! Original native control ownership, bounded by the existing runtime capacity.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+mod completions;
 mod resume;
+pub(crate) use completions::Work;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,7 @@ struct Jobs {
 pub(super) struct Polls {
     jobs: Mutex<Jobs>,
     available: Arc<Notify>,
+    completed: Arc<Notify>,
     failed: AtomicBool,
 }
 impl Polls {
@@ -237,17 +240,6 @@ impl Runtime {
             Poll::Pending => Err(Error::storage()),
         }
     }
-    /// Every admission site shares this set. A different peer may collect
-    /// a failed custodian before shutdown can observe it. Never acknowledge
-    /// that attempted retirement or erase the failed drain.
-    pub(crate) fn reap_control_work(&self, work: &mut tokio::task::JoinSet<()>) {
-        while let Some(result) = work.try_join_next() {
-            if result.is_err() {
-                self.retirement_failed.store(true, Ordering::Release);
-            }
-        }
-    }
-
     pub(crate) fn spawn_native_control(
         self: &Arc<Self>,
         worker: impl Future<Output = ()> + Send + 'static,
@@ -267,21 +259,6 @@ impl Runtime {
             }
         });
         Ok(())
-    }
-    pub(crate) fn reap_control_polls(&self) {
-        if let Ok(mut jobs) = self.control_polls.jobs.try_lock() {
-            self.control_polls.reap(&mut jobs);
-        }
-        // The periodic custodian must also join completed outer controls.
-        // Reaping only at the next submission retains the final batch forever
-        // in an otherwise idle runtime. Pending controls keep their original
-        // custody; neither observation nor cleanup may cancel or replace them.
-        if let Ok(mut work) = self.work.try_lock() {
-            self.reap_control_work(&mut work);
-        }
-        if self.control_polls.failed.load(Ordering::Acquire) {
-            self.retirement_failed.store(true, Ordering::Release);
-        }
     }
     /// Call after original async control owners have joined or been cancelled.
     /// A timeout is a failed drain, not permission to abandon a running poll.

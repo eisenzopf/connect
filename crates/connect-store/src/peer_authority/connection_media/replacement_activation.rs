@@ -10,8 +10,8 @@ pub struct NativeReplacementActivation {
     origin: Arc<NativeMediaOrigin>,
     target: PeerConnectionProjection,
     pub(super) original: crate::NativeReplacementOrigin,
-    // Exact pending-phase namespace; no authority reader or runtime owner.
-    pub(super) metadata: snapshot::MetadataToken,
+    #[cfg(test)]
+    pub(super) derivations: std::sync::atomic::AtomicU64,
 }
 impl std::fmt::Debug for NativeReplacementActivation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,8 +20,8 @@ impl std::fmt::Debug for NativeReplacementActivation {
 }
 impl NativeReplacementActivation {
     #[cfg(test)]
-    pub(crate) fn continuation_memo_counts_for_test(&self) -> [u64; 3] {
-        snapshot::continuation_memo_counts(&self.metadata)
+    pub(crate) fn continuation_derivations_for_test(&self) -> u64 {
+        self.derivations.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Immutable attribution only; this is not a NativeMediaRead.
@@ -164,7 +164,8 @@ impl Store {
             origin,
             target,
             original,
-            metadata: snapshot::new_metadata(),
+            #[cfg(test)]
+            derivations: Default::default(),
         }))
     }
 

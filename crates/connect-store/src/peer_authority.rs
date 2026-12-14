@@ -16,8 +16,11 @@ pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::EstablishedSipPeer;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
+pub use connection_media::{
+    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
+    SessionLifetime, SessionOfferLease,
+};
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
-pub use connection_media::{ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionLifetime, SessionOfferLease};
 pub use credential_witness::RuntimeCredentialWitness;
 pub(crate) mod connection_projection;
 
@@ -41,8 +44,8 @@ pub(crate) mod native_data;
 mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
-    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
-    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership, RuntimeEndRecord,
+    RuntimeOffer, RuntimeOperationGuard, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]
@@ -228,6 +231,8 @@ enum OfferAccess {
 }
 
 pub struct PeerAuthorityGuard {
+    pub(crate) invitation_cancellation:
+        Option<Box<crate::session_invitations::cancellations::Delivery>>,
     offer_issuer: Option<Box<connection_projection::Issuer>>,
     successor: Option<Arc<connection_media::SignedSuccessor>>,
     credential_witness: Option<RuntimeCredentialWitness>,

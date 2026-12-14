@@ -21,6 +21,7 @@ pub struct PublicVapiTarget {
     pub reachability: ReachabilityPolicy,
 }
 struct Job {
+    acceptance: String,
     state: watch::Receiver<AssistantVapiStatus>,
     task: JoinHandle<Result<()>>,
     cleanup_unconfirmed: Arc<AtomicBool>,
@@ -31,6 +32,7 @@ pub struct PublicVapiCoordinator {
     secrets: ProviderSecrets,
     stop: CancellationToken,
     jobs: Mutex<BTreeMap<String, Job>>,
+    published: tokio::sync::Notify,
     draining: tokio::sync::Mutex<()>,
     cleanup_unconfirmed: AtomicBool,
     capacity: usize,
@@ -77,6 +79,7 @@ impl PublicVapiCoordinator {
             secrets,
             stop: CancellationToken::new(),
             jobs: Mutex::new(BTreeMap::new()),
+            published: tokio::sync::Notify::new(),
             draining: tokio::sync::Mutex::new(()),
             cleanup_unconfirmed: AtomicBool::new(false),
             capacity,
@@ -86,6 +89,36 @@ impl PublicVapiCoordinator {
     }
     pub fn job_count(&self) -> usize {
         self.jobs.lock().map(|j| j.len()).unwrap_or(self.capacity)
+    }
+    /// Observe the exact accepting operation, even when another appearance
+    /// in this membership epoch is still draining. Cancel the wait at the
+    /// caller's deadline if admission was refused before publication.
+    pub async fn watch_job(
+        &self,
+        cid: &str,
+        sid: &str,
+        identity: &str,
+        epoch: u64,
+        acceptance: &str,
+    ) -> Result<watch::Receiver<AssistantVapiStatus>> {
+        let id = key(cid, sid, identity, epoch);
+        loop {
+            let changed = self.published.notified();
+            if let Some(job) = self
+                .jobs
+                .lock()
+                .map_err(|_| Error::storage())?
+                .get(&id)
+                .filter(|job| job.acceptance == acceptance)
+            {
+                return Ok(job.state.clone());
+            }
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Err(problem_error("cancelled")),
+                _ = changed => {}
+            }
+        }
     }
     pub fn status(
         &self,
@@ -131,50 +164,111 @@ impl SessionInitializer for PublicVapiCoordinator {
         let Some(target) = self.targets.get(&actor.identity_id).cloned() else {
             return Ok(());
         };
-        let store = service.store.clone();
-        let credential = invocation.credential_id.clone();
-        let cid = invocation.request.conversation_id.clone();
-        let membership = blocking(move || store.membership_snapshot(&credential, &cid)).await?;
-        let member = membership
-            .participants
-            .iter()
-            .find(|p| {
-                p.active
-                    && p.identity_id == actor.identity_id
-                    && p.kind == connect_protocol::provisioning::IdentityKind::Ai
-            })
-            .ok_or_else(Error::forbidden)?;
+        // The committed Session owns the join. The host never needs a
+        // second SQL roster read or a periodic membership check.
+        let Some(join) = service.store.assistant_join(&actor, &invocation.request)? else {
+            return Ok(());
+        };
         let id = key(
             &invocation.request.conversation_id,
             &invocation.request.session_id,
             &actor.identity_id,
-            member.membership_epoch,
+            join.epoch(),
         );
+        // A second acceptance can commit while the previous end-call is
+        // still awaiting confirmation. Keep the old job in drain custody
+        // and wait on its terminal status without holding the registry.
+        let previous = {
+            let jobs = self.jobs.lock().map_err(|_| Error::storage())?;
+            match jobs.get(&id) {
+                Some(job) if job.acceptance == invocation.request.operation_id => return Ok(()),
+                Some(job) => Some(job.state.clone()),
+                None => None,
+            }
+        };
+        if let Some(mut previous) = previous {
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Err(problem_error("cancelled")),
+                _ = join.departed() => return Ok(()),
+                stopped = previous.wait_for(|s| matches!(s, AssistantVapiStatus::Stopped { .. })) => {
+                    stopped.map_err(|_| problem_error("public-provider-unconfirmed"))?;
+                }
+            }
+        }
         let mut jobs = self.jobs.lock().map_err(|_| Error::storage())?;
         if self.stop.is_cancelled() {
             return Err(Error::new("cancelled", "Public assistant host stopped"));
         }
-        if jobs.contains_key(&id) {
-            return Ok(());
+        if let Some(previous) = jobs.get(&id) {
+            // Never replace an in-flight task or lose unresolved cleanup.
+            if !matches!(
+                *previous.state.borrow(),
+                AssistantVapiStatus::Stopped { .. }
+            ) || previous.cleanup_unconfirmed.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
         }
-        jobs.retain(|_, j| !j.task.is_finished() || j.cleanup_unconfirmed.load(Ordering::Acquire));
-        if jobs.len() >= self.capacity {
+        jobs.retain(|key, j| {
+            key == &id
+                || !matches!(*j.state.borrow(), AssistantVapiStatus::Stopped { .. })
+                || j.cleanup_unconfirmed.load(Ordering::Acquire)
+        });
+        if !jobs.contains_key(&id) && jobs.len() >= self.capacity {
             return Err(Error::new(
                 "capacity-exceeded",
                 "Public assistant capacity exhausted",
             ));
         }
+        if !join.claim() {
+            return Ok(());
+        }
         let (state, rx) = watch::channel(AssistantVapiStatus::Preparing);
         let secrets = self.secrets.clone();
         let stop = self.stop.child_token();
-        let job_id = id.clone();
+        // The status selector is stable for a membership epoch. A new
+        // acceptance in that epoch needs fresh offer, stream and context IDs.
+        let acceptance = invocation.request.operation_id.clone();
+        let job_id = join.job_id().to_owned();
         let cleanup_unconfirmed = Arc::new(AtomicBool::new(false));
         let cleanup = cleanup_unconfirmed.clone();
         let task = tokio::spawn(async move {
-            let result = run_job(
-                service, invocation, target, secrets, stop, &state, &job_id, &cleanup,
-            )
-            .await;
+            let work = run_job(
+                service,
+                invocation,
+                target,
+                secrets,
+                stop.clone(),
+                &state,
+                &job_id,
+                &cleanup,
+            );
+            tokio::pin!(work);
+            let result = tokio::select! {
+                biased;
+                departure = join.departed() => {
+                    stop.cancel();
+                    // Never drop the task while it owns an external call. A
+                    // committed leave may race the old media read's refusal.
+                    let result = work.await;
+                    match (departure, result) {
+                        (Err(loss), Ok(())) => Err(loss),
+                        (Ok(()), Err(error))
+                            if !cleanup.load(Ordering::Acquire)
+                                && matches!(error.code.as_str(), "forbidden" | "cancelled" | "assistant-native-ended") => Ok(()),
+                        (_, result) => result,
+                    }
+                }
+                result = &mut work => result,
+            };
+            let result = result.and_then(|()| {
+                if cleanup.load(Ordering::Acquire) {
+                    Err(problem_error("public-provider-unconfirmed"))
+                } else {
+                    Ok(())
+                }
+            });
             state.send_replace(AssistantVapiStatus::Stopped {
                 problem: result.as_ref().err().map(|e| e.code.clone()),
             });
@@ -183,11 +277,14 @@ impl SessionInitializer for PublicVapiCoordinator {
         jobs.insert(
             id,
             Job {
+                acceptance,
                 state: rx,
                 task,
                 cleanup_unconfirmed,
             },
         );
+        drop(jobs);
+        self.published.notify_waiters();
         Ok(())
     }
     fn cancel(&self) {
@@ -252,43 +349,28 @@ async fn selection(
     connection: &str,
     stop: &CancellationToken,
 ) -> Result<AssistantContextRead> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if stop.is_cancelled() {
-            return Err(Error::new(
-                "cancelled",
-                "Public assistant initialization cancelled",
-            ));
-        }
-        let service = service.clone();
-        let endpoint = target.provider_endpoint.clone();
-        let routing = target.routing.clone();
-        let reachability = target.reachability;
-        let credential = credential.to_owned();
-        let connection = connection.to_owned();
-        match blocking(move || {
-            service.try_routed_assistant_context_read(
+    let wait = connect_store::AuthorityWait::new(Duration::from_secs(5));
+    let _cancel = wait.cancel_on_drop();
+    let service = service.clone();
+    let endpoint = target.provider_endpoint.clone();
+    let routing = target.routing.clone();
+    let reachability = target.reachability;
+    let credential = credential.to_owned();
+    let connection = connection.to_owned();
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(problem_error("cancelled")),
+        selected = blocking(move || {
+            service.routed_assistant_context_read(
                 &credential,
                 &connection,
                 1,
                 &endpoint,
                 &routing,
                 reachability,
+                &wait,
             )
-        })
-        .await
-        {
-            Ok(read) => return Ok(read),
-            Err(e)
-                if matches!(
-                    e.code.as_str(),
-                    "authority-busy" | "storage-unavailable" | "not-ready"
-                ) && tokio::time::Instant::now() < until =>
-            {
-                tokio::select! {_=stop.cancelled()=>return Err(Error::new("cancelled","Public assistant initialization cancelled")),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-            }
-            Err(e) => return Err(e),
-        }
+        }) => selected,
     }
 }
 async fn run_job(
@@ -418,11 +500,12 @@ async fn run_job(
             return Err(error);
         }
         state.send_replace(AssistantVapiStatus::ContextReady);
-        loop {
-            if matches!(job.status(), AssistantVapiStatus::Stopped { .. }) {
-                break;
-            }
-            tokio::select! {biased;_=stop.cancelled()=>break,_=tokio::time::sleep(Duration::from_millis(20))=>{}}
+        // watch::wait_for tests the current state before awaiting a change.
+        // A stop preceding our first poll is therefore never lost.
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {}
+            _ = job.status.wait_for(|s| matches!(s, AssistantVapiStatus::Stopped { .. })) => {}
         }
     }
     let (result, confirmed) = job.finish().await;

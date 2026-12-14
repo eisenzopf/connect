@@ -4,7 +4,6 @@ use super::*;
 fn packet_snapshot_owned_reader_rechecks_facts_without_reentry_and_refuses_partial_or_foreign() {
     let f = Fixture::new();
     let foreign = Fixture::new();
-    let memo = Memo::default();
     let held = f.store.try_acquire_authority(&[f.read.clone()]).unwrap();
     let partial = f.store.try_acquire_authority(&[]).unwrap();
     let other = foreign
@@ -18,21 +17,18 @@ fn packet_snapshot_owned_reader_rechecks_facts_without_reentry_and_refuses_parti
     });
     crate::authority_fences::test_wait_for_writer(&f.store, &f.write);
     assert_eq!(
-        cached(&f.store, &memo, None, |c| f.derive(c))
-            .unwrap_err()
-            .code,
+        acquire(&f.store, |c| f.derive(c)).unwrap_err().code,
         "authority-busy"
     );
     for proof in [&partial, &other] {
         assert_eq!(
-            cached_under(&f.store, &memo, None, proof, |c| f.derive(c), |_| Ok(()))
+            project(&f.store, Some(proof), |c| f.derive(c), |_| Ok(()))
                 .unwrap_err()
                 .code,
             "forbidden"
         );
     }
-    let (value, continued) =
-        cached_under(&f.store, &memo, None, &held, |c| f.derive(c), |_| Ok(())).unwrap();
+    let (value, continued) = project(&f.store, Some(&held), |c| f.derive(c), |_| Ok(())).unwrap();
     assert_eq!(value, 1);
     assert!(
         Arc::ptr_eq(&held, &continued),
@@ -45,12 +41,11 @@ fn packet_snapshot_owned_reader_rechecks_facts_without_reentry_and_refuses_parti
         .unwrap()
         .execute("UPDATE packet_snapshot_test SET value=2", [])
         .unwrap();
-    let (value, latest) =
-        cached_under(&f.store, &memo, None, &held, |c| f.derive(c), |_| Ok(())).unwrap();
+    let (value, latest) = project(&f.store, Some(&held), |c| f.derive(c), |_| Ok(())).unwrap();
     assert_eq!(value, 2, "owned custody cannot lend stale facts");
     let sql = occupy_packet_sql(&f.store);
     assert_eq!(
-        cached_under(&f.store, &memo, None, &held, |c| f.derive(c), |_| Ok(()))
+        project(&f.store, Some(&held), |c| f.derive(c), |_| Ok(()))
             .unwrap_err()
             .code,
         "authority-busy"
@@ -69,15 +64,12 @@ fn packet_owned_sql_interval_refuses_external_and_own_commits_before_finish_with
 ) {
     for external in [false, true] {
         let f = Fixture::new();
-        let memo = Memo::default();
         let held = f.store.try_acquire_authority(&[f.read.clone()]).unwrap();
         let owners = Arc::strong_count(&held);
         let mut finished = false;
-        let result = cached_under(
+        let result = project(
             &f.store,
-            &memo,
-            None,
-            &held,
+            Some(&held),
             |c| {
                 let facts = f.derive(c)?;
                 if external {
@@ -112,8 +104,7 @@ fn packet_owned_sql_interval_refuses_external_and_own_commits_before_finish_with
             f.store.try_connection().is_ok(),
             "SQL was retained after refusal"
         );
-        let (value, current) =
-            cached_under(&f.store, &memo, None, &held, |c| f.derive(c), |_| Ok(())).unwrap();
+        let (value, current) = project(&f.store, Some(&held), |c| f.derive(c), |_| Ok(())).unwrap();
         assert_eq!(
             value, 2,
             "failed capture was cached or fresh facts were skipped"
@@ -132,7 +123,6 @@ fn packet_owned_sql_interval_refuses_external_and_own_commits_before_finish_with
 #[test]
 fn packet_owned_sql_clock_edge_rederives_under_the_same_interval_behind_a_waiting_writer() {
     let f = Fixture::new();
-    let memo = Memo::default();
     let held = f.store.try_acquire_authority(&[f.read.clone()]).unwrap();
     let store = f.store.clone();
     let write = f.write.clone();
@@ -141,11 +131,9 @@ fn packet_owned_sql_clock_edge_rederives_under_the_same_interval_behind_a_waitin
     });
     crate::authority_fences::test_wait_for_writer(&f.store, &f.write);
     let mut calls = 0;
-    let (value, current) = cached_under(
+    let (value, current) = project(
         &f.store,
-        &memo,
-        None,
-        &held,
+        Some(&held),
         |c| {
             calls += 1;
             if calls == 1 {

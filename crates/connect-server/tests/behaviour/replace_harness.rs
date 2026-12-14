@@ -1128,6 +1128,8 @@ pub struct MediaWatch {
     pub first: Option<Instant>,
     pub last: Option<Instant>,
 }
+#[path = "replace_audio_probe/live.rs"]
+pub mod audio;
 #[path = "replace_timing.rs"]
 mod replace_timing;
 

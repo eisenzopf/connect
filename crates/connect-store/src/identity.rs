@@ -134,15 +134,6 @@ fn bearer_digest(token: &str) -> Result<String> {
     Ok(verifier(token))
 }
 
-fn credential_id(c: &rusqlite::Connection, digest: &str) -> Result<String> {
-    c.prepare_cached("SELECT id FROM credentials WHERE verifier=?1")
-        .map_err(|_| Error::storage())?
-        .query_row([digest], |row| row.get(0))
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::unauthorized)
-}
-
 impl Store {
     pub fn create_identity(&self, alias: &str) -> Result<Identity> {
         let connection = self.connection_for_local_mutation()?;
@@ -242,15 +233,13 @@ impl Store {
     pub fn authenticate_metadata(&self, token: &str) -> Result<crate::CredentialMetadata> {
         let digest = bearer_digest(token)?;
         let connection = self.connection()?;
-        crate::authority_facts::steady(&connection, |tx| {
-            crate::peer_credentials::credential_metadata(tx, &credential_id(tx, &digest)?)
-        })
+        crate::peer_credentials::metadata_for_verifier(&connection, &digest)
     }
 
     pub fn authenticate(&self, token: &str) -> Result<Actor> {
         let digest = bearer_digest(token)?;
         let connection = self.connection()?;
-        actor_from_connection(&connection, &credential_id(&connection, &digest)?)
+        lookup::for_verifier(&connection, &digest, now())
     }
 
     /// Inspect an existing installation credential without migrations, cleanup,
@@ -425,26 +414,17 @@ pub(crate) fn actor_from_connection_at(
     credential_id: &str,
     timestamp: i64,
 ) -> Result<Actor> {
-    let actor = base_actor_from_connection_at(connection, credential_id, timestamp)?;
-    crate::user_delegation::revalidate(connection, &actor, timestamp)?;
-    Ok(actor)
+    lookup::for_id(connection, credential_id, timestamp)
 }
 pub(crate) fn base_actor_from_connection_at(
     connection: &rusqlite::Connection,
     credential_id: &str,
     timestamp: i64,
 ) -> Result<Actor> {
-    // Expiry is the caller's clock, never part of the remembered row.
-    let actor = crate::authority_facts::read(connection, "credential", &[credential_id], || {
-        connection.prepare_cached("SELECT id,identity_id,operations,recipients,expires_at FROM credentials WHERE id=?1 AND revoked=0 AND EXISTS(SELECT 1 FROM identities i WHERE i.id=credentials.identity_id AND i.revoked=0)").map_err(|_|Error::storage())?.query_row(params![credential_id],|row| {
-            let ops:String=row.get(2)?;let recipients:String=row.get(3)?;
-            Ok(Actor { credential_id:row.get(0)?,identity_id:row.get(1)?,scope:Scope { operations:serde_json::from_str(&ops).map_err(|_|rusqlite::Error::InvalidQuery)?,recipients:serde_json::from_str(&recipients).map_err(|_|rusqlite::Error::InvalidQuery)? },expires_at:row.get(4)? })
-        }).optional().map_err(|_|Error::storage())
-    })?;
-    actor
-        .filter(|actor| actor.expires_at > timestamp)
-        .ok_or_else(Error::unauthorized)
+    lookup::base(connection, credential_id, timestamp)
 }
+
+pub(crate) mod lookup;
 
 fn issue_on_connection(
     connection: &rusqlite::Connection,

@@ -105,6 +105,7 @@ pub mod codes;
 pub mod external_effects;
 pub mod ids;
 pub mod journal;
+pub mod session_journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;

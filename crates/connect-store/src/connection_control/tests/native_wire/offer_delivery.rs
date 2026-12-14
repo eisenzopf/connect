@@ -101,7 +101,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         let ids = db.ids().clone();
         let audience = audience.clone();
         let handle = handle.clone();
-        let guard = f.store.runtime_journal_unit(4).unwrap();
+        let guard = f.store.runtime_journal_unit().unwrap();
         db.write_retained(move |tx| {
             let outcome = br#"{"streams":["audio"],"stream_revision":5,"participant_revision":2}"#;
             let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(outcome)))?;
@@ -188,7 +188,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
     assert!(!observed(&f, &f.keys[1])
         .iter()
         .any(|item| item.state == "ready"));
-    let guard = f.store.runtime_journal_unit(4).unwrap();
+    let guard = f.store.runtime_journal_unit().unwrap();
     db.write(move |tx| tx.append_transition_journal(&retired))
         .await
         .unwrap();

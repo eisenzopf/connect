@@ -141,17 +141,11 @@ impl Store {
                     }
                     (expires, held)
                 } else {
-                    snapshot::cached(
-                        &store,
-                        &snapshot::metadata(&captured)?.lifetime,
-                        None,
-                        |c| {
-                            let (_, scopes, expiry) =
-                                facts_for(&store, c, &captured, ReadPurpose::Presence)?;
-                            Ok((expiry, scopes))
-                        },
-                        |_| Ok(()),
-                    )?
+                    snapshot::acquire(&store, |c| {
+                        let (_, scopes, expiry) =
+                            facts_for(&store, c, &captured, ReadPurpose::Presence)?;
+                        Ok((expiry, scopes))
+                    })?
                 };
                 let expires_at = expires_at.min(captured.expires_at);
                 let remaining = (chrono::DateTime::from_timestamp(expires_at, 0)

@@ -7,9 +7,9 @@
 //! revision, the provenance and the operation correlation. Each of those
 //! UPDATEs re-ran every journal UPDATE trigger. Migrations 139, 143 and 148 replaced
 //! them with one BEFORE INSERT check that refuses a row missing or misstating
-//! these values and any INSERT not run by this module. The append also reports
-//! the operation names of its rows (the role of the operation-name trigger on
-//! other tables), and AUTOINCREMENT orders it: one append is one statement.
+//! these values and any INSERT not run by this module. Only the assigned
+//! sequence is returned to verify the number of distinct appends.
+#[cfg(test)]
 use crate::events::JOURNAL_WRITE_BATCH;
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;
@@ -118,7 +118,7 @@ pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
     append_all(c, std::slice::from_ref(&row))
 }
 
-/// Append rows in order, one statement for each batch.
+/// Append the complete audience in one ordered statement.
 pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> {
     write(c, rows, false).map(|_| ())
 }
@@ -126,6 +126,9 @@ pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> 
 /// [`append_all`] that skips rows whose ID is already in the journal, in
 /// the same statement (no read first). Returns how many were written.
 pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
     if rows.iter().all(bound::complete) {
         return bound::append(c, rows);
     }
@@ -147,14 +150,15 @@ fn statement(skip_present: bool) -> String {
 }
 
 fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // Bind one envelope regardless of fanout. A late invalid recipient
+    // aborts the entire audience even before the caller rolls back.
     let sql = statement(skip_present);
     let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
-    let mut written = 0;
-    for batch in rows.chunks(JOURNAL_WRITE_BATCH) {
-        let envelope = serde_json::to_string(batch).map_err(|_| Error::storage())?;
-        written += insert_batch(&mut insert, [envelope], batch.len(), skip_present)?;
-    }
-    Ok(written)
+    let envelope = serde_json::to_string(rows).map_err(|_| Error::storage())?;
+    insert_batch(&mut insert, [envelope], rows.len(), skip_present)
 }
 
 fn insert_batch(
@@ -166,35 +170,18 @@ fn insert_batch(
     let inserted = {
         let _appending = Appending::enter();
         insert
-            .query_map(params, |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    [r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?],
-                ))
-            })
+            .query_map(params, |r| r.get::<_, i64>(0))
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|_| Error::storage())?
     };
     // AUTOINCREMENT gave each row a sequence above every earlier one; the
     // statement named none. One distinct sequence for each row.
-    let mut sequences: Vec<_> = inserted.iter().map(|row| row.0).collect();
+    let mut sequences = inserted;
+    let written = sequences.len();
     sequences.sort_unstable();
     sequences.dedup();
-    let expected = if skip_present {
-        inserted.len() <= count
-    } else {
-        inserted.len() == count
-    };
-    if !expected || sequences.len() != inserted.len() {
+    if written > count || (!skip_present && written != count) || sequences.len() != written {
         return Err(Error::storage());
-    }
-    let written = inserted.len();
-    // What the operation-name trigger reported for every other table.
-    for (_, names) in inserted {
-        let names = names.into_iter().flatten().map(String::into_boxed_str);
-        if !crate::authority_facts::footprint::operation_row_written(names) {
-            return Err(Error::storage());
-        }
     }
     Ok(written)
 }
@@ -202,8 +189,7 @@ fn insert_batch(
 /// Rows whose ID the journal already holds are left as they are.
 const SKIP_PRESENT: &str = " ON CONFLICT(id) DO NOTHING";
 
-/// The names an operation's events are found by, and the assigned sequence.
-const RETURNING: &str = " RETURNING sequence,operation_record_id,json_extract(data_json,'$.decision_record_id'),json_extract(data_json,'$.operation_id')";
+const RETURNING: &str = " RETURNING sequence";
 
 /// The insert check refuses any journal INSERT that runs without this.
 pub(crate) const FUNCTION: &str = "connect_store_journal_append_v1";
@@ -257,22 +243,7 @@ pub(crate) fn insert_as_append(
     params: impl rusqlite::Params,
 ) -> rusqlite::Result<usize> {
     let _appending = Appending::enter();
-    let mut insert = c.prepare(&format!("{sql}{RETURNING}"))?;
-    let names = insert
-        .query_map(params, |r| {
-            Ok([r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?])
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for row in &names {
-        let row = row
-            .iter()
-            .flatten()
-            .map(|name| name.clone().into_boxed_str());
-        assert!(crate::authority_facts::footprint::operation_row_written(
-            row
-        ));
-    }
-    Ok(names.len())
+    c.execute(sql, params)
 }
 
 #[cfg(test)]

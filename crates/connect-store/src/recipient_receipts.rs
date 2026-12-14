@@ -108,31 +108,30 @@ pub(crate) fn acknowledge(
         &serde_json::json!({"source_kind":"message","source_id":message,"receipt":receipt}),
     )
     .map_err(|_| Error::storage())?;
-    for identity in members {
+    let mut rows = Vec::with_capacity(members.len());
+    for identity in &members {
         let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM message_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE a.message_id=?1 AND p.identity_id=?2)",params![message,identity],|r|r.get(0)).map_err(|_|Error::storage())?;
         if original
-            && audience::visible_to_identity(c, &identity, cid, ContentKind::Message, message)?
+            && audience::visible_to_identity(c, identity, cid, ContentKind::Message, message)?
         {
-            if !crate::conversations::capacity(c, 1, 0, store)? {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Receipt journal capacity exceeded",
-                ));
-            }
-            crate::journal_append::append(
-                c,
-                crate::journal_append::JournalRow {
-                    data_json: Some(data.clone()),
-                    ..crate::journal_append::JournalRow::new(
-                        uuid::Uuid::new_v4().to_string(),
-                        &identity,
-                        &cid,
-                        "message_receipt",
-                    )
-                },
-            )?;
+            rows.push(crate::journal_append::JournalRow {
+                data_json: Some(data.clone()),
+                ..crate::journal_append::JournalRow::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    identity,
+                    cid,
+                    "message_receipt",
+                )
+            });
         }
     }
+    if !rows.is_empty() && !crate::conversations::capacity(c, rows.len() as u64, 0, store)? {
+        return Err(Error::new(
+            "capacity-exceeded",
+            "Receipt journal capacity exceeded",
+        ));
+    }
+    crate::journal_append::append_all(c, &rows)?;
     Ok(Outcome::ReceiptAcknowledged(result))
 }
 

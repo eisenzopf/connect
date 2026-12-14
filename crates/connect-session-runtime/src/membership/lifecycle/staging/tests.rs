@@ -1,0 +1,550 @@
+//! Drive writer acknowledgements directly. No external dependencies.
+use super::*;
+use crate::membership::tests::{a, cid, grant, orig, p, sid};
+use crate::{Runtime, SessionKey, TenantId};
+
+fn setup() -> (Runtime, SlotRef) {
+    let runtime = Runtime::new(1, 8);
+    let slot = runtime
+        .open(SessionKey {
+            tenant: TenantId::new("tenant").unwrap(),
+            session: sid("s1"),
+        })
+        .unwrap();
+    runtime
+        .reserve_membership(slot, cid("c1"), SessionLimits::default())
+        .unwrap();
+    (runtime, slot)
+}
+
+fn command(who: &str, id: &str, revision: u64, action: MembershipAction) -> MembershipRequest {
+    MembershipRequest {
+        actor: a(who),
+        original: orig(id),
+        expected: Some(revision),
+        deadline: 100,
+        action,
+    }
+}
+
+fn open(guests: &[&str]) -> MembershipRequest {
+    command(
+        "host",
+        "open",
+        0,
+        MembershipAction::Open {
+            creator: grant("host", 1),
+            invited: guests.iter().map(|guest| grant(guest, 2)).collect(),
+        },
+    )
+}
+
+fn write(r: &Runtime, slot: SlotRef, request: MembershipRequest) -> MembershipStamp {
+    let MembershipStage::Write { stamp, intent } = r.stage_membership(slot, 1, request).unwrap()
+    else {
+        panic!("expected a fresh write")
+    };
+    assert_eq!(stamp.original().id, intent.original);
+    assert_eq!(stamp.audience().len(), intent.audience.len());
+    for (member, identity) in stamp.audience().iter().zip(intent.audience) {
+        assert_eq!(member.identity, identity);
+    }
+    stamp
+}
+
+fn commit(r: &Runtime, slot: SlotRef, request: MembershipRequest) -> Decision {
+    let stamp = write(r, slot, request);
+    r.precommit_membership(&stamp, 2, true).unwrap();
+    r.finish_membership(&stamp, 3, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn opening_waits_for_an_exact_writer_ack_and_never_publishes_twice() {
+    let (r, slot) = setup();
+    let request = open(&["guest"]);
+    let old = write(&r, slot, request.clone());
+    assert_eq!(
+        r.read_membership(slot, SessionMembership::phase),
+        Ok(Phase::Reserved)
+    );
+    assert_eq!(r.read(slot, |s| s.conversation().is_none()), Ok(true));
+    assert_eq!(
+        r.finish_membership(&old, 2, MembershipWrite::Committed),
+        Err(Refusal::WrongState)
+    );
+    assert_eq!(
+        r.precommit_membership(&old, 2, false),
+        Err(Refusal::Forbidden)
+    );
+    let first = write(&r, slot, request.clone());
+    r.precommit_membership(&first, 3, true).unwrap();
+    assert!(r
+        .finish_membership(&old, 3, MembershipWrite::Committed)
+        .is_err());
+    assert_eq!(
+        r.finish_membership(&first, 3, MembershipWrite::RolledBack),
+        Ok(None)
+    );
+    let stamp = write(&r, slot, request.clone());
+    assert!(stamp
+        .audience()
+        .iter()
+        .any(|m| m.participant == p("guest") && m.epoch == 2));
+    r.precommit_membership(&stamp, 4, true).unwrap();
+    assert_eq!(
+        r.precommit_membership(&stamp, 4, true),
+        Err(Refusal::Conflict)
+    );
+    assert_eq!(
+        r.finish_membership(&stamp, 4, MembershipWrite::Unknown),
+        Ok(None)
+    );
+    assert!(r.close(slot).is_err());
+    let mut retry = request;
+    retry.deadline = 200;
+    assert!(matches!(
+        r.stage_membership(slot, 101, retry.clone()),
+        Err(Refusal::Unavailable)
+    ));
+    assert_eq!(
+        r.read_membership(slot, SessionMembership::phase),
+        Ok(Phase::Reserved)
+    );
+    let decision = r
+        .finish_membership(&stamp.clone(), 102, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(decision.revision, 0);
+    assert_eq!(
+        r.read_membership(slot, SessionMembership::phase),
+        Ok(Phase::Invited)
+    );
+    assert!(r
+        .finish_membership(&stamp, 103, MembershipWrite::Committed)
+        .is_err());
+    assert!(matches!(
+        r.stage_membership(slot, 104, retry),
+        Ok(MembershipStage::Replay { revision: 0 })
+    ));
+}
+
+#[test]
+fn equal_public_ids_different_issuers_and_exact_replies_survive_reinvitation() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest", "second"]));
+    let pending = r
+        .read_membership(slot, |m| m.pending_invitation(&a("guest")))
+        .unwrap()
+        .unwrap();
+    let accept = command(
+        "guest",
+        "open",
+        0,
+        MembershipAction::Reply {
+            target: pending.clone(),
+            reject: None,
+        },
+    );
+    let stamp = write(&r, slot, accept.clone());
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).is_none())
+        .unwrap());
+    r.precommit_membership(&stamp, 3, true).unwrap();
+    r.finish_membership(&stamp, 4, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        r.read(slot, |s| s.permit_of(&p("guest")).unwrap().epoch),
+        Ok(2)
+    );
+    assert!(matches!(
+        r.stage_membership(slot, 4, accept.clone()),
+        Ok(MembershipStage::Replay { revision: 1 })
+    ));
+    let mut changed = accept.clone();
+    changed.original.digest.push('x');
+    assert!(matches!(
+        r.stage_membership(slot, 4, changed),
+        Err(Refusal::Conflict)
+    ));
+    commit(
+        &r,
+        slot,
+        command(
+            "guest",
+            "leave",
+            1,
+            MembershipAction::Leave { target: p("guest") },
+        ),
+    );
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).is_none())
+        .unwrap());
+    let invite = command(
+        "host",
+        "next",
+        2,
+        MembershipAction::Invite {
+            invited: vec![grant("guest", 2)],
+        },
+    );
+    assert_eq!(commit(&r, slot, invite.clone()).revision, 3);
+    assert!(matches!(
+        r.stage_membership(slot, 5, invite),
+        Ok(MembershipStage::Replay { revision: 3 })
+    ));
+    let stale = command(
+        "guest",
+        "stale",
+        3,
+        MembershipAction::Reply {
+            target: pending,
+            reject: None,
+        },
+    );
+    assert!(r.stage_membership(slot, 6, stale).is_err());
+    commit(
+        &r,
+        slot,
+        command("guest", "again", 3, MembershipAction::Accept),
+    );
+    assert_eq!(
+        r.read(slot, |s| s.permit_of(&p("guest")).unwrap().epoch),
+        Ok(2)
+    );
+}
+
+#[test]
+fn authority_loss_is_immediate_while_the_role_write_is_outstanding() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let accepted = command("guest", "accept", 0, MembershipAction::Accept);
+    commit(&r, slot, accepted.clone());
+    let role = command(
+        "host",
+        "listen",
+        1,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::observer(),
+        },
+    );
+    let stamp = write(&r, slot, role);
+    let can_send = || {
+        r.read(slot, |s| {
+            s.permit_of(&p("guest"))
+                .is_some_and(|permit| permit.may_send)
+        })
+        .unwrap()
+    };
+    assert!(can_send());
+    r.precommit_membership(&stamp, 5, true).unwrap();
+    assert!(can_send());
+    r.finish_membership(&stamp, 5, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert!(!can_send());
+    let promote = command(
+        "host",
+        "speak",
+        2,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::participant(),
+        },
+    );
+    let stamp = write(&r, slot, promote);
+    r.precommit_membership(&stamp, 6, true).unwrap();
+    r.revoke_membership(
+        slot,
+        7,
+        &Revocation {
+            original: orig("removed").id,
+            conversation: cid("c1"),
+            participant: p("guest"),
+            epoch: 2,
+            sessions: vec![sid("s1")],
+        },
+    )
+    .unwrap();
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).is_none())
+        .unwrap());
+    assert_eq!(
+        r.finish_membership(&stamp, 8, MembershipWrite::RolledBack),
+        Ok(None)
+    );
+    assert!(matches!(
+        r.stage_membership(slot, 8, accepted),
+        Err(Refusal::Forbidden)
+    ));
+    assert!(!can_send());
+}
+
+#[test]
+fn cancel_and_reject_do_not_end_the_session_until_the_writer_confirms() {
+    for request in [
+        command(
+            "guest",
+            "reject",
+            0,
+            MembershipAction::Reject {
+                reason: "busy".into(),
+            },
+        ),
+        command(
+            "host",
+            "cancel",
+            0,
+            MembershipAction::Cancel {
+                by: p("host"),
+                epoch: 1,
+                reason_code: 1000,
+                reason: "stop".into(),
+                cancelled_at: 123,
+            },
+        ),
+    ] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&["guest"]));
+        let stamp = write(&r, slot, request.clone());
+        r.precommit_membership(&stamp, 4, true).unwrap();
+        assert_eq!(r.read(slot, Session::fenced_for_end), Ok(false));
+        let decision = r
+            .finish_membership(&stamp, 5, MembershipWrite::Committed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.revision, 1);
+        assert_eq!(r.read(slot, Session::fenced_for_end), Ok(true));
+        assert!(matches!(
+            r.stage_membership(slot, 6, request),
+            Ok(MembershipStage::Replay { revision: 1 })
+        ));
+    }
+}
+
+#[test]
+fn expiration_and_owner_reuse_cannot_redeem_a_stale_proposal() {
+    let (r, slot) = setup();
+    let stamp = write(&r, slot, open(&[]));
+    assert_eq!(
+        r.precommit_membership(&stamp, 100, true),
+        Err(Refusal::Unavailable)
+    );
+    assert!(r.stage_membership(slot, 0, open(&[])).is_err());
+    r.close(slot).unwrap();
+    let other = r
+        .open(SessionKey {
+            tenant: TenantId::new("tenant").unwrap(),
+            session: sid("s1"),
+        })
+        .unwrap();
+    r.reserve_membership(other, cid("c1"), SessionLimits::default())
+        .unwrap();
+    let fresh = write(&r, other, open(&[]));
+    assert!(r.precommit_membership(&stamp, 1, true).is_err());
+    r.precommit_membership(&fresh, 2, true).unwrap();
+    r.finish_membership(&fresh, 3, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        r.read_membership(other, SessionMembership::phase),
+        Ok(Phase::Accepted)
+    );
+}
+
+#[test]
+fn late_closure_preserves_the_fence_without_quarantining_a_newer_appearance() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let request = command("guest", "accept", 0, MembershipAction::Accept);
+    let stamp = write(&r, slot, request.clone());
+    r.precommit_membership(&stamp, 6, true).unwrap();
+    let revoked = r
+        .revoke_membership(
+            slot,
+            7,
+            &Revocation {
+                original: orig("older").id,
+                conversation: cid("c1"),
+                participant: p("guest"),
+                epoch: 1,
+                sessions: vec![sid("s1")],
+            },
+        )
+        .unwrap();
+    assert!(revoked.intent.is_none());
+    assert!(r
+        .finish_membership(&stamp, 8, MembershipWrite::Committed)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        r.read_membership(slot, |m| (m.revision(), m.closed_epoch(&p("guest")))),
+        Ok((1, 1))
+    );
+    assert!(matches!(
+        r.stage_membership(slot, 9, request),
+        Ok(MembershipStage::Replay { revision: 1 })
+    ));
+}
+
+#[test]
+fn a_closed_opening_grant_cannot_be_published_before_the_roster_exists() {
+    let (r, slot) = setup();
+    let request = open(&["guest"]);
+    let stamp = write(&r, slot, request.clone());
+    let revoked = r
+        .revoke_membership(
+            slot,
+            2,
+            &Revocation {
+                original: orig("removed").id,
+                conversation: cid("c1"),
+                participant: p("guest"),
+                epoch: 2,
+                sessions: vec![sid("s1")],
+            },
+        )
+        .unwrap();
+    assert!(revoked.intent.is_none());
+    assert_eq!(
+        r.precommit_membership(&stamp, 3, true),
+        Err(Refusal::Forbidden)
+    );
+    assert!(matches!(
+        r.stage_membership(slot, 4, request),
+        Err(Refusal::StaleEpoch)
+    ));
+    assert_eq!(
+        r.read_membership(slot, SessionMembership::phase),
+        Ok(Phase::Reserved)
+    );
+}
+
+#[test]
+fn recovery_never_installs_a_reservation_or_an_outstanding_proposal() {
+    let key = SessionKey {
+        tenant: TenantId::new("t").unwrap(),
+        session: sid("s1"),
+    };
+    let runtime = Runtime::new(1, 8);
+    for mode in 0..=3 {
+        let result = runtime.restore_membership(
+            key.clone(),
+            |scratch| {
+                let slot = scratch.open(key.clone()).unwrap();
+                scratch.reserve_membership(slot, cid("c1"), SessionLimits::default())?;
+                let authority = std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::membership::Conversation::restore(
+                        cid("c1"),
+                        a("host").identity,
+                        0,
+                        Default::default(),
+                    ),
+                ));
+                scratch.bind_membership_address(slot, [1, 2, 3], &authority)?;
+                if mode > 0 {
+                    let stamp = write(scratch, slot, open(&["guest"]));
+                    if mode > 1 {
+                        scratch.precommit_membership(&stamp, 2, true)?;
+                    }
+                    if mode > 2 {
+                        scratch.finish_membership(&stamp, 3, MembershipWrite::Committed)?;
+                    }
+                }
+                Ok(())
+            },
+            |publish| publish(),
+        );
+        if mode < 3 {
+            assert_eq!(result, Err(Refusal::Unavailable));
+            assert!(runtime.resolve(&key).is_err());
+        } else {
+            assert_eq!(
+                runtime.read_membership(result.unwrap(), SessionMembership::phase),
+                Ok(Phase::Invited)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unresolved_write_blocks_withdrawal_revision_and_slot_reuse_but_never_the_fence() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    let stamp = write(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    r.precommit_membership(&stamp, 4, true).unwrap();
+    r.finish_membership(&stamp, 5, MembershipWrite::Unknown)
+        .unwrap();
+    let revoked = Revocation {
+        original: orig("withdraw").id,
+        conversation: cid("c1"),
+        participant: p("guest"),
+        epoch: 2,
+        sessions: vec![sid("s1")],
+    };
+    r.fence_membership(slot, 6, &revoked).unwrap();
+    assert!(r.stage_withdrawal(slot, 7, &revoked).is_err());
+    assert!(matches!(
+        r.revoke_membership(slot, 7, &revoked),
+        Err(Refusal::Unavailable)
+    ));
+    assert!(r.close(slot).is_err());
+    assert!(r.read_membership(slot, SessionMembership::phase).is_err());
+    r.finish_membership(&stamp, 8, MembershipWrite::Committed)
+        .unwrap();
+    assert!(r
+        .read(slot, |s| s.permit_of(&revoked.participant))
+        .unwrap()
+        .is_none());
+    let (decision, stamp) = r.stage_withdrawal(slot, 9, &revoked).unwrap();
+    assert_eq!(
+        r.read_membership(slot, SessionMembership::revision),
+        Err(Refusal::Unavailable)
+    );
+    r.confirm_withdrawal(stamp, 10).unwrap();
+    assert_eq!(decision.revision, 2);
+    assert_eq!(r.read_membership(slot, SessionMembership::revision), Ok(2));
+}
+
+#[test]
+fn physical_closure_starts_grace_at_last_flow_loss_even_when_reload_is_required() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&[]));
+    let host = p("host");
+    let connection = crate::ConnectionId::new("host-device").unwrap();
+    r.turn(slot, 10, |s| {
+        s.attach(connection.clone(), host.clone()).unwrap();
+        let generation = s.attachment(&connection).unwrap().generation;
+        assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.roster.as_mut().unwrap().reload = true;
+    })
+    .unwrap();
+    let revoked = Revocation {
+        original: orig("withdraw").id,
+        conversation: cid("c1"),
+        participant: host.clone(),
+        epoch: 1,
+        sessions: vec![sid("s1")],
+    };
+    r.fence_membership(slot, 20, &revoked).unwrap();
+    r.fence_membership(slot, 40, &revoked).unwrap();
+    assert!(matches!(
+        r.stage_withdrawal(slot, 41, &revoked),
+        Err(Refusal::Unavailable)
+    ));
+    r.read(slot, |s| {
+        assert_eq!(s.public_participants(), 0);
+        assert!(s.permit_of(&host).is_none());
+        let live = &s.roster.as_ref().unwrap().live;
+        assert_eq!(live.grace_timer().unwrap().at, 30_020);
+    })
+    .unwrap();
+    assert!(r.read_membership(slot, SessionMembership::phase).is_err());
+}

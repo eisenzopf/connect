@@ -206,7 +206,7 @@ impl RuntimeSessionEnd {
         }
         self.verify_original(handle)?;
         let request = &self.request;
-        let _spending = self.owner.facts().session_budget().spend(c, handle.op())?;
+        let _spending = self.owner.facts().session_budget().spend(c, handle)?;
         c.execute(
             "INSERT INTO journal_context VALUES(1,?1,?2)",
             params![self.actor.identity_id, request.operation_id],

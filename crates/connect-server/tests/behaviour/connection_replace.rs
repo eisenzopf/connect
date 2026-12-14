@@ -99,41 +99,49 @@ async fn replace_moves_call_to_new_device_without_disturbing_retained_audio() {
             .unwrap();
         let mut status_reader = Controller::open(&host, REPLACE_OPS).await;
         let mut target = Target::open(&target_config).await;
-        let ((operation, value), during) = while_talking(&mut call.remote, &mut call.old, async {
-            let operation = sdk_client
-                .conversation_by_id(call.cid.parse().unwrap())
-                .session_by_id(SESSION.parse().unwrap())
-                .connection_by_id(OLD.parse().unwrap())
-                .replace_device(
-                    MoveInput {
-                        video: None,
-                        retain: REMOTE.parse().unwrap(),
-                        target: MoveTarget::Endpoint(endpoint.parse().unwrap()),
-                        expected_topology_revision: sdk::TopologyRevision::try_from(revision)
-                            .unwrap(),
-                    },
-                    mutation(&command.operation_id),
-                )
-                .await
-                .unwrap();
-            let prepared = wait_preparing(&mut status_reader, &command).await;
-            target
-                .allocate_when_prepared(&mut status_reader, &command, &prepared)
-                .await;
-            target.begin_media(&command, &prepared).await;
-            target.decode_private_audio().await;
-            assert_ne!(
-                operation.status(request_options()).await.unwrap().state,
-                sdk::OperationState::Completed,
-                "decoded media alone is not a committed move"
-            );
-            target.confirm_ready().await.unwrap();
-            let value = operation.wait(request_options()).await.unwrap().value;
-            (operation, value)
-        })
+        let ((operation, value), _, during) = audio::while_moving(
+            &mut call.remote,
+            &mut call.old,
+            &mut target,
+            async |target, span| {
+                let operation = sdk_client
+                    .conversation_by_id(call.cid.parse().unwrap())
+                    .session_by_id(SESSION.parse().unwrap())
+                    .connection_by_id(OLD.parse().unwrap())
+                    .replace_device(
+                        MoveInput {
+                            video: None,
+                            retain: REMOTE.parse().unwrap(),
+                            target: MoveTarget::Endpoint(endpoint.parse().unwrap()),
+                            expected_topology_revision: sdk::TopologyRevision::try_from(revision)
+                                .unwrap(),
+                        },
+                        mutation(&command.operation_id),
+                    )
+                    .await
+                    .unwrap();
+                let prepared = wait_preparing(&mut status_reader, &command).await;
+                target
+                    .allocate_when_prepared(&mut status_reader, &command, &prepared)
+                    .await;
+                target.begin_media(&command, &prepared).await;
+                span.decode_private_audio(target).await;
+                assert_ne!(
+                    operation.status(request_options()).await.unwrap().state,
+                    sdk::OperationState::Completed,
+                    "decoded media alone is not a committed move"
+                );
+                span.confirm_ready(target).await;
+                let value = operation.wait(request_options()).await.unwrap().value;
+                span.terminal();
+                let original = status_reader.status(&command).await.unwrap();
+                assert_eq!(original.record_id, prepared.record_id);
+                ((operation, value), original)
+            },
+        )
         .await;
-        // Media continuity: the old device kept hearing the remote party for
-        // the whole preparation, with no audible dropout before the cut.
+        // The authenticated public path follows the activation sequence
+        // from the retiring device to the new one.
         assert!(
             during.heard >= 10,
             "retained call went quiet during replace: {}",

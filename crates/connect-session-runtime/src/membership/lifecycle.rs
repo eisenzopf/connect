@@ -12,8 +12,13 @@ mod invitations;
 mod media;
 mod reconnect;
 mod replay;
+mod staging;
 mod state;
 use replay::{Command, Issuer, Verb};
+pub(crate) use staging::Owner;
+pub use staging::{
+    MembershipAction, MembershipRequest, MembershipStage, MembershipStamp, MembershipWrite,
+};
 mod replies;
 use super::originals::Originals;
 use super::{
@@ -134,7 +139,10 @@ pub struct SessionMembership {
     /// Highest membership epoch the conversation has closed, per participant.
     closed: HashMap<ParticipantId, u64>,
     live: usize,
-    originals: Originals<Issuer>,
+    // Standalone callers supply already scoped originals. The directory accepts
+    // raw public IDs and keeps their issuer as a separate exact key component.
+    scoped_originals: bool,
+    originals: Originals<Issuer, (Option<IdentityId>, OriginalId)>,
     limits: SessionLimits,
 }
 
@@ -159,6 +167,7 @@ impl SessionMembership {
             connections: HashMap::new(),
             closed: HashMap::new(),
             live: 0,
+            scoped_originals: false,
             originals: Originals::new(limits.originals),
             limits,
         }
@@ -194,20 +203,14 @@ impl SessionMembership {
             return Err(Refusal::WrongState);
         }
         let mut seen = BTreeSet::new();
+        let mut identities = BTreeSet::new();
         for g in std::iter::once(&creator).chain(&invited) {
             self.check_grant(g)?;
-            if !seen.insert(g.participant.clone()) {
+            if !seen.insert(&g.participant) || !identities.insert(&g.identity) {
                 return Err(Refusal::InvalidRequest);
             }
         }
-        if invited.len() + 1 > self.limits.participants {
-            return Err(Refusal::Capacity);
-        }
-        let phase = if invited.is_empty() {
-            Phase::Accepted
-        } else {
-            Phase::Invited
-        };
+        let phase = self.open_phase(&creator, invited.len())?;
         if !session.claim_membership(self.conversation.as_str(), self.revision) {
             return Err(Refusal::WrongScope);
         }
@@ -271,6 +274,16 @@ impl SessionMembership {
         self.routes
             .upgrade()
             .map_or(self.revision, |owner| owner.revision())
+    }
+
+    /// Restore conversation dependencies once from the final roster. Past
+    /// invitations and released appearances must not acquire a second grant.
+    pub fn dependencies(&self) -> Vec<(ParticipantId, u64)> {
+        self.presence
+            .iter()
+            .filter(|(_, p)| p.registered)
+            .map(|(id, p)| (id.clone(), p.epoch))
+            .collect()
     }
 
     pub fn presence(&self, participant: &ParticipantId) -> Option<&Presence> {

@@ -49,7 +49,7 @@ async fn successful_confirmation_cannot_be_relabelled_by_a_caller() {
     let f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
     let ids = db.ids().clone();
-    let guard = f.store.runtime_journal_unit(4).unwrap();
+    let guard = f.store.runtime_journal_unit().unwrap();
     let row = db
         .write_retained(move |tx| {
             let row = tx.finish_kept(&handle, d::Outcome::Succeeded(Some(DETAILS)))?;

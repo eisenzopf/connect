@@ -46,11 +46,13 @@
 //! is checked, at the scope that is over ([`CapacityLedger::admit_within`]).
 //!
 //! Pure memory: no I/O, clock or storage.
+mod chart;
 #[cfg(test)]
 mod tests;
 
 use crate::binding::Holder;
 use crate::ids::TenantId;
+use chart::Change;
 use std::collections::HashMap;
 
 /// Phase of a native offer or replacement entry.
@@ -95,13 +97,13 @@ pub enum Kind {
 
 impl Kind {
     /// The form an owed entry is held in after a restart, the single mapping
-    /// the recovery plan's `rehold` entries use (Unknown or Interrupted
-    /// operations, whose finish is still owed). Pass the result to
+    /// the recovery plan's `rehold` entries use for Unknown operations.
+    /// Interrupted is already settled. Pass the result to
     /// [`CapacityLedger::rehold`]:
     ///
     /// * native: `InFlight { unknown: true }` (`r`, plus 1 unless cancelled);
     ///   it never passes through the in-flight `2r+1` amount;
-    /// * stream: [`StreamStage::Later`] (`unknown` and `interrupted` fall in
+    /// * stream: [`StreamStage::Later`] (`unknown` falls in
     ///   the SQL's `ELSE 1`);
     /// * other kinds: unchanged.
     ///
@@ -267,6 +269,8 @@ pub enum CapacityError {
     WrongPhase,
     /// A native reserve outside 1..=257.
     InvalidReserve,
+    /// A caller tried to check a different tenant from the one charged.
+    WrongTenant,
 }
 
 /// A store's limits, or one tenant's quota.
@@ -365,7 +369,8 @@ impl<H: Holder> CapacityLedger<H> {
         )
     }
 
-    /// Admit a new entry of any kind; see [`admit`](Self::admit).
+    /// Admit a fresh entry of any kind. Use [`Kind::native`] or [`Kind::stream`]
+    /// for new work and [`Self::rehold`] for an existing recovery decision.
     #[allow(clippy::too_many_arguments)]
     pub fn admit_kind(
         &mut self,
@@ -407,12 +412,17 @@ impl<H: Holder> CapacityLedger<H> {
         if self.entries.contains_key(&holder) {
             return Err(Refused::Invalid(CapacityError::AlreadyReserved));
         }
+        if checks
+            .iter()
+            .any(|(scope, _, _)| matches!(scope, Scope::Tenant(id) if *id != &tenant))
+        {
+            return Err(Refused::Invalid(CapacityError::WrongTenant));
+        }
         let new = kind.units();
-        let need = new.add(immediate);
-        for (scope, limits, over) in checks {
+        let room = checks.iter().try_for_each(|(scope, limits, over)| {
             let held = self.held(*scope);
-            let room = |budget: CapacityError, b: Budget, held: u64, need: u64| {
-                if b.fits(held, need) {
+            let check = |budget, b: Budget, held: u64, need: Option<u64>| {
+                if need.is_some_and(|n| b.fits(held, n)) {
                     Ok(())
                 } else {
                     Err(Refused::Limit {
@@ -422,19 +432,20 @@ impl<H: Holder> CapacityLedger<H> {
                     })
                 }
             };
-            room(
+            check(
                 CapacityError::Journal,
                 limits.journal,
                 held.journal,
-                need.journal,
+                new.journal.checked_add(immediate.journal),
             )?;
-            room(
+            check(
                 CapacityError::Receipts,
                 limits.receipts,
                 held.receipts,
-                need.receipts,
-            )?;
-        }
+                new.receipts.checked_add(immediate.receipts),
+            )
+        });
+        chart::admit(kind, room)?;
         self.credit(&tenant, new);
         self.entries.insert(holder, Reservation { tenant, kind });
         Ok(new)
@@ -518,81 +529,43 @@ impl<H: Holder> CapacityLedger<H> {
     }
 
     /// A native entry's physical outcome became unknown
-    /// (`operations.state='unknown'`).
+    /// (`operations.state='unknown'`). Suppress duplicate observations of
+    /// this holder's already recorded outcome, including after recovery.
+    /// Only the first observation sends a CapacityUncertain event.
     pub fn uncertain(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |k| match k {
-            Kind::Native {
-                reserve,
-                phase: Phase::InFlight {
-                    cancel_requested, ..
-                },
-            } => Some(Kind::Native {
-                reserve,
-                phase: Phase::InFlight {
-                    unknown: true,
-                    cancel_requested,
-                },
-            }),
-            _ => None,
-        })
+        if matches!(
+            self.phase(holder),
+            Some(Phase::InFlight { unknown: true, .. })
+        ) {
+            return Ok(());
+        }
+        self.transition(holder, Change::Uncertain)
     }
 
-    /// The first explicit cancel decision of a native or stream entry was
-    /// recorded; its reserved units are now spent. Repeating it changes
-    /// nothing.
+    /// The first explicit cancel decision spends the reserved units once.
     pub fn cancel_requested(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |k| match k {
-            Kind::Native {
-                reserve,
-                phase: Phase::InFlight { unknown, .. },
-            } => Some(Kind::Native {
-                reserve,
-                phase: Phase::InFlight {
-                    unknown,
-                    cancel_requested: true,
-                },
-            }),
-            Kind::Stream { stage, .. } => Some(Kind::Stream {
-                stage,
-                cancel_requested: true,
-            }),
-            _ => None,
-        })
+        self.transition(holder, Change::CancelRequested)
     }
 
     /// A native original completed and the entry is live (an unretired
     /// lifetime).
     pub fn live(&mut self, holder: &H) -> Result<(), CapacityError> {
-        self.transition(holder, |k| match k {
-            Kind::Native {
-                reserve,
-                phase: Phase::InFlight { .. },
-            } => Some(Kind::Native {
-                reserve,
-                phase: Phase::Live,
-            }),
-            _ => None,
-        })
+        self.transition(holder, Change::Live)
     }
 
     /// A stream operation moved forward. Stages never go back.
     pub fn advance(&mut self, holder: &H, to: StreamStage) -> Result<(), CapacityError> {
-        self.transition(holder, |k| match k {
-            Kind::Stream {
-                stage,
-                cancel_requested,
-            } if to >= stage => Some(Kind::Stream {
-                stage: to,
-                cancel_requested,
-            }),
-            _ => None,
-        })
+        self.transition(holder, Change::Advance(to))
     }
 
     /// The entry ended: a terminal operation without a lifetime, a retired
     /// lifetime, a finished task, a recorded disposition. Returns the units
     /// released.
     pub fn release(&mut self, holder: &H) -> Option<Units> {
+        let (key, entry) = self.entries.get_key_value(holder)?;
+        if !chart::release(entry.kind, key == holder) {
+            return None;
+        }
         let r = self.entries.remove(holder)?;
         let u = r.kind.units();
         self.debit(&r.tenant, u);
@@ -631,26 +604,26 @@ impl<H: Holder> CapacityLedger<H> {
         self.by_tenant.len()
     }
 
-    fn transition(
-        &mut self,
-        holder: &H,
-        next: impl FnOnce(Kind) -> Option<Kind>,
-    ) -> Result<(), CapacityError> {
-        let r = self.entries.get(holder).ok_or(CapacityError::Unknown)?;
-        let to = next(r.kind).ok_or(CapacityError::WrongPhase)?;
+    fn transition(&mut self, holder: &H, change: Change) -> Result<(), CapacityError> {
+        let (key, r) = self
+            .entries
+            .get_key_value(holder)
+            .ok_or(CapacityError::Unknown)?;
+        let to = change.apply(r.kind, key == holder)?;
         if to == r.kind {
             return Ok(());
         }
         let (before, after) = (r.kind.units(), to.units());
-        let tenant = r.tenant.clone();
-        // Every transition only lowers the held units, so the totals can
-        // never overflow after admission.
-        debug_assert!(after.journal <= before.journal && after.receipts <= before.receipts);
-        self.debit(&tenant, before);
-        self.credit(&tenant, after);
-        if let Some(r) = self.entries.get_mut(holder) {
-            r.kind = to;
+        // A held entry spends its original reservation. It cannot acquire
+        // additional units without a new admission.
+        if after.journal > before.journal || after.receipts > before.receipts {
+            return Err(CapacityError::WrongPhase);
         }
+        let spent = before.sub(after);
+        let tenant = self.by_tenant.get_mut(&r.tenant).expect("held tenant");
+        *tenant = tenant.sub(spent);
+        self.total = self.total.sub(spent);
+        self.entries.get_mut(holder).expect("held entry").kind = to;
         Ok(())
     }
 

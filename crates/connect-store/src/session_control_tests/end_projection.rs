@@ -51,7 +51,7 @@ async fn reserve(
     let issuer = input.issuer();
     let subjects = input.subjects().to_vec();
     let ids = writer.ids().clone();
-    let mut pending = store.runtime_journal_unit(1).unwrap();
+    let pending = store.runtime_journal_unit().unwrap();
     let journal = input.conversation_key();
     let until = input.expires_at() * 1000;
     let (handle, effect) = writer
@@ -77,7 +77,6 @@ async fn reserve(
                        "accepted_revision":1,"state":"accepted","session_subjects":subjects}).to_string(),
                 1,Some((issuer.actor_participant_id,issuer.actor_epoch)));
             tx.append_transition_journal(&[accepted])?;
-            pending.appended(1);
             let result = tx.begin_effect_kept(
                 &original,
                 d::EffectIntent {
@@ -162,6 +161,29 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
         })
         .await;
     assert!(matches!(other, Err(d::Error::Busy)));
+    // The one held operation_updated entry covers Unknown once. A later
+    // settlement in this same savepoint must compete for ordinary space.
+    let original = handle.clone();
+    let issuer = grant.issuer();
+    let cid = f.cid.clone();
+    let record = writer.ids().encode(original.op());
+    let duplicate = writer.write(move |tx| {
+        let event = |row: &d::OperationRecord, state: &str| RuntimeJournalEntry::operation(
+            format!("rt-{record}-{}-0", row.revision), issuer.initiator_identity.clone(),
+            cid.clone(), "operation_updated".into(),
+            json!({"operation_id":"end-original","record_id":record,"session_id":"main-session",
+                   "command_type":"session.end","accepted_revision":row.accepted_revision,"state":state}).to_string(),
+            row.revision, Some((issuer.actor_participant_id.clone(),issuer.actor_epoch)),
+        );
+        let old = tx.close_operation(
+            original.op(), d::OperationState::Committing, original.revision(), d::Close::Unknown,
+        )?;
+        tx.append_transition_journal(&[event(&old, "unknown")])?;
+        let later = tx.reconcile_operation(old.op, old.revision, d::Outcome::Cancelled(None))?;
+        tx.append_transition_journal(&[event(&later, "cancelled")])
+    }).await;
+    assert!(matches!(duplicate, Err(d::Error::Busy)));
+    assert_eq!(promised(), (5, 0));
     let signal = writer.control_signal(&handle, effect).unwrap();
     let observe = || {
         let c = store.connection().unwrap();

@@ -1,10 +1,12 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
+mod assistant;
+pub use assistant::AssistantJoin;
 mod controller;
 mod controls;
 mod ending;
-pub(crate) use ending::EndScope;
 pub use controller::RuntimeControllerMembership;
+pub(crate) use ending::EndScope;
 mod invitations;
 pub(crate) use invitations::Signal as InvitationSignal;
 mod load;
@@ -27,6 +29,8 @@ pub(crate) use generation::{Generation, Withdrawals};
 
 struct Member {
     presence: OnceLock<Arc<Presence>>,
+    assistant: OnceLock<Arc<AssistantJoin>>,
+    left: bool,
     pending: Option<Box<invitations::Pending>>,
     identity: String,
     epoch: u64,

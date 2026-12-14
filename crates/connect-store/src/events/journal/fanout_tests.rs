@@ -4,7 +4,7 @@ use rusqlite::Connection;
 // Exercise the actual shared append and SQLite transaction semantics. Public
 // membership and Session tests separately prove admission and recipient choice.
 #[test]
-fn failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation() {
+fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
     let mut c = Connection::open_in_memory().unwrap();
     c.execute_batch(
         "CREATE TABLE journal(
@@ -31,7 +31,7 @@ fn failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation() {
          CREATE TABLE fault(recipient TEXT PRIMARY KEY);
          CREATE TRIGGER fail_recipient BEFORE INSERT ON journal
              WHEN EXISTS(SELECT 1 FROM fault WHERE recipient=NEW.recipient)
-             BEGIN SELECT RAISE(ABORT,'second chunk fixture'); END;",
+             BEGIN SELECT RAISE(ABORT,'late recipient fixture'); END;",
     )
     .unwrap();
     let recipients: Vec<_> = (0..JOURNAL_WRITE_BATCH * 2 + 3)
@@ -67,9 +67,13 @@ fn failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation() {
         let tx = c.transaction().unwrap();
         tx.execute("UPDATE mutation SET revision=2", []).unwrap();
         assert_eq!(append(&tx).unwrap_err().code, "storage-unavailable");
-        // SQLite ABORT undoes the failing statement only. Prove that a full
-        // earlier chunk actually succeeded before the caller unwinds its tx.
-        assert_eq!(audience(&tx), recipients[..JOURNAL_WRITE_BATCH]);
+        // ABORT undoes the complete audience before transaction rollback.
+        assert!(audience(&tx).is_empty());
+        assert_eq!(
+            tx.query_row("SELECT revision FROM mutation", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            2
+        );
     }
     assert!(audience(&c).is_empty());
     let revision: u64 = c

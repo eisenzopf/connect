@@ -91,6 +91,8 @@ fn retired_runtime_store_cannot_revive_and_active_sql_retains_kernel_ownership()
     drop(store);
     let owner = InstallationOwnership::acquire(&path).unwrap();
     let borrowed = Arc::new(Store::open_with_ownership(&path, Limits::default(), &owner).unwrap());
+    let installation = borrowed.installation_id().unwrap();
+    assert_eq!(borrowed.installation_id().unwrap(), installation);
     let connection = borrowed.connection().unwrap();
     owner.retire();
     drop(owner);
@@ -109,6 +111,7 @@ fn retired_runtime_store_cannot_revive_and_active_sql_retains_kernel_ownership()
     drop(connection);
     let next = InstallationOwnership::acquire(&path).unwrap();
     let current = Store::open_with_ownership(&path, Limits::default(), &next).unwrap();
+    assert_eq!(current.installation_id().unwrap(), installation);
     assert_eq!(
         current
             .connection()

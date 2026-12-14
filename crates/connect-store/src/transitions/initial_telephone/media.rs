@@ -29,8 +29,6 @@ pub struct InitialTelephoneMediaOrigin {
     signal: Arc<InitialTelephoneSignaling>,
     codec: String,
     observation: String,
-    unary_metadata: Arc<dyn std::any::Any + Send + Sync>,
-    pair_metadata: Arc<dyn std::any::Any + Send + Sync>,
 }
 pub struct InitialTelephoneAnswerRecorded {
     pub media: Option<Arc<InitialTelephoneMediaOrigin>>,
@@ -348,9 +346,6 @@ impl Store {
             signal: signal.clone(),
             codec: capture.codec.clone(),
             observation: capture.observation.clone(),
-            unary_metadata: Store::new_packet_projection_metadata::<InitialTelephoneProjection>(),
-            pair_metadata: Store::new_packet_projection_metadata::<InitialTelephoneNativeProjection>(
-            ),
         });
         if let Some((saved, accepted)) = old {
             if saved != capture.observation {
@@ -483,12 +478,8 @@ impl Store {
         // This projection is read-only. Do not contend with command SQL or
         // wait in the synchronous media callback. Use the same bounded WAL
         // observers and sealed SQL/clock boundary as native packet metadata.
-        // Only immutable facts may be reused after exact SQL/schema/clock
-        // version checks. Every invocation acquires fresh complete authority.
         let until = crate::now() + 30;
-        let (projection, interval) = self.try_cached_packet_projection(
-            origin.unary_metadata.as_ref(),
-            None,
+        let (projection, interval) = self.try_packet_projection(
             |c| {
                 let projection =
                     self.initial_telephone_projection(c, &origin, until, ProjectionPurpose::Media)?;
@@ -1077,12 +1068,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let until = crate::now() + 5;
-        // An exact original native origin is the memo's weak source identity.
-        // It lends no permission and cannot keep the native origin alive.
-        let source: Arc<dyn std::any::Any + Send + Sync> = native.clone();
-        let (projection, held) = self.try_cached_packet_projection(
-            phone.pair_metadata.as_ref(),
-            Some(&source),
+        let (projection, held) = self.try_packet_projection(
             |c| self.initial_telephone_native_projection(c, &phone, &native, until),
             |c, projection: &InitialTelephoneNativeProjection| {
                 if projection.phone.connected
@@ -1098,8 +1084,7 @@ impl Store {
         )?;
         phone.signal.origin().lifetime(self)?;
         native.require_runtime(self)?;
-        // Neither a memo entry nor a SQL observer owns the returned grant.
-        // Build each actual current read after releasing SQL and memo custody.
+        // Build the current reads after releasing SQL.
         let mut reads =
             self.native_scene_reads(projection.native, held.clone(), projection.expires)?;
         let native_read = reads
@@ -1287,11 +1272,6 @@ impl Store {
                 signal: signal.clone(),
                 codec,
                 observation,
-                unary_metadata: Store::new_packet_projection_metadata::<InitialTelephoneProjection>(
-                ),
-                pair_metadata: Store::new_packet_projection_metadata::<
-                    InitialTelephoneNativeProjection,
-                >(),
             };
             emit_connection(&tx, self, &origin, "connection_retired")?;
         }

@@ -171,15 +171,13 @@ impl Kinds {
         })
     }
 }
-/// One operation exactly as committed, read again only after another commit.
+/// One operation and its optional causal page in the current snapshot.
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    use crate::authority_facts::read_state;
-    let mut row = read_state(c, "operation", &[id], || load_row(c, id))?;
+    let mut row = load_row(c, id)?;
     if render_causal_page {
         let record = &mut row.record;
         let key = [&*row.owner, id, &*record.operation_id];
-        (record.causal_event_ids, record.events_omitted) =
-            read_state(c, "operation-page", &key, || causal_page(c, key))?;
+        (record.causal_event_ids, record.events_omitted) = causal_page(c, key)?;
     }
     Ok(row)
 }
@@ -426,7 +424,14 @@ pub(super) fn change(
     result: Option<serde_json::Value>,
     store: &Store,
 ) -> Result<()> {
-    change_with_reason(c, row, next, result, store, false)
+    change_with_reason(c, row, next, result, store, false)?;
+    if row.record.state != next
+        && (row.native_stream || row.session_codecs)
+        && (next == OperationState::Unknown || next.terminal() || next == OperationState::Preparing)
+    {
+        store.authority_writer_boundary.schedule_native_recovery()?;
+    }
+    Ok(())
 }
 
 /// A successor confirmed the old runtime's local transport is absent.
@@ -464,8 +469,11 @@ fn change_with_reason(
     } else {
         "UPDATE operations SET state=?2,revision=revision+1,result_json=?3,updated_at=?4 WHERE record_id=?1"
     };
-    c.execute_cached(sql, params![row.record.record_id,next.as_str(),result,crate::now()])
-        .map_err(|_|Error::storage())?;
+    c.execute_cached(
+        sql,
+        params![row.record.record_id, next.as_str(), result, crate::now()],
+    )
+    .map_err(|_| Error::storage())?;
     event(c, &row.record.record_id, "operation_updated", store)
 }
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {

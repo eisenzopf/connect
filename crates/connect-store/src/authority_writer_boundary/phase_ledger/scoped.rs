@@ -8,7 +8,6 @@ use rusqlite::types::Value;
 use std::collections::BTreeMap;
 
 mod retirement;
-pub(crate) mod snapshots;
 pub(crate) use retirement::retire_plan;
 mod initial_receive;
 mod native_offer;
@@ -307,14 +306,6 @@ pub(crate) fn row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Resu
     if keys.len() != table.keys().len() {
         return Err(Error::forbidden());
     }
-    if let Some(row) = snapshots::recall(c, table, keys) {
-        return Ok(row);
-    }
-    let row = read_row_snapshot(c, table, keys)?;
-    snapshots::keep(c, table, keys, &row);
-    Ok(row)
-}
-fn read_row_snapshot(c: &Connection, table: Table, keys: &[Value]) -> Result<Option<Row>> {
     let columns = table
         .columns()
         .iter()
@@ -1232,3 +1223,40 @@ impl State {
 
 #[cfg(test)]
 mod typed_tuple_tests;
+
+#[test]
+fn immediate_transaction_rereads_present_and_absent_rows() {
+    use rusqlite::{StatementStatus, TransactionBehavior};
+    let mut c = Connection::open_in_memory().unwrap();
+    c.execute(
+        "CREATE TABLE telephone_route_publications(operation_record_id TEXT PRIMARY KEY, result_json TEXT)",
+        [],
+    ).unwrap();
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let table = Table::TelephoneRoutePublications;
+    let sql = r#"SELECT "operation_record_id","result_json" FROM "telephone_route_publications" WHERE "operation_record_id" IS ?1"#;
+    let runs = || {
+        tx.prepare_cached(sql)
+            .unwrap()
+            .get_status(StatementStatus::Run)
+    };
+    let keys = [Value::Text("record".into())];
+    let read = || row_snapshot(&tx, table, &keys).unwrap();
+    let before = runs();
+    assert!(read().is_none());
+    assert!(read().is_none());
+    assert_eq!(runs(), before + 2);
+    tx.execute(
+        "INSERT INTO telephone_route_publications VALUES ('record','{}')",
+        [],
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(read().unwrap().values[1], Value::Text("{}".into()));
+    }
+    assert_eq!(runs(), before + 4);
+    assert!(row_snapshot(&tx, table, &[]).is_err());
+    assert_eq!(runs(), before + 4);
+}

@@ -144,7 +144,7 @@ impl Open {
         {
             return Err(durable::Error::Conflict("offer terminal already selected"));
         }
-        let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
+        let guard = journal.unit().map_err(|_| durable::Error::Storage)?;
         let id = writer.ids().encode(self.op());
         let ids = writer.ids().clone();
         let open = self.clone();
@@ -170,9 +170,6 @@ impl Open {
                     return Err(durable::Error::Forbidden("offer has no public reservation"));
                 }
                 journal.append_in(tx, &entries)?;
-                if let Some(unit) = guard.as_mut() {
-                    unit.appended(entries.len());
-                }
                 open.attempt
                     .written_revision
                     .store(record.revision, std::sync::atomic::Ordering::Release);

@@ -20,14 +20,15 @@ CASES = [
     "authority_fences::tests::resource_preparation::blocked_shared_reader_keeps_original_deadline_and_releases_partial_scopes",
     "authority_fences::tests::writer_intent_stops_new_readers_held_proof_reuses_without_reentry_and_other_identity_proceeds",
     "authority_fences::tests::cancellation_deadline_and_partial_acquisition_release_every_scope",
-    "authority_fences::tests::actual_child_process_revocation_waits_for_parent_delivery_guard_and_admin_open_preserves_runtime",
+    "authority_fences::tests::external_administration_refuses_live_write_and_local_revoke_waits_for_delivery",
     "authority_fences::tests::actual_child_death_releases_kernel_reader_without_persistent_phantom_authority",
     "authority_fences::tests::immediate_admission_refuses_queued_writer_and_releases_partial_scopes",
-    "authority_fences::tests::immediate_admission_refuses_reader_map_contention_without_waiting",
-    "authority_fences::tests::admissions::resource_description_returns_unlocked_only_after_the_final_owned_reader",
-    "authority_fences::tests::admissions::cached_admission_preserves_queued_writer_and_releases_partial_read_scopes",
+    "authority_fences::tests::immediate_admission_publishes_cold_reader_with_an_older_shard_view_pinned",
+    "authority_fences::tests::admissions::identity_metadata_contention_refuses_immediately_without_bypassing_validation",
+    "authority_fences::tests::admissions::resource_description_remains_locked_until_the_final_owned_reader",
+    "authority_fences::tests::admissions::fresh_admission_preserves_queued_writer_and_releases_partial_read_scopes",
     "authority_fences::tests::resource_preparation::preparing_one_resource_keeps_unrelated_scope_admission_live_and_own_writer_excluded",
-    "authority_fences::tests::resource_preparation::busy_registry_after_resource_preparation_refuses_and_releases_its_original_file_lock",
+    "authority_fences::tests::resource_preparation::cancelled_cold_publication_releases_its_original_file_lock",
 ]
 SNAPSHOT = "peer_authority::connection_media::snapshot::tests::"
 OBSERVER_CASES = [
@@ -36,12 +37,13 @@ OBSERVER_CASES = [
     SNAPSHOT + "observer_custody::original_observer_contention_refuses_without_substitution_and_releases_the_reader",
     SNAPSHOT + "observer_custody::an_earlier_observer_becoming_free_cannot_replace_the_original_snapshot_observer",
     SNAPSHOT + "observer_custody::original_observer_reacquisition_rechecks_external_data_and_schema_versions",
-    SNAPSHOT + "observer_cache::cached_current_observer_needs_only_one_fresh_file_admission",
+    SNAPSHOT + "observer_cache::repeated_observer_needs_only_one_fresh_file_admission_per_capture",
     SNAPSHOT + "observer_cache::another_observers_old_scope_names_cannot_cover_new_current_metadata",
-    SNAPSHOT + "optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change",
-    SNAPSHOT + "packet_metadata_memo_invalidates_external_own_clock_connection_and_source_changes",
-    SNAPSHOT + "packet_metadata_memo_contention_and_failed_capture_keep_no_cached_grant",
-    SNAPSHOT + "erased_packet_projection_memo_skips_only_unchanged_facts_and_finishes_every_grant",
+    SNAPSHOT + "packet_metadata_uses_only_fresh_scope_coverage_after_a_version_change",
+    SNAPSHOT + "current_packet_reads_observe_external_own_schema_and_connection_changes",
+    SNAPSHOT + "failed_capture_retains_no_grant_or_result",
+    SNAPSHOT + "alternating_original_sources_always_derive_current_metadata",
+    SNAPSHOT + "repeated_projection_runs_the_actual_statement_and_releases_every_grant",
     SNAPSHOT + "compound_packet_projection_clock_edge_revalidates_under_original_interval_and_expiry",
     SNAPSHOT + "compound_packet_projection_releases_every_reader_when_final_construction_crosses_a_commit",
 ]
@@ -72,7 +74,7 @@ def main():
     state = dict(format="connect/current-reader-admission/1", source_revision=subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), controller_pid=os.getpid(),
         stage="preparing", source_guard_active=False, passed=False, suite=args.suite, cases=cases, results=[],
-        scope=("Current SQL observer saturation, exact observer custody, snapshot resealing and memo scope validity; no full media or idle-resource pass."
+        scope=("Current SQL observer saturation, exact observer custody, snapshot resealing and fresh SQL projection; no full media or idle-resource pass."
             if args.suite == "sql-observers" else
             "Current Store admission, resource ownership, writer exclusion and cross-process lifetime; no full media or idle-resource pass."))
     def save(): (output / "state.json").write_text(json.dumps(state, indent=2) + "\n")

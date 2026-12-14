@@ -33,6 +33,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/010_offer_name.sql")),
     (11, include_str!("../migrations/011_session_invitees.sql")),
     (12, include_str!("../migrations/012_media_reservation.sql")),
+    (13, include_str!("../migrations/013_session_journal.sql")),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -53,6 +54,8 @@ pub const TABLES: &[&str] = &[
     "durable_operation_purges",
     "durable_tenant_purges",
     "durable_journal_periods",
+    "durable_journal_facts",
+    "durable_journal_deliveries",
     "durable_tenant_period_totals",
     "durable_external_effects",
     "durable_call_answers",
@@ -138,7 +141,11 @@ fn version(connection: &Connection) -> Result<i64> {
         current = version;
     }
     for &table in TABLES {
-        let required = table != "durable_session_invitees" || current >= 11;
+        let required = match table {
+            "durable_session_invitees" => current >= 11,
+            "durable_journal_facts" | "durable_journal_deliveries" => current >= 13,
+            _ => true,
+        };
         if tables.remove(table) != required {
             return Err(Error::Invalid("incomplete durable schema"));
         }
@@ -185,6 +192,9 @@ fn version(connection: &Connection) -> Result<i64> {
              FROM durable_sessions s JOIN durable_session_invitees i ON i.session_k=s.session_k",
             )
             .map_err(|_| Error::Invalid("incomplete durable Session invitation schema"))?;
+    }
+    if current >= 13 {
+        crate::session_journal::verify_schema(connection)?;
     }
     // Check before migrating or certifying a backup. A current membership
     // cannot supply the epoch of an earlier replacement.

@@ -388,7 +388,7 @@ pub fn generate_with(m: &Chart, digest: &str, superseded: &[String]) -> Result<G
 
 // ---- typed per-region step functions --------------------------------------
 
-fn snake(id: &str) -> String {
+pub(crate) fn snake(id: &str) -> String {
     let mut out = String::new();
     for (i, c) in id.chars().enumerate() {
         if c == '.' || c == '-' || c == ':' {

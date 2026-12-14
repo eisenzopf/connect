@@ -97,7 +97,13 @@ pub(crate) fn open_and_recover(
                     .enable_all()
                     .build()
                     .map_err(|_| durable::Error::Storage)?
-                    .block_on(recover_unfinished(&durable, store.clone(), now_ms()))
+                    .block_on(async {
+                        let membership = super::membership_journal::Catalog::load(&durable).await?;
+                        let mut recovered =
+                            recover_unfinished(&durable, store.clone(), now_ms()).await?;
+                        recovered.membership = Arc::new(membership);
+                        Ok::<_, durable::Error>(recovered)
+                    })
             })
             .join()
             .map_err(|_| durable::Error::Storage)?
@@ -115,24 +121,47 @@ pub(crate) fn open_and_recover(
     Ok((durable, recovered))
 }
 
+pub(crate) type RecoveredCapacity =
+    connect_session_runtime::capacity::CapacityLedger<connect_session_runtime::OriginalId>;
+
+/// Build before starting the media workers. A corrupt or duplicate recovery
+/// entry must never leave a partially charged owner accepting new work.
+pub(crate) fn recovered_capacity(
+    entries: Vec<connect_session_runtime::recovery::Rehold>,
+) -> Result<RecoveredCapacity, durable::Error> {
+    let mut ledger = RecoveredCapacity::new();
+    for entry in entries {
+        ledger
+            .rehold(entry.original, entry.tenant, entry.kind)
+            .map_err(|_| durable::Error::Invalid("inconsistent recovered reservation"))?;
+    }
+    Ok(ledger)
+}
+
 /// Start the Session owner with the replace path routed in. Call on the
 /// service's tokio runtime; re-holds are applied before the owner exists.
 pub(crate) fn start_owner(
     model: crate::RuntimeModel,
     store: Arc<Store>,
     durable: Arc<durable::Durable>,
-    rehold: &[connect_session_runtime::recovery::Rehold],
+    rehold: RecoveredCapacity,
+    catalog: Arc<super::membership_journal::Catalog>,
     end_holds: Arc<super::ending::EndHolds>,
     stop: CancellationToken,
 ) -> (Arc<SessionRuntime>, Arc<ServiceReplacer>) {
     let limits = store.limits();
+    let participants = limits.participants;
     let budgets = Arc::new(ServiceBudgets {
         durable: durable.clone(),
         journal: limits.journal_events,
         receipts: limits.operation_receipts,
     });
     let runtime = tokio::runtime::Handle::current();
-    let sink = Arc::new(DurableBinding::new(durable, store.clone(), runtime.clone()));
+    let sink = Arc::new(DurableBinding::new(
+        durable.clone(),
+        store.clone(),
+        runtime.clone(),
+    ));
     // Late effects (MediaReports) come back to the carriers once C1–C4
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
@@ -140,16 +169,36 @@ pub(crate) fn start_owner(
     let fresh = Arc::new(StoreFreshAuthority(store));
     let replace = ReplaceCarriers::new(sink, media.clone(), fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
-    if let Err(error) = replace.rehold(rehold) {
-        // Capacity that cannot be held again stays owed to its deadline;
-        // new admissions are checked against what was held.
-        tracing::warn!(target: "connect_service::replace", ?error, "Start-up re-hold incomplete");
-    }
+    replace.install_capacity(rehold);
     let carriers = Arc::new(RoutedCarriers {
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),
     });
     let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, end_holds);
+    // Both paths use a single ordered writer, shard directory and tick.
+    // Install before exposing either carrier or accepting a command.
+    let holds = owner.end_holds.clone();
+    let stopping = owner.stop.clone();
+    owner
+        .membership
+        .get_or_init(|| super::membership_journal::Writer {
+            catalog,
+            bindings: Default::default(),
+            runtime: owner.runtime.clone(),
+            journal: durable,
+            clock: owner.clock,
+            gate: Arc::new(move |session, publish| {
+                if stopping.is_cancelled() {
+                    return Err(connect_session_runtime::membership::Refusal::Unavailable);
+                }
+                holds.publish_membership(session, publish)
+            }),
+            limits: connect_session_runtime::membership::SessionLimits {
+                participants,
+                originals: owner.receipt_capacity,
+                ..Default::default()
+            },
+        });
     let replacer = Arc::new(Replacer::new(owner.clone(), replace));
     media.install(&replacer);
     (owner, replacer)
@@ -169,15 +218,23 @@ mod tests {
         assert!(recovered.closed.is_empty());
         assert!(recovered.rehold.is_empty());
         let stop = CancellationToken::new();
+        let same_journal = durable.clone();
         let (owner, replacer) = start_owner(
             crate::RuntimeModel::compiled(),
             store.clone(),
             durable,
-            &recovered.rehold,
+            recovered_capacity(recovered.rehold).unwrap(),
+            recovered.membership,
             crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends.clone()),
             stop.clone(),
         );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));
+        let writer = owner.membership.get().unwrap();
+        assert!(Arc::ptr_eq(&writer.runtime, &owner.runtime));
+        assert!(Arc::ptr_eq(&writer.journal, &same_journal));
+        assert_eq!(writer.limits.participants, store.limits().participants);
+        assert_eq!(writer.clock, owner.clock);
+        super::super::membership_journal::tests::exercise_owner(writer).await;
         stop.cancel();
     }
 }

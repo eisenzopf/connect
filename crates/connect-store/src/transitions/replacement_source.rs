@@ -67,7 +67,7 @@ impl NativeReplacementOrigin {
         if row.digest() != self.digest || row.request()? != self.request {
             return Err(Error::forbidden());
         }
-        self.remembered(store, c, "replacement-context", || context(store, c, self))
+        context(store, c, self)
     }
     /// Fresh authority for an already-started original movement. This does not
     /// repeat whole-preflight: successful Core publication legitimately retires
@@ -174,29 +174,7 @@ impl NativeReplacementOrigin {
         if row.digest() != self.digest || row.request()? != self.request {
             return Err(Error::forbidden());
         }
-        self.remembered(store, c, "replacement-original", || {
-            self.require_rows(store, c, &row)
-        })
-    }
-    /// For values that follow from this original, the Store's rows and the
-    /// second. The caller has matched the row to the whole original request.
-    fn remembered<T: Clone + Send + Sync + 'static>(
-        &self,
-        store: &Store,
-        c: &Connection,
-        name: &'static str,
-        load: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let second = crate::now().to_string();
-        let key = [
-            self.record.as_str(),
-            &self.credential,
-            &self.digest,
-            &self.runtime,
-            &store.transition_runtime,
-            &second,
-        ];
-        crate::authority_facts::read_state(c, name, &key, load)
+        self.require_rows(store, c, &row)
     }
     fn require_rows(
         &self,

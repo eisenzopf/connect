@@ -1,8 +1,8 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 81,
+  "revision": 83,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-13",
+  "updated_at": "2026-12-14",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "e9df4a0446232e15a8cafd4c1d5f477f5c434818207a658dad12fcd17c2425e3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -961,7 +961,7 @@
     },
     {
       "path": "connect-session-runtime-proposal.md",
-      "sha256": "3141203238925e2997ec005d7bc2c869db0f82c0334315e24f4552219dadbfdf"
+      "sha256": "2338cd05dc688788f656f6b2b97d8fbae35540dca6c607967c2ae1805e4473f2"
     },
     {
       "path": "connect-session-runtime-proposal.html",
@@ -10707,7 +10707,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Three focused Mac Firefox handoffs passed on the same local build. With the first signed release lost, Firefox selected the retry once and rendered five video frames and 7,680 samples of the 660 Hz source while terminal SQLite was held. With every notice withheld, Firefox privately decoded 25 frames and produced zero public draws or audio samples. Ordinary delivery also passed. All three reached exact credential revocation and joined their workers. The two injected-loss trials each confirmed one original effect, one attempt and one Activated row. Negotiated return-receipt recovery and the full G6-058 matrix remain open.",
+  "implementation_status": "Rust membership transactions and restart recovery pass on a fresh journal-only Session database. Ordinary signed and HTTP Session commands still use legacy Store tables. The integration branch includes Claude’s work. Main has not advanced.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -13468,6 +13468,112 @@
             "observed": "153 passed and 2130 were filtered. Matching SQLite column affinities allowed a merge of four integer-key range reads without a temporary sort. Tests include participant rejoin, rollback, attribution, first flow, malformed terminal refusal, mixed record readiness across reopen and the exact handoff. The queued data check passed here, but one pass cannot resolve a possible race. Signed and Service checks are separate.",
             "local_evidence_sha256": {
               "root/verify-cc4423e51-unit.log": "f474f8f9595f7dff0e38cb9d753ae7f95a432f9b9e29679ffb0ce9a232d07b3e"
+            }
+          },
+          {
+            "checkpoint": "dec14-runtime",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Durable append budget on the local Mac",
+            "observed": "All seven budgets passed. For 1, 16, 256, 257 and 4,096 recipients the writer executed two INSERTs and two transaction statements. At 4,096 the warmed job measured 69,689 VM steps and 2,960 µs. The result covers the journal only. Commands may also write receipts, outcomes or external effects.",
+            "local_evidence_sha256": {
+              "resume/budgets.log": "05bb086c44b48f9a70cc88587bfbbb51dd0ae16118b70ad97f696e2c427efb2b"
+            }
+          },
+          {
+            "checkpoint": "dec14-runtime",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "YAML v3, runtime, media, durable storage and dependency boundaries",
+            "observed": "764 checks passed with 7 ignored. Includes generated capacity transitions, receipt recovery, the trigger counter control and the pure Rust runtime dependency boundary. This component run predates the latest hold revisions.",
+            "local_evidence_sha256": {
+              "resume/typed3.log": "1c3b18601ac06da69140cf434d97dcfac2624f2fea28c22a084d9a3c0fcfa5ad"
+            }
+          },
+          {
+            "checkpoint": "dec14-runtime",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Uncached Store integration before schema 152",
+            "observed": "The first run passed 422 with one failure. A later selection passed 148 with four failures in invitation projection, end scope, invitation plan and invitation reply. The large audience, replay, competing writer and assistant join controls passed. Repeat the failed cases with the current receipt and admission changes.",
+            "local_evidence_sha256": {
+              "resume/store2.log": "bc69627daac517e5a7ac1fa1aec94ee044a76a99ff3eb7901d7f423f40b0f594",
+              "resume/store4.log": "feb3dc5a9cd3a2cf8e7dd65e7588fa4f7225aa888e2d1567dd8337d10eb173ab"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Migration 13, YAML and Rust components",
+            "observed": "795 passed, 7 ignored on the Mac. Includes the two journal INSERTs, failure before and after commit, withdrawal, guarded activation, refusal to install an unsettled proposal, immediate fencing and the grace deadline during reload, and the Rust dependency boundary. The separate trace covers all 7 audience sizes.",
+            "local_evidence_sha256": {
+              "resume/typed12.log": "c1c4938d5c27e44dcc53a17f346b3ad734124edd4359c7cd2bce7ebc27c40bf8",
+              "resume/typed6.log": "e80f8d6658d04b9e6d142cedc12ea3e9816873863e12b91425084ded828f8fcd"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Isolated service membership writer",
+            "observed": "17 passed on a fresh journal-only Session database. One call, three original guests and one reinvitation used 2 data statements, 2 controls and 198 progress callbacks in 520 and 517 µs on two separate runs. Tests covered startup address discovery, immediate physical fencing, overlapping withdrawals ordered after a submitted commit, a later verified membership epoch, a missing delivery, a 64-row page crossing, voluntary leave and re-entry, bidirectional address checks and an evicted terminal Session. A failed withdrawal kept the uncommitted revision hidden and stopped a later append. Inputs were supplied directly to the writer. Two independent reviews checked the corrections to key reuse, epoch retirement, failed propagation and physical closure. They did not assess or approve the public cutover.",
+            "local_evidence_sha256": {
+              "resume/binder16.log": "7182f927efe8c0a42eb36fd3f0eaa1b3b947b7fbf6a76afccf762fdeb6fccae4",
+              "resume/binder17.log": "303f03b32ddc89d6b071ad6fab4b5912081b8efe386203e5178cf76ec21fac4c"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Uncached Store and authority",
+            "observed": "165 passed and one ignored in the earlier focused run. Reinviting one guest on Store required 31 reads and 12 writes with 7,588 progress callbacks. The later wide run passed 617, failed the new late-subscriber test and ignored one. The new failure reproduced in isolation and passed after stale offer filtering was corrected.",
+            "local_evidence_sha256": {
+              "resume/focus4.log": "2bad147b67422d15c31370d09c30dc4afea99f0b14efdfd29678b866d75bcf47",
+              "resume/wide3.log": "afe8450bf55fc9438ef922968058c1ecd6542982be95188ddf78f40203335f39",
+              "resume/late1.log": "6ac182766d612d01acb0d1e2b1addc2841b4647ffdaf218d75b8508970b2c6fd",
+              "resume/late-review3.log": "c3ca5a5398a0f1f01a4db6337c7dba3295f400e2b44ec4c186ba2121b90b10f1"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Earlier signed SDK and service snapshot fa5b5f3e",
+            "observed": "267 focused service tests passed. The 9 signed targets passed 40, failed 14 and ignored 5. The failures were 9 assistant cases, 2 replacements, delivery, catalog replies and the replacement cost probe. The signed replacement result counted 142 Store and 22 durable statements, including 2 journal writes. This snapshot predates the new writer and later fixes.",
+            "local_evidence_sha256": {
+              "resume/signed3.log": "0bd010972e91242da88d9ea40c30441f6159dd7f0000952dcad2436391d51b0f",
+              "resume/service2.log": "a67e307f85d37427066975a028fc59abc58438c94fde6c43a0671d5028ee0cde"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Uncached Store rerun",
+            "observed": "618 passed and 1 ignored. The new late-subscriber control passed along with authority, assistant context, stale epochs, revocations, invitation handling and terminal journal checks.",
+            "local_evidence_sha256": {
+              "resume/wide4.log": "51b96a6b938633273a99638326e395c0010936feb951684ec511b67b676c88bb"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Service runtime and codec workers",
+            "observed": "261 passed and 0 ignored on the local Mac. Includes service startup sharing the journal and clock. This build began before the last changes to withdrawal and recovery.",
+            "local_evidence_sha256": {
+              "resume/service3.log": "23c292238f3f2cd944e48a201f682a1ee2e59e07a603274a9a6df09940a0b3ba"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Signed server compilation",
+            "observed": "Cargo checked the nine server targets before the last changes to fencing and cold activation. This compile-only check leaves the signed failures open.",
+            "local_evidence_sha256": {
+              "resume/signed-check5.log": "2a6fe85ce1ade52a4a72d08eaf15c6824e3f0c241d8076e573eb2258f405a44c"
+            }
+          },
+          {
+            "checkpoint": "dec14-journal-owner",
+            "base_commit": "96b538da6c2ff948ec44b58ef03f0424dea2a906",
+            "scope": "Server compilation after address validation",
+            "observed": "All nine targets compiled. The build started before the final withdrawal acknowledgement changes. The isolated writer and component tests above include those changes.",
+            "local_evidence_sha256": {
+              "resume/signed-check6.log": "32e1afe091fc90d49f7ac9340463d66e7f8d1c18603aaa6923f4e48cd058c2ce"
             }
           }
         ],

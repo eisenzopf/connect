@@ -17,7 +17,7 @@ fn active(tail: &str) -> String {
           WHERE n.session_id=s.id AND n.observed_runtime_id=?1
             AND n.state IN ('ready','active','held')
             AND n.participant_id=a.participant_id AND n.membership_epoch=a.membership_epoch),
-       target.source_id,sp.state NOT IN ('left','removed'),
+       target.source_id,sp.state,
        target.invitation_k,issue.owner_id,issue.from_participant_id,issue.from_epoch
 FROM sessions s
 LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
@@ -73,8 +73,14 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
     let Some(identity) = row.get::<_, Option<String>>(20)? else {
         return Ok(());
     };
+    let state = row
+        .get_ref(30)?
+        .as_str_or_null()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
     let member = Member {
         presence: OnceLock::new(),
+        assistant: OnceLock::new(),
+        left: state == Some("left"),
         pending: match row.get::<_, Option<String>>(29)? {
             Some(id) => Some(invitations::Pending::new(
                 id,
@@ -90,7 +96,7 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
         enrolled: row.get(28)?,
         active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
         present_role: row.get(23)?,
-        affected_by_end: row.get::<_, Option<bool>>(30)?.unwrap_or(false),
+        affected_by_end: state.is_some_and(|s| !matches!(s, "left" | "removed")),
         kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         role: row.get(25)?,

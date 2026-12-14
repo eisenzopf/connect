@@ -217,7 +217,14 @@ struct Window {
     calibration: Option<(SqlCounts, SqlCounts)>,
 }
 
+#[derive(Default)]
+struct Progress {
+    ticks: AtomicU64,
+    triggers: AtomicU64,
+}
+
 struct Run {
+    progress: Option<Arc<Progress>>,
     window: Mutex<Window>,
     sql: Counters,
     unscoped: Counters,
@@ -237,12 +244,33 @@ pub struct PilotRun(Arc<Run>);
 
 impl PilotRun {
     pub fn start() -> Self {
+        Self::register(None)
+    }
+
+    /// Isolated cost run. Use SQLite's trigger-aware trace plus period-one
+    /// progress on every Store handle. Ordinary pilots keep their profiler.
+    pub fn start_with_progress() -> Self {
+        Self::register(Some(Arc::default()))
+    }
+
+    /// Cumulative progress callbacks (VM steps plus any preparation work)
+    /// and trigger invocations, including calibration until the window reset.
+    pub fn vm_progress_and_triggers(&self) -> (u64, u64) {
+        let progress = self.0.progress.as_ref().expect("progress pilot");
+        (
+            progress.ticks.load(Ordering::Relaxed),
+            progress.triggers.load(Ordering::Relaxed),
+        )
+    }
+
+    fn register(progress: Option<Arc<Progress>>) -> Self {
         let _guard = REGISTRATION.lock().expect("pilot registration");
         assert!(
             ACTIVE.load().is_none(),
             "only one pilot may own the current process"
         );
         let run = Arc::new(Run {
+            progress,
             window: Mutex::new(Window {
                 epoch: Instant::now(),
                 base: Default::default(),
@@ -277,6 +305,10 @@ impl PilotRun {
         );
         w.epoch = Instant::now();
         w.base = self.0.sql.read();
+        if let Some(progress) = &self.0.progress {
+            progress.ticks.store(0, Ordering::Relaxed);
+            progress.triggers.store(0, Ordering::Relaxed);
+        }
         w.unscoped_base = self.0.unscoped.read();
         w.marks.clear();
         w.scopes.clear();
@@ -590,6 +622,11 @@ pub(crate) fn observe(sql: &str) {
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else { return };
     let kind = Kind::from_sql(sql);
+    if let Some(progress) = &run.progress {
+        if sql.starts_with("-- TRIGGER ") {
+            progress.triggers.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     run.sql.count(kind);
     if run.measuring.load(Ordering::Relaxed) {
         let shape = shape(sql);
@@ -742,10 +779,27 @@ mod shape_tests {
     }
 }
 
-/// `authority_facts::footprint` reports each finished statement to `observe`.
-/// SQLite allows one observer, so this counts whole statements and not the
-/// bodies of the triggers they ran.
-pub(crate) fn attach(connection: Connection, reader: bool) -> Result<Connection> {
+/// Keep profiling out of production. SQLite allows only one trace observer.
+pub(crate) fn watch(connection: &mut Connection) {
+    if let Some(progress) = ACTIVE.load().as_ref().and_then(|run| run.progress.clone()) {
+        connection.trace(Some(observe));
+        connection.progress_handler(
+            1,
+            Some(move || {
+                progress.ticks.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        );
+        return;
+    }
+    connection.profile(Some(|text, elapsed| {
+        observe(text);
+        observe_time(text, elapsed);
+    }));
+}
+
+pub(crate) fn attach(mut connection: Connection, reader: bool) -> Result<Connection> {
+    watch(&mut connection);
     let active = ACTIVE.load();
     let Some(run) = active.as_ref() else {
         return Ok(connection);
@@ -776,7 +830,14 @@ impl Store {
         let (result, writer_sql) = measured(|| -> rusqlite::Result<()> {
             let mut tx = writer.savepoint()?;
             tx.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?;
-            tx.execute_batch("CREATE TEMP TABLE native_handoff_pilot_canary(n INTEGER); INSERT INTO native_handoff_pilot_canary VALUES(1)")?;
+            tx.execute_batch("CREATE TEMP TABLE native_handoff_pilot_canary(n INTEGER)")?;
+            if run.progress.is_some() {
+                tx.execute_batch(
+                    "CREATE TEMP TRIGGER pilot_canary AFTER INSERT ON native_handoff_pilot_canary
+                     BEGIN SELECT NEW.n; END;",
+                )?;
+            }
+            tx.execute_batch("INSERT INTO native_handoff_pilot_canary VALUES(1)")?;
             tx.rollback()?;
             tx.commit()
         });
@@ -789,6 +850,7 @@ impl Store {
             || writer_sql.select != 1
             || writer_sql.dml != 1
             || writer_sql.transaction < 2
+            || (run.progress.is_some() && writer_sql.nested != 2)
             || reader_sql.select != 1
             || reader_sql.statements != 1
         {
@@ -803,6 +865,38 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_pilot_calibrates_trigger_work_and_counts_a_pooled_reader() {
+        let _exclusive = exclusive_unit_test();
+        let pilot = PilotRun::start_with_progress();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("steps.sqlite3"), Default::default()).unwrap();
+        store
+            .check_native_handoff_pilot_sql_tracing_for_test()
+            .unwrap();
+        let (steps, triggers) = pilot.vm_progress_and_triggers();
+        assert!(steps > 0 && triggers > 0);
+        let calibration = pilot.report();
+        assert_eq!(calibration.calibration_writer_sql.nested, 2);
+        assert_eq!(calibration.calibration_reader_sql.select, 1);
+        pilot.reset_after_calibration();
+        let before = pilot.vm_progress_and_triggers().0;
+        std::thread::scope(|threads| {
+            threads
+                .spawn(|| {
+                    let reader = store.snapshot_reader.take(None).unwrap();
+                    reader
+                        .query_row("SELECT 9", [], |row| row.get::<_, i32>(0))
+                        .unwrap()
+                })
+                .join()
+                .unwrap();
+        });
+        assert!(pilot.vm_progress_and_triggers().0 > before);
+        assert!(pilot.report().sql.select > 0);
+    }
 
     #[test]
     fn pilot_trace_counts_real_reader_writer_and_a_separate_worker() {

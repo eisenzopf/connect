@@ -45,10 +45,10 @@ mod lifetime_snapshot;
 pub use lifetime_snapshot::{NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp};
 mod replacement;
 pub(crate) use replacement::NativeReplacementPacketFacts;
+mod registry;
 mod replacement_activation;
 mod runtime_successor;
 mod session_offer;
-mod registry;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 pub use session_offer::{ControlSlot, PreparedControl, SessionLifetime, SessionOfferLease};
@@ -107,8 +107,7 @@ pub struct NativeMediaOrigin {
     // Present only in an internal established RTP seal derived from an exact
     // reserved refresh. Public successor origins still require Applied.
     rtp_credential_projection: Option<Arc<credential_refresh::RtpCredentialProjection>>,
-    // Erase the private projection layout at the public origin's Send/Sync
-    // boundary. The Store alone downcasts it; no caller can install metadata.
+    // Shared physical origin identity. Replacing the credential gives it a fresh token.
     metadata: snapshot::MetadataToken,
     snapshot_hints: Arc<[AuthorityScope]>,
 }
@@ -577,16 +576,6 @@ enum ReadPurpose {
     Signal,
     Presence,
 }
-impl ReadPurpose {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Media => "media",
-            Self::InstalledPrivateMedia => "installed-private-media",
-            Self::Signal => "signal",
-            Self::Presence => "presence",
-        }
-    }
-}
 fn subscription_actor(c: &Connection, target: &NativeMediaOrigin) -> Result<crate::Actor> {
     if let Some(active) = target.session_active() {
         if !active.current() {
@@ -713,30 +702,10 @@ fn facts_for_without_connection_dependency_in(
         }
         return active.facts();
     }
-    let resolve = || resolve_facts(store, c, origin, purpose, own_unpublished_handoff);
-    // A refresh seal is process state, which no remembered row can stand for.
     if origin.rtp_credential_projection.is_some() {
         crate::authority_facts::used_process_state();
-        return resolve();
     }
-    // The origin is immutable. Its token names it, and is kept with the result
-    // so that the address cannot come to name another origin meanwhile.
-    let address = format!("{:p}", Arc::as_ptr(&origin.metadata));
-    let second = crate::now().to_string();
-    let epoch = format!("{}/{}", origin.credential_epoch, origin.expires_at);
-    let key = [
-        address.as_str(),
-        epoch.as_str(),
-        store.runtime_epoch(),
-        origin.offer_record_id(),
-        purpose.name(),
-        own_unpublished_handoff.unwrap_or_default(),
-        second.as_str(),
-    ];
-    crate::authority_facts::read_state(c, "native-connection", &key, || {
-        Ok((resolve()?, origin.metadata.clone()))
-    })
-    .map(|(facts, _)| facts)
+    resolve_facts(store, c, origin, purpose, own_unpublished_handoff)
 }
 /// Everything here follows from committed rows, the immutable origin and the
 /// current second. Checks on process state belong in the caller above.
@@ -1224,29 +1193,10 @@ impl Store {
         if let Some(active) = origin.session_active() {
             return Ok(active.current());
         }
-        // A positive unchanged observation only keeps the original custodian
-        // alive. It grants no IO. A miss, clock edge or mutation takes the
-        // existing fully fenced path before making a retirement decision.
-        if let Some(expiry) = snapshot::peek_map(
-            self,
-            &snapshot::metadata(origin)?.lifetime,
-            None,
-            |expiry| *expiry,
-        )? {
-            if crate::now() < expiry && current_owner(self, origin)?.current() {
-                return Ok(true);
-            }
-        }
-        let (expiry, _held) = snapshot::cached(
-            self,
-            &snapshot::metadata(origin)?.lifetime,
-            None,
-            |c| {
-                let (_, scopes, expiry) = facts_for(self, c, origin, ReadPurpose::Presence)?;
-                Ok((expiry, scopes))
-            },
-            |_| Ok(()),
-        )?;
+        let (expiry, _held) = snapshot::acquire(self, |c| {
+            let (_, scopes, expiry) = facts_for(self, c, origin, ReadPurpose::Presence)?;
+            Ok((expiry, scopes))
+        })?;
         Ok(current_owner(self, origin)?.current() && crate::now() < expiry)
     }
     /// Metadata hint for skipping an unchanged disposable role projection only.
@@ -1260,11 +1210,9 @@ impl Store {
         if let Some(active) = origin.session_active() {
             return Ok(Some(active.facts()?.0.presence_role));
         }
-        let hint = snapshot::peek_map(self, &snapshot::metadata(origin)?.unary, None, |facts| {
-            (facts.0.presence_role.clone(), facts.2)
-        })?;
-        current_owner(self, origin)?;
-        Ok(hint.and_then(|(role, expiry)| (crate::now() < expiry).then_some(role)))
+        // The Session owner is the only live role source. A legacy origin
+        // requires normal fenced projection, even after a successful read.
+        Ok(None)
     }
     /// Resolve metadata with the same current origin checks as native IO.
     /// No authority reader or executable media handle is returned.
@@ -1285,12 +1233,12 @@ impl Store {
         Ok((view, expiry, public_handoff))
     }
     #[cfg(test)]
-    pub(crate) fn native_media_memo_counts_for_test(
+    pub(crate) fn native_media_derivations_for_test(
         &self,
         origin: &NativeMediaOrigin,
         paired: bool,
-    ) -> [u64; 3] {
-        snapshot::media_memo_counts(&origin.metadata, paired)
+    ) -> u64 {
+        origin.metadata.reads[paired as usize].load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Immediate fresh packet admission. Refuse contention instead of waiting
@@ -1394,13 +1342,10 @@ impl Store {
         {
             return self.session_media_read(target, source, held);
         }
-        let metadata = snapshot::metadata(target)?;
-        let memo = if source.is_some() {
-            &metadata.paired
-        } else {
-            &metadata.unary
-        };
         let derive = |c: &Connection| {
+            #[cfg(test)]
+            target.metadata.reads[source.is_some() as usize]
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (target_view, source_view, scopes, expires_at) = views(self, c, target, source)?;
             Ok((
                 (
@@ -1419,9 +1364,8 @@ impl Store {
             }
             Ok(())
         };
-        let source_token = source.map(|source| &source.metadata);
         let ((target_view, source_view, expires_at, may_subscribe), held) =
-            snapshot::cached_media(self, memo, source_token, held, derive, finish)?;
+            snapshot::project(self, held, derive, finish)?;
         if let Some(source) = source {
             current_owner(self, source)?;
         }

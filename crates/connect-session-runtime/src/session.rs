@@ -260,6 +260,10 @@ pub struct Session {
     /// Holds the fenced incarnation until its terminal journal commit.
     pub(crate) terminal_commit: Option<std::sync::Arc<()>>,
     pub(crate) membership_claimed: bool,
+    pub(crate) roster: Option<Box<crate::membership::Owner>>,
+    // Priority closures can race an in-flight journal result. Until the
+    // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
+    pub(crate) closing_epochs: Option<Box<std::collections::BTreeMap<ParticipantId, u64>>>,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -322,6 +326,8 @@ impl Session {
             ended: false,
             terminal_commit: None,
             membership_claimed: false,
+            roster: None,
+            closing_epochs: None,
             moves: HashMap::new(),
             busy: HashMap::new(),
             receipts: ReceiptIndex::new(receipt_capacity),
@@ -347,16 +353,20 @@ impl Session {
 
     /// A roster can only be installed once for this incarnation. A reused
     /// public name never reuses the physical publication identity.
-    pub(crate) fn claim_membership(&mut self, conversation: &str, revision: u64) -> bool {
-        if self.ended
+    pub(crate) fn can_claim_membership(&self, conversation: &str, revision: u64) -> bool {
+        !(self.ended
+            || self.roster.is_some()
             || self.membership_claimed
             || !self.projected.is_empty()
             || !self.permits.is_empty()
             || self.next_cut != 0
             || self.conversation().is_some_and(|current| {
                 current != conversation || self.topology_revision() != revision
-            })
-        {
+            }))
+    }
+
+    pub(crate) fn claim_membership(&mut self, conversation: &str, revision: u64) -> bool {
+        if !self.can_claim_membership(conversation, revision) {
             return false;
         }
         // The first topology belongs to this roster even before its first
@@ -516,6 +526,12 @@ impl Session {
     }
 
     fn apply_permit(&mut self, participant: &ParticipantId, permit: Option<Permit>) -> Vec<Effect> {
+        let permit = permit.filter(|p| {
+            self.closing_epochs
+                .as_deref()
+                .and_then(|blocked| blocked.get(participant))
+                .is_none_or(|epoch| p.epoch > *epoch)
+        });
         let before = self.permits.get(participant).copied();
         // A new epoch clears policy withdrawals; a send gate one of them
         // closed reopens below if the new permit allows sending.
@@ -576,7 +592,8 @@ impl Session {
         participant: &ParticipantId,
         epoch: u64,
     ) -> Result<Vec<Effect>, MoveError> {
-        if self.membership_claimed || self.published.contains(participant) {
+        if self.membership_claimed || self.roster.is_some() || self.published.contains(participant)
+        {
             return Err(MoveError::NotPermitted);
         }
         if self

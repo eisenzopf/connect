@@ -63,20 +63,22 @@ impl Store {
         wait: &AuthorityWait,
         derive: impl Fn() -> Result<Vec<AuthorityScope>>,
     ) -> Result<Arc<AuthorityGuardSet>> {
-        loop {
-            let seen = self.seen();
-            let scopes = derive()?;
-            let guard = self.acquire_authority(&scopes, wait)?;
-            // Nothing was committed while the guard was taken, so the same
-            // question has the same answer.
-            if seen.is_some_and(|seen| seen.holds()) && guard.covers(&scopes) {
-                return Ok(guard);
-            }
-            let current = derive()?;
-            if guard.covers(&current) {
-                return Ok(guard);
-            }
-            drop(guard);
+        let seen = self.seen();
+        let scopes = derive()?;
+        let guard = self.acquire_authority(&scopes, wait)?;
+        if seen.is_some_and(|seen| seen.holds()) && guard.covers(&scopes) {
+            return Ok(guard);
+        }
+        // An expanded scope is a new admission. The original proof can
+        // authorize only a covered set after this one fresh check. Leave
+        // retry of the same logical mutation to the caller.
+        if guard.covers(&derive()?) {
+            Ok(guard)
+        } else {
+            Err(Error::new(
+                "authority-busy",
+                "Authority changed during admission",
+            ))
         }
     }
     /// Marks what the next derivation can see, so that it is not repeated when
@@ -295,14 +297,14 @@ pub(crate) fn conversation_scopes(
     mode: AuthorityMode,
 ) -> Result<Vec<AuthorityScope>> {
     let mut scopes = vec![AuthorityScope::conversation(cid, mode)?];
-    let members = crate::authority_facts::read(c, "active-identities", &[cid], || {
+    let members = {
         let mut st=c.prepare_cached("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id LIMIT 1024").map_err(|_|Error::storage())?;
         let rows = st
             .query_map([cid], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| Error::storage())
-    })?;
+    }?;
     if members.len() >= 1023 {
         return Err(Error::new(
             "capacity-exceeded",

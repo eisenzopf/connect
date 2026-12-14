@@ -67,6 +67,28 @@ impl EndHolds {
         runtime.open(key)
     }
 
+    /// Keep both cold activation and fresh enrollment behind the same
+    /// pending-end fence as ordinary attachment installation. No journal
+    /// call or asynchronous work may run inside this short publication.
+    pub(crate) fn publish_membership(
+        &self,
+        session: &SessionId,
+        publish: &mut dyn FnMut() -> std::result::Result<
+            SlotRef,
+            connect_session_runtime::membership::Refusal,
+        >,
+    ) -> std::result::Result<SlotRef, connect_session_runtime::membership::Refusal> {
+        use connect_session_runtime::membership::Refusal;
+        let live = self
+            .shard(session)
+            .lock()
+            .map_err(|_| Refusal::Unavailable)?;
+        if self.recovered.contains(session) || live.contains_key(session) {
+            return Err(Refusal::Ended);
+        }
+        publish()
+    }
+
     /// Stage the hold inside the accepting job. The result can be dropped
     /// by the writer itself if its original future disappears before wake.
     pub(super) fn prepare(

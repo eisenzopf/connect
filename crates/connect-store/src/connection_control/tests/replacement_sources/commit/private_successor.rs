@@ -872,17 +872,6 @@ fn private_successor_floor_executes_the_original_cached_ancestry_statement() {
     seed.reset_status(StatementStatus::VmStep);
     assert_eq!(seed.get_status(StatementStatus::VmStep), 0);
     drop(seed);
-    // A remembered answer runs no SQL; forgetting it makes floor() read again.
-    let forget = || {
-        m.f.store
-            .runtime_ownership
-            .permit(m.f.store.path())
-            .unwrap()
-            .unwrap()
-            .facts()
-            .forget_for_test()
-    };
-    forget();
     assert!(replacement_lineage::floor(&c, m.sources[0].connection_id())
         .unwrap()
         .is_none());
@@ -892,7 +881,6 @@ fn private_successor_floor_executes_the_original_cached_ancestry_statement() {
     assert!(reused.reset_status(StatementStatus::VmStep) > 0);
     assert_eq!(reused.get_status(StatementStatus::VmStep), 0);
     drop(reused);
-    forget();
     // A second actual connection ID executes the same compiled query with fresh
     // bindings. Neither the compiled program nor its cache is a result cache.
     assert!(replacement_lineage::floor(&c, m.sources[1].connection_id())

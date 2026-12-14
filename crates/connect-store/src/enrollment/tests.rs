@@ -499,7 +499,7 @@ fn offer_key(f: &Fixture, credential: &str, key: &str, algorithm: SigningAlgorit
     let c = f.store.connection()?;
     crate::authority_facts::steady(&c, |tx| {
         let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
-        crate::peer_credentials::session_offer_key(tx, &meta, &device, key, algorithm.as_str())?;
+        crate::peer_credentials::signed_device_key(tx, &meta, &device, key, algorithm.as_str())?;
         Ok(())
     })
 }
@@ -855,7 +855,9 @@ fn enrolled_metadata_origin_and_exact_key_remain_current_after_endpoint_revocati
         let tenant = f.store.credential_metadata(id).unwrap().tenant_id;
         offer_key(&f, id, &f.request.key_id, algorithm).unwrap();
         assert_eq!(
-            offer_key(&f, id, "other-active-key", algorithm).unwrap_err().code,
+            offer_key(&f, id, "other-active-key", algorithm)
+                .unwrap_err()
+                .code,
             "forbidden"
         );
         f.store

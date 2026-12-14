@@ -1,5 +1,5 @@
 //! Installation-wide promises belong to the accepting transaction. A
-//! savepoint error, failed group COMMIT or abandoned job drops only its
+//! savepoint error, proved rollback or abandoned job drops only its
 //! provisional changes. Previously committed promises survive until spent.
 use crate::{
     AcceptIntent, Command, Error, OpKey, OperationRecord, OperationSource, Result,
@@ -13,10 +13,26 @@ pub trait TransitionCapacity: Send + Sync {
         &self,
         db: &Connection,
         op: OpKey,
+        accepted_revision: u64,
         source: &OperationSource,
         receipts: i64,
     ) -> Result<()>;
-    fn reserve_offer(&self, db: &Connection, op: OpKey, reserve: u16, receipts: i64) -> Result<()>;
+    fn reserve_offer(
+        &self,
+        db: &Connection,
+        op: OpKey,
+        accepted_revision: u64,
+        reserve: u16,
+        receipts: i64,
+    ) -> Result<()>;
+    fn reserve_replace(
+        &self,
+        db: &Connection,
+        op: OpKey,
+        accepted_revision: u64,
+        reserve: u16,
+        receipts: i64,
+    ) -> Result<()>;
     /// Claim the lifetime until this transaction commits or rolls back.
     fn retiring(&self, row: &OperationRecord, events: usize) -> Result<()>;
     /// The return value is the number of rows covered by a held reservation.
@@ -50,6 +66,12 @@ pub(crate) struct Charges {
 }
 
 impl Charges {
+    /// An unproved COMMIT cannot release an admission promise or confirm
+    /// its retirement. Retain the debit until the owner rebuilds its ledger.
+    pub(crate) fn uncertain(&mut self) {
+        self.budget = None;
+    }
+
     pub(crate) fn incomplete(&self) -> bool {
         self.retiring.is_some_and(|(_, rows)| rows != 0)
     }
@@ -80,6 +102,7 @@ impl Tx<'_> {
         &mut self,
         intent: AcceptIntent<'_>,
         op: i64,
+        accepted_revision: u64,
         source: Option<&OperationSource>,
     ) -> Result<()> {
         let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
@@ -89,11 +112,19 @@ impl Tx<'_> {
         let count = self.tally.counters(self.keys).live_operations;
         let result = match (intent.command, source, intent.terminal_reserve) {
             (Command::SessionEnd, Some(source), _) => {
-                budget.reserve_end(self.sql, op, source, count)
+                budget.reserve_end(self.sql, op, accepted_revision, source, count)
             }
             (Command::ConnectionOffer, Some(source), Some(reserve)) if source.offer().is_some() => {
-                budget.reserve_offer(self.sql, op, reserve, count)
+                budget.reserve_offer(self.sql, op, accepted_revision, reserve, count)
             }
+            (Command::ConnectionReplace, Some(source), Some(reserve))
+                if source.replacement().is_some() && intent.journal.is_some() =>
+            {
+                budget.reserve_replace(self.sql, op, accepted_revision, reserve, count)
+            }
+            // A shared writer must be able to address a terminal delivery,
+            // including an interrupted original after owner restart.
+            (Command::ConnectionReplace, _, _) => Err(Error::Invalid("unscoped replacement")),
             _ => return Ok(()),
         };
         if let Err(error) = result {

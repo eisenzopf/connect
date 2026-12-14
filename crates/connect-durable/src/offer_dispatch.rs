@@ -217,6 +217,15 @@ pub(crate) enum Change {
     End(crate::OpKey, EffectKey, bool),
 }
 impl Signals {
+    /// Nothing issued by a fenced writer can authorize another dispatch.
+    pub(crate) fn fence(&mut self) {
+        for (_, (_, weak)) in self.0.drain() {
+            if let Some(facts) = weak.upgrade() {
+                facts.closed.store(true, Ordering::Release);
+            }
+        }
+    }
+
     fn closing(
         &self,
         changes: &[Change],

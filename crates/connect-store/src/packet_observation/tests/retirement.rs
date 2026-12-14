@@ -50,3 +50,28 @@ fn a_late_waiter_sees_the_pending_batch_and_a_stale_wake_cannot_close_a_successo
     assert!(active.as_mut().poll(&mut context).is_ready());
     assert!(store.reap_idle_packet_observers().unwrap());
 }
+
+#[test]
+fn last_release_waits_for_the_exact_busy_slot_outside_the_ownership_lock() {
+    let (_dir, store) = actual_store();
+    let scope = store.retain_packet_observers().unwrap();
+    let slot = store.packet_connections[1].lock().unwrap();
+    drop(scope);
+    assert!(!store.reap_idle_packet_observers().unwrap());
+    std::thread::scope(|threads| {
+        let reaper = threads.spawn(|| store.finish_retiring_packet_observers());
+        drop(slot);
+        reaper.join().unwrap().unwrap();
+    });
+    assert!(matches!(
+        store
+            .packet_connections
+            .0
+            .ownership
+            .state
+            .lock()
+            .unwrap()
+            .phase,
+        Phase::Idle
+    ));
+}

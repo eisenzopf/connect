@@ -67,7 +67,7 @@ pub(crate) trait FreshAuthority: Send + Sync + 'static {
     fn still_authorized(&self, credential: &str) -> bool;
 }
 
-/// The journal and receipt budgets a tenant's admissions are checked
+/// The installation journal and receipt budgets all tenants are checked
 /// against, as the service knows them (no storage read on the live path).
 pub(crate) trait CapacityBudgets: Send + Sync + 'static {
     /// `(journal, receipts)`.
@@ -392,17 +392,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         self.capacity.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Start-up recovery: hold again what an earlier process's Unknown
-    /// replace still owes, before any new admission.
-    pub(crate) fn rehold(
-        &self,
-        rehold: &[connect_session_runtime::recovery::Rehold],
-    ) -> Result<(), connect_session_runtime::capacity::CapacityError> {
-        let mut capacity = self.capacity();
-        for entry in rehold {
-            capacity.rehold(entry.original.clone(), entry.tenant.clone(), entry.kind)?;
-        }
-        Ok(())
+    /// Install the complete recovery ledger before routing any new commands.
+    pub(super) fn install_capacity(&self, ledger: CapacityLedger<OriginalId>) {
+        *self.capacity() = ledger;
     }
 
     /// Whether `original` is a replace this path admitted and still owns.

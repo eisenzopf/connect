@@ -35,6 +35,7 @@ impl<'a> Command<'a> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Issuer {
     identity: IdentityId,
     member: Option<(ParticipantId, u64)>,
@@ -98,8 +99,10 @@ impl SessionMembership {
         actor: &Actor,
         command: Option<Command<'_>>,
     ) -> Result<Option<u64>, Refusal> {
-        self.originals
-            .check_with(&original.id, &original.digest, |saved| {
+        self.originals.check_with(
+            &self.operation_key(actor, original),
+            &original.digest,
+            |saved| {
                 if actor.identity != saved.identity || (saved.manager && !self.is_manager(actor)) {
                     return Err(Refusal::Forbidden);
                 }
@@ -114,7 +117,8 @@ impl SessionMembership {
                     saved.check_request(request)?;
                 }
                 Ok(())
-            })
+            },
+        )
     }
 
     pub(super) fn record_command(&mut self, command: Command<'_>, fact: &Fact) {
@@ -136,7 +140,19 @@ impl SessionMembership {
             source,
         };
         let original = command.original;
+        let key = self.operation_key(command.actor, original);
         self.originals
-            .record_with(&original.id, &original.digest, self.revision, issuer);
+            .record_with(&key, &original.digest, self.revision, issuer);
+    }
+
+    fn operation_key(
+        &self,
+        actor: &Actor,
+        original: &Original,
+    ) -> (Option<IdentityId>, OriginalId) {
+        (
+            self.scoped_originals.then(|| actor.identity.clone()),
+            original.id.clone(),
+        )
     }
 }

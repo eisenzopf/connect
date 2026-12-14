@@ -1,0 +1,308 @@
+//! A binding closure is already authoritative. Fence every dependent slot
+//! immediately, then record each affected Session revision for cold replay.
+use super::*;
+use connect_durable::session_journal::{MAX_DELIVERIES, MAX_FACTS};
+use connect_session_runtime::membership::{Answer, Intent, Revocation, RevocationCause};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Withdrawal {
+    original: String,
+    source_digest: String,
+    session: String,
+    pub(super) participant: String,
+    identity: String,
+    pub(super) epoch: u64,
+    base_revision: u64,
+    revision: u64,
+}
+
+impl Withdrawal {
+    fn fact(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        occurred_ms: i64,
+        intent: &Intent,
+    ) -> Result<Fact, Refusal> {
+        let removed = directory.member(&self.identity)?;
+        if removed.epoch != self.epoch
+            || removed.participant != self.participant
+            || self.base_revision != intent.base_revision
+            || self.revision != intent.revision
+            || intent.original.as_str() != self.original
+            || intent.session.as_ref().map(SessionId::as_str) != Some(self.session.as_str())
+        {
+            return Err(Refusal::Conflict);
+        }
+        let body = serde_jcs::to_vec(self).map_err(|_| Refusal::InvalidRequest)?;
+        let digest = Sha256::digest(&body).into();
+        // A single binding command may withdraw many Sessions. Preserve the
+        // caller's original in the body and derive one stable child per slot.
+        let scope = serde_jcs::to_vec(&(
+            directory.tenant_k,
+            directory.conversation_k,
+            session_k,
+            &self.original,
+            self.epoch,
+        ))
+        .map_err(|_| Refusal::InvalidRequest)?;
+        let mutation_id = format!("withdraw-{}", hex::encode(Sha256::digest(scope)));
+        let mut deliveries = Vec::with_capacity(intent.audience.len());
+        for identity in &intent.audience {
+            let member = directory.member(identity.as_str())?;
+            deliveries.push(Delivery {
+                recipient_k: member.principal,
+                membership_epoch: Some(member.epoch.try_into().map_err(|_| Refusal::StaleEpoch)?),
+                projection: 1,
+            });
+        }
+        deliveries.sort_unstable_by_key(|d| d.recipient_k);
+        Ok(Fact {
+            tenant_k: directory.tenant_k,
+            conversation_k: Some(directory.conversation_k),
+            session_k: Some(session_k),
+            subject_kind: SUBJECT_SESSION,
+            subject_k: session_k,
+            actor_k: removed.principal,
+            revision: Some(
+                self.revision
+                    .try_into()
+                    .map_err(|_| Refusal::InvalidRequest)?,
+            ),
+            occurred_ms,
+            phase: Phase::Immediate {
+                mutation_id,
+                digest,
+            },
+            body,
+            deliveries,
+        })
+    }
+
+    pub(super) fn restore(
+        self,
+        directory: &Directory,
+        runtime: &Runtime,
+        slot: SlotRef,
+        clock: Instant,
+        session_k: i64,
+        fact: &Fact,
+    ) -> Result<(), Refusal> {
+        let revoked = Revocation {
+            original: OriginalId::new(&self.original).map_err(|_| Refusal::InvalidRequest)?,
+            conversation: directory.conversation.clone(),
+            participant: ParticipantId::new(&self.participant)
+                .map_err(|_| Refusal::InvalidRequest)?,
+            epoch: self.epoch,
+            sessions: vec![SessionId::new(&self.session).map_err(|_| Refusal::InvalidRequest)?],
+        };
+        let decision = runtime.revoke_membership(slot, tick(clock), &revoked)?;
+        let intent = decision.intent.ok_or(Refusal::Conflict)?;
+        if self.fact(directory, session_k, fact.occurred_ms, &intent)? != *fact {
+            return Err(Refusal::Conflict);
+        }
+        Ok(())
+    }
+}
+
+/// Once a revision has been assigned, cancellation or a failed append
+/// must also prevent a later withdrawal from writing past the missing fact.
+struct Propagation<'a> {
+    failed: &'a AtomicBool,
+    complete: bool,
+}
+
+impl Drop for Propagation<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.failed.store(true, MemoryOrder::Release);
+        }
+    }
+}
+
+impl Writer {
+    /// Called only after the binding owner durably closes the identity.
+    /// A failed propagation, unknown outcome or interrupted caller leaves
+    /// admissions closed until a new owner reconciles durable evidence.
+    pub(crate) async fn withdraw(
+        &self,
+        directory: &Arc<Directory>,
+        original: &Original,
+        identity: &IdentityId,
+        cause: RevocationCause,
+        occurred_ms: i64,
+        mut dispatch: impl FnMut(SlotRef, Decision),
+    ) -> Result<(), Refusal> {
+        let decision = {
+            let mut owner = directory.owner.lock().map_err(|_| Refusal::Unavailable)?;
+            let Answer::Applied(decision) = owner.revoke_identity(original, identity, cause) else {
+                return if directory.withdrawing.load(MemoryOrder::Acquire) == 0 {
+                    Ok(())
+                } else {
+                    Err(Refusal::Unavailable)
+                };
+            };
+            directory.withdrawing.fetch_add(1, MemoryOrder::AcqRel);
+            directory.generation.fetch_add(1, MemoryOrder::AcqRel);
+            owner.confirm(decision.revision);
+            decision
+        };
+        let mut targets = Vec::new();
+        let mut result = Ok(());
+        for revoked in decision.revocations {
+            for id in &revoked.sessions {
+                let key = SessionKey {
+                    tenant: directory.tenant.clone(),
+                    session: id.clone(),
+                };
+                let apply = || -> Result<_, Refusal> {
+                    let slot = self
+                        .runtime
+                        .resolve(&key)
+                        .map_err(|_| Refusal::Unavailable)?;
+                    let [tenant, conversation, session_k] =
+                        self.runtime.membership_address(slot, &directory.owner)?;
+                    if (tenant, conversation) != (directory.tenant_k, directory.conversation_k) {
+                        return Err(Refusal::WrongScope);
+                    }
+                    // A slot checks one address. Copying and rescanning the
+                    // whole dependency list here would be quadratic.
+                    let addressed = Revocation {
+                        original: revoked.original.clone(),
+                        conversation: revoked.conversation.clone(),
+                        participant: revoked.participant.clone(),
+                        epoch: revoked.epoch,
+                        sessions: vec![id.clone()],
+                    };
+                    let urgent =
+                        self.runtime
+                            .fence_membership(slot, tick(self.clock), &addressed)?;
+                    Ok((slot, session_k, urgent, addressed))
+                };
+                match apply() {
+                    Ok(changed) => targets.push(changed),
+                    Err(error) => result = Err(error),
+                }
+            }
+        }
+        for (slot, _, urgent, _) in &mut targets {
+            if !urgent.is_empty() {
+                dispatch(
+                    *slot,
+                    Decision {
+                        effects: std::mem::take(urgent),
+                        ..Decision::default()
+                    },
+                );
+            }
+        }
+        // Queue behind accepted commits and prior closures. No owner or
+        // SQLite lock is held while waiting. The epoch fences remain active.
+        let _ordered = directory.receipts.write().await;
+        if directory.propagation_failed.load(MemoryOrder::Acquire) {
+            return Err(Refusal::Unavailable);
+        }
+        let mut propagation = Propagation {
+            failed: &directory.propagation_failed,
+            complete: false,
+        };
+        let mut effects = Vec::with_capacity(targets.len());
+        for (slot, session_k, _, revoked) in targets {
+            match self
+                .runtime
+                .stage_withdrawal(slot, tick(self.clock), &revoked)
+            {
+                Ok((change, stamp)) => effects.push((slot, session_k, change, stamp)),
+                Err(error) => result = Err(error),
+            }
+        }
+        let mut facts = Vec::new();
+        let mut confirmations = Vec::with_capacity(effects.len());
+        for (slot, session_k, mut change, stamp) in effects {
+            // Dispatch only physical effects here. The Session journal owns
+            // this intent, and no callback can observe half-closed siblings.
+            if let Some(intent) = change.intent.take() {
+                let build = || {
+                    let connect_session_runtime::membership::Fact::ParticipantRemoved {
+                        participant,
+                        epoch,
+                        ..
+                    } = &intent.fact
+                    else {
+                        return Err(Refusal::Conflict);
+                    };
+                    Withdrawal {
+                        original: original.id.as_str().into(),
+                        source_digest: original.digest.clone(),
+                        participant: participant.as_str().into(),
+                        identity: identity.as_str().into(),
+                        epoch: *epoch,
+                        session: intent
+                            .session
+                            .as_ref()
+                            .ok_or(Refusal::WrongScope)?
+                            .as_str()
+                            .into(),
+                        base_revision: intent.base_revision,
+                        revision: intent.revision,
+                    }
+                    .fact(directory, session_k, occurred_ms, &intent)
+                };
+                match build() {
+                    Ok(fact) => facts.push(fact),
+                    Err(error) => result = Err(error),
+                }
+            }
+            if !change.effects.is_empty() {
+                dispatch(
+                    slot,
+                    Decision {
+                        effects: std::mem::take(&mut change.effects),
+                        ..Decision::default()
+                    },
+                );
+            }
+            confirmations.push((slot, stamp, change));
+        }
+        let mut remaining = facts.into_iter().peekable();
+        while remaining.peek().is_some() {
+            let mut batch = Vec::new();
+            let (mut deliveries, mut bytes) = (0, 0);
+            while let Some(fact) = remaining.peek() {
+                let size = fact.body.len() + 288 + 32 * fact.deliveries.len();
+                if batch.len() == MAX_FACTS
+                    || deliveries + fact.deliveries.len() > MAX_DELIVERIES
+                    || bytes + size > 1024 * 1024
+                {
+                    break;
+                }
+                bytes += size;
+                deliveries += fact.deliveries.len();
+                if let Some(fact) = remaining.next() {
+                    batch.push(fact);
+                }
+            }
+            if batch.is_empty() {
+                return Err(Refusal::Capacity);
+            }
+            self.journal
+                .write(move |tx| tx.append_session_facts(&batch))
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+        }
+        result?;
+        let mut confirmed = Vec::with_capacity(confirmations.len());
+        for (slot, stamp, change) in confirmations {
+            self.runtime.confirm_withdrawal(stamp, tick(self.clock))?;
+            confirmed.push((slot, change));
+        }
+        propagation.complete = true;
+        directory.withdrawing.fetch_sub(1, MemoryOrder::AcqRel);
+        drop(_ordered);
+        for (slot, change) in confirmed {
+            dispatch(slot, change);
+        }
+        Ok(())
+    }
+}

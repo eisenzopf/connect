@@ -49,7 +49,7 @@ impl AssistantContextRead {
 impl Service {
     /// Protected initial provider selection; holds the actual native source
     /// and current endpoint policy together before any provider I/O.
-    pub fn try_routed_assistant_context_read(
+    pub fn routed_assistant_context_read(
         &self,
         context_credential: &str,
         connection_id: &str,
@@ -57,18 +57,20 @@ impl Service {
         provider_endpoint: &str,
         routing: &connect_store::DiscoveryRuntime,
         reachability: connect_protocol::routing::ReachabilityPolicy,
+        wait: &connect_store::AuthorityWait,
     ) -> Result<AssistantContextRead> {
         let runtime = self
             .canonical_runtime
             .get()
             .ok_or_else(|| Error::new("not-ready", "Canonical runtime is not installed"))?;
         let entry = runtime.media.assistant_source(connection_id, generation)?;
-        let inner = self.store.try_routed_native_assistant_context_read(
+        let inner = self.store.routed_native_assistant_context_read(
             &entry.origin,
             context_credential,
             provider_endpoint,
             routing,
             reachability,
+            Some(wait),
         )?;
         let read = AssistantContextRead {
             inner,

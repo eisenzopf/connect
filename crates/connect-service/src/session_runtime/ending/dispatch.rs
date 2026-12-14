@@ -61,7 +61,7 @@ impl Dispatch {
         handle: Arc<d::Accepted>,
         effect: d::EffectKey,
     ) -> Result<d::OperationRecord> {
-        let mut unit = runtime.media.store.runtime_journal_unit(1)?;
+        let unit = runtime.media.store.runtime_journal_unit()?;
         let id = runtime.durable.ids().encode(handle.op());
         let actor = self.key.owner.clone();
         let done = runtime
@@ -75,7 +75,6 @@ impl Dispatch {
                 )?;
                 tx.lose_effect_outcome(effect)?;
                 tx.append_transition_journal(&[terminal(&row, &id, &actor)?])?;
-                unit.appended(1);
                 Ok((row, unit))
             })
             .await

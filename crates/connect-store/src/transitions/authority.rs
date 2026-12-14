@@ -65,14 +65,7 @@ fn add_member(
     Ok(m)
 }
 fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) -> Result<()> {
-    let revision: Option<u64> = crate::authority_facts::read(
-        c,
-        "endpoint-revision",
-        &[id, owner],
-        || {
-            c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())
-        },
-    )?;
+    let revision: Option<u64> = c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     sources
         .endpoints
         .insert(id.into(), revision.ok_or_else(Error::forbidden)?);
@@ -379,23 +372,7 @@ pub(super) fn freeze(c: &Connection, record: &str, sources: &Sources) -> Result<
     }
     Ok(())
 }
-/// A check that passed stays passed until any commit or the next second.
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
-    let actor_key = crate::authority_facts::actor_key(actor)?;
-    // The caller's row may predate the last commit, so its own version counts.
-    let version = format!(
-        "{}/{}/{}/{}/{:?}/{}",
-        row.record.revision,
-        row.generation,
-        row.tombstoned,
-        row.record.cancel_requested,
-        row.record.state,
-        crate::now(),
-    );
-    let key = [row.record.record_id.as_str(), &actor_key, &version];
-    crate::authority_facts::read_state(c, "operation-read", &key, || check_read(c, actor, row))
-}
-fn check_read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
     if actor.identity_id != row.owner || tenant(c, actor)? != row.tenant {
         return Err(Error::forbidden());
     }

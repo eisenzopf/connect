@@ -1,4 +1,8 @@
-use super::*;
+#![allow(clippy::unwrap_used)]
+use connect_session_runtime::{
+    connection::{ControlEffect, ControlFacts, ControlIntent},
+    RuntimeModel,
+};
 
 fn current() -> ControlFacts {
     ControlFacts {
@@ -14,8 +18,7 @@ fn current() -> ControlFacts {
 #[test]
 fn internal_reconciliation_requires_the_current_explicit_selection_and_live_binding() {
     let model =
-        RuntimeModel::from_yaml(include_bytes!("../../../../../orchestration/connect.yaml"))
-            .unwrap();
+        RuntimeModel::from_yaml(include_bytes!("../../../orchestration/connect.yaml")).unwrap();
     let original = "selector-15";
     let start = |facts| model.reconcile_subscription(facts, original, Some(original));
     let turn = start(current()).unwrap();
@@ -68,7 +71,7 @@ fn internal_reconciliation_requires_the_current_explicit_selection_and_live_bind
         assert!(start(facts).is_err());
     }
     assert!(RuntimeModel::from_yaml(include_bytes!(
-        "../../../../../orchestration/history/v3-preparation.yaml"
+        "../../../orchestration/history/v3-preparation.yaml"
     ))
     .is_err());
 }
@@ -78,8 +81,7 @@ fn exact_installed_v3_rows_admit_only_the_declared_effect_and_correlated_result(
     use ControlEffect::*;
     use ControlIntent::*;
     let model =
-        RuntimeModel::from_yaml(include_bytes!("../../../../../orchestration/connect.yaml"))
-            .unwrap();
+        RuntimeModel::from_yaml(include_bytes!("../../../orchestration/connect.yaml")).unwrap();
     for (intent, effect) in [
         (Subscribe, ReplaceProgram),
         (Unsubscribe, ReplaceProgram),

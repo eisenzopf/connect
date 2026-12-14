@@ -17,6 +17,7 @@
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 mod deadlines;
 mod durable_lane;
+pub(crate) mod membership_journal;
 use connect_session_runtime::{
     route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
     Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
@@ -153,7 +154,8 @@ pub(crate) struct SessionRuntime {
     /// The service retains at most this many answered operations, in
     /// addition to pending originals and unresolved physical obligations.
     receipt_capacity: usize,
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
+    pub(crate) membership: std::sync::OnceLock<membership_journal::Writer>,
     lanes: Lanes,
     clock: tokio::time::Instant,
     deadlines: deadlines::Deadlines,
@@ -191,8 +193,8 @@ mod attachments;
 mod projections;
 pub(crate) mod publications;
 mod terminal;
-pub(crate) use terminal::Retirement as OfferRetirement;
 use projections::Projections;
+pub(crate) use terminal::Retirement as OfferRetirement;
 
 impl SessionRuntime {
     #[cfg(test)]
@@ -226,13 +228,14 @@ impl SessionRuntime {
         let (store_tx, store_rx) = unbounded_channel();
         let (notice_tx, notice_rx) = unbounded_channel();
         let depths = Arc::new(Depths::default());
-        let runtime = Runtime::with_model(model, shards, receipt_capacity);
+        let runtime = Arc::new(Runtime::with_model(model, shards, receipt_capacity));
         let this = Arc::new(Self {
             end_holds,
             receipt_capacity: receipt_capacity.max(1),
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
             joins: terminal::Joins::new(runtime.shard_count()),
             runtime,
+            membership: Default::default(),
             lanes: Lanes {
                 media: media_tx,
                 owner: owner_tx,
@@ -397,7 +400,11 @@ impl SessionRuntime {
             self.runtime
                 .turn_with_deadline(slot, self.now(), |session| {
                     let outcome = f(session);
-                    (outcome, session.can_release(), session.awaiting_terminal_commit())
+                    (
+                        outcome,
+                        session.can_release(),
+                        session.awaiting_terminal_commit(),
+                    )
                 })?;
         if changed {
             self.deadlines.wake(slot.shard());

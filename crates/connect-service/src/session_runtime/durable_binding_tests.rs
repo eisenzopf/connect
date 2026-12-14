@@ -40,8 +40,8 @@ impl JournalWriter for TestJournal {
         }
         Ok(())
     }
-    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
-        self.store.unit(rows)
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.store.unit()
     }
     fn conversation_in(
         &self,

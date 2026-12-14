@@ -10,9 +10,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 mod authority;
 use authority::*;
-pub(crate) use authority::{ready, require_for_native};
-mod cache;
-pub(crate) use cache::{ready_until, Cache};
+pub(crate) use authority::{ready, ready_until, require_for_native};
 mod media;
 pub use media::{
     PrivateProviderMediaEpoch, PrivateProviderMediaLease, PrivateProviderMediaRead,

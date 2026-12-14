@@ -17,8 +17,6 @@ fn origins() -> (Fixture, Vec<Arc<crate::NativeMediaOrigin>>) {
     let origins = (0..3)
         .map(|index| consultation_reads::ready(&f, index))
         .collect();
-    // What is read right after a write is read once more; see `outside`.
-    std::thread::sleep(std::time::Duration::from_millis(30));
     (f, origins)
 }
 fn occupy_except(
@@ -33,8 +31,8 @@ fn occupy_except(
         .map(|(_, slot)| slot.lock().unwrap())
         .collect()
 }
-fn counts(f: &Fixture, origin: &crate::NativeMediaOrigin, paired: bool) -> [u64; 3] {
-    f.store.native_media_memo_counts_for_test(origin, paired)
+fn counts(f: &Fixture, origin: &crate::NativeMediaOrigin, paired: bool) -> u64 {
+    f.store.native_media_derivations_for_test(origin, paired)
 }
 fn fingerprint(read: &crate::NativeMediaRead) -> serde_json::Value {
     json!({"target":read.target().connection,"source":read.source().map(|value| &value.connection),
@@ -42,7 +40,7 @@ fn fingerprint(read: &crate::NativeMediaRead) -> serde_json::Value {
 }
 
 #[test]
-fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
+fn native_media_crosses_clock_seconds_with_fresh_authority() {
     let base = crate::now();
     let clock = crate::test_clock::Clock::at(base);
     let (f, origins) = origins();
@@ -57,7 +55,7 @@ fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
             assert!(cold.expires_at() > base + 3);
             drop(cold);
             let before = counts(&f, &origins[0], paired);
-            // The backwards step stays inside the ORIGINAL valid interval.
+            // Both directions must use fresh facts with the original expiry.
             for second in [base + 3, base + 2] {
                 clock.set(second);
                 let admissions = f.store.authority.test_admission_attempts();
@@ -75,13 +73,11 @@ fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
             }
             let after = counts(&f, &origins[0], paired);
             assert_eq!(
-                after[0], before[0],
-                "clock-only steps rederived positive facts"
+                after,
+                before + 2,
+                "both observations derive their own current facts"
             );
-            assert_eq!(after[1], before[1] + 2);
             if paired {
-                // Publishing another source at a later clock must not evict
-                // this still-valid original source merely because seconds differ.
                 drop(
                     f.store
                         .try_native_media_read(&origins[0], Some(&origins[2]))
@@ -89,7 +85,7 @@ fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
                 );
                 let after_other_source = counts(&f, &origins[0], true);
                 drop(f.store.try_native_media_read(&origins[0], source).unwrap());
-                assert_eq!(counts(&f, &origins[0], true)[0], after_other_source[0]);
+                assert_eq!(counts(&f, &origins[0], true), after_other_source + 1);
             }
             let before_rollback = counts(&f, &origins[0], paired);
             // Earlier than capture requires fresh facts, but is not itself a
@@ -97,7 +93,7 @@ fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
             clock.set(base);
             let fresh = f.store.try_native_media_read(&origins[0], source).unwrap();
             assert!(fresh.current());
-            assert!(counts(&f, &origins[0], paired)[0] > before_rollback[0]);
+            assert!(counts(&f, &origins[0], paired) > before_rollback);
             drop(fresh);
             let held = f.store.try_acquire_authority(&[writer.clone()]).unwrap();
             assert_eq!(
@@ -114,7 +110,7 @@ fn native_media_positive_memo_crosses_clock_seconds_with_fresh_authority() {
 }
 
 #[test]
-fn native_media_positive_memo_rederives_at_original_expiry_without_renewing_hits() {
+fn native_media_rederives_at_original_expiry_without_renewing_the_grant() {
     let base = crate::now();
     let clock = crate::test_clock::Clock::at(base);
     let (f, origins) = origins();
@@ -125,8 +121,6 @@ fn native_media_positive_memo_rederives_at_original_expiry_without_renewing_hits
             params![f.keys[0], base + 3],
         )
         .unwrap();
-    // What is read right after a write is read once more; see `outside`.
-    std::thread::sleep(std::time::Duration::from_millis(30));
     let read = f.store.try_native_media_read(&origins[0], None).unwrap();
     assert_eq!(read.expires_at(), base + 3);
     drop(read);
@@ -137,13 +131,13 @@ fn native_media_positive_memo_rederives_at_original_expiry_without_renewing_hits
         assert_eq!(
             read.expires_at(),
             base + 3,
-            "a hit extended original expiry"
+            "a new read extended original expiry"
         );
     }
-    assert_eq!(counts(&f, &origins[0], false)[0], before[0]);
+    assert_eq!(counts(&f, &origins[0], false), before + 2);
     clock.set(base + 3);
     assert!(f.store.try_native_media_read(&origins[0], None).is_err());
-    assert!(counts(&f, &origins[0], false)[0] > before[0]);
+    assert_eq!(counts(&f, &origins[0], false), before + 3);
     // Only a real updated credential and fresh derivation may extend validity.
     f.change_fixture()
         .execute(
@@ -161,7 +155,7 @@ fn native_media_positive_memo_rederives_at_original_expiry_without_renewing_hits
 }
 
 #[test]
-fn native_media_positive_memo_refuses_actual_credential_expiry_and_revocation() {
+fn native_media_refuses_actual_credential_expiry_and_revocation() {
     for actor in [0, 1] {
         // Revocation is irreversible. Each scenario starts with its own live
         // credential, rather than reviving a credential for the expiry check.
@@ -221,13 +215,13 @@ fn native_media_positive_memo_refuses_actual_credential_expiry_and_revocation() 
                     .try_native_media_read(&origins[0], Some(&origins[1]))
                     .is_err());
             }
-            assert!(counts(&f, &origins[0], true)[0] > before[0]);
+            assert!(counts(&f, &origins[0], true) > before);
         }
     }
 }
 
 #[test]
-fn native_media_positive_memo_rechecks_external_state_schema_and_current_recipient() {
+fn native_media_rechecks_external_state_schema_and_current_recipient() {
     let base = crate::now();
     let clock = crate::test_clock::Clock::at(base);
     let (f, origins) = origins();
@@ -249,7 +243,7 @@ fn native_media_positive_memo_rechecks_external_state_schema_and_current_recipie
         .try_native_media_read_under(&origins[0], &origins[1], &held)
         .unwrap();
     assert!(under.current());
-    assert!(counts(&f, &origins[0], true)[0] > before[0]);
+    assert!(counts(&f, &origins[0], true) > before);
     drop(under);
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     let mut limited = actor.scope.clone();
@@ -285,7 +279,7 @@ fn native_media_positive_memo_rechecks_external_state_schema_and_current_recipie
         different.source().unwrap().runtime_connection_id,
         origins[2].runtime_connection_id()
     );
-    assert!(counts(&f, &origins[0], true)[0] > source_before[0]);
+    assert!(counts(&f, &origins[0], true) > source_before);
     drop(different);
     // The raw external writer still cannot bypass coordinated authority.
     assert!(external
@@ -378,21 +372,20 @@ fn six_directed_media_reads_cross_clock_steps_with_current_background_reads() {
         let mut failures = Vec::new();
         for second in [base + 1, base + 2, base + 3] {
             clock.set(second);
-            // Deterministic counterexample before releasing concurrent work:
-            // a clock-only step must not cold-start every observer/pair. During
-            // contention, an unavailable memo lock may legitimately rederive.
+            // Check exactly one fresh derivation per serial observer/pair before
+            // releasing concurrent work, where contention may force retries.
             for selected in 0..crate::packet_observation::OBSERVERS {
                 let _occupied = occupy_except(&f, selected);
                 for &(target, source) in &pairs {
-                    let derived = counts(&f, &origins[target], true)[0];
+                    let derived = counts(&f, &origins[target], true);
                     match f
                         .store
                         .try_native_media_read(&origins[target], Some(&origins[source]))
                     {
                         Ok(read) => {
                             drop(read);
-                            if counts(&f, &origins[target], true)[0] != derived {
-                                failures.push(format!("clock-only route derived at {second}/{target}/{source}/{selected}"));
+                            if counts(&f, &origins[target], true) != derived + 1 {
+                                failures.push(format!("unexpected route derivation count at {second}/{target}/{source}/{selected}"));
                             }
                         }
                         Err(error) => {
@@ -421,8 +414,8 @@ fn six_directed_media_reads_cross_clock_steps_with_current_background_reads() {
     for (index, origin) in origins.iter().enumerate() {
         let after = counts(&f, origin, true);
         assert!(
-            after[1] >= before[index][1] + 24,
-            "serial observer/pair checks did not exercise positive memo reuse"
+            after >= before[index] + 24 + 48,
+            "each serial and concurrent pair must derive current authority"
         );
     }
     let external = rusqlite::Connection::open(f.store.path()).unwrap();

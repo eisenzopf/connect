@@ -212,25 +212,35 @@ impl Store {
         runtime: &crate::DiscoveryRuntime,
         reachability: connect_protocol::routing::ReachabilityPolicy,
     ) -> Result<NativeAssistantContextRead> {
-        let mut read =
-            self.try_native_assistant_context_read(target, context_credential, provider_endpoint)?;
-        let c = self.try_connection()?;
-        let actor = crate::identity::actor_from_connection(&c, context_credential)?;
-        let routing = (runtime.clone(), reachability);
-        check_route(
-            self,
-            &c,
+        self.routed_native_assistant_context_read(
             target,
-            &actor,
-            &read.endpoint,
+            context_credential,
             provider_endpoint,
-            &routing,
-        )?;
-        if !read.current() {
-            return Err(Error::forbidden());
-        }
-        read.routing = Some(routing);
-        Ok(read)
+            runtime,
+            reachability,
+            None,
+        )
+    }
+
+    /// Owned setup may wait for a local writer or reader to release. Use a
+    /// single cutoff for both sides of admission, including SQL contention.
+    pub fn routed_native_assistant_context_read(
+        &self,
+        target: &NativeMediaOrigin,
+        context_credential: &str,
+        provider_endpoint: &str,
+        runtime: &crate::DiscoveryRuntime,
+        reachability: connect_protocol::routing::ReachabilityPolicy,
+        wait: Option<&crate::AuthorityWait>,
+    ) -> Result<NativeAssistantContextRead> {
+        self.native_assistant_context_read_at(
+            target,
+            context_credential,
+            provider_endpoint,
+            None,
+            Some((runtime.clone(), reachability)),
+            wait,
+        )
     }
     /// The target is a Store-issued actual native incarnation, never the first
     /// Session invitee or an untrusted identity/endpoint supplied by a client.
@@ -255,15 +265,56 @@ impl Store {
         provider_endpoint: &str,
         through: Option<u64>,
     ) -> Result<NativeAssistantContextRead> {
-        let needed = {
-            let c = self.try_connection()?;
-            resolve(self, &c, target, context_credential, provider_endpoint)?.scopes
+        self.native_assistant_context_read_at(
+            target,
+            context_credential,
+            provider_endpoint,
+            through,
+            None,
+            None,
+        )
+    }
+    fn native_assistant_context_read_at(
+        &self,
+        target: &NativeMediaOrigin,
+        context_credential: &str,
+        provider_endpoint: &str,
+        through: Option<u64>,
+        routing: Option<(
+            crate::DiscoveryRuntime,
+            connect_protocol::routing::ReachabilityPolicy,
+        )>,
+        wait: Option<&crate::AuthorityWait>,
+    ) -> Result<NativeAssistantContextRead> {
+        let connection = || match wait {
+            Some(wait) => self.try_connection_with_wait(wait),
+            None => self.try_connection(),
         };
-        let held = self.try_acquire_authority(&needed)?;
-        let c = self.try_connection()?;
+        // Only the native footprint is needed before taking authority.
+        // Resolve the context, audience and endpoint once under that guard.
+        let needed = {
+            let c = connection()?;
+            facts(self, &c, target)?.1
+        };
+        let held = match wait {
+            Some(wait) => self.acquire_authority(&needed, wait)?,
+            None => self.try_acquire_authority(&needed)?,
+        };
+        let c = connection()?;
         let f = resolve(self, &c, target, context_credential, provider_endpoint)?;
         if !self.authority_covers(&held, &f.scopes) || crate::now() >= f.expires {
             return Err(Error::forbidden());
+        }
+        if let Some(ref route) = routing {
+            check_route(
+                self,
+                &c,
+                target,
+                &f.actor,
+                &f.endpoint,
+                provider_endpoint,
+                route,
+            )?;
         }
         let context = crate::context::view_for_audience_scope_at(
             self,
@@ -303,7 +354,7 @@ impl Store {
             json,
             endpoint: f.endpoint,
             audience: f.audience,
-            routing: None,
+            routing,
         };
         if !read.current() {
             return Err(Error::forbidden());

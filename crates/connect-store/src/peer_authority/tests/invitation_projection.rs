@@ -58,6 +58,7 @@ fn measure<T>(f: &Fixture, label: &str, work: impl FnOnce() -> T) -> (T, [usize;
     let mut connection = f.store.connection().unwrap();
     connection.trace(None);
     connection.progress_handler(0, None::<fn() -> bool>);
+    crate::native_handoff_pilot_for_test::watch(&mut connection);
     eprintln!("invitation exact {label} [reads,decision,metadata,original,outcome,cancellation,writes]={before:?} VM={vm}");
     (result, before)
 }
@@ -111,7 +112,18 @@ fn invitation_commit_and_authorized_delivery_each_consume_one_exact_projection()
         .unwrap();
     let mut observer = f.request.clone();
     observer.command = PeerCommand::SessionInvitationCancellationRead(claim.source.clone());
-    let proof = f.admit(&observer).unwrap();
+    let (proof, admission) = measure(&f, "cancel admission", || f.admit(&observer).unwrap());
+    assert_eq!(
+        admission[5], 1,
+        "read the receipt only under the final guard"
+    );
+    assert_eq!(
+        f.store
+            .session_invitation_cancellation_with_peer(&claim.source, &host, &proof)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
     let (cancelled, cancel) = measure(&f, "cancel", || {
         f.store
             .session_invitation_cancellation_with_peer(&claim.source, &f.user, &proof)

@@ -107,25 +107,28 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 let (journal, receipts) = self.carriers.budgets.budgets(&tenant);
                 // One unit per recipient of the finish, plus one (the
                 // runtime's `Resources::reserve` rule), at most 257.
-                let reserve = u16::try_from(submit.recipients.len() + 1)
-                    .unwrap_or(u16::MAX)
-                    .min(257);
+                if submit.recipients.len() > 256 {
+                    return Err(ReplaceRefusal::Capacity);
+                }
+                let reserve = submit.recipients.len() as u16 + 1;
                 // The accepted record is the admission's own receipt.
                 let immediate = Units {
                     journal: 0,
                     receipts: 1,
                 };
                 let mut capacity = self.carriers.capacity();
-                // With no live entry, a held reservation is a start-up
-                // re-hold of an earlier attempt: this retry replaces it.
-                capacity.release(&original);
+                // A recovered Unknown retains its original promise. Durable
+                // replay is resolved before a fresh command enters this path.
+                if capacity.kind(&original).is_some() {
+                    return Err(ReplaceRefusal::Conflict);
+                }
                 capacity
                     .admit(
                         original.clone(),
                         tenant.clone(),
                         reserve,
                         immediate,
-                        Scope::Tenant(&tenant),
+                        Scope::All,
                         journal,
                         receipts,
                     )

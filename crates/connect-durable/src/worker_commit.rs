@@ -45,6 +45,19 @@ impl State {
                     self.run_group(group, None);
                 }
             }
+            if self.fenced || !self.connection.is_autocommit() {
+                // Neither the connection nor its sequence allocator is a
+                // valid recovery source. Fail accepted writes exactly once
+                // and discard pending reads before retiring this worker.
+                self.signals.fence();
+                receiver.close();
+                while let Some(job) = next.take().or_else(|| receiver.blocking_recv()) {
+                    if let Job::Write { run, .. } = job {
+                        Self::fail_unrun(run);
+                    }
+                }
+                break;
+            }
         }
     }
 
@@ -53,6 +66,17 @@ impl State {
             .and_then(|mut s| s.execute([]))
             .map(|_| ())
             .map_err(storage)
+    }
+
+    /// A failed COMMIT may have persisted all of its writes. Autocommit
+    /// alone cannot distinguish that case from SQLite's automatic rollback.
+    /// Reuse this worker only if no COMMIT was attempted or we positively
+    /// rolled back the still-active transaction.
+    pub(crate) fn rollback_proven(db: &rusqlite::Connection, attempted_commit: bool) -> bool {
+        if db.is_autocommit() {
+            return !attempted_commit;
+        }
+        Self::execute(db, "ROLLBACK").is_ok() && db.is_autocommit()
     }
 
     pub(crate) fn publish(&self) {
@@ -79,7 +103,7 @@ impl State {
         while jobs.peek().is_some() {
             let db = guarded.unwrap_or(&self.connection);
             let begin_at = meter::snapshot();
-            if Self::execute(db, "BEGIN IMMEDIATE").is_err() {
+            if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
                 for run in jobs {
                     Self::fail_unrun(run);
                 }
@@ -91,6 +115,7 @@ impl State {
             let mut ready: Vec<Ready> = Vec::new();
             let mut bytes = 0usize;
             let mut aborted = false;
+            let mut indeterminate: Option<Reply> = None;
             for run in jobs.by_ref() {
                 let started = meter::snapshot();
                 if !lone && Self::execute(db, "SAVEPOINT job").is_err() {
@@ -114,6 +139,7 @@ impl State {
                     undo: Vec::new(),
                     finished: Vec::new(),
                     pending_control_publications: 0,
+                    session_appended: false,
                     appended: Vec::new(),
                     bytes: 0,
                     poisoned: None,
@@ -143,7 +169,7 @@ impl State {
                     (self.keys, self.tally) = job_bounds;
                     self.live.undo(undo);
                     drop(charges);
-                    (ran.reply)(Err(error.unwrap_or(Error::Storage)));
+                    indeterminate = Some(ran.reply);
                     aborted = true;
                     break;
                 }
@@ -153,7 +179,7 @@ impl State {
                             (self.keys, self.tally) = job_bounds;
                             self.live.undo(undo);
                             drop(charges);
-                            (ran.reply)(Err(Error::Storage));
+                            indeterminate = Some(ran.reply);
                             aborted = true;
                             break;
                         }
@@ -179,15 +205,16 @@ impl State {
                         (self.keys, self.tally) = job_bounds;
                         self.live.undo(undo);
                         drop(charges);
-                        (ran.reply)(Err(error));
-                        if lone {
-                            if rolled.is_err() {
-                                aborted = true;
-                            }
+                        if rolled.is_err() {
+                            // The application rejection is definitive only
+                            // after its rollback. Fail the whole group and
+                            // notify the owner after the cleanup attempt.
+                            indeterminate = Some(ran.reply);
+                            aborted = true;
                             break;
                         }
-                        if rolled.is_err() {
-                            aborted = true;
+                        (ran.reply)(Err(error));
+                        if lone {
                             break;
                         }
                     }
@@ -199,8 +226,12 @@ impl State {
             if lone && ready.is_empty() {
                 // The lone job failed: leave no transaction open, whether it
                 // rolled back cleanly, SQLite aborted it, or ROLLBACK failed.
-                if !db.is_autocommit() {
-                    let _ = Self::execute(db, "ROLLBACK");
+                if !Self::rollback_proven(db, false) {
+                    self.fenced = true;
+                    self.signals.fence();
+                }
+                if let Some(reply) = indeterminate {
+                    reply(Err(Error::Storage));
                 }
                 return;
             }
@@ -211,18 +242,28 @@ impl State {
             }
             let commit_at = meter::snapshot();
             let committed = !aborted && Self::execute(db, "COMMIT").is_ok();
+            #[cfg(test)]
+            let committed = committed && !tests::LOSE_COMMIT_ACK.replace(false);
             if !committed {
-                if !db.is_autocommit() {
-                    let _ = Self::execute(db, "ROLLBACK");
+                if Self::rollback_proven(db, !aborted) {
+                    crate::offer_dispatch::Signals::rollback(suspended);
+                    (self.keys, self.tally) = bounds;
+                    self.live.undo(undo_all);
+                } else {
+                    self.fenced = true;
+                    self.signals.fence();
+                    for job in &mut ready {
+                        job.charges.uncertain();
+                    }
                 }
-                crate::offer_dispatch::Signals::rollback(suspended);
-                (self.keys, self.tally) = bounds;
-                self.live.undo(undo_all);
                 for job in ready {
                     drop(job.charges);
                     (job.reply)(Err(Error::Storage));
                 }
-                if aborted {
+                if let Some(reply) = indeterminate {
+                    reply(Err(Error::Storage));
+                }
+                if aborted || self.fenced {
                     for run in jobs.by_ref() {
                         Self::fail_unrun(run);
                     }
@@ -390,6 +431,307 @@ impl State {
                     Err(_) => {}
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Config, Durable, Error};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+
+    thread_local! {
+        // Set only on the private thread of the test's ordered worker.
+        pub(super) static LOSE_COMMIT_ACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn writer() -> Durable {
+        Durable::open(
+            std::path::Path::new(":memory:"),
+            Config {
+                installation_id: [1; 16],
+                id_secret: [2; 32],
+                checkpoint_every: 0,
+                ..Config::default()
+            },
+        )
+        .expect("open")
+    }
+
+    #[tokio::test]
+    async fn failed_rollback_is_indeterminate_for_lone_and_grouped_observers() {
+        for grouped in [false, true] {
+            let d = writer();
+            // Drain the next group deterministically, with no timing delay.
+            let (enter, entered) = mpsc::channel();
+            let (release, hold) = mpsc::channel();
+            let blocker = d
+                .try_write(move |_| {
+                    enter.send(()).expect("notify");
+                    let _ = hold.recv();
+                    Ok(())
+                })
+                .expect("blocker");
+            entered.recv().expect("worker entered");
+            let sibling = grouped.then(|| {
+                d.try_write(|tx| tx.provision_tenant("first"))
+                    .expect("sibling")
+            });
+            let (done, observed) = tokio::sync::oneshot::channel();
+            let denied = Arc::new(AtomicBool::new(false));
+            let fault = denied.clone();
+            d.try_write_observed(
+                move |tx| {
+                    tx.provision_tenant("declined")?;
+                    // Unmetered test connection only. Deny the first ROLLBACK
+                    // or ROLLBACK TO and allow the outer cleanup to run.
+                    tx.sql.authorizer(Some(move |ctx: AuthContext<'_>| {
+                        let rollback = if grouped {
+                            matches!(
+                                ctx.action,
+                                AuthAction::Savepoint {
+                                    operation: TransactionOperation::Rollback,
+                                    ..
+                                }
+                            )
+                        } else {
+                            matches!(
+                                ctx.action,
+                                AuthAction::Transaction {
+                                    operation: TransactionOperation::Rollback
+                                }
+                            )
+                        };
+                        if rollback && !fault.swap(true, Ordering::AcqRel) {
+                            Authorization::Deny
+                        } else {
+                            Authorization::Allow
+                        }
+                    }));
+                    Err::<(), _>(Error::Forbidden("withdrawn"))
+                },
+                move |result| {
+                    let _ = done.send(result);
+                },
+            )
+            .expect("enqueue");
+            release.send(()).expect("release");
+            blocker.wait().await.expect("blocker committed");
+            assert!(matches!(
+                observed.await.expect("completion"),
+                Err(Error::Storage)
+            ));
+            assert!(denied.load(Ordering::Acquire));
+            if let Some(sibling) = sibling {
+                assert!(matches!(sibling.wait().await, Err(Error::Storage)));
+            }
+            for id in ["first", "declined"] {
+                assert!(d
+                    .read(move |r| r.tenant_by_id(id))
+                    .await
+                    .expect("read")
+                    .value
+                    .is_none());
+            }
+            assert_eq!(
+                d.write(|tx| tx.provision_tenant("after"))
+                    .await
+                    .expect("next commit")
+                    .value
+                    .get(),
+                1
+            );
+            d.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_cannot_expose_a_tentative_result_to_a_recovery_read() {
+        let d = writer();
+        let (enter, entered) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let failed = d
+            .try_write(move |tx| {
+                tx.provision_tenant("tentative")?;
+                tx.sql.authorizer(Some(|ctx: AuthContext<'_>| {
+                    if matches!(
+                        ctx.action,
+                        AuthAction::Transaction {
+                            operation: TransactionOperation::Rollback
+                        }
+                    ) {
+                        Authorization::Deny
+                    } else {
+                        Authorization::Allow
+                    }
+                }));
+                enter.send(()).expect("notify");
+                let _ = hold.recv();
+                Err::<(), _>(Error::Forbidden("withdrawn"))
+            })
+            .expect("enqueue");
+        entered.recv().expect("worker entered");
+        let (done, observed) = tokio::sync::oneshot::channel();
+        d.try_write_observed(
+            |_| -> crate::Result<()> { panic!("ran on an unclean connection") },
+            move |r| {
+                let _ = done.send(r);
+            },
+        )
+        .expect("queued");
+        release.send(()).expect("release");
+        assert!(matches!(failed.wait().await, Err(Error::Storage)));
+        assert!(matches!(
+            observed.await.expect("observation"),
+            Err(Error::Storage)
+        ));
+        assert!(matches!(
+            d.read(|r| r.tenant_by_id("tentative")).await,
+            Err(Error::Closed)
+        ));
+        d.close();
+    }
+
+    #[tokio::test]
+    async fn ambiguous_commit_fences_the_group_until_verified_reopen() {
+        use crate::session_journal::{Delivery, Entry, Fact, Phase};
+        fn change(id: &str) -> Fact {
+            Fact {
+                tenant_k: 7,
+                conversation_k: Some(11),
+                session_k: Some(13),
+                subject_kind: 7,
+                subject_k: 13,
+                revision: Some(1),
+                actor_k: 17,
+                occurred_ms: 1_700_000_000_000,
+                phase: Phase::Immediate {
+                    mutation_id: id.to_owned(),
+                    digest: [41; 32],
+                },
+                body: id.as_bytes().to_vec(),
+                deliveries: vec![Delivery {
+                    recipient_k: 17,
+                    membership_epoch: Some(1),
+                    projection: 1,
+                }],
+            }
+        }
+        for persisted in [false, true] {
+            let config = Config {
+                installation_id: [1; 16],
+                id_secret: [2; 32],
+                checkpoint_every: 0,
+                // Commit after two of three queued jobs. The third must
+                // never run on the allocator of an uncertain group.
+                group_bytes: 300,
+                ..Config::default()
+            };
+            let scratch = std::env::temp_dir().join(format!(
+                "connect-commit-{}-{}",
+                std::process::id(),
+                config.owner_epoch
+            ));
+            std::fs::create_dir(&scratch).expect("private scratch");
+            let path = scratch.join("state.sqlite");
+            let d = Durable::open(&path, config.clone()).expect("open");
+            let (enter, entered) = mpsc::channel();
+            let (release, hold) = mpsc::channel();
+            let blocker = d
+                .try_write(move |_| {
+                    enter.send(()).expect("notify");
+                    let _ = hold.recv();
+                    Ok(())
+                })
+                .expect("blocker");
+            entered.recv().expect("worker entered");
+            let (done, observed) = tokio::sync::oneshot::channel();
+            d.try_write_observed(
+                move |tx| {
+                    let seq = tx.append_session_facts(&[change("first")])?;
+                    if persisted {
+                        // Actually commit to WAL, but lose the result.
+                        LOSE_COMMIT_ACK.set(true);
+                    } else {
+                        // SQLite rolls back the COMMIT itself. Autocommit
+                        // resumes in both outcomes, so the caller must fence.
+                        tx.sql.commit_hook(Some(|| true));
+                    }
+                    Ok(seq)
+                },
+                move |answer| {
+                    let _ = done.send(answer);
+                },
+            )
+            .expect("first");
+            let sibling = d
+                .try_write(|tx| tx.append_session_facts(&[change("second")]))
+                .expect("second");
+            let next = d
+                .try_write(|_| -> crate::Result<()> { panic!("reused uncertain allocator") })
+                .expect("third");
+            release.send(()).expect("release");
+            blocker.wait().await.expect("blocker committed");
+            assert!(matches!(
+                observed.await.expect("observation"),
+                Err(Error::Storage)
+            ));
+            assert!(matches!(sibling.wait().await, Err(Error::Storage)));
+            assert!(matches!(next.wait().await, Err(Error::Storage)));
+            assert!(matches!(
+                d.read(|r| r.session_recovery(0, 10)).await,
+                Err(Error::Closed)
+            ));
+            assert!(matches!(
+                d.write(|tx| tx.append_session_facts(&[change("next")]))
+                    .await,
+                Err(Error::Closed)
+            ));
+            d.close();
+            let reopened = Durable::open(
+                &path,
+                Config {
+                    owner_epoch: Config::default().owner_epoch,
+                    ..config
+                },
+            )
+            .expect("verified reopen");
+            let expected = if persisted {
+                vec![
+                    Entry {
+                        seq: 1,
+                        fact: change("first"),
+                    },
+                    Entry {
+                        seq: 2,
+                        fact: change("second"),
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                reopened
+                    .read(|r| r.session_recovery(0, 10))
+                    .await
+                    .expect("recovery")
+                    .value,
+                expected
+            );
+            assert_eq!(
+                reopened
+                    .write(|tx| tx.append_session_facts(&[change("next")]))
+                    .await
+                    .expect("new owner")
+                    .value,
+                vec![if persisted { 3 } else { 1 }]
+            );
+            reopened.close();
+            std::fs::remove_dir_all(scratch).expect("remove scratch");
         }
     }
 }

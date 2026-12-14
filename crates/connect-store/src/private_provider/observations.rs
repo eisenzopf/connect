@@ -234,24 +234,24 @@ impl Store {
             tx.execute("INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose) VALUES(?1,?2,?3,?4,?5)",params![id,facts.conversation,pid,epoch,if identity==&sender{"sender"}else{"recipient"}]).map_err(|_|Error::storage())?;
         }
         tx.execute("INSERT INTO private_content_sources(kind,source_id,conversation_id,operation_record_id,connection_id) VALUES('message',?1,?2,?3,?4)",params![id,facts.conversation,context.consultation_record_id(),facts.candidate]).map_err(|_|Error::storage())?;
-        for (identity, pid, epoch) in &facts.audience {
-            let data = json!({"source_kind":"message","source_id":id,"session_id":context.selection.origin.request.session_id,"connection_id":facts.candidate});
-            crate::journal_append::append(
-                &tx,
-                crate::journal_append::JournalRow {
-                    message_id: Some(&id),
-                    data_json: Some(data.to_string()),
-                    recipient_participant_id: Some(pid),
-                    recipient_epoch: Some(*epoch),
-                    ..crate::journal_append::JournalRow::new(
-                        format!("evt_{}", uuid::Uuid::new_v4()),
-                        identity,
-                        &facts.conversation,
-                        "voice_transcript",
-                    )
-                },
-            )?;
-        }
+        let data = json!({"source_kind":"message","source_id":id,"session_id":context.selection.origin.request.session_id,"connection_id":facts.candidate}).to_string();
+        let rows: Vec<_> = facts
+            .audience
+            .iter()
+            .map(|(identity, pid, epoch)| crate::journal_append::JournalRow {
+                message_id: Some(&id),
+                data_json: Some(data.clone()),
+                recipient_participant_id: Some(pid),
+                recipient_epoch: Some(*epoch),
+                ..crate::journal_append::JournalRow::new(
+                    format!("evt_{}", uuid::Uuid::new_v4()),
+                    identity,
+                    &facts.conversation,
+                    "voice_transcript",
+                )
+            })
+            .collect();
+        crate::journal_append::append_all(&tx, &rows)?;
         if !owner.current() {
             return Err(Error::forbidden());
         }

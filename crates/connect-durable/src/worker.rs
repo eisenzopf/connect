@@ -14,7 +14,9 @@
 //! jobs bound reach [`Config::group_bytes`] the transaction commits and the
 //! rest of the drained jobs start the next one. A lone job runs without a
 //! savepoint. If COMMIT itself fails, every job of that transaction gets
-//! [`Error::Storage`]: their closures are consumed, so none is retried.
+//! [`Error::Storage`]. No closure is retried. If SQLite can no longer
+//! prove rollback, the worker retires. Only a fresh verified installation
+//! owner can rebuild the counters and reconcile the original receipts.
 //!
 //! Reads, waits and maintenance jobs (purge, retention) never join a group:
 //! a read sees only committed state, and maintenance runs in its own short
@@ -137,6 +139,8 @@ pub struct Tx<'c> {
     /// Each successful selection, reconciliation or Session end must issue
     /// its own confirmed publication in this job before commit.
     pub(crate) pending_control_publications: usize,
+    /// One bounded batch per job, including all of its deliveries.
+    pub(crate) session_appended: bool,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
@@ -226,6 +230,8 @@ type JournalWaiter = (
 );
 
 pub(crate) struct State {
+    /// This worker must never issue another write or a recovery read.
+    pub(crate) fenced: bool,
     signals: crate::offer_dispatch::Signals,
     pub(crate) connection: Connection,
     transition: Option<TransitionJournal>,

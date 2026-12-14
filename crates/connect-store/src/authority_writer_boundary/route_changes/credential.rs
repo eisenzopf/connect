@@ -5,26 +5,23 @@ use std::collections::HashSet;
 
 const LOSS: &str = "connect_store_credential_loss_v1";
 
-/// Also invalidate the exact control metadata on widening. An extension
-/// never withdraws a valid physical media grant. These expressions join
-/// the existing authority-fact UPDATE callback on the same connection.
-pub(crate) fn signed_metadata_change(table: &str) -> String {
-    let (relation, id, changed) = match table {
-        "credentials" => (
-            "signed-credential",
-            "id",
-            "OLD.operations IS NOT NEW.operations OR OLD.recipients IS NOT NEW.recipients
-                OR OLD.expires_at IS NOT NEW.expires_at",
-        ),
-        "identities" => (
-            "signed-principal",
-            "id",
-            "OLD.durable_tenant_k IS NOT NEW.durable_tenant_k
-                OR OLD.durable_principal_k IS NOT NEW.durable_principal_k",
-        ),
-        _ => return String::new(),
-    };
-    format!(", CASE WHEN {changed} THEN {CHANGE}('{relation}', OLD.{id}, NULL) END")
+/// Keep signed metadata current even for permission extensions. These
+/// two update notifications survive removal of the result-cache triggers.
+pub(super) fn install_signed_metadata(connection: &Connection) -> Result<()> {
+    connection
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_signed_credential_update
+         AFTER UPDATE OF operations,recipients,expires_at ON main.credentials
+         WHEN OLD.operations IS NOT NEW.operations OR OLD.recipients IS NOT NEW.recipients
+              OR OLD.expires_at IS NOT NEW.expires_at
+         BEGIN SELECT {CHANGE}('signed-credential', OLD.id, NULL); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_signed_principal_update
+         AFTER UPDATE OF durable_tenant_k,durable_principal_k ON main.identities
+         WHEN OLD.durable_tenant_k IS NOT NEW.durable_tenant_k
+              OR OLD.durable_principal_k IS NOT NEW.durable_principal_k
+         BEGIN SELECT {CHANGE}('signed-principal', OLD.id, NULL); END;"
+        ))
+        .map_err(|_| Error::storage())
 }
 
 pub(super) fn register(connection: &Connection) -> Result<()> {

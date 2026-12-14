@@ -3,8 +3,8 @@
 //! adapter observation is supplied here. No transport or SDK is exercised.
 use super::*;
 use crate::native_handoff_pilot_for_test::{exclusive_unit_test, thread_snapshot, PilotRun};
-mod displacement;
 mod changes;
+mod displacement;
 
 #[test]
 fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
@@ -76,7 +76,7 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
         assert!(active.session_activation_for(lease.origin()));
         drop(active);
         let activation = phase("activation");
-        let guard = store.runtime_journal_unit(plan.recipients().len()).unwrap();
+        let guard = store.runtime_journal_unit().unwrap();
         let ids = writer.ids().clone();
         let done = rt
             .block_on(writer.write_retained(move |tx| {

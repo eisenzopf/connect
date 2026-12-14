@@ -235,3 +235,67 @@ async fn status_says_preparing_only_once_the_media_path_finished_preparation() {
     );
     r.stop.cancel();
 }
+
+#[tokio::test]
+async fn one_installation_cannot_spend_its_last_reservation_again_in_another_tenant() {
+    let r = rig_with(budget(8), budget(100));
+    r.replacer
+        .submit(r.slot, &grant(), submit("first", 60_000))
+        .unwrap();
+    let mut other = grant();
+    other.keys.tenant += 1;
+    other.tenant = "another".into();
+    let mut request = submit("second", 60_000);
+    request.key.keys = other.keys;
+    request.key.tenant = other.tenant.clone();
+    request.new = c("tablet");
+    assert_eq!(
+        r.replacer.submit(r.slot, &other, request),
+        Err(ReplaceRefusal::Capacity)
+    );
+    assert_eq!(
+        r.carriers
+            .held(&capacity_tenant(other.keys.tenant).unwrap()),
+        Units::default()
+    );
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_fresh_submission_never_cancels_a_recovered_unknown_hold() {
+    use crate::session_runtime::replace_wiring::recovered_capacity;
+    use connect_session_runtime::{capacity::Kind, recovery::Rehold};
+    let r = rig();
+    let entry = Rehold {
+        original: o("unknown"),
+        record: "1".into(),
+        tenant: tenant(),
+        kind: Kind::native(3).at_restart(),
+    };
+    assert!(recovered_capacity(vec![entry.clone(), entry.clone()]).is_err());
+    let owed = entry.kind.units();
+    r.carriers
+        .install_capacity(recovered_capacity(vec![entry]).unwrap());
+    assert_eq!(
+        r.replacer
+            .submit(r.slot, &grant(), submit("unknown", 60_000)),
+        Err(ReplaceRefusal::Conflict)
+    );
+    assert_eq!(r.carriers.held(&tenant()), owed);
+    assert_eq!(r.sink.writes(), Writes::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn excess_fanout_cannot_be_admitted_with_a_truncated_reservation() {
+    let r = rig();
+    let mut request = submit("excess-fanout", 60_000);
+    request.recipients = (0..257).map(|i| format!("recipient-{i}")).collect();
+    assert_eq!(
+        r.replacer.submit(r.slot, &grant(), request),
+        Err(ReplaceRefusal::Capacity)
+    );
+    assert_eq!(r.sink.writes(), Writes::default());
+    assert_eq!(r.carriers.held(&tenant()), Units::default());
+    r.stop.cancel();
+}

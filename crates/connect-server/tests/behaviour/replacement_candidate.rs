@@ -100,42 +100,49 @@ async fn a_pending_candidate_is_retired_once_then_activated_under_its_public_id(
     let mut unauthorized = command.clone();
     unauthorized.operation_id = "denied-candidate".into();
     assert!(limited.http.transition(unauthorized).await.is_err());
-    let ((record, result), during) = while_talking(&mut call.remote, &mut call.old, async {
-        let operation = client
-            .conversation_by_id(call.cid.parse().unwrap())
-            .session_by_id(SESSION.parse().unwrap())
-            .connection_by_id(OLD.parse().unwrap())
-            .replace_device(
-                MoveInput {
-                    video: None,
-                    retain: REMOTE.parse().unwrap(),
-                    target: MoveTarget::Candidate(CANDIDATE.parse().unwrap()),
-                    expected_topology_revision: sdk::TopologyRevision::try_from(revision).unwrap(),
-                },
-                mutation(&command.operation_id),
-            )
-            .await
-            .unwrap();
-        let prepared = wait_preparing(&mut status, &command).await;
-        assert_retired(&mut target, &pending_id, &call.cid).await;
-        // The original is already retired. Replaying its selection must
-        // recover the same accepted move without looking for a second offer.
-        let replay = status.http.transition(command.clone()).await.unwrap();
-        assert_eq!(replay.record_id, prepared.record_id);
-        assert_eq!(state_of(&replay), "preparing");
-        target.allocate(&command, &prepared).await.unwrap();
-        target.begin_media(&command, &prepared).await;
-        target.decode_private_audio().await;
-        assert_eq!(
-            state_of(&status.status(&command).await.unwrap()),
-            "preparing"
-        );
-        target.confirm_ready().await.unwrap();
-        (
-            prepared.record_id,
-            operation.wait(request_options()).await.unwrap().value,
-        )
-    })
+    let ((record, result), _, during) = audio::while_moving(
+        &mut call.remote,
+        &mut call.old,
+        &mut target,
+        async |target, span| {
+            let operation = client
+                .conversation_by_id(call.cid.parse().unwrap())
+                .session_by_id(SESSION.parse().unwrap())
+                .connection_by_id(OLD.parse().unwrap())
+                .replace_device(
+                    MoveInput {
+                        video: None,
+                        retain: REMOTE.parse().unwrap(),
+                        target: MoveTarget::Candidate(CANDIDATE.parse().unwrap()),
+                        expected_topology_revision: sdk::TopologyRevision::try_from(revision)
+                            .unwrap(),
+                    },
+                    mutation(&command.operation_id),
+                )
+                .await
+                .unwrap();
+            let prepared = wait_preparing(&mut status, &command).await;
+            assert_retired(target, &pending_id, &call.cid).await;
+            // The original is already retired. Replaying its selection must
+            // recover the same accepted move without looking for a second offer.
+            let replay = status.http.transition(command.clone()).await.unwrap();
+            assert_eq!(replay.record_id, prepared.record_id);
+            assert_eq!(state_of(&replay), "preparing");
+            target.allocate(&command, &prepared).await.unwrap();
+            target.begin_media(&command, &prepared).await;
+            span.decode_private_audio(target).await;
+            assert_eq!(
+                state_of(&status.status(&command).await.unwrap()),
+                "preparing"
+            );
+            span.confirm_ready(target).await;
+            let result = operation.wait(request_options()).await.unwrap().value;
+            span.terminal();
+            let original = status.status(&command).await.unwrap();
+            assert_eq!(original.record_id, prepared.record_id);
+            ((prepared.record_id, result), original)
+        },
+    )
     .await;
     assert!(during.heard >= 10);
     assert!(during.max_gap <= MAX_PRE_CUT_GAP);

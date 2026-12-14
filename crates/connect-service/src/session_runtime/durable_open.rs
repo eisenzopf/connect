@@ -137,7 +137,9 @@ pub(crate) fn open_for_store(
     store: &connect_store::Store,
     meter: bool,
 ) -> durable::Result<durable::Durable> {
-    let journal = store.session_capacity(transition_journal()).map_err(|_|durable::Error::Storage)?;
+    let journal = store
+        .session_capacity(connect_store::runtime_transition_journal())
+        .map_err(|_| durable::Error::Storage)?;
     if !store.is_ephemeral() {
         return open_with_journal(store.path(), meter, journal);
     }
@@ -179,12 +181,17 @@ pub(crate) fn open_for_store(
     )
 }
 
-/// Open connect-durable on the Store's file with this process's owner epoch.
+/// Unbound fixture for installation file recovery.
+#[cfg(test)]
 pub(crate) fn open(state: &Path, meter: bool) -> durable::Result<durable::Durable> {
-    open_with_journal(state, meter, transition_journal())
+    open_with_journal(state, meter, connect_store::runtime_transition_journal())
 }
 
-fn open_with_journal(state: &Path, meter: bool, journal:durable::TransitionJournal) -> durable::Result<durable::Durable> {
+fn open_with_journal(
+    state: &Path,
+    meter: bool,
+    journal: durable::TransitionJournal,
+) -> durable::Result<durable::Durable> {
     let (installation_id, id_secret) = installation(state).map_err(|_| durable::Error::Storage)?;
     durable::Durable::open(
         state,
@@ -198,26 +205,6 @@ fn open_with_journal(state: &Path, meter: bool, journal:durable::TransitionJourn
     )
 }
 
-/// connect-store's journal writer appends inside durable jobs during the
-/// transition (boundary entry 6): its insert check's functions are
-/// registered on the durable write connection once, at open.
-fn transition_journal() -> durable::TransitionJournal {
-    connect_store::register_session_end(durable::TransitionJournal::new(
-        connect_store::register_runtime_journal_writer,
-        |c, key| connect_store::conversation_id_in(c, key).map_err(|_| durable::Error::Storage),
-        |c, entries| {
-            connect_store::append_runtime_journal_in(c, entries).map_err(|error| {
-                if error.code == "invalid-request" {
-                    durable::Error::Invalid("runtime journal entry")
-                } else {
-                    durable::Error::Storage
-                }
-            })
-        },
-        connect_store::RuntimeJournalEntry::bound_bytes,
-    ))
-}
-
 /// A test configuration: fixed installation, the given owner epoch, metered.
 #[cfg(test)]
 pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
@@ -227,7 +214,7 @@ pub(crate) fn test_config(owner_epoch: u64) -> durable::Config {
         installation_id: [7; 16],
         id_secret: [9; 32],
         busy_timeout: std::time::Duration::from_millis(50),
-        transition_journal: Some(transition_journal()),
+        transition_journal: Some(connect_store::runtime_transition_journal()),
         ..durable::Config::default()
     }
 }

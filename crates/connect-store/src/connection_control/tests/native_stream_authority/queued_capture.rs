@@ -1,6 +1,7 @@
 //! Real native PCM snapshot custody around controlled exact Data queue receipts.
 //! No decoder, native queue invocation or remote delivery is inferred here.
 use super::*;
+use crate::authority_fences::reader_probe::Phase;
 use crate::{AuthorityMode, AuthorityScope, NativeMediaRead, NativeMediaSnapshot};
 use std::{sync::Arc, time::Instant};
 
@@ -236,12 +237,21 @@ fn real_credential_writer_drains_pcm_io_and_cannot_revive_original_queued_epoch(
 #[test]
 fn uncertain_data_outcome_keeps_the_real_writer_boundary() {
     let (f, origin, lease) = prepared();
+    let actor = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let scope = AuthorityScope::identity(&actor, AuthorityMode::Read).unwrap();
     let store = Arc::new(f.store);
     let (snapshot, mut watcher) = publication(&store, &origin);
     let io = current(&snapshot);
     let epoch = io.packet_epoch().unwrap();
-    let refused = store.native_stream_attempt_uncertain(&lease);
-    let invalidated = !epoch.current();
+    // Writer admission has to succeed before the resource conflict can
+    // revoke the epoch. Keep both the caller's IO and the watcher live.
+    let (refused, invalidated) =
+        store
+            .authority
+            .during_watcher_read(&scope, Phase::Resource, || {
+                let refused = store.native_stream_attempt_uncertain(&lease);
+                (refused, !epoch.current())
+            });
     // The first refused Writer wakes snapshot refresh. Join the real watcher
     // and its in-flight factory before assuming all OTHER Read aliases drained;
     // dropping this caller's IO alone does not give a try-Writer fairness.
@@ -254,6 +264,29 @@ fn uncertain_data_outcome_keeps_the_real_writer_boundary() {
         recorded.unwrap().state,
         connect_protocol::transitions::OperationState::Unknown
     );
+}
+
+#[test]
+fn uncertain_data_refused_before_admission_keeps_the_original_epoch() {
+    let (f, origin, lease) = prepared();
+    let actor = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let scope = AuthorityScope::identity(&actor, AuthorityMode::Read).unwrap();
+    let store = Arc::new(f.store);
+    let (snapshot, mut watcher) = publication(&store, &origin);
+    let io = current(&snapshot);
+    let epoch = io.packet_epoch().unwrap();
+    store
+        .authority
+        .during_watcher_read(&scope, Phase::Admission, || {
+            assert!(epoch.current());
+            let before = store.authority.test_admission_attempts();
+            let refused = store.native_stream_attempt_uncertain(&lease).unwrap_err();
+            assert_eq!(store.authority.test_admission_attempts() - before, 1);
+            assert_eq!(refused.code, "authority-busy");
+            assert!(epoch.current());
+        });
+    watcher.shutdown().unwrap();
+    drop(io);
 }
 
 #[test]

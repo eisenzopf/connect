@@ -16,9 +16,9 @@ mod physical;
 mod recovery;
 pub(crate) use recovery::UnresolvedEnds;
 mod routing;
-pub(crate) use routing::{admit, Input};
 pub(super) use journal::terminal;
 pub(crate) use observation::Observation;
+pub(crate) use routing::{admit, Input};
 
 pub(super) fn source(
     row: &durable::OperationRecord,
@@ -147,7 +147,7 @@ impl Admission {
             + 'static,
     ) -> durable::Result<Reservation<T>> {
         let ids = writer.ids().clone();
-        let mut unit = journal.unit(1).map_err(|_| durable::Error::Storage)?;
+        let unit = journal.unit().map_err(|_| durable::Error::Storage)?;
         let original = writer
             .write_retained(move |tx| {
                 if self.until <= chrono::Utc::now().timestamp_millis() {
@@ -169,9 +169,6 @@ impl Admission {
                         let event =
                             journal::accepted(&self, &ids.encode(handle.op()), handle.revision())?;
                         journal.append_in(tx, &[event])?;
-                        if let Some(unit) = unit.as_mut() {
-                            unit.appended(1);
-                        }
                         Reservation::New(begin(tx, handle)?)
                     }
                 };

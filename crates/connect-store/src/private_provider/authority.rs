@@ -280,7 +280,37 @@ pub(super) fn progress(c: &Connection, root: &str, store: &Store) -> Result<()> 
 
 /// Called only under the actual media completion/plan fence. Initialization is
 /// independent evidence; kind labels and decoded media cannot manufacture it.
-pub(super) fn uncached_ready_until(
+pub(crate) fn ready_until(
+    c: &Connection,
+    store: &Store,
+    root: &str,
+    selected: &str,
+    audience: &str,
+) -> Result<Option<i64>> {
+    // A transaction already owned by the caller supplies its snapshot.
+    // Otherwise pin a read transaction for this lookup only. No result
+    // survives to satisfy the next call, even for identical arguments.
+    for _ in 0..3 {
+        let before = crate::now();
+        let result = if c.is_autocommit() {
+            let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
+            let result = resolve_ready_until(&tx, store, root, selected, audience)?;
+            tx.commit().map_err(|_| Error::storage())?;
+            result
+        } else {
+            resolve_ready_until(c, store, root, selected, audience)?
+        };
+        if before == crate::now() {
+            return Ok(result.filter(|until| *until > before));
+        }
+    }
+    Err(Error::new(
+        "authority-busy",
+        "Private provider policy clock advanced; retry current authority",
+    ))
+}
+
+fn resolve_ready_until(
     c: &Connection,
     store: &Store,
     root: &str,
@@ -383,7 +413,7 @@ pub(crate) fn ready(
     selected: &str,
     audience: &str,
 ) -> Result<bool> {
-    Ok(super::cache::ready_until(c, store, root, selected, audience)?.is_some())
+    Ok(ready_until(c, store, root, selected, audience)?.is_some())
 }
 
 pub(crate) fn require_for_native(

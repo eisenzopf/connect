@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One new periodic control-custody regression on the owned ARM Linux VM."""
+"""One new event-driven control custody regression on the owned ARM Linux VM."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,7 @@ import traceback
 from lib.package_environment import fixture_environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CASE = "canonical_runtime::control_work::tests::periodic_custodian_joins_completed_controls_without_new_submission_or_cancelling_pending"
+CASE = "canonical_runtime::control_work::tests::completion_signal_joins_completed_controls_without_new_submission_or_cancelling_pending"
 
 
 def digest(path):
@@ -39,7 +39,7 @@ def main():
     state = dict(format="connect/idle-control-custody/1", source_revision=subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), controller_pid=os.getpid(),
         stage="preparing", source_guard_active=False, passed=False, case=CASE,
-        scope="One production Service periodic-custody regression; no full media or idle-resource pass.")
+        scope="One production Service event-driven control custody regression; no full media or idle-resource pass.")
     def save(): (output / "state.json").write_text(json.dumps(state, indent=2) + "\n")
     save();before=None;binary=None;started=time.monotonic()
     try:

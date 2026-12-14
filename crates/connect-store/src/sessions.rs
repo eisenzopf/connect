@@ -1,4 +1,4 @@
-use crate::{conversations::capacity, conversations::insert_session_event, now, Actor, Store};
+use crate::{conversations::capacity, conversations::insert_session_events, now, Actor, Store};
 use connect_protocol::{Error, Result, Session};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -707,10 +707,7 @@ fn get_by_id(c: &Connection, session_id: &str) -> Result<Session> {
 }
 
 fn emit(c: &Connection, recipients: &[String], session: &Session, event: &str) -> Result<()> {
-    for recipient in recipients {
-        insert_session_event(c, recipient, session, event)?;
-    }
-    Ok(())
+    insert_session_events(c, recipients, session, event)
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {

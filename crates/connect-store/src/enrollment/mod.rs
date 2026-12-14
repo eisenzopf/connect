@@ -397,22 +397,21 @@ pub(crate) fn credential_binding(
     c: &Connection,
     credential: &str,
 ) -> Result<Option<EnrollmentCredentialBinding>> {
-    let key = [credential];
-    let id: Option<String> = crate::authority_facts::read(c, "enrollment", &key, || {
-        c.query_row(
+    let id: Option<String> = c
+        .query_row(
             "SELECT id FROM client_enrollments WHERE credential_id=?1",
             [credential],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| Error::storage())
-    })?;
-    let Some(id) = id else {
-        return Ok(None);
-    };
+        .map_err(|_| Error::storage())?;
+    id.map(|id| binding_by_id(c, id)).transpose()
+}
+
+pub(crate) fn binding_by_id(c: &Connection, id: String) -> Result<EnrollmentCredentialBinding> {
     let row = load(c, &id)?;
     let (_, completion_record_id) = current_with_record(c, &row)?;
-    Ok(Some(EnrollmentCredentialBinding {
+    Ok(EnrollmentCredentialBinding {
         completion_record_id,
         enrollment_id: id,
         identity_id: row.request.identity_id,
@@ -421,7 +420,7 @@ pub(crate) fn credential_binding(
         endpoint_id: row.endpoint,
         transport: row.request.transport,
         browser_origin: row.request.browser_origin,
-    }))
+    })
 }
 impl Store {
     /// Current enrollment facts, not a future IO grant. Callers retain their

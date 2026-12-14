@@ -60,7 +60,7 @@ pub struct RuntimeJournalEntry {
 }
 
 impl RuntimeJournalEntry {
-    /// Maximum number of rows in one ordered Store journal INSERT.
+    /// Recovery window for resolving names and batching independent facts.
     pub const WRITE_BATCH: usize = crate::events::JOURNAL_WRITE_BATCH;
 
     /// The operation ID, public record ID and state are required in
@@ -182,7 +182,10 @@ impl RuntimeJournalEntry {
 /// entries commit in the same transaction as the finish or close-out that
 /// produced them. The caller holds a [`RuntimeJournalUnit`] around that
 /// transaction so this Store's in-process facts see the change.
-pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]) -> Result<usize> {
+pub(crate) fn append_runtime_journal_in(
+    c: &Connection,
+    entries: &[RuntimeJournalEntry],
+) -> Result<usize> {
     if entries.is_empty() {
         return Ok(0);
     }
@@ -197,7 +200,7 @@ pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]
 /// be reused when a conversation is deleted. The Session owner reads it
 /// once, when the Session opens (boundary entry 3's transition), and a
 /// runtime operation's durable record carries it.
-pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
+pub(crate) fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
     c.prepare_cached("SELECT conversation_k FROM conversations WHERE id=?1")
         .and_then(|mut s| {
             rusqlite::OptionalExtension::optional(s.query_row([conversation_id], |r| r.get(0)))
@@ -207,7 +210,7 @@ pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Opti
 
 /// The conversation ID a key names (start-up close-outs, which journal from
 /// the durable row alone).
-pub fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
+pub(crate) fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
     c.prepare_cached("SELECT id FROM conversations WHERE conversation_k=?1")
         .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
         .map_err(|_| Error::storage())
@@ -220,7 +223,7 @@ pub fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
 /// here admits only the journal append's own bookkeeping, and only while
 /// the append runs on that thread: every other guarded Store write through
 /// this connection is refused. False if registration failed.
-pub fn register_runtime_journal_writer(c: &Connection) -> bool {
+pub(crate) fn register_runtime_journal_writer(c: &Connection) -> bool {
     use rusqlite::functions::FunctionFlags;
     let guard = c.create_scalar_function(
         crate::authority_writer_boundary::FUNCTION,
@@ -248,32 +251,30 @@ pub fn register_runtime_journal_writer(c: &Connection) -> bool {
             .is_ok_and(|on| on == 1)
 }
 
-/// Held around a transaction that appends runtime journal entries on a
-/// connection that is not a Store handle, from before it begins until it has
-/// committed or rolled back. While held, this Store uses no remembered state
-/// fact (they are read from SQL); when dropped, it counts a commit, forgets
-/// them, and raises its bound for raw writers. The ordered writer publishes
-/// its bound inside the transaction, before a delayed reply could hide a
-/// commit. Duplicate charges only advance the next exact recount.
+/// Bind only the typed journal and Session end callbacks. The service
+/// cannot use a raw Store writer to bypass the ordered capacity check.
+pub fn runtime_transition_journal() -> connect_durable::TransitionJournal {
+    crate::session_control::ending::register_session_end(connect_durable::TransitionJournal::new(
+        register_runtime_journal_writer,
+        |c, key| conversation_id_in(c, key).map_err(|_| connect_durable::Error::Storage),
+        |c, entries| {
+            append_runtime_journal_in(c, entries).map_err(|error| {
+                if error.code == "invalid-request" {
+                    connect_durable::Error::Invalid("runtime journal entry")
+                } else {
+                    connect_durable::Error::Storage
+                }
+            })
+        },
+        RuntimeJournalEntry::bound_bytes,
+    ))
+}
+
+/// Keep the installation alive and bracket admission while the ordered
+/// worker writes the shared journal outside of a Store connection.
 #[must_use]
 pub struct RuntimeJournalUnit {
-    owner: std::sync::Arc<crate::installation_ownership::InstallationOwnership>,
-    rows: u64,
     _change: crate::authority_facts::Change,
-}
-
-impl RuntimeJournalUnit {
-    /// The rows the transaction appended, when only known after it ran
-    /// (start-up close-outs). Counts toward the bound when dropped.
-    pub fn appended(&mut self, rows: usize) {
-        self.rows = u64::try_from(rows).unwrap_or(u64::MAX);
-    }
-}
-
-impl Drop for RuntimeJournalUnit {
-    fn drop(&mut self) {
-        crate::authority_facts::rows_changed(&self.owner, self.rows);
-    }
 }
 
 impl crate::Store {
@@ -283,21 +284,14 @@ impl crate::Store {
         conversation_key_in(&c, conversation_id)
     }
 
-    /// The unit for an append of at most `rows` entries outside this Store's
-    /// own connections; see [`RuntimeJournalUnit`].
-    pub fn runtime_journal_unit(&self, rows: usize) -> Result<RuntimeJournalUnit> {
+    /// Bracket a journal transaction on the durable worker.
+    pub fn runtime_journal_unit(&self) -> Result<RuntimeJournalUnit> {
         let owner = match self.runtime_ownership.permit(&self.path)? {
             Some(owner) => owner,
             None => crate::installation_ownership::InstallationOwnership::for_store(&self.path)?,
         };
-        let change = crate::authority_facts::Change::begin(
-            Some(owner.clone()),
-            crate::authority_facts::Kind::State,
-        );
         Ok(RuntimeJournalUnit {
-            owner,
-            rows: u64::try_from(rows).unwrap_or(u64::MAX),
-            _change: change,
+            _change: crate::authority_facts::Change::begin(Some(owner)),
         })
     }
 

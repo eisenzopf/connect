@@ -4,7 +4,10 @@ use super::*;
 use durable::{OperationRecord, OperationState};
 
 pub(super) enum Offer {
-    Pending(u64),
+    Pending {
+        accepted_revision: u64,
+        reserve: u64,
+    },
     Live {
         receipt: Box<Receipt>,
         retiring: bool,
@@ -63,10 +66,32 @@ impl Totals {
     }
 
     pub(super) fn finish_offer(&mut self, row: &OperationRecord) {
-        let Some(Offer::Pending(reserve)) = self.offers.get(&row.op) else {
-            return;
+        let reserve = match self.offers.get_mut(&row.op) {
+            Some(Offer::Pending {
+                accepted_revision,
+                reserve,
+            }) if *accepted_revision == row.accepted_revision => *reserve,
+            Some(Offer::Live { receipt, .. })
+                if receipt.state == OperationState::Unknown
+                    && receipt.accepted == row.accepted_revision
+                    && receipt.revision.checked_add(1) == Some(row.revision) =>
+            {
+                // A later settlement cannot spend the finish twice. Keep
+                // retirement only for the now-confirmed successful offer.
+                if row.state == OperationState::Succeeded {
+                    receipt.state = row.state;
+                    receipt.revision = row.revision;
+                } else if matches!(
+                    row.state,
+                    OperationState::Failed | OperationState::Cancelled
+                ) {
+                    self.release(row.op);
+                }
+                return;
+            }
+            _ => return,
         };
-        let audience = *reserve - 1;
+        let audience = reserve - 1;
         if audience == 0
             || !matches!(
                 row.state,
@@ -76,7 +101,7 @@ impl Totals {
             self.release(row.op);
             return;
         }
-        self.charged.events -= *reserve;
+        self.charged.events -= reserve;
         let receipt = Box::new(Receipt {
             owner: row.owner,
             epoch: row.owner_epoch,
@@ -100,25 +125,55 @@ impl Totals {
     }
 
     pub(super) fn release(&mut self, key: durable::OpKey) {
-        if let Some(units) = self.held.remove(&key) {
-            self.charged = self.charged.less(units);
+        if let Some(end) = self.held.remove(&key) {
+            self.charged = self.charged.less(end.units);
+        }
+        if let Some(hold) = self.replacements.remove(&key) {
+            self.charged.events -= hold.deliveries;
         }
         if let Some(offer) = self.offers.remove(&key) {
             self.charged.events -= match offer {
-                Offer::Pending(reserve) => 2 * reserve - 1,
+                Offer::Pending { reserve, .. } => 2 * reserve - 1,
                 Offer::Live { receipt, .. } => receipt.audience,
             };
         }
     }
 
+    pub(super) fn replacement(&self, row: &OperationRecord) -> Option<&Replacement> {
+        // A retry after Interrupted keeps the same op key but advances its
+        // acceptance revision. The close-out of the old attempt cannot spend
+        // or release a retry admitted in the same commit group.
+        let hold = self.replacements.get(&row.op)?;
+        (hold.accepted_revision == row.accepted_revision).then_some(hold)
+    }
+
+    pub(super) fn owns_end(&self, row: &OperationRecord) -> bool {
+        self.held
+            .get(&row.op)
+            .is_some_and(|end| end.accepted_revision == row.accepted_revision)
+    }
+
     pub(super) fn allowance(&self, row: &OperationRecord) -> u64 {
-        if self.held.contains_key(&row.op) {
-            // Only the issuer's operation_updated row crosses the durable
-            // append boundary. The projection writes the other deliveries.
-            return 1;
+        // The first finish advances once from Accepted or twice via
+        // Committing. Unknown can only follow Committing, so its later
+        // reconciliation cannot draw the same promise in this group.
+        if !matches!(row.revision.checked_sub(row.accepted_revision), Some(1 | 2)) {
+            return 0;
         }
-        match self.offers.get(&row.op) {
-            Some(Offer::Pending(reserve)) => *reserve,
+        match row.command {
+            durable::Command::ConnectionReplace => {
+                self.replacement(row).map_or(0, |hold| hold.deliveries)
+            }
+            // Only the issuer's operation_updated crosses the durable
+            // append boundary. The projection writes the other deliveries.
+            durable::Command::SessionEnd if self.owns_end(row) => 1,
+            durable::Command::ConnectionOffer => match self.offers.get(&row.op) {
+                Some(Offer::Pending {
+                    accepted_revision,
+                    reserve,
+                }) if *accepted_revision == row.accepted_revision => *reserve,
+                _ => 0,
+            },
             _ => 0,
         }
     }

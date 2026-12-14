@@ -41,7 +41,8 @@ mod media_authorization;
 #[cfg(feature = "test-support")]
 pub mod native_handoff_pilot_for_test;
 pub use installation_ownership::{
-    InstallationOwnership, OfflineInstallation, ProviderWorkerOwnership, RuntimeRetirementSignal,
+    InstallationOwnership, NativeRecoveryWait, NativeWorkCursor, OfflineInstallation,
+    ProviderWorkerOwnership, RuntimeRetirementSignal,
 };
 pub use media_authorization::OwnedWatcher as MediaAuthorizationWatcher;
 mod media_end;
@@ -152,18 +153,22 @@ pub use peer_authority::{
     NativeReplacementPacketProjection, NativeReplacementPreparationRead,
     NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
     NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
-    NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard, PeerAuthorityRequest,
-    OfferAudience, PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand, PreparedOffer,
-    PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand, PeerSessionProjection,
-    PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
-    SipAudienceOrigin, SipAudienceRead,
+    NativeStreamProjection, NativeVideoRestoreRead, OfferAudience, PeerAuthorityGuard,
+    PeerAuthorityRequest, PeerCommand, PeerConnectionProjection, PeerConversationCommand,
+    PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand,
+    PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource,
+    PreparedOffer, SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
-pub use peer_authority::{ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionLifetime, SessionOfferLease};
+pub use peer_authority::{
+    ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,
+    SessionLifetime, SessionOfferLease,
+};
 mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
-    RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
-    RuntimeConnectionCommand, RuntimeEndRecord, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeConnectionCommand, RuntimeController, RuntimeControllerMembership,
+    RuntimeCredentialWitness, RuntimeEndRecord, RuntimeOffer, RuntimeOperationGuard,
+    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
@@ -185,9 +190,9 @@ pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod endpoint_directory;
 mod provisioning;
 mod runtime_membership;
-pub use session_control::ending::{register_session_end, RuntimeSessionEnd};
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
-pub use runtime_membership::RuntimeTelephoneRole;
+pub use runtime_membership::{AssistantJoin, RuntimeTelephoneRole};
+pub use session_control::ending::{register_session_end, RuntimeSessionEnd};
 #[cfg(feature = "test-support")]
 pub mod provisioning_fixture;
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
@@ -218,10 +223,11 @@ pub use session_invitations::{
 };
 mod journal_append;
 mod runtime_journal;
-pub use runtime_journal::{
-    append_runtime_journal_in, conversation_id_in, conversation_key_in,
-    register_runtime_journal_writer, RuntimeJournalEntry, RuntimeJournalUnit,
+#[cfg(test)]
+pub(crate) use runtime_journal::{
+    append_runtime_journal_in, conversation_id_in, register_runtime_journal_writer,
 };
+pub use runtime_journal::{runtime_transition_journal, RuntimeJournalEntry, RuntimeJournalUnit};
 mod session_decisions;
 mod session_routes;
 mod sessions;
@@ -262,7 +268,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 151;
+pub const SCHEMA_VERSION: u32 = 153;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -296,7 +302,6 @@ pub struct Store {
     runtime_epoch: String,
     recover_foreign_runtime: bool,
     connectors: connector_registry::Registry,
-    private_provider_cache: private_provider::Cache,
     replacement_setup: transitions::native_replacements::setup_memory::SetupMemory,
     /// Written once when the database is created; read once per Store.
     installation_id: std::sync::OnceLock<String>,
@@ -828,13 +833,19 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/147_conversation_key.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/148_connection_event_revision.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/148_connection_event_revision.sql"
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/149_pending_invitations.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/150_appearance_projection.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/151_lifecycle_order.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/152_single_closure_fact.sql"))
+            .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/153_assistant_ready_fact.sql"))
             .map_err(|_| Error::storage())?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
@@ -971,7 +982,6 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
-        authority_facts::install_triggers(&connection)?;
         // The TEMP triggers above issue connection-local DDL before an SQL
         // Unit exists. Installing commit hooks earlier would report those
         // commits as an unidentified writer in every open installation.
@@ -992,7 +1002,6 @@ impl Store {
             runtime_epoch,
             recover_foreign_runtime: maintenance,
             connectors: Default::default(),
-            private_provider_cache: Default::default(),
             replacement_setup: Default::default(),
             installation_id: Default::default(),
             record_context_projector: Default::default(),
@@ -1033,6 +1042,9 @@ impl Store {
     }
     pub fn installation_id(&self) -> Result<String> {
         if let Some(id) = self.installation_id.get() {
+            // The installation ID is immutable. A borrowed Store's right to
+            // answer still expires when its runtime retires.
+            let _owner = self.runtime_ownership.permit(&self.path)?;
             return Ok(id.clone());
         }
         let id: String = self

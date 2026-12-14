@@ -61,6 +61,8 @@ impl Tx<'_> {
             ));
         };
         self.charge_append(entries.len())?;
+        #[cfg(feature = "test-support")]
+        let _journal_scope = crate::statement_probe::JournalScope::enter();
         match (append.write)(self.sql, entries) {
             Ok(count) if count == entries.len() => {
                 // Count variable bodies too. A single large outcome can spend

@@ -1291,6 +1291,7 @@
         "operation_id",
         "context_credential_id",
         "connection_id",
+        "ready_sequence",
         "generation",
         "runtime_epoch",
         "endpoint_id",
@@ -2299,14 +2300,6 @@
         "audience_json"
       ]
     },
-    "session_terminal_audiences": {
-      "columns": [
-        "session_id",
-        "identity_id",
-        "participant_id",
-        "membership_epoch"
-      ]
-    },
     "session_terminal_facts": {
       "columns": [
         "fact_k",
@@ -2314,7 +2307,8 @@
         "conversation_id",
         "journal_kind",
         "resource_revision",
-        "fact_json"
+        "fact_json",
+        "audience_json"
       ]
     },
     "sessions": {

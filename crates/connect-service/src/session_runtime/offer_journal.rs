@@ -177,7 +177,7 @@ impl Admission {
         let reserve = self.ready.is_some().then_some(1 + names.len() as u16);
         let ids = writer.ids().clone();
         let issuing_writer = Arc::downgrade(writer);
-        let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
+        let guard = journal.unit().map_err(|_| durable::Error::Storage)?;
         let result = writer
             .write_retained(move |tx| {
                 let actor = control::issuer(&self.source, command)
@@ -227,9 +227,6 @@ impl Admission {
                         handle.revision(),
                     )?;
                     journal.append_in(tx, &[row])?;
-                    if let Some(unit) = guard.as_mut() {
-                        unit.appended(1);
-                    }
                 }
                 let reservation = match answer {
                     durable::Accept::New(handle) => Reservation::New(Open {

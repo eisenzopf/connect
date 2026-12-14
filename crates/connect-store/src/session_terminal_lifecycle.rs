@@ -2,46 +2,28 @@
 use crate::session_lifecycle::delivery::Delivery;
 use crate::{Actor, AuthorityScope, PeerAuthorityGuard, PeerCommand, Store};
 use connect_protocol::{events::SessionEnded, membership::ContentKind, Error, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) fn stored(
     c: &Connection,
     cid: &str,
     sid: &str,
 ) -> Result<(SessionEnded, Vec<(String, String, u64)>)> {
-    // Keep one copy of the immutable snapshot, independent of audience size.
-    // Its NULL participant sorts before all non-null recipient keys. A
-    // conversation mismatch must never turn the first audience into a fact.
-    let mut query = c
+    // The original participant epochs and the terminal metadata are one
+    // immutable fact. Delivery still checks the current audience and scope.
+    let (raw, audience): (String, String) = c
         .prepare_cached(
-            "SELECT fact_json,NULL,NULL,NULL FROM session_terminal_facts
-         WHERE conversation_id=?1 AND session_id=?2
-         UNION ALL
-         SELECT NULL,identity_id,participant_id,membership_epoch
-         FROM session_terminal_audiences WHERE session_id=?2
-         ORDER BY 3,4",
+            "SELECT fact_json,audience_json FROM session_terminal_facts
+             WHERE conversation_id=?1 AND session_id=?2",
         )
-        .map_err(|_| Error::storage())?;
-    let mut rows = query
-        .query(params![cid, sid])
-        .map_err(|_| Error::storage())?;
-    let raw: Option<String> = rows
-        .next()
+        .and_then(|mut query| query.query_row(params![cid, sid], |r| Ok((r.get(0)?, r.get(1)?))))
+        .optional()
         .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?
-        .get(0)
-        .map_err(|_| Error::storage())?;
-    let fact =
-        serde_json::from_str(&raw.ok_or_else(Error::forbidden)?).map_err(|_| Error::storage())?;
-    let mut members = Vec::new();
-    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-        members.push((
-            row.get(1).map_err(|_| Error::storage())?,
-            row.get(2).map_err(|_| Error::storage())?,
-            row.get(3).map_err(|_| Error::storage())?,
-        ));
-    }
-    Ok((fact, members))
+        .ok_or_else(Error::forbidden)?;
+    Ok((
+        serde_json::from_str(&raw).map_err(|_| Error::storage())?,
+        serde_json::from_str(&audience).map_err(|_| Error::storage())?,
+    ))
 }
 fn delivery(c: &Connection, actor: &Actor, cid: &str, sid: &str) -> Result<Delivery<SessionEnded>> {
     actor.require("session_get")?;

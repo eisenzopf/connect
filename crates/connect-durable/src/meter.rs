@@ -1,7 +1,8 @@
 //! Statement and VM-step counters for the worker connection. Both come from
 //! SQLite's own hooks, not from the writers, so a writer cannot under-report:
 //! the trace hook fires for every statement SQLite starts and the progress
-//! handler (period 1) for every virtual-machine step. Only the worker thread
+//! handler (period 1) for every virtual-machine step. SQLite can also report
+//! progress during complex query preparation. Only the worker thread
 //! uses the connection, so the counters are thread-local.
 use crate::worker::Cost;
 use std::cell::Cell;
@@ -38,6 +39,8 @@ pub(crate) fn install(connection: &mut rusqlite::Connection) {
         1,
         Some(|| {
             STEPS.set(STEPS.get() + 1);
+            #[cfg(feature = "test-support")]
+            crate::statement_probe::progress();
             false
         }),
     );

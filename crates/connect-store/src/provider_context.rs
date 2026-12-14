@@ -198,15 +198,13 @@ impl Store {
         )
         .map_err(|_| Error::storage())?;
         tx.execute("INSERT INTO message_audiences SELECT ?1,conversation_id,participant_id,membership_epoch,CASE WHEN participant_id=(SELECT participant_id FROM participants WHERE conversation_id=?2 AND identity_id=?3) THEN 'sender' ELSE 'recipient' END FROM resource_audiences WHERE kind='session' AND id=?4",params![id,authority.conversation_id,sender,session_id]).map_err(|_|Error::storage())?;
-        for recipient in recipients {
-            crate::conversations::insert_event(
-                &tx,
-                &recipient,
-                &authority.conversation_id,
-                &event_kind,
-                Some(&id),
-            )?;
-        }
+        crate::conversations::insert_events(
+            &tx,
+            recipients.iter().map(String::as_str),
+            &authority.conversation_id,
+            &event_kind,
+            Some(&id),
+        )?;
         let message = crate::messages::get(&tx, &authority.conversation_id, &id)?;
         drop(birth);
         tx.commit().map_err(|_| Error::storage())?;

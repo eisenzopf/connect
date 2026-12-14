@@ -7,14 +7,14 @@ fn fixture() -> Connection {
     // cross-tenant rows that a current read must refuse. Public Store tests
     // separately exercise real-schema mutations and receipt authorization.
     c.execute_batch("CREATE TABLE identities(id TEXT PRIMARY KEY,tenant_id TEXT,revoked INTEGER);
-        CREATE TABLE conversations(id TEXT PRIMARY KEY,tenant_id TEXT);
+        CREATE TABLE conversations(id TEXT PRIMARY KEY,tenant_id TEXT,closed INTEGER DEFAULT 0);
         CREATE TABLE participants(participant_id TEXT,conversation_id TEXT,identity_id TEXT,tenant_id TEXT,kind TEXT DEFAULT 'human',role TEXT DEFAULT 'participant',membership_epoch INTEGER,active INTEGER,removal_reason TEXT,PRIMARY KEY(conversation_id,identity_id));
         CREATE TABLE resource_audiences(kind TEXT,id TEXT,conversation_id TEXT,participant_id TEXT,membership_epoch INTEGER,PRIMARY KEY(kind,id,participant_id,membership_epoch));
         CREATE TABLE message_audiences(message_id TEXT,conversation_id TEXT,participant_id TEXT,membership_epoch INTEGER);
         CREATE TABLE artifact_audiences(artifact_id TEXT,conversation_id TEXT,participant_id TEXT,membership_epoch INTEGER);
         CREATE TABLE history_shares(id TEXT PRIMARY KEY,active INTEGER);
         CREATE TABLE history_share_items(sharing_id TEXT,kind TEXT,source_id TEXT,conversation_id TEXT,participant_id TEXT,membership_epoch INTEGER);
-        INSERT INTO conversations VALUES('room','tenant'),('other','other-tenant');
+        INSERT INTO conversations(id,tenant_id) VALUES('room','tenant'),('other','other-tenant');
         INSERT INTO identities VALUES('alice','tenant',0),('bob','tenant',0),('revoked','tenant',1),('foreign','other-tenant',0),('inactive','tenant',0);
         INSERT INTO participants(participant_id,conversation_id,identity_id,tenant_id,membership_epoch,active) VALUES
           ('a','room','alice','tenant',1,1),('b','room','bob','tenant',1,1),
@@ -175,4 +175,79 @@ fn indexed_audience_rechecks_history_revocation_membership_and_identity_after_st
             .code,
         "forbidden"
     );
+}
+
+#[test]
+fn original_session_authority_requires_current_epoch_and_owner_scope() {
+    let c = fixture();
+    c.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, media TEXT NOT NULL DEFAULT '[]');
+         INSERT INTO sessions(id,conversation_id) VALUES ('original','room'),('old-epoch','room'),('history-only','room'),('wrong-room','other'),('missing-owner','room');
+         CREATE TABLE audience_resources(kind TEXT,id TEXT,conversation_id TEXT,owner_id TEXT);
+         INSERT INTO history_share_items VALUES('sharing','session','history-only','room','a',1);
+         INSERT INTO audience_resources VALUES('session','original','room','bob'),
+            ('session','old-epoch','room','bob'),('session','history-only','room','bob');",
+    )
+    .unwrap();
+    let actor = Actor {
+        identity_id: "alice".into(),
+        credential_id: "key".into(),
+        scope: crate::Scope::collaboration(vec!["bob".into()]),
+        expires_at: crate::now() + 30,
+    };
+    let issuer = member(&c, "alice", "room", true).unwrap();
+    let check = |actor: &Actor, issuer: &MemberView, id: &str| {
+        let expected = require_original(&c, actor, "room", ContentKind::Session, id)
+            .map(|()| "bob".to_string())
+            .map_err(|e| e.code);
+        let actual = session_issuer(&c, actor, "room", id)
+            .map(|(resolved, owner)| {
+                assert_eq!(resolved, *issuer);
+                owner.unwrap()
+            })
+            .map_err(|e| e.code);
+        assert_eq!(actual, expected);
+        actual
+    };
+    assert_eq!(check(&actor, &issuer, "original").unwrap(), "bob");
+    assert!(check(&actor, &issuer, "old-epoch").is_err());
+    assert!(visible(&c, &actor, "room", ContentKind::Session, "history-only").unwrap());
+    assert!(check(&actor, &issuer, "history-only").is_err());
+    let mut narrow = actor.clone();
+    narrow.scope.recipients.clear();
+    assert!(check(&narrow, &issuer, "original").is_err());
+    c.execute(
+        "UPDATE identities SET tenant_id='other-tenant' WHERE id='bob'",
+        [],
+    )
+    .unwrap();
+    assert!(check(&actor, &issuer, "original").is_err());
+    c.execute(
+        "UPDATE identities SET tenant_id='tenant' WHERE id='bob'",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE participants SET membership_epoch=2 WHERE identity_id='alice'",
+        [],
+    )
+    .unwrap();
+    let next = member(&c, "alice", "room", true).unwrap();
+    assert!(check(&actor, &next, "original").is_err());
+    assert_eq!(check(&actor, &next, "old-epoch").unwrap(), "bob");
+    assert!(session_issuer(&c, &actor, "room", "wrong-room").is_err());
+    assert!(session_issuer(&c, &actor, "room", "missing-owner").is_err());
+    assert_eq!(
+        session_issuer(&c, &actor, "room", "new").unwrap(),
+        (next.clone(), None)
+    );
+    c.execute("UPDATE conversations SET closed=1 WHERE id='room'", [])
+        .unwrap();
+    assert!(session_issuer(&c, &actor, "room", "new").is_err());
+    assert!(session_issuer(&c, &actor, "room", "old-epoch").is_err());
+    c.execute("UPDATE conversations SET closed=0 WHERE id='room'", [])
+        .unwrap();
+    c.execute("UPDATE identities SET revoked=1 WHERE id='alice'", [])
+        .unwrap();
+    assert!(check(&actor, &next, "old-epoch").is_err());
 }

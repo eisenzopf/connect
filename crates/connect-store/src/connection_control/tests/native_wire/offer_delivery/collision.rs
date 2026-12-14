@@ -11,7 +11,7 @@ pub(super) async fn confirm(
     lease: &crate::SessionOfferLease,
 ) {
     let ids = writer.ids().clone();
-    let journal = f.store.runtime_journal_unit(4).unwrap();
+    let journal = f.store.runtime_journal_unit().unwrap();
     let (row, guard) = writer
         .write_retained(move |tx| {
             tx.settle_effect(effect, d::Settlement::Confirmed, None)?;

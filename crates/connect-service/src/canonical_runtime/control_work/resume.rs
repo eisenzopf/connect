@@ -30,7 +30,10 @@ impl Polls {
         if jobs.abandoned.is_empty() {
             return;
         }
-        let waker = Waker::from(Arc::new(WakeControl(self.available.clone())));
+        let waker = Waker::from(Arc::new(super::completions::Abandoned {
+            available: self.available.clone(),
+            completed: self.completed.clone(),
+        }));
         let mut context = Context::from_waker(&waker);
         let active = &mut jobs.active;
         jobs.abandoned.retain(|id| {

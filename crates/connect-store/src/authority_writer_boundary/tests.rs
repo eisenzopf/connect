@@ -562,7 +562,8 @@ fn writer_guards_refuse_without_a_permit_and_pass_with_one() {
             c.execute(sql, [])
         };
         c.trace(None);
-        crate::authority_facts::footprint::watch(&mut c);
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::watch(&mut c);
         assert_eq!(result.unwrap(), 1, "{action}");
         let lines = WRITER_TRACE.with(|t| t.borrow().clone());
         let guard = format!("trigger connect_writer_credentials_{action}");

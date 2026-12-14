@@ -156,7 +156,9 @@ async fn hold_and_recover(mut d: Delivery) -> (Delivery, Value, connect_service:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn held_ack_keeps_previous_hint_and_recovers_withdrawal_once_without_replay_restoration() {
-    let (mut d, pcma, probe) = hold_and_recover(Delivery::with_grant(sender_grant()).await).await;
+    // Recovery ends with an authorized change from the initial PCMU offer to PCMA.
+    let delivery = Delivery::with_audio(sender_grant(), &["g.711-mu", "g.711-a"]).await;
+    let (mut d, pcma, probe) = hold_and_recover(delivery).await;
     renegotiate(&mut d, &pcma).await;
     assert_eq!(probe.dispatches(), 1);
     d.finish().await;

@@ -660,6 +660,16 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
         )
         .unwrap()
         .is_none());
+    thread_local! {
+        static APPENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        if sql.trim_start().starts_with("INSERT INTO journal(") {
+            APPENDS.set(APPENDS.get() + 1);
+        }
+    }
+    APPENDS.set(0);
+    f.store.connection().unwrap().trace(Some(trace));
     let message = f
         .store
         .record_private_provider_transcript(
@@ -672,6 +682,7 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
         )
         .unwrap()
         .unwrap();
+    assert_eq!(APPENDS.get(), 1, "both private recipients share one append");
     assert_eq!(
         f.store
             .record_private_provider_transcript(
@@ -686,6 +697,23 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
             .unwrap(),
         message
     );
+    {
+        let mut c = f.store.connection().unwrap();
+        c.trace(None);
+        #[cfg(feature = "test-support")]
+        crate::native_handoff_pilot_for_test::watch(&mut c);
+        assert_eq!(APPENDS.get(), 1, "a replay must not journal twice");
+        let recipients: Vec<String> = c
+            .prepare("SELECT recipient_participant_id FROM journal WHERE kind='voice_transcript' AND message_id=?1 ORDER BY sequence")
+            .unwrap()
+            .query_map([&message.id], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(recipients.len(), 2);
+        assert!(recipients.contains(&f.pids[0]));
+        assert!(recipients.contains(&f.pids[2]));
+    }
     assert_eq!(
         f.store
             .record_private_provider_transcript(
@@ -1585,7 +1613,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
 }
 
 #[test]
-fn private_provider_native_policy_memo_tracks_foreign_sqlite_writes_and_clock_expiry() {
+fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry() {
     let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
     f.store
         .execute(
@@ -1619,28 +1647,52 @@ fn private_provider_native_policy_memo_tracks_foreign_sqlite_writes_and_clock_ex
         .unwrap();
     assert!(f.store.try_native_media_read(&candidate, None).is_ok());
     {
-        let c = f.store.connection().unwrap();
+        thread_local! {
+            static LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        fn trace(sql: &str) {
+            if sql.starts_with("SELECT p.connection_id,p.selection_json,p.audience_json,") {
+                LOOKUPS.set(LOOKUPS.get() + 1);
+            }
+        }
+        let _clock = crate::test_clock::Clock::at(crate::now());
+        let mut c = f.store.connection().unwrap();
         let (selection,audience):(String,String)=c.query_row("SELECT selection_json,audience_json FROM native_private_lifetimes WHERE operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         let mut different: Value = serde_json::from_str(&selection).unwrap();
         different["private"][0]["generation"] = json!(9999);
-        assert!(crate::private_provider::ready_until(
-            &c,
-            &f.store,
-            origin.record_id(),
-            &different.to_string(),
-            &audience
-        )
-        .unwrap()
-        .is_none());
-        assert!(crate::private_provider::ready_until(
-            &c,
-            &f.store,
-            origin.record_id(),
-            &selection,
-            &audience
-        )
-        .unwrap()
-        .is_some());
+        let different = different.to_string();
+        let permitted = |conn: &rusqlite::Connection, selected: &str| {
+            crate::private_provider::ready_until(
+                conn,
+                &f.store,
+                origin.record_id(),
+                selected,
+                &audience,
+            )
+            .unwrap()
+            .is_some()
+        };
+        LOOKUPS.set(0);
+        c.trace(Some(trace));
+        for expected in [false, true] {
+            let selected = if expected { &selection } else { &different };
+            // Neither an absent nor a present policy can satisfy another call.
+            for _ in 0..2 {
+                assert_eq!(permitted(&c, selected), expected);
+                assert!(c.is_autocommit());
+            }
+            let tx = c.unchecked_transaction().unwrap();
+            for _ in 0..2 {
+                assert_eq!(permitted(&tx, selected), expected);
+                assert!(
+                    !tx.is_autocommit(),
+                    "policy lookup ended caller transaction"
+                );
+            }
+            tx.commit().unwrap();
+        }
+        c.trace(None);
+        assert_eq!(LOOKUPS.get(), 8);
     }
     // Raw SQLite cannot bypass the actual writer protocol, even from another
     // connection. A separate administration Store performs the real change.

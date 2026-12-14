@@ -83,6 +83,7 @@ pub use native_returns::{
     NativeConsultationReturnLease, NativeConsultationReturnOrigin,
     NativeConsultationReturnPreparation,
 };
+mod native_recovery;
 pub(crate) mod native_streams;
 pub(crate) mod received_dtmf;
 pub(crate) use native_offers::NativeOfferMediaBinding;

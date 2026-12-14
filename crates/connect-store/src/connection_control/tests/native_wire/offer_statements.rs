@@ -44,7 +44,18 @@ fn one_offer_as(
             intent.expected_revision = None;
         }
     }
-    let proof = f.admit(&request);
+    complete_offer(f, actor, &request, step).0
+}
+
+/// Run the actual Store completion, including the Ready journal audience.
+/// A controlled observation stands in for physical media in this test.
+pub(in crate::connection_control::tests) fn complete_offer(
+    f: &Fixture,
+    actor: usize,
+    request: &crate::PeerAuthorityRequest,
+    step: &mut dyn FnMut(&'static str),
+) -> (crate::NativeOfferLease, Arc<crate::NativeMediaOrigin>) {
+    let proof = f.admit(request);
     step("prepare");
     f.store
         .prepare_native_offer_with_peer(&f.keys[actor], &proof, Some(EndpointTransport::Quic))
@@ -114,7 +125,7 @@ fn one_offer_as(
     step("end");
     drop(read);
     drop(writer);
-    attempt
+    (attempt, origin)
 }
 
 static FIRED: Mutex<Vec<String>> = Mutex::new(Vec::new());

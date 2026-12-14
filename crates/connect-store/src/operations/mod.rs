@@ -95,7 +95,8 @@ fn execute_context(
     actor.require(operation.required_scope())?;
     let mut invitation = None;
     if crate::authority_admission::operation_writes_authority(operation) {
-        let admission = crate::authority_admission::operation_admission(c, actor, operation, store)?;
+        let admission =
+            crate::authority_admission::operation_admission(c, actor, operation, store)?;
         if !authority.is_some_and(|held| store.authority_covers(held, &admission.scopes)) {
             return Err(Error::forbidden());
         }
@@ -165,7 +166,16 @@ fn execute_context(
     let digest = hex::encode(Sha256::digest(
         crate::provisioning::canonical_json(&canonical)?.into_bytes(),
     ));
-    if let Some(saved) = receipts::receipt(c, &actor.identity_id, id)? {
+    // Only a fresh, member-addressed invitation can carry a writer plan.
+    // Its final admission just checked this actor and operation ID in the
+    // same transaction. Replays, other operations and any caller outside
+    // a transaction must still consult the durable receipt here.
+    let saved = if issue.is_some() && !c.is_autocommit() {
+        None
+    } else {
+        receipts::receipt(c, &actor.identity_id, id)?
+    };
+    if let Some(saved) = saved {
         receipts::check_receipt_authority(c, actor, &saved, context)?;
         if let (
             Operation::Send { .. },
@@ -212,7 +222,10 @@ fn execute_context(
     // decision must not change topology during physical Session teardown.
     let session = match operation {
         Operation::SessionControl { request }
-            if matches!(request.action, connect_protocol::session_control::Action::End { .. }) =>
+            if matches!(
+                request.action,
+                connect_protocol::session_control::Action::End { .. }
+            ) =>
         {
             store.require_standalone_end()?;
             None
@@ -257,6 +270,8 @@ fn execute_context(
     // transaction retains its canonical rejection, except on storage failure.
     let membership_origin = if let Operation::Membership { request } = operation {
         Some(crate::membership::control::origin(c, actor, request)?)
+    } else if !c.is_autocommit() {
+        issue.as_ref().map(|plan| plan.receipt_origin())
     } else {
         None
     };
@@ -274,7 +289,15 @@ fn execute_context(
     let mut publication = None;
     let mut result = match issue {
         Some(plan) => plan.apply(c, actor, store, &mut publication),
-        None => mutations::apply(c, actor, operation, &resources, store, create_id, &mut publication),
+        None => mutations::apply(
+            c,
+            actor,
+            operation,
+            &resources,
+            store,
+            create_id,
+            &mut publication,
+        ),
     };
     if context.is_none() {
         if let Ok(Outcome::Accepted {

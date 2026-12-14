@@ -5,7 +5,7 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
     let mut f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
     let ids = db.ids().clone();
-    let guard = f.store.runtime_journal_unit(4).unwrap();
+    let guard = f.store.runtime_journal_unit().unwrap();
     let row = db
         .write_retained(move |tx| {
             let body = br#"{"streams":["audio"],"stream_revision":5,"participant_revision":2}"#;

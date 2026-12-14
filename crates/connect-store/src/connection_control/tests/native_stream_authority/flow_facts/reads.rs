@@ -14,8 +14,7 @@ pub(super) fn once<T>(_f: &Fixture, read: impl FnOnce() -> T) -> T {
             let fact = sql.contains("FROM session_terminal_facts")
                 || sql.starts_with("SELECT fact_json,audience_json FROM session_started_facts")
                 || sql.starts_with("SELECT fact_json,audience_json FROM session_participant_facts");
-            let audience = sql.contains("FROM session_terminal_audiences")
-                || (fact && sql.contains("audience_json"));
+            let audience = fact && sql.contains("audience_json");
             LOADS.set((facts + usize::from(fact), audiences + usize::from(audience)));
         }
         _f.store.connection().unwrap().trace(Some(trace));

@@ -1,0 +1,467 @@
+use super::*;
+use connect_session_runtime::membership::{PresenceState, RevocationCause};
+use std::future::{poll_fn, Future};
+use std::task::Poll;
+
+fn withdrawal(id: &str) -> Original {
+    Original {
+        id: OriginalId::new(id).unwrap(),
+        digest: format!("source-{id}"),
+    }
+}
+
+fn active(rows: Vec<Member>) -> Arc<Directory> {
+    Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            3,
+            rows,
+        )
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn submitted_commit_then_two_withdrawals_keep_the_same_order_on_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("order.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    // Hold the exact boundary between SQLite commit and owner completion.
+    let outstanding = d.receipts.clone().try_read_owned().unwrap();
+    let Stage::Append(_, stamp, fact, _) = w
+        .turn()
+        .stage(
+            &w.runtime,
+            admission(&d, 2, false),
+            req("accepted-before-withdrawal", Some(0), accept()),
+            Some(&w),
+        )
+        .unwrap()
+    else {
+        panic!("expected proposal")
+    };
+    let runtime = w.runtime.clone();
+    let proof = stamp.clone();
+    let clock = w.clock;
+    w.journal
+        .write(move |tx| {
+            let seq = tx.append_session_facts(&[fact])?;
+            runtime
+                .precommit_membership(&proof, tick(clock), true)
+                .unwrap();
+            Ok(seq)
+        })
+        .await
+        .unwrap();
+    let before = withdrawal("close-two");
+    let after = withdrawal("close-three");
+    let second = IdentityId::new("id2").unwrap();
+    let third = IdentityId::new("id3").unwrap();
+    let cause = RevocationCause::IdentityRevoked;
+    let mut a = Box::pin(w.withdraw(&d, &before, &second, cause, 1_765_432_100_010, |_, _| {}));
+    let mut b = Box::pin(w.withdraw(&d, &after, &third, cause, 1_765_432_100_011, |_, _| {}));
+    // A single explicit interleaving. Both calls must fence synchronously
+    // and wait on the still-held receipt. No timer drives this sequence.
+    poll_fn(|cx| {
+        assert!(a.as_mut().poll(cx).is_pending());
+        assert!(b.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert_eq!(
+        w.runtime.read_membership(slot(&w), |m| m.revision()),
+        Err(Refusal::Unavailable)
+    );
+    w.runtime
+        .finish_membership(&stamp, tick(clock), MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    let pid = ParticipantId::new("pid2").unwrap();
+    assert!(w
+        .runtime
+        .read(slot(&w), |s| s.permit_of(&pid))
+        .unwrap()
+        .is_none());
+    drop(outstanding);
+    let (a, b) = tokio::join!(a, b);
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(
+        w.runtime
+            .read_membership(slot(&w), |m| m.revision())
+            .unwrap(),
+        3
+    );
+    let revisions = w
+        .journal
+        .read(|r| r.session_subject(9, SUBJECT_SESSION, 101, 0, 64))
+        .await
+        .unwrap()
+        .value
+        .into_iter()
+        .map(|entry| entry.fact.revision.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(revisions, vec![0, 1, 2, 3]);
+    drop(w);
+    let reopened = writer(&path);
+    let d = active(vec![member(1), member(4)]);
+    let slot = reopened
+        .recover(d, SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .runtime
+            .read_membership(slot, |m| m.revision())
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn a_later_appearance_requires_a_verified_closure_during_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("epochs.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 3, false),
+        req("three", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let newer = || {
+        let mut rows: Vec<_> = (1..=4).map(member).collect();
+        rows[1].epoch = 2;
+        active(rows)
+    };
+    let sid = SessionId::new("call").unwrap();
+    let mut next = writer_for_same_journal(&w);
+    assert_eq!(
+        next.recover(newer(), sid.clone(), 101, || true).await,
+        Err(Refusal::StaleEpoch)
+    );
+    w.withdraw(
+        &d,
+        &withdrawal("close-old"),
+        &IdentityId::new("id2").unwrap(),
+        RevocationCause::IdentityRevoked,
+        1_765_432_100_020,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    drop(w);
+    let current = newer();
+    next.recover(current.clone(), sid.clone(), 101, || true)
+        .await
+        .unwrap();
+    next.execute(
+        admission(&current, 1, false),
+        req("welcome", Some(2), invite(&["pid2"])),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    drop(next);
+    next = writer(&path);
+    let slot = next.recover(newer(), sid, 101, || true).await.unwrap();
+    let pid = ParticipantId::new("pid2").unwrap();
+    assert_eq!(
+        next.runtime
+            .read_membership(slot, |m| {
+                let member = m.presence(&pid).unwrap();
+                (member.epoch, member.state)
+            })
+            .unwrap(),
+        (2, PresenceState::Invited)
+    );
+}
+
+fn writer_for_same_journal(w: &Writer) -> Writer {
+    Writer {
+        catalog: Default::default(),
+        bindings: Default::default(),
+        runtime: Arc::new(Runtime::new(1, 8)),
+        journal: w.journal.clone(),
+        gate: w.gate.clone(),
+        limits: w.limits,
+        clock: Instant::now(),
+    }
+}
+
+#[tokio::test]
+async fn discovered_address_rehydrates_on_first_command_and_never_opens_a_second_roster() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("discovery.sqlite");
+    let w = writer(&path);
+    first(&w, &room()).await;
+    drop(w);
+    let mut w = writer(&path);
+    w.catalog = Arc::new(Catalog::load(&w.journal).await.unwrap());
+    let d = room();
+    let mut foreign = admission(&d, 1, true);
+    foreign.session_k = 404;
+    assert!(matches!(
+        w.execute(
+            foreign,
+            req("alias", None, invite(&["id2"])),
+            || true,
+            |_, _| panic!()
+        )
+        .await,
+        Err(Refusal::WrongScope)
+    ));
+    let checked = Arc::new(AtomicUsize::new(0));
+    let counter = checked.clone();
+    let result = w
+        .execute(
+            admission(&d, 2, false),
+            req("join", Some(0), accept()),
+            move || counter.fetch_add(1, Ordering::AcqRel) == 0,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        result,
+        Outcome::Applied {
+            revision: 1,
+            seq: 2,
+            ..
+        }
+    ));
+    assert_eq!(checked.load(Ordering::Acquire), 1);
+    let first = req("create", None, invite(&["id2", "pid3", "pid4"]));
+    assert!(matches!(
+        w.execute(admission(&d, 1, true), first, || true, |_, _| panic!())
+            .await,
+        Ok(Outcome::Replay { revision: 0 })
+    ));
+}
+
+#[tokio::test]
+async fn a_numeric_session_key_cannot_be_reused_by_another_public_name_even_across_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("alias.sqlite");
+    let mut w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    for cold in [false, true] {
+        if cold {
+            drop(w);
+            w = writer(&path);
+            w.catalog = Arc::new(Catalog::load(&w.journal).await.unwrap());
+        }
+        let mut alias = req("alias", None, invite(&["id3"]));
+        alias.session_id = "second".into();
+        assert!(matches!(
+            w.execute(admission(&d, 1, true), alias, || true, |_, _| panic!())
+                .await,
+            Err(Refusal::WrongScope)
+        ));
+        assert_eq!(
+            w.journal
+                .read(|r| r.session_recovery(0, 64))
+                .await
+                .unwrap()
+                .value
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn failed_withdrawal_cannot_be_followed_by_a_higher_journal_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("withdrawal-gap.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    // An invalid durable timestamp rejects the first withdrawal after staging.
+    for (identity, at) in [("id2", 0), ("id3", 1_765_432_100_030)] {
+        let result = w
+            .withdraw(
+                &d,
+                &withdrawal(identity),
+                &IdentityId::new(identity).unwrap(),
+                RevocationCause::IdentityRevoked,
+                at,
+                |_, _| {},
+            )
+            .await;
+        assert_eq!(result, Err(Refusal::Unavailable));
+        assert_eq!(
+            w.runtime.read_membership(slot(&w), |m| m.revision()),
+            Err(Refusal::Unavailable)
+        );
+    }
+    let entries = w
+        .journal
+        .read(|r| r.session_subject(9, SUBJECT_SESSION, 101, 0, 64))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].fact.revision, Some(0));
+    assert!(w
+        .runtime
+        .read_membership(slot(&w), |m| m.revision())
+        .is_err());
+}
+
+#[tokio::test]
+async fn voluntary_leave_releases_the_epoch_before_a_newer_invitation_on_replay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("leave-reopen.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    for request in [
+        req("accept", Some(0), accept()),
+        req(
+            "leave",
+            Some(1),
+            Action::Leave {
+                participant_id: "pid2".into(),
+            },
+        ),
+    ] {
+        w.execute(admission(&d, 2, false), request, || true, |_, _| {})
+            .await
+            .unwrap();
+    }
+    drop(w);
+    let fresh = || {
+        let mut newer = member(2);
+        newer.epoch = 2;
+        active(vec![member(1), newer, member(3), member(4)])
+    };
+    let sid = SessionId::new("call").unwrap();
+    let w = writer(&path);
+    let current = fresh();
+    w.recover(current.clone(), sid.clone(), 101, || true)
+        .await
+        .unwrap();
+    w.execute(
+        admission(&current, 1, false),
+        req("again", Some(2), invite(&["pid2"])),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    drop(w);
+    let w = writer(&path);
+    let restored = w.recover(fresh(), sid, 101, || true).await.unwrap();
+    let pid = ParticipantId::new("pid2").unwrap();
+    assert_eq!(
+        w.runtime.read_membership(restored, |m| (
+            m.revision(),
+            m.presence(&pid).unwrap().epoch
+        )),
+        Ok((3, 2))
+    );
+}
+
+#[tokio::test]
+async fn an_evicted_terminal_roster_recovers_instead_of_opening_a_second_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("eviction.sqlite"));
+    let d = room();
+    let opening = req("first", None, invite(&["id2"]));
+    w.execute(admission(&d, 1, true), opening.clone(), || true, |_, _| {})
+        .await
+        .unwrap();
+    assert!(w.runtime.close(slot(&w)).is_err());
+    w.execute(
+        admission(&d, 2, false),
+        req(
+            "busy",
+            Some(0),
+            Action::Reject {
+                reason_code: 486,
+                reason: "busy".into(),
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    w.runtime.close(slot(&w)).unwrap();
+    assert!(matches!(
+        w.execute(admission(&d, 1, true), opening, || true, |_, _| panic!())
+            .await,
+        Ok(Outcome::Replay { revision: 0 })
+    ));
+    assert_eq!(w.runtime.read_membership(slot(&w), |m| m.revision()), Ok(1));
+    assert_eq!(
+        w.journal
+            .read(|r| r.session_recovery(0, 64))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_gate_refusal_does_not_allocate_and_an_empty_route_does_not_replace_a_cold_roster() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gate.sqlite");
+    let mut w = writer(&path);
+    let d = room();
+    let opening = req("open", None, invite(&["id2"]));
+    w.gate = Arc::new(|_, _| Err(Refusal::Ended));
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, true),
+            opening.clone(),
+            || true,
+            |_, _| panic!()
+        )
+        .await,
+        Err(Refusal::Ended)
+    ));
+    w.gate = Arc::new(|_, open| open());
+    w.execute(admission(&d, 1, true), opening, || true, |_, _| {})
+        .await
+        .unwrap();
+    drop(w);
+    let mut w = writer(&path);
+    w.catalog = Arc::new(Catalog::load(&w.journal).await.unwrap());
+    w.runtime
+        .open(SessionKey {
+            tenant: d.tenant.clone(),
+            session: SessionId::new("call").unwrap(),
+        })
+        .unwrap();
+    let different = req("new", None, invite(&["id3"]));
+    assert!(matches!(
+        w.execute(admission(&d, 1, true), different, || true, |_, _| panic!())
+            .await,
+        Err(Refusal::WrongScope)
+    ));
+    assert_eq!(
+        w.journal
+            .read(|r| r.session_recovery(0, 64))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        1
+    );
+}

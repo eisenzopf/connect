@@ -632,7 +632,7 @@ fn packet_scene_actor_reuse_cannot_outlive_original_credential_expiry_at_clock_r
     assert_eq!(counts(&m), before);
 }
 
-fn memo_observer_except(
+fn occupy_other_observers(
     m: &Movement,
     selected: usize,
 ) -> Vec<std::sync::MutexGuard<'_, crate::packet_observation::Slot>> {
@@ -645,31 +645,23 @@ fn memo_observer_except(
         .collect()
 }
 
-fn actual_scene_memo_hit(m: &Movement, sources: &[Arc<NativeMediaOrigin>]) {
-    // A policy-second boundary legitimately invalidates metadata. Bound this
-    // actual-hit control without changing clocks or accepting all-cold reads.
-    for _ in 0..4 {
-        let before = m.origin.packet_memo_counts_for_test();
-        drop(
-            m.f.store
-                .try_native_replacement_scene_read(&m.origin, sources)
-                .unwrap(),
-        );
-        let after = m.origin.packet_memo_counts_for_test();
-        if after[1] > before[1] {
-            return;
-        }
-    }
-    panic!("no actual exact-observer compound metadata hit");
+fn fresh_scene_read(m: &Movement, sources: &[Arc<NativeMediaOrigin>]) {
+    let before = m.origin.packet_derivations_for_test();
+    drop(
+        m.f.store
+            .try_native_replacement_scene_read(&m.origin, sources)
+            .unwrap(),
+    );
+    assert!(m.origin.packet_derivations_for_test() > before);
 }
 
 #[test]
-fn current_replacement_memo_hits_each_original_observer_with_fresh_authority_and_equal_facts() {
+fn current_replacement_rederives_on_each_original_observer_with_fresh_authority_and_equal_facts() {
     let m = scene();
     let before = counts(&m);
     let snapshot = Store::inspect_snapshot(m.f.store.path()).unwrap();
     for selected in 0..crate::packet_observation::OBSERVERS {
-        let occupied = memo_observer_except(&m, selected);
+        let occupied = occupy_other_observers(&m, selected);
         let cold =
             m.f.store
                 .try_native_replacement_scene_read(&m.origin, &m.sources)
@@ -688,7 +680,7 @@ fn current_replacement_memo_hits_each_original_observer_with_fresh_authority_and
             })
             .collect::<Vec<_>>();
         drop(cold);
-        actual_scene_memo_hit(&m, &m.sources);
+        fresh_scene_read(&m, &m.sources);
         let admitted = m.f.store.authority.test_admission_attempts();
         let warm =
             m.f.store
@@ -714,11 +706,11 @@ fn current_replacement_memo_hits_each_original_observer_with_fresh_authority_and
 }
 
 #[test]
-fn current_replacement_memo_hit_rechecks_independent_commit_revocation_expiry_and_writer() {
+fn current_replacement_rechecks_independent_commit_revocation_expiry_and_writer() {
     for change in ["revoke", "expire", "generation", "writer"] {
         let m = scene();
-        let occupied = memo_observer_except(&m, 0);
-        actual_scene_memo_hit(&m, &m.sources);
+        let occupied = occupy_other_observers(&m, 0);
+        fresh_scene_read(&m, &m.sources);
         let before = counts(&m);
         let writer = if change == "writer" {
             Some(
@@ -778,40 +770,30 @@ fn current_replacement_memo_hit_rechecks_independent_commit_revocation_expiry_an
 }
 
 #[test]
-fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_held_packet() {
+fn current_replacement_reads_separate_purpose_order_source_subset_and_actual_held_packet() {
     let m = scene();
-    let occupied = memo_observer_except(&m, 0);
+    let _occupied = occupy_other_observers(&m, 0);
     let before = counts(&m);
     drop(
         m.f.store
             .try_native_replacement_media_read(&m.origin)
             .unwrap(),
     );
-    let unary = m.origin.packet_memo_counts_for_test();
+    let unary = m.origin.packet_derivations_for_test();
     drop(
         m.f.store
             .try_native_replacement_receiver_epoch_read(&m.origin)
             .unwrap(),
     );
-    let epoch = m.origin.packet_memo_counts_for_test();
-    assert!(epoch[0] > unary[0], "receiver purpose borrowed unary facts");
-    let mut actual_receiver_hit = false;
-    for _ in 0..4 {
-        let old = m.origin.packet_memo_counts_for_test();
-        drop(
-            m.f.store
-                .try_native_replacement_receiver_epoch_read(&m.origin)
-                .unwrap(),
-        );
-        if m.origin.packet_memo_counts_for_test()[1] > old[1] {
-            actual_receiver_hit = true;
-            break;
-        }
-    }
-    assert!(
-        actual_receiver_hit,
-        "receiver purpose did not reach its own memo hit"
+    let epoch = m.origin.packet_derivations_for_test();
+    assert!(epoch > unary, "receiver purpose borrowed unary facts");
+    drop(
+        m.f.store
+            .try_native_replacement_receiver_epoch_read(&m.origin)
+            .unwrap(),
     );
+    assert!(m.origin.packet_derivations_for_test() > epoch);
+    let previous = m.origin.packet_derivations_for_test();
     let full =
         m.f.store
             .try_native_replacement_scene_read(&m.origin, &m.sources)
@@ -821,7 +803,8 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
     let held = held_scene_source(&full, &m.sources[2]);
     let held_first = held_scene_source(&full, &m.sources[0]);
     drop(full);
-    assert_eq!(m.origin.packet_scene_memo_keys_for_test(), 1);
+    assert!(m.origin.packet_derivations_for_test() > previous);
+    let previous = m.origin.packet_derivations_for_test();
     let packet =
         m.f.store
             .try_native_replacement_scene_read_under(&m.origin, &m.sources, &m.sources[2], &held)
@@ -838,11 +821,8 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
         held.interval()
     ));
     drop(packet);
-    assert_eq!(
-        m.origin.packet_scene_memo_keys_for_test(),
-        2,
-        "fresh source sets and actual packet custody need distinct keys"
-    );
+    assert!(m.origin.packet_derivations_for_test() > previous);
+    let previous = m.origin.packet_derivations_for_test();
     drop(
         m.f.store
             .try_native_replacement_scene_read_under(
@@ -853,11 +833,7 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
             )
             .unwrap(),
     );
-    assert_eq!(
-        m.origin.packet_scene_memo_keys_for_test(),
-        3,
-        "a different actual held packet index must not alias the prior packet key"
-    );
+    assert!(m.origin.packet_derivations_for_test() > previous);
     drop(held_first);
     let subset = &m.sources[..2];
     let reduced =
@@ -869,11 +845,9 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
         .is_none());
     assert!(!reduced.permits_receive(&candidate, m.sources[2].runtime_connection_id()));
     drop(reduced);
-    assert_eq!(m.origin.packet_scene_memo_keys_for_test(), 4);
     let mut reordered = m.sources.clone();
     reordered.swap(0, 1);
-    actual_scene_memo_hit(&m, &reordered);
-    assert_eq!(m.origin.packet_scene_memo_keys_for_test(), 4);
+    fresh_scene_read(&m, &reordered);
     let foreign = scene();
     let foreign_held = foreign
         .f
@@ -900,7 +874,7 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
     // A third, independently supplied scene source can end before either
     // replacement source. Even nested grants must retain this earlier bound.
     let earlier = scene();
-    let _earlier_occupied = memo_observer_except(&earlier, 0);
+    let _earlier_occupied = occupy_other_observers(&earlier, 0);
     let original = earlier
         .f
         .store
@@ -927,7 +901,7 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
             params![earlier.f.keys[2], short_expiry],
         )
         .unwrap();
-    actual_scene_memo_hit(&earlier, &earlier.sources);
+    fresh_scene_read(&earlier, &earlier.sources);
     let read = earlier
         .f
         .store
@@ -941,52 +915,39 @@ fn current_replacement_memos_separate_purpose_order_source_subset_and_actual_hel
 }
 
 #[test]
-fn current_replacement_scene_memo_keys_are_bounded_and_do_not_retain_original_source_arcs() {
+fn current_replacement_scene_retains_no_original_source_arcs_or_weak_keys() {
     let m = scene();
-    let occupied = memo_observer_except(&m, 0);
+    let occupied = occupy_other_observers(&m, 0);
     let before = counts(&m);
     let counts_before = m.sources.iter().map(Arc::strong_count).collect::<Vec<_>>();
-    actual_scene_memo_hit(&m, &m.sources);
+    fresh_scene_read(&m, &m.sources);
     assert_eq!(
         m.sources.iter().map(Arc::strong_count).collect::<Vec<_>>(),
         counts_before
     );
-    for index in 0..12 {
+    for _ in 0..12 {
         let mut originals = m.sources.clone();
-        // A distinct exact origin Arc with the same current SQL attribution is
-        // not the previous key. Its memo can retain only a Weak key.
         originals[2] = Arc::new((*m.sources[2]).clone());
         let last = Arc::downgrade(&originals[2]);
-        let before_clone = m.origin.packet_memo_counts_for_test();
+        let before_clone = m.origin.packet_derivations_for_test();
         drop(
             m.f.store
                 .try_native_replacement_scene_read(&m.origin, &originals)
                 .unwrap(),
         );
-        if index == 0 {
-            assert_eq!(
-                m.origin.packet_scene_memo_keys_for_test(),
-                2,
-                "same-ID distinct exact source Arc must not alias the original key"
-            );
-            assert!(
-                m.origin.packet_memo_counts_for_test()[0] > before_clone[0],
-                "a distinct exact-source key borrowed the original raw facts"
-            );
-        }
-        assert!(m.origin.packet_scene_memo_keys_for_test() <= 4);
+        assert!(m.origin.packet_derivations_for_test() > before_clone);
+        assert_eq!(
+            Arc::weak_count(&originals[2]),
+            1,
+            "only this test owns a weak reference"
+        );
         drop(originals);
         assert!(
             last.upgrade().is_none(),
             "metadata retained the original source owner"
         );
     }
-    actual_scene_memo_hit(&m, &m.sources);
-    assert_eq!(
-        m.origin.packet_scene_memo_keys_for_test(),
-        1,
-        "dead exact source keys must be retired at the next ordinary lookup"
-    );
+    fresh_scene_read(&m, &m.sources);
     assert_eq!(
         m.sources.iter().map(Arc::strong_count).collect::<Vec<_>>(),
         counts_before
@@ -996,30 +957,29 @@ fn current_replacement_scene_memo_keys_are_bounded_and_do_not_retain_original_so
 }
 
 #[test]
-fn invocation_local_scene_owner_checks_are_six_on_an_actual_stable_three_source_memo_hit() {
+fn invocation_local_scene_owner_keeps_six_fences_around_fresh_three_source_derivation() {
     let m = scene();
-    let occupied = memo_observer_except(&m, 0);
+    let occupied = occupy_other_observers(&m, 0);
     let owner = m.f.store.require_runtime_owner().unwrap();
     let before = counts(&m);
     let owner_refs = Arc::strong_count(&owner);
     let mut observations = Vec::new();
     for _ in 0..4 {
-        actual_scene_memo_hit(&m, &m.sources);
+        fresh_scene_read(&m, &m.sources);
         let second = crate::now();
-        let memo_before = m.origin.packet_memo_counts_for_test();
+        let derived_before = m.origin.packet_derivations_for_test();
         let admitted = m.f.store.authority.test_admission_attempts();
         let physical_before = owner.physical_check_count_for_test();
+        let checks_before = m.origin.scene_derivation_checks_for_test();
         let read =
             m.f.store
                 .try_native_replacement_scene_read(&m.origin, &m.sources)
                 .unwrap();
         let physical = owner.physical_check_count_for_test() - physical_before;
-        let memo_after = m.origin.packet_memo_counts_for_test();
-        let stable = crate::now() == second
-            && memo_after[0] == memo_before[0]
-            && memo_after[1] == memo_before[1] + 1
-            && memo_after[2] == memo_before[2];
-        observations.push((physical, memo_before, memo_after, stable));
+        let derived_after = m.origin.packet_derivations_for_test();
+        let stable = crate::now() == second && derived_after == derived_before + 1;
+        let checks = m.origin.scene_derivation_checks_for_test() - checks_before;
+        observations.push((physical, checks, derived_before, derived_after, stable));
         assert!(read.current());
         for source in &m.sources {
             assert!(read
@@ -1030,7 +990,7 @@ fn invocation_local_scene_owner_checks_are_six_on_an_actual_stable_three_source_
         drop(read);
         if stable {
             assert_eq!(m.f.store.authority.test_admission_attempts() - admitted, 1);
-            assert_eq!(physical, 6, "stable actual memo HIT must use entry, original SQL interval, and final physical fences: {observations:?}");
+            assert_eq!(physical, 6 + checks, "entry, original SQL interval and final physical fences must surround each fresh resolution: {observations:?}");
             assert_eq!(
                 Arc::strong_count(&owner),
                 owner_refs,
@@ -1041,7 +1001,7 @@ fn invocation_local_scene_owner_checks_are_six_on_an_actual_stable_three_source_
             return;
         }
     }
-    panic!("no stable actual three-source memo HIT: {observations:?}");
+    panic!("no stable three-source projection: {observations:?}");
 }
 
 #[test]
@@ -1049,8 +1009,8 @@ fn invocation_local_scene_owner_rejects_foreign_and_dead_origins_at_every_source
     for dead in [false, true] {
         for position in 0..3 {
             let m = scene();
-            let occupied = memo_observer_except(&m, 0);
-            actual_scene_memo_hit(&m, &m.sources);
+            let occupied = occupy_other_observers(&m, 0);
+            fresh_scene_read(&m, &m.sources);
             let foreign = scene();
             let foreign_owner = foreign.f.store.require_runtime_owner().unwrap();
             let own_owner = m.f.store.require_runtime_owner().unwrap();
@@ -1076,16 +1036,20 @@ fn invocation_local_scene_owner_rejects_foreign_and_dead_origins_at_every_source
             let before = counts(&m);
             let mut sources = m.sources.clone();
             sources[position] = original;
-            let memo_before = m.origin.packet_memo_counts_for_test();
+            let derived_before = m.origin.packet_derivations_for_test();
             let error =
                 m.f.store
                     .try_native_replacement_scene_read(&m.origin, &sources)
                     .err()
                     .unwrap();
             assert_eq!(error.code, "forbidden", "dead={dead}, position={position}");
-            assert_eq!(m.origin.packet_memo_counts_for_test(), memo_before, "owner refusal must precede memo lookup/SQL derive, not arise from a later foreign scene mismatch");
+            assert_eq!(
+                m.origin.packet_derivations_for_test(),
+                derived_before,
+                "owner refusal must precede SQL derivation"
+            );
             assert_eq!(counts(&m), before);
-            actual_scene_memo_hit(&m, &m.sources);
+            fresh_scene_read(&m, &m.sources);
             drop(live);
             drop(occupied);
         }
@@ -1128,8 +1092,8 @@ fn invocation_local_scene_owner_revalidates_physical_identity_and_retirement_bef
     }
     for change in ["database", "lock", "retire"] {
         let m = scene();
-        let occupied = memo_observer_except(&m, 0);
-        actual_scene_memo_hit(&m, &m.sources);
+        let occupied = occupy_other_observers(&m, 0);
+        fresh_scene_read(&m, &m.sources);
         let owner = m.f.store.require_runtime_owner().unwrap();
         let before = counts(&m);
         let displaced = std::cell::RefCell::new(None::<Displaced>);
@@ -1183,7 +1147,7 @@ fn invocation_local_scene_owner_revalidates_physical_identity_and_retirement_bef
                 .is_err());
         } else {
             assert_eq!(counts(&m), before);
-            actual_scene_memo_hit(&m, &m.sources);
+            fresh_scene_read(&m, &m.sources);
         }
         drop(occupied);
     }
@@ -1194,8 +1158,8 @@ fn invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_ex
     for position in 0..3 {
         for change in ["revoke", "expire"] {
             let m = scene();
-            let occupied = memo_observer_except(&m, 0);
-            actual_scene_memo_hit(&m, &m.sources);
+            let occupied = occupy_other_observers(&m, 0);
+            fresh_scene_read(&m, &m.sources);
             let before = counts(&m);
             let external = uncooperative_file_owner_at(&m.f, m.f.store.path());
             if change == "revoke" {
@@ -1227,7 +1191,7 @@ fn invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_ex
         }
     }
     let m = scene();
-    let occupied = memo_observer_except(&m, 0);
+    let occupied = occupy_other_observers(&m, 0);
     let original =
         m.f.store
             .try_native_replacement_media_read(&m.origin)
@@ -1247,7 +1211,7 @@ fn invocation_local_scene_owner_keeps_current_credentials_and_earliest_nested_ex
             params![m.f.keys[2], earlier],
         )
         .unwrap();
-    actual_scene_memo_hit(&m, &m.sources);
+    fresh_scene_read(&m, &m.sources);
     let read =
         m.f.store
             .try_native_replacement_scene_read(&m.origin, &m.sources)

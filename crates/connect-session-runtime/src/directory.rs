@@ -4,10 +4,12 @@
 //! Each turn takes one shard lock for one bounded synchronous step and never
 //! waits on I/O while holding it. A per-shard deadline queue replaces any
 //! per-Session timer or task.
+mod membership;
 use crate::ids::{OriginalId, SessionId, TenantId};
 use crate::moves::TimerKind;
 use crate::session::{DeadlineChange, Effect, Session};
 use crate::slab::Slab;
+pub use membership::WithdrawalStamp;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,7 +134,9 @@ impl Runtime {
     }
 
     fn lock(&self, shard: u32) -> Result<std::sync::MutexGuard<'_, Shard>, RuntimeError> {
-        self.shards[shard as usize]
+        self.shards
+            .get(shard as usize)
+            .ok_or(RuntimeError::Stale)?
             .lock()
             .map_err(|_| RuntimeError::Poisoned)
     }
@@ -163,14 +167,16 @@ impl Runtime {
 
     /// Create the live owner of a Session.
     pub fn open(&self, key: SessionKey) -> Result<SlotRef, RuntimeError> {
+        self.install(key, Session::with_model(self.model, self.receipt_capacity))
+    }
+
+    fn install(&self, key: SessionKey, session: Session) -> Result<SlotRef, RuntimeError> {
         let shard = self.shard_of(&key);
         let mut s = self.lock(shard)?;
         if s.index.contains_key(&key) {
             return Err(RuntimeError::AlreadyOpen);
         }
-        let (index, generation) = s
-            .slab
-            .insert(Session::with_model(self.model, self.receipt_capacity));
+        let (index, generation) = s.slab.insert(session);
         s.index.insert(key.clone(), (index, generation));
         s.keys.insert(index, key);
         Ok(SlotRef {
@@ -247,7 +253,17 @@ impl Runtime {
     /// Remove this incarnation's pending deadlines before its slot is reused.
     pub fn close_with_deadline(&self, slot: SlotRef) -> Result<(Vec<Effect>, bool), RuntimeError> {
         let mut s = self.lock(slot.shard)?;
-        if s.slab.get(slot.index, slot.generation).is_some_and(|session| session.terminal_commit.is_some()) {
+        if s.slab
+            .get(slot.index, slot.generation)
+            .is_some_and(|session| {
+                session.terminal_commit.is_some()
+                    || session.closing_epochs.is_some()
+                    || session
+                        .roster
+                        .as_ref()
+                        .is_some_and(|owner| owner.holds_slot())
+            })
+        {
             return Err(RuntimeError::Stale);
         }
         let mut session = s

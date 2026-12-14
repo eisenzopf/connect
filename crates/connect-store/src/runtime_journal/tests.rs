@@ -307,7 +307,7 @@ fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
     let before = cursor(&store, &key, &cid);
     let mut c = foreign(&store);
     {
-        let _unit = store.runtime_journal_unit(1).unwrap();
+        let _unit = store.runtime_journal_unit().unwrap();
         let tx = c.transaction().unwrap();
         assert_eq!(
             append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap(),
@@ -317,7 +317,7 @@ fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
     }
     assert!(operation_events(&store, &key, &cid, &before).is_empty());
     {
-        let _unit = store.runtime_journal_unit(1).unwrap();
+        let _unit = store.runtime_journal_unit().unwrap();
         let tx = c.transaction().unwrap();
         append_runtime_journal_in(&tx, &[entry("rt-f-0", &owner, &cid)]).unwrap();
         tx.commit().unwrap();

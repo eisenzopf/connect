@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-// Bound the temporary event-ID and recipient envelope independently of the
-// total audience; all batches share the enclosing authority transaction.
+// Bound independent recovery jobs and preemptible ordinary permits. A single
+// fact keeps its entire audience together, even above this window.
 pub(crate) const JOURNAL_WRITE_BATCH: usize = 128;
 const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;

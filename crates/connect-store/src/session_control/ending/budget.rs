@@ -34,14 +34,33 @@ impl Units {
     }
 }
 
+struct End {
+    accepted_revision: u64,
+    units: Units,
+}
+
+struct Replacement {
+    accepted_revision: u64,
+    deliveries: u64,
+}
+
 #[derive(Default)]
 struct Totals {
     charged: Units,
-    usage: Option<shared::Usage>,
+    ordinary: shared::Allowance,
     covered: u64,
     offers: HashMap<durable::OpKey, offers::Offer>,
-    held: HashMap<durable::OpKey, Units>,
+    replacements: HashMap<durable::OpKey, Replacement>,
+    held: HashMap<durable::OpKey, End>,
     spending: Option<(usize, durable::OpKey)>,
+}
+
+impl Totals {
+    fn reserved(&self, op: durable::OpKey) -> bool {
+        self.held.contains_key(&op)
+            || self.offers.contains_key(&op)
+            || self.replacements.contains_key(&op)
+    }
 }
 
 #[derive(Default)]
@@ -59,7 +78,7 @@ impl Book {
         let totals = self.totals();
         if let Some((tag, op)) = totals.spending {
             if tag == c as *const _ as usize {
-                return totals.charged.less(totals.held[&op]);
+                return totals.charged.less(totals.held[&op].units);
             }
         }
         totals.charged
@@ -68,10 +87,18 @@ impl Book {
     pub(super) fn spend(
         &self,
         c: &Connection,
-        op: durable::OpKey,
+        handle: &durable::Accepted,
     ) -> durable::Result<Spending<'_>> {
         let mut t = self.0.lock().map_err(|_| durable::Error::Storage)?;
-        if t.spending.is_some() || !t.held.contains_key(&op) {
+        let op = handle.op();
+        // The Session projection runs only after the one device signal
+        // moved the original from Accepted to Committing.
+        if t.spending.is_some()
+            || !t
+                .held
+                .get(&op)
+                .is_some_and(|end| end.accepted_revision.checked_add(1) == Some(handle.revision()))
+        {
             return Err(durable::Error::Conflict("unreserved Session end"));
         }
         t.spending = Some((c as *const _ as usize, op));
@@ -93,7 +120,6 @@ pub(crate) fn pending(c: &Connection) -> (u64, u64) {
 }
 
 struct Limits {
-    owner: std::sync::Weak<InstallationOwnership>,
     book: Arc<Book>,
     journal: u64,
     receipts: u64,
@@ -110,7 +136,6 @@ impl Store {
             return Ok(journal);
         };
         Ok(journal.with_capacity(Arc::new(Limits {
-            owner: Arc::downgrade(&owner),
             book: owner.facts().session_budget().clone(),
             journal: self.limits.journal_events,
             receipts: self.limits.operation_receipts,
@@ -132,27 +157,29 @@ impl durable::TransitionCapacity for Limits {
         &self,
         c: &Connection,
         op: durable::OpKey,
+        accepted_revision: u64,
         scope: &durable::OperationSource,
         receipts: i64,
     ) -> durable::Result<()> {
         let usage = self.admission(c, receipts)?;
         let units = fanout(c, &scope.conversation_id, &scope.session_id)?;
         let mut t = self.book.lock()?;
-        if t.held.contains_key(&op) || t.offers.contains_key(&op) || t.spending.is_some() {
+        if t.reserved(op) || t.spending.is_some() {
             return Err(durable::Error::Conflict(
                 "duplicate Session end reservation",
             ));
         }
         units.check_departures(usage.facts, t.charged.departures, self.receipts)?;
-        // The immediate accepted row is charged by the matching append.
-        t.check(
-            usage,
-            units.events.checked_add(1).ok_or(durable::Error::Busy)?,
-            self.journal,
-        )?;
+        t.reserve(usage, units.events, 1, self.journal)?;
         t.charged.events += units.events;
         t.charged.departures += units.departures;
-        t.held.insert(op, units);
+        t.held.insert(
+            op,
+            End {
+                accepted_revision,
+                units,
+            },
+        );
         Ok(())
     }
 
@@ -160,19 +187,60 @@ impl durable::TransitionCapacity for Limits {
         &self,
         c: &Connection,
         op: durable::OpKey,
+        accepted_revision: u64,
         reserve: u16,
         receipts: i64,
     ) -> durable::Result<()> {
         let usage = self.admission(c, receipts)?;
         let reserve = u64::from(reserve);
         let mut t = self.book.lock()?;
-        if reserve == 0 || t.held.contains_key(&op) || t.offers.contains_key(&op) {
+        if reserve == 0 || t.reserved(op) {
             return Err(durable::Error::Conflict("invalid offer reservation"));
         }
         // One accept now, r finish deliveries, r-1 lifetime deliveries.
-        t.check(usage, 2 * reserve, self.journal)?;
+        t.reserve(usage, 2 * reserve - 1, 1, self.journal)?;
         t.charged.events += 2 * reserve - 1;
-        t.offers.insert(op, offers::Offer::Pending(reserve));
+        t.offers.insert(
+            op,
+            offers::Offer::Pending {
+                accepted_revision,
+                reserve,
+            },
+        );
+        Ok(())
+    }
+
+    fn reserve_replace(
+        &self,
+        c: &Connection,
+        op: durable::OpKey,
+        accepted_revision: u64,
+        reserve: u16,
+        receipts: i64,
+    ) -> durable::Result<()> {
+        if !(1..=257).contains(&reserve) {
+            return Err(durable::Error::Invalid("invalid replacement reserve"));
+        }
+        // The runtime reserves one plus the recipient count. A replacement
+        // writes no acceptance event and needs at least the issuer's terminal
+        // delivery, including when closed out by recovery.
+        let deliveries = (u64::from(reserve) - 1).max(1);
+        let usage = self.admission(c, receipts)?;
+        let mut t = self.book.lock()?;
+        if t.reserved(op) {
+            return Err(durable::Error::Conflict(
+                "duplicate replacement reservation",
+            ));
+        }
+        t.reserve(usage, deliveries, 0, self.journal)?;
+        t.charged.events += deliveries;
+        t.replacements.insert(
+            op,
+            Replacement {
+                accepted_revision,
+                deliveries,
+            },
+        );
         Ok(())
     }
 
@@ -203,18 +271,9 @@ impl durable::TransitionCapacity for Limits {
         // Held terminal events spend their promise even at a full journal.
         // A newly admitted row must still fit alongside every promise.
         if rows > covered {
-            let usage = self.book.usage(c)?;
-            self.book
-                .lock()?
-                .check(usage, rows - covered, self.journal)?;
+            self.book.spend_ordinary(c, rows - covered, self.journal)?;
         }
-        self.book.lock()?.delivery(rows, covered)?;
-        // Before SQLite releases the writer lock, even if the caller
-        // delays consuming the reply or never receives it. An abort can
-        // only overestimate the Store's upper bound until its next recount.
-        if let Some(owner) = self.owner.upgrade() {
-            crate::authority_facts::rows_changed(&owner, rows);
-        }
+        self.book.lock()?.delivery(covered)?;
         Ok(covered)
     }
 
@@ -234,7 +293,10 @@ impl durable::TransitionCapacity for Limits {
         }
         for row in finished {
             match row.command {
-                durable::Command::SessionEnd => t.release(row.op),
+                durable::Command::SessionEnd if t.owns_end(row) => t.release(row.op),
+                durable::Command::ConnectionReplace if t.replacement(row).is_some() => {
+                    t.release(row.op)
+                }
                 durable::Command::ConnectionOffer => t.finish_offer(row),
                 _ => {}
             }
@@ -244,7 +306,7 @@ impl durable::TransitionCapacity for Limits {
     fn rolled_back(&self, covered: u64, retiring: Option<durable::OpKey>) {
         let mut t = self.book.totals();
         t.covered -= covered;
-        t.usage = None;
+        t.ordinary = Default::default();
         if let Some(op) = retiring {
             t.cancel_retirement(op);
         }

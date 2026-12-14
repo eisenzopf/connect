@@ -61,7 +61,8 @@ impl control::PreparedControl {
             return Err(Error::forbidden());
         }
         let target = store.seal_session_selection(receiver, None, target)?;
-        let sources = store.selected_session_sources(receiver)?;
+        let sources = store
+            .selected_session_sources(receiver, self.intent().command == Command::Subscribe)?;
         check()?;
         if !target.current() {
             return Err(changed());
@@ -100,17 +101,62 @@ impl NativeReconciliationRead {
                 return Err(Error::forbidden());
             }
         }
-        let sources = store.selected_session_sources(receiver)?;
+        let sources = store.selected_session_sources(receiver, true)?;
         self.require(store)?;
         Ok(sources)
     }
 }
 
+impl Active {
+    // A later signed offer can subscribe to an existing public source
+    // already in its own exact audience. This is current media only: the
+    // later appearance never inherits the publisher's past offer, catalog,
+    // control, or journal. A re-admission is not a new participant.
+    fn later_receiver(&self, publisher: &Active) -> bool {
+        let receiver = &self.view.session;
+        let source = &publisher.view.session;
+        if self.audience.offer().is_none()
+            || publisher.audience.offer().is_none()
+            || receiver.session.id != source.session.id
+            || receiver.conversation_k != source.conversation_k
+            || receiver.session.conversation_id != source.session.conversation_id
+            || receiver.session.topology_revision <= source.session.topology_revision
+            || !self.audience.addressed_to(&receiver.actor)
+            || !publisher.audience.addressed_to(&source.actor)
+        {
+            return false;
+        }
+        publisher.control_audience().is_ok_and(|original| {
+            original
+                .recipients
+                .binary_search(&receiver.actor.identity_id)
+                .is_err()
+                && !original
+                    .epochs
+                    .iter()
+                    .any(|(id, _)| id == &receiver.actor.participant_id)
+        })
+    }
+}
+
 impl Store {
-    fn selected_session_sources(&self, receiver: &Arc<NativeMediaOrigin>) -> Result<Sources> {
+    fn selected_session_sources(
+        &self,
+        receiver: &Arc<NativeMediaOrigin>,
+        subscription: bool,
+    ) -> Result<Sources> {
         let active = receiver.session_active().ok_or_else(Error::forbidden)?;
-        let (origins, generation) =
-            self.session_roster(receiver.conversation_id(), receiver.session_id())?;
+        // An old device can retain its lease during teardown after a leave.
+        // Only a permanently withdrawn physical presence can be skipped here.
+        // Keep strict roster checks for suspended roles and successor offers.
+        let (origins, generation) = self.session_roster_where(
+            receiver.conversation_id(),
+            receiver.session_id(),
+            |origin| {
+                !matches!(&origin.attempt, NativeMediaAdmission::Session(prior)
+                    if !prior.generation.current())
+            },
+        )?;
         if !origins.iter().any(|item| Arc::ptr_eq(item, receiver)) {
             return Err(Error::forbidden());
         }
@@ -120,8 +166,13 @@ impl Store {
                 continue;
             }
             let peer = origin.session_active().ok_or_else(Error::forbidden)?;
+            // Reconciliation has already proved an exact, current committed
+            // selector. A codec change alone cannot authorize a new source.
+            // session_media_read and the seal below require both current
+            // physical roles and both independent credential ceilings.
             if !active.audience.addressed_to(&peer.view.session.actor)
-                || !peer.audience.addressed_to(&active.view.session.actor)
+                || !(peer.audience.addressed_to(&active.view.session.actor)
+                    || (subscription && active.later_receiver(peer)))
             {
                 continue;
             }

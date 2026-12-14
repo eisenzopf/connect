@@ -39,6 +39,8 @@ struct Policy {
     attempt: Mutex<Option<Attempt>>,
     listener: Arc<crate::canonical_reconciliation_delivery::Listener>,
 }
+#[cfg(feature = "test-support")]
+pub(crate) mod publisher_probe;
 mod recording;
 mod session;
 
@@ -180,7 +182,27 @@ impl Policy {
             )?;
             let source = grant.source.subscription()?;
             let ticket = if source.session_owned() {
-                Some(self.reserve(&runtime, grant.clone(), stop).await?)
+                #[cfg(feature = "test-support")]
+                let probe = publisher_probe::observing(&runtime, &grant);
+                grant.preflight_reconciliation(
+                    &runtime.core,
+                    #[cfg(feature = "test-support")]
+                    |missing| {
+                        if let Some(probe) = &probe {
+                            probe.missing(missing.as_str());
+                        }
+                    },
+                )?;
+                #[cfg(feature = "test-support")]
+                if let Some(probe) = &probe {
+                    probe.entering();
+                }
+                let reserved = self.reserve(&runtime, grant.clone(), stop).await?;
+                #[cfg(feature = "test-support")]
+                if let Some(probe) = probe {
+                    probe.reserved();
+                }
+                Some(reserved)
             } else {
                 None
             };

@@ -76,7 +76,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_chunk_session_facts_preserve_order_original_privacy_epoch_and_source() {
+    fn large_session_facts_preserve_order_original_privacy_epoch_and_source() {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE journal(sequence INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
@@ -135,8 +135,8 @@ mod tests {
         #[cfg(feature = "test-support")]
         assert_eq!(
             INSERTS.get(),
-            3,
-            "259 authorized rows should require three inserts"
+            1,
+            "one fact must keep its 259 authorized deliveries together"
         );
         let mut stmt = db.prepare(
             "SELECT recipient,id,recipient_participant_id,recipient_epoch,

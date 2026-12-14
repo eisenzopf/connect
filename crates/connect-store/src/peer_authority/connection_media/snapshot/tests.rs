@@ -1,7 +1,6 @@
 //! Controlled SQL races test capture invalidation, not physical media delivery.
 use super::*;
 use std::time::{Duration, Instant};
-mod hints;
 mod media_clock;
 mod observer_cache;
 mod observer_custody;
@@ -10,34 +9,40 @@ mod owned;
 mod version_statements;
 
 #[test]
-fn erased_packet_projection_memo_skips_only_unchanged_facts_and_finishes_every_grant() {
-    for _ in 0..8 {
-        let f = Fixture::new();
-        let memo = Store::new_packet_projection_metadata::<i64>();
-        let first: MetadataToken = Arc::new(1u8);
-        let other: MetadataToken = Arc::new(2u8);
-        let calls = std::cell::Cell::new(0);
-        let finishes = std::cell::RefCell::new(Vec::new());
-        let read = |source| {
-            f.store.try_cached_packet_projection(
-                memo.as_ref(),
-                Some(source),
+fn repeated_projection_runs_the_actual_statement_and_releases_every_grant() {
+    let f = Fixture::new();
+    let _clock = crate::test_clock::Clock::at(crate::now());
+    let sql = "SELECT value FROM packet_snapshot_test WHERE value > ?1";
+    let mut previous = 0;
+    // Pin the observer to prove that even a reused prepared statement
+    // actually executes. A distinct closure result alone is insufficient.
+    let _occupied = f
+        .store
+        .packet_connections
+        .iter()
+        .skip(1)
+        .map(|slot| slot.lock().unwrap())
+        .collect::<Vec<_>>();
+    let mut finishes = Vec::new();
+    let _primary = f.store.connection().unwrap();
+    for _ in 0..3 {
+        let (value, held) = f
+            .store
+            .try_packet_projection(
                 |c| {
-                    calls.set(calls.get() + 1);
-                    f.derive(c)
+                    let mut query = c.prepare_cached(sql).unwrap();
+                    let value = query.query_row([0], |row| row.get::<_, i64>(0)).unwrap();
+                    let runs = query.get_status(rusqlite::StatementStatus::Run);
+                    assert_eq!(runs, previous + 1);
+                    previous = runs;
+                    Ok((value, vec![f.read.clone()]))
                 },
-                |_, facts: &i64| {
-                    finishes.borrow_mut().push(*facts);
+                |_, value| {
+                    finishes.push(*value);
                     Ok(())
                 },
             )
-        };
-        let second = crate::now();
-        let (value, held) = read(&first).unwrap();
-        assert_eq!(value, 1);
-        drop(held);
-        let command = f.store.connection().unwrap();
-        let (value, held) = read(&first).unwrap();
+            .unwrap();
         assert_eq!(value, 1);
         assert_eq!(
             f.store
@@ -47,41 +52,20 @@ fn erased_packet_projection_memo_skips_only_unchanged_facts_and_finishes_every_g
             "authority-busy"
         );
         drop(held);
-        // Immutable memo facts retain no grant after the invocation ends.
         drop(f.store.try_acquire_authority(&[f.write.clone()]).unwrap());
-        let (value, held) = read(&other).unwrap();
-        assert_eq!(value, 1);
-        drop(held);
-        drop(command);
-        assert_eq!(
-            *finishes.borrow(),
-            vec![1, 1, 1],
-            "memo hits still finish each actual sealed grant"
-        );
-        if crate::now() == second {
-            assert_eq!(
-                calls.get(),
-                2,
-                "one unchanged source reuses facts; another original source cannot"
-            );
-            return;
-        }
     }
-    panic!("No unchanged clock interval for the controlled memo boundary");
+    assert_eq!(previous, 3);
+    assert_eq!(finishes, vec![1, 1, 1]);
 }
 
 #[test]
-fn alternating_original_sources_reuse_only_their_own_current_metadata() {
+fn alternating_original_sources_always_derive_current_metadata() {
     for _ in 0..8 {
         let f = Fixture::new();
-        let memo = Store::new_packet_projection_metadata::<i64>();
-        let sources: Vec<MetadataToken> = (0..4).map(|id| Arc::new(id) as MetadataToken).collect();
         let calls = std::cell::Cell::new(0);
         let finishes = std::cell::Cell::new(0);
-        let read = |source: &MetadataToken, index: i64, expected: i64| {
-            f.store.try_cached_packet_projection(
-                memo.as_ref(),
-                Some(source),
+        let read = |index: i64, expected: i64| {
+            f.store.try_packet_projection(
                 |c| {
                     calls.set(calls.get() + 1);
                     let (value, scopes) = f.derive(c)?;
@@ -108,8 +92,8 @@ fn alternating_original_sources_reuse_only_their_own_current_metadata() {
                     .filter(|(index, _)| *index != selected)
                     .map(|(_, c)| c.lock().unwrap())
                     .collect();
-                for (index, source) in sources.iter().enumerate() {
-                    let (value, held) = read(source, index as i64, 100 + index as i64).unwrap();
+                for index in 0..4 {
+                    let (value, held) = read(index as i64, 100 + index as i64).unwrap();
                     assert_eq!(value, 100 + index as i64);
                     drop(held);
                 }
@@ -121,20 +105,18 @@ fn alternating_original_sources_reuse_only_their_own_current_metadata() {
         }
         assert_eq!(
             calls.get(),
-            4 * f.store.packet_connections.len(),
-            "alternating current counterparties must not evict one another on every packet"
+            3 * 4 * f.store.packet_connections.len(),
+            "each original must supply its own current inputs"
         );
         assert_eq!(
             finishes.get(),
             3 * 4 * f.store.packet_connections.len(),
-            "every cached observation still finishes a fresh complete file grant"
+            "every observation still finishes a fresh complete file grant"
         );
         let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
-        for (index, source) in sources.iter().enumerate() {
+        for index in 0..4 {
             assert_eq!(
-                read(source, index as i64, 100 + index as i64)
-                    .unwrap_err()
-                    .code,
+                read(index as i64, 100 + index as i64).unwrap_err().code,
                 "authority-busy"
             );
         }
@@ -152,8 +134,8 @@ fn alternating_original_sources_reuse_only_their_own_current_metadata() {
                 .filter(|(index, _)| *index != selected)
                 .map(|(_, c)| c.lock().unwrap())
                 .collect();
-            for (index, source) in sources.iter().enumerate() {
-                let (value, held) = read(source, index as i64, 200 + index as i64).unwrap();
+            for index in 0..4 {
+                let (value, held) = read(index as i64, 200 + index as i64).unwrap();
                 assert_eq!(
                     value,
                     200 + index as i64,
@@ -163,15 +145,6 @@ fn alternating_original_sources_reuse_only_their_own_current_metadata() {
             }
             drop(occupied);
         }
-        for _ in 0..32 {
-            let source: MetadataToken = Arc::new(99u8);
-            drop(read(&source, 17, 217).unwrap());
-            let entries = memo.downcast_ref::<Memo<i64>>().unwrap().0.lock().unwrap();
-            assert!(
-                entries.len() <= 4 * crate::packet_observation::OBSERVERS,
-                "counterparty churn cannot grow retained metadata without bound"
-            );
-        }
         return;
     }
     panic!("No unchanged clock interval for the controlled alternating-source boundary");
@@ -180,14 +153,13 @@ fn alternating_original_sources_reuse_only_their_own_current_metadata() {
 #[test]
 fn current_packet_metadata_survives_unrelated_sql_custody_but_observes_commits_and_authority() {
     let f = Fixture::new();
-    let memo = Memo::default();
-    assert_eq!(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap().0, 1);
+    assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 1);
 
     // An unrelated control reader can retain the primary SQL mutex while
     // media remains authorized. Packet policy must still derive current facts
     // and enter a fresh complete authority interval without borrowing SQL.
     let primary = f.store.connection().unwrap();
-    let (value, held) = cached(&f.store, &memo, None, |c| f.derive(c))
+    let (value, held) = acquire(&f.store, |c| f.derive(c))
         .expect("unrelated primary SQL custody must not mute current packet reads");
     assert_eq!(value, 1);
     assert_eq!(
@@ -205,17 +177,15 @@ fn current_packet_metadata_survives_unrelated_sql_custody_but_observes_commits_a
     primary
         .execute("UPDATE packet_snapshot_test SET value=2", [])
         .unwrap();
-    assert_eq!(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap().0, 2);
+    assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 2);
     let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
     assert_eq!(
-        cached(&f.store, &memo, None, |c| f.derive(c))
-            .unwrap_err()
-            .code,
+        acquire(&f.store, |c| f.derive(c)).unwrap_err().code,
         "authority-busy",
-        "a metadata hit never bypasses current exclusive authority"
+        "an earlier observation never bypasses current exclusive authority"
     );
     drop(writer);
-    assert_eq!(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap().0, 2);
+    assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 2);
     drop(primary);
 }
 
@@ -253,54 +223,27 @@ fn fresh_projection_resolves_once_when_sql_and_clock_are_unchanged() {
 }
 
 #[test]
-fn unchanged_packet_projection_copy_does_not_hold_sql_against_other_current_reads() {
-    struct Projection {
-        store: Arc<Store>,
-        copies: Arc<std::sync::Mutex<Vec<bool>>>,
-    }
-    impl Clone for Projection {
-        fn clone(&self) -> Self {
-            self.copies
-                .lock()
-                .unwrap()
-                .push(self.store.packet_connections[0].try_lock().is_ok());
-            Self {
-                store: self.store.clone(),
-                copies: self.copies.clone(),
-            }
-        }
-    }
+fn returning_a_projection_does_not_clone_prior_facts_or_hold_sql() {
+    // A non-Clone result proves no retained copy is required.
+    struct Projection(i64);
     let f = Fixture::new();
-    let memo = Memo::default();
-    let copies = Arc::new(std::sync::Mutex::new(Vec::new()));
-    for _ in 0..8 {
-        let second = crate::now();
-        let derive = |_: &Connection| {
-            Ok((
-                Projection {
-                    store: f.store.clone(),
-                    copies: copies.clone(),
-                },
-                vec![f.read.clone()],
-            ))
-        };
-        drop(cached(&f.store, &memo, None, derive).unwrap());
-        copies.lock().unwrap().clear();
-        drop(cached(&f.store, &memo, None, derive).unwrap());
-        if crate::now() == second {
-            let observed = copies.lock().unwrap();
-            assert!(!observed.is_empty());
-            assert!(observed.iter().all(|available| *available), "Unchanged projection copies retained SQL against a concurrent current read: {observed:?}");
-            return;
-        }
+    for _ in 0..2 {
+        let (value, guard) = f
+            .store
+            .try_packet_projection(
+                |c| f.derive(c).map(|(n, scopes)| (Projection(n), scopes)),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(value.0, 1);
+        assert!(f.store.packet_connections[0].try_lock().is_ok());
+        drop(guard);
     }
-    panic!("No unchanged policy-clock interval available for the controlled copy test");
 }
 
 #[test]
-fn optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
+fn packet_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
     let f = Fixture::new();
-    let memo = Memo::default();
     let scopes = [
         f.read.clone(),
         AuthorityScope::identity("changed-packet", AuthorityMode::Read).unwrap(),
@@ -310,7 +253,7 @@ fn optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
         let (value, _) = f.derive(c)?;
         Ok((value, vec![scopes[(value - 1) as usize].clone()]))
     };
-    drop(cached(&f.store, &memo, None, derive).unwrap());
+    drop(acquire(&f.store, derive).unwrap());
     f.store
         .connection()
         .unwrap()
@@ -319,7 +262,7 @@ fn optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
     // Old metadata scope contention is not current authority. A changed SQL
     // version must derive and admit the new complete scope set instead.
     let old_writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
-    let (value, current) = cached(&f.store, &memo, None, derive).unwrap();
+    let (value, current) = acquire(&f.store, derive).unwrap();
     assert_eq!(value, 2);
     drop(current);
     drop(old_writer);
@@ -335,7 +278,7 @@ fn optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
         ])
         .unwrap();
     assert_eq!(
-        cached(&f.store, &memo, None, derive).unwrap_err().code,
+        acquire(&f.store, derive).unwrap_err().code,
         "authority-busy"
     );
     // The optimistic old reader is disposable, and cannot lend its different
@@ -350,7 +293,7 @@ fn optimistic_metadata_uses_only_fresh_scope_coverage_after_a_version_change() {
             .unwrap(),
     );
     drop(latest_writer);
-    assert_eq!(cached(&f.store, &memo, None, derive).unwrap().0, 3);
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 3);
 }
 
 struct Fixture {
@@ -362,10 +305,9 @@ struct Fixture {
 }
 
 #[test]
-fn unchanged_packet_metadata_is_retained_for_each_bounded_sql_observer() {
+fn packet_metadata_is_rederived_for_each_bounded_sql_observer() {
     let f = Fixture::new();
     for _ in 0..8 {
-        let memo = Memo::default();
         let second = crate::now();
         let mut resolutions = 0;
         for _ in 0..3 {
@@ -380,7 +322,7 @@ fn unchanged_packet_metadata_is_retained_for_each_bounded_sql_observer() {
                     .filter(|(index, _)| *index != selected)
                     .map(|(_, connection)| connection.lock().unwrap())
                     .collect();
-                let (value, held) = cached(&f.store, &memo, None, |c| {
+                let (value, held) = acquire(&f.store, |c| {
                     resolutions += 1;
                     f.derive(c)
                 })
@@ -395,16 +337,14 @@ fn unchanged_packet_metadata_is_retained_for_each_bounded_sql_observer() {
         }
         assert_eq!(
             resolutions,
-            f.store.packet_connections.len(),
-            "unchanged observers must not continually evict each other's validated metadata"
+            3 * f.store.packet_connections.len(),
+            "each observer derives again even without a commit"
         );
         let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
         assert_eq!(
-            cached(&f.store, &memo, None, |c| f.derive(c))
-                .unwrap_err()
-                .code,
+            acquire(&f.store, |c| f.derive(c)).unwrap_err().code,
             "authority-busy",
-            "every metadata hit still needs a fresh complete file interval"
+            "every observation needs a fresh complete file interval"
         );
         drop(writer);
         let external = Connection::open(f.store.path()).unwrap();
@@ -422,14 +362,12 @@ fn unchanged_packet_metadata_is_retained_for_each_bounded_sql_observer() {
                     .map(|(_, connection)| connection.lock().unwrap())
                     .collect();
                 assert_eq!(
-                    cached(&f.store, &memo, None, |c| f.derive(c)).unwrap().0,
+                    acquire(&f.store, |c| f.derive(c)).unwrap().0,
                     value,
                     "an external commit must invalidate every observer's old metadata"
                 );
                 drop(occupied);
             }
-            assert!(memo.0.lock().unwrap().len()<=f.store.packet_connections.len(),
-                "repeated external commits cannot grow retained metadata beyond the bounded observer pool");
         }
         return;
     }
@@ -468,9 +406,6 @@ impl Fixture {
             )
             .unwrap();
         let packet_scope = Some(store.retain_packet_observers().unwrap());
-        // What is derived right after a write is derived once more, so begin
-        // later than that. `version_statements` tests the rule itself.
-        std::thread::sleep(Duration::from_millis(30));
         (
             Self {
                 packet_scope,
@@ -705,164 +640,87 @@ fn packet_snapshot_refuses_queued_writer_without_waiting_under_sql_and_recovers(
 }
 
 #[test]
-fn packet_metadata_memo_reuses_only_unchanged_facts_with_independent_fresh_readers() {
-    // A real policy-clock edge must invalidate a memo. Require the reuse
-    // assertion only after observing the complete case within one second;
-    // every attempt still verifies facts and fresh file-authority custody.
-    for _ in 0..8 {
-        let f = Fixture::new();
-        let memo = Memo::default();
-        let count = std::cell::Cell::new(0);
-        let derive = |c: &Connection| {
-            count.set(count.get() + 1);
-            f.derive(c)
-        };
-        let policy_second = crate::now();
-        let (one, first) = cached(&f.store, &memo, None, derive).unwrap();
-        let (two, second) = cached(&f.store, &memo, None, derive).unwrap();
-        assert_eq!((one, two), (1, 1));
-        assert!(!Arc::ptr_eq(&first, &second), "a memo never lends a guard");
-        drop(first);
-        drop(second);
-        let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
-        assert_eq!(
-            cached(&f.store, &memo, None, derive).unwrap_err().code,
-            "authority-busy",
-            "even a cache hit must enter fresh authority"
-        );
-        drop(writer);
-        assert_eq!(cached(&f.store, &memo, None, derive).unwrap().0, 1);
-        if crate::now() == policy_second {
-            assert_eq!(
-                count.get(),
-                1,
-                "unchanged facts are reused through fresh independent readers"
-            );
-            return;
-        }
-    }
-    panic!("No unchanged policy-clock interval available for the memo reuse test");
-}
-
-#[test]
-fn packet_metadata_memo_invalidates_external_own_clock_connection_and_source_changes() {
-    // Each forced SQL/schema/source/clock change must derive exactly once.
-    // A second real clock change is independently valid, so establish one
-    // unchanged wall-clock interval for the exact invocation-count assertions.
-    for _ in 0..8 {
-        let (f, other) = Fixture::with_second_connection();
-        let memo = Memo::default();
-        let source = new_metadata();
-        let other_source = new_metadata();
-        let count = std::cell::Cell::new(0);
-        let derive = |c: &Connection| {
-            count.set(count.get() + 1);
-            f.derive(c)
-        };
-        let second = crate::now();
-        assert_eq!(cached(&f.store, &memo, Some(&source), derive).unwrap().0, 1);
-        let external = Connection::open(f.store.path()).unwrap();
-        external
-            .execute("UPDATE packet_snapshot_test SET value=2", [])
-            .unwrap();
-        assert_eq!(cached(&f.store, &memo, Some(&source), derive).unwrap().0, 2);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 2);
-        f.store
-            .connection()
-            .unwrap()
-            .execute("UPDATE packet_snapshot_test SET value=3", [])
-            .unwrap();
-        assert_eq!(cached(&f.store, &memo, Some(&source), derive).unwrap().0, 3);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 3);
-        // Controlled memo timestamp models crossing an integer policy-clock edge.
-        for entry in memo.0.lock().unwrap().iter_mut() {
-            entry.version.second -= 1;
-        }
-        assert_eq!(cached(&f.store, &memo, Some(&source), derive).unwrap().0, 3);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 4);
-        assert_eq!(
-            cached(&f.store, &memo, Some(&other_source), derive)
-                .unwrap()
-                .0,
-            3
-        );
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 5);
-        assert_eq!(cached(&f.store, &memo, None, derive).unwrap().0, 3);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 6);
-        f.store
-            .connection()
-            .unwrap()
-            .execute_batch("ALTER TABLE packet_snapshot_test ADD COLUMN marker INTEGER")
-            .unwrap();
-        assert_eq!(cached(&f.store, &memo, None, derive).unwrap().0, 3);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(
-            count.get(),
-            7,
-            "own DDL changes schema_version, not total_changes"
-        );
-        // SQLite data_version/total_changes counters are connection-local; equal
-        // counters from a different Connection can never validate this entry.
-        let _other_packet_scope = other.retain_packet_observers().unwrap();
-        assert_eq!(cached(&other, &memo, None, derive).unwrap().0, 3);
-        if crate::now() != second {
-            continue;
-        }
-        assert_eq!(count.get(), 8);
-        return;
-    }
-    panic!("No unchanged policy-clock interval available for the memo invalidation test");
-}
-
-#[test]
-fn packet_metadata_memo_contention_and_failed_capture_keep_no_cached_grant() {
+fn packet_metadata_repeated_reads_have_independent_file_custody() {
     let f = Fixture::new();
-    let memo = Memo::default();
-    let locked = memo.0.lock().unwrap();
-    let start = Instant::now();
-    drop(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap());
-    assert!(start.elapsed() < Duration::from_millis(500));
-    drop(locked);
-    assert!(
-        memo.0.lock().unwrap().is_empty(),
-        "contended memo is optional metadata"
-    );
-    let external = Connection::open(f.store.path()).unwrap();
+    let _clock = crate::test_clock::Clock::at(crate::now());
+    let count = std::cell::Cell::new(0);
+    let derive = |c: &Connection| {
+        count.set(count.get() + 1);
+        f.derive(c)
+    };
+    let (one, first) = acquire(&f.store, derive).unwrap();
+    let (two, second) = acquire(&f.store, derive).unwrap();
+    assert_eq!((one, two), (1, 1));
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert_eq!(count.get(), 2);
+    drop(first);
     assert_eq!(
-        cached(&f.store, &memo, None, |c| {
-            let facts = f.derive(c)?;
-            external
-                .execute("UPDATE packet_snapshot_test SET value=9", [])
-                .unwrap();
-            Ok(facts)
-        })
-        .unwrap_err()
-        .code,
+        f.store
+            .try_acquire_authority(&[f.write.clone()])
+            .unwrap_err()
+            .code,
         "authority-busy"
     );
-    assert!(
-        memo.0.lock().unwrap().is_empty(),
-        "failed admission cannot populate memo"
+    drop(second);
+    let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
+    assert_eq!(
+        acquire(&f.store, derive).unwrap_err().code,
+        "authority-busy"
     );
+    drop(writer);
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 1);
+    assert_eq!(count.get(), 4);
+}
+
+#[test]
+fn current_packet_reads_observe_external_own_schema_and_connection_changes() {
+    let (f, other) = Fixture::with_second_connection();
+    let _other_packet_scope = other.retain_packet_observers().unwrap();
+    let clock = crate::test_clock::Clock::at(crate::now());
+    let calls = std::cell::Cell::new(0);
+    let derive = |c: &Connection| {
+        calls.set(calls.get() + 1);
+        f.derive(c)
+    };
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 1);
+    let external = Connection::open(f.store.path()).unwrap();
+    external
+        .execute("UPDATE packet_snapshot_test SET value=2", [])
+        .unwrap();
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 2);
+    f.store
+        .connection()
+        .unwrap()
+        .execute("UPDATE packet_snapshot_test SET value=3", [])
+        .unwrap();
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 3);
+    clock.set(crate::now() + 1);
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 3);
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("ALTER TABLE packet_snapshot_test ADD COLUMN marker INTEGER")
+        .unwrap();
+    assert_eq!(acquire(&f.store, derive).unwrap().0, 3);
+    assert_eq!(acquire(&other, derive).unwrap().0, 3);
+    assert_eq!(calls.get(), 6);
+}
+
+#[test]
+fn failed_capture_retains_no_grant_or_result() {
+    let f = Fixture::new();
+    let external = Connection::open(f.store.path()).unwrap();
+    let err = acquire(&f.store, |c| {
+        let facts = f.derive(c)?;
+        external
+            .execute("UPDATE packet_snapshot_test SET value=9", [])
+            .unwrap();
+        Ok(facts)
+    })
+    .unwrap_err();
+    assert_eq!(err.code, "authority-busy");
     drop(f.store.try_acquire_authority(&[f.write.clone()]).unwrap());
-    assert_eq!(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap().0, 9);
+    assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 9);
 }
 
 #[test]
@@ -906,15 +764,6 @@ fn packet_snapshot_clock_boundary_rechecks_with_owned_reader_behind_queued_write
     assert!(!writer.as_ref().unwrap().is_finished());
     drop(held);
     drop(writer.unwrap().join().unwrap().unwrap());
-}
-
-fn cached<T: Clone>(
-    store: &Store,
-    memo: &Memo<T>,
-    source: Option<&MetadataToken>,
-    derive: impl FnMut(&Connection) -> Result<(T, Vec<AuthorityScope>)>,
-) -> Result<(T, Arc<AuthorityGuardSet>)> {
-    super::cached(store, memo, source, derive, |_| Ok(()))
 }
 
 #[test]
@@ -991,7 +840,7 @@ mod full_custody;
 mod slot_reservation;
 
 #[test]
-fn memoized_compound_hit_reseals_after_finish_and_never_publishes_a_cross_commit() {
+fn repeated_compound_projection_reseals_after_finish_and_never_publishes_a_cross_commit() {
     for refused in [false, true] {
         let f = Fixture::new();
         let _occupied = f
@@ -1001,62 +850,37 @@ fn memoized_compound_hit_reseals_after_finish_and_never_publishes_a_cross_commit
             .skip(1)
             .map(|slot| slot.lock().unwrap())
             .collect::<Vec<_>>();
-        let memo = Store::new_packet_projection_metadata::<(i64, i64)>();
         let external = Connection::open(f.store.path()).unwrap();
         let derive = |c: &Connection| f.derive(c).map(|(v, s)| (v, s, crate::now() + 5));
         f.store
-            .try_memoized_current_packet_projection(&*memo, derive, |_, _, _, _| Ok(()), None)
+            .try_current_packet_projection(derive, |_, _, _, _| Ok(()))
             .unwrap();
-        let mut witnessed = false;
-        for _ in 0..4 {
-            let before = Store::packet_projection_memo_counts_for_test::<i64>(&*memo);
-            let result = f.store.try_memoized_current_packet_projection(
-                &*memo,
-                derive,
-                |_, facts, held, _| {
-                    if Store::packet_projection_memo_counts_for_test::<i64>(&*memo)[1] > before[1] {
-                        witnessed = true;
-                        assert_eq!(*facts, 1);
-                        assert!(f.store.authority_covers(&held, &[f.read.clone()]));
-                        external
-                            .execute("UPDATE packet_snapshot_test SET value=2", [])
-                            .unwrap();
-                        if refused {
-                            return Err(Error::forbidden());
-                        }
-                    }
-                    Ok(())
-                },
-                None,
-            );
-            if witnessed {
-                assert_eq!(result.unwrap_err().code, "authority-busy");
-                let after = Store::packet_projection_memo_counts_for_test::<i64>(&*memo);
-                assert_eq!(after[2], before[2], "unsealed capture was published");
-                break;
-            }
-            result.unwrap();
-        }
-        assert!(
-            witnessed,
-            "the commit control never reached a real memo hit"
-        );
+        let result = f
+            .store
+            .try_current_packet_projection(derive, |_, facts, held, _| {
+                assert_eq!(*facts, 1);
+                assert!(f.store.authority_covers(&held, &[f.read.clone()]));
+                external
+                    .execute("UPDATE packet_snapshot_test SET value=2", [])
+                    .unwrap();
+                if refused {
+                    return Err(Error::forbidden());
+                }
+                Ok(())
+            });
+        assert_eq!(result.unwrap_err().code, "authority-busy");
         drop(f.store.try_acquire_authority(&[f.write.clone()]).unwrap());
         let value = f
             .store
-            .try_memoized_current_packet_projection(
-                &*memo,
-                derive,
-                |_, facts, _, _| Ok(*facts),
-                None,
-            )
+            .try_current_packet_projection(derive, |_, facts, _, _| Ok(*facts))
             .unwrap();
         assert_eq!(value, 2, "external commit reused stale positive metadata");
     }
 }
 
 #[test]
-fn memoized_compound_hit_clock_reconstruction_keeps_original_interval_expiry_and_writer_fence() {
+fn repeated_compound_projection_clock_reconstruction_keeps_original_interval_expiry_and_writer_fence(
+) {
     let f = Fixture::new();
     let _occupied = f
         .store
@@ -1065,7 +889,6 @@ fn memoized_compound_hit_clock_reconstruction_keeps_original_interval_expiry_and
         .skip(1)
         .map(|slot| slot.lock().unwrap())
         .collect::<Vec<_>>();
-    let memo = Store::new_packet_projection_metadata::<(i64, i64)>();
     let expiries = std::cell::RefCell::new(Vec::new());
     let derive = |c: &Connection| {
         let (facts, scopes) = f.derive(c)?;
@@ -1074,7 +897,7 @@ fn memoized_compound_hit_clock_reconstruction_keeps_original_interval_expiry_and
         Ok((facts, scopes, expiry))
     };
     f.store
-        .try_memoized_current_packet_projection(&*memo, derive, |_, _, _, _| Ok(()), None)
+        .try_current_packet_projection(derive, |_, _, _, _| Ok(()))
         .unwrap();
     // Declared before all retained interval/result references: unwind releases
     // those references first, then joins the original bounded writer.
@@ -1090,62 +913,36 @@ fn memoized_compound_hit_clock_reconstruction_keeps_original_interval_expiry_and
     let mut original_interval = None;
     let mut original_expiry = None;
     let calls = std::cell::Cell::new(0);
-    let mut final_result = None;
-    for _ in 0..4 {
-        let before = Store::packet_projection_memo_counts_for_test::<i64>(&*memo);
-        let result = f.store.try_memoized_current_packet_projection(
-            &*memo,
-            derive,
-            |_, facts, held, expiry| {
-                if original_interval.is_none()
-                    && Store::packet_projection_memo_counts_for_test::<i64>(&*memo)[1] > before[1]
-                {
-                    original_interval = Some(held.clone());
-                    original_expiry = Some(expiry);
-                    let store = f.store.clone();
-                    let scope = f.write.clone();
-                    writer.0 = Some(std::thread::spawn(move || {
-                        store.acquire_authority(
-                            &[scope],
-                            &crate::AuthorityWait::new(Duration::from_secs(2)),
-                        )
-                    }));
-                    let until = Instant::now() + Duration::from_millis(500);
-                    while f.store.try_acquire_authority(&[f.read.clone()]).is_ok() {
-                        assert!(Instant::now() < until, "writer never queued");
-                        std::thread::yield_now();
-                    }
-                    let second = crate::now();
-                    let clock_cutoff = Instant::now() + Duration::from_millis(1200);
-                    while crate::now() == second {
-                        assert!(
-                            Instant::now() < clock_cutoff,
-                            "policy clock did not advance"
-                        );
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                }
-                if let Some(original) = &original_interval {
-                    calls.set(calls.get() + 1);
-                    assert!(Arc::ptr_eq(original, &held));
-                    assert_eq!(
-                        Some(expiry),
-                        original_expiry,
-                        "clock reconstruction renewed expiry"
-                    );
-                }
-                Ok((*facts, held, expiry))
-            },
-            None,
-        );
-        if original_interval.is_some() {
-            final_result = Some(result);
-            break;
-        }
-        drop(result.unwrap());
-    }
+    let clock = crate::test_clock::Clock::at(crate::now());
+    let result = f
+        .store
+        .try_current_packet_projection(derive, |_, facts, held, expiry| {
+            if original_interval.is_none() {
+                original_interval = Some(held.clone());
+                original_expiry = Some(expiry);
+                let store = f.store.clone();
+                let scope = f.write.clone();
+                writer.0 = Some(std::thread::spawn(move || {
+                    store.acquire_authority(
+                        &[scope],
+                        &crate::AuthorityWait::new(Duration::from_secs(2)),
+                    )
+                }));
+                crate::authority_fences::test_wait_for_writer(&f.store, &f.write);
+                clock.set(crate::now() + 1);
+            }
+            if let Some(original) = &original_interval {
+                calls.set(calls.get() + 1);
+                assert!(Arc::ptr_eq(original, &held));
+                assert_eq!(
+                    Some(expiry),
+                    original_expiry,
+                    "clock reconstruction renewed expiry"
+                );
+            }
+            Ok((*facts, held, expiry))
+        });
     drop(original_interval);
-    let result = final_result.expect("no actual memo-hit clock boundary");
     let writer = writer
         .0
         .take()

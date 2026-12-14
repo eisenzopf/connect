@@ -51,9 +51,6 @@ use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashMap;
 
-/// Delivery rows in one INSERT. A larger audience uses one more statement
-/// per batch.
-pub const DELIVERY_ROWS: usize = 256;
 /// Most entries one read returns.
 pub const READ_LIMIT: usize = 1000;
 /// Most recipients one event may have.
@@ -187,6 +184,9 @@ fn deliveries_table(period: i64) -> String {
 fn create_period_tables(c: &Connection, period: i64) -> Result<()> {
     let events = events_table(period);
     let deliveries = deliveries_table(period);
+    // seq already uniquely identifies each row. Declaring the same range
+    // index inline creates it in the table's schema pass. Old periods with
+    // an explicit (conversation_k,seq) index remain readable unchanged.
     c.execute_batch(&format!(
         "CREATE TABLE {events} (
  seq INTEGER PRIMARY KEY,
@@ -201,9 +201,9 @@ fn create_period_tables(c: &Connection, period: i64) -> Result<()> {
  correlation BLOB NOT NULL,
  body BLOB,
  observed_at INTEGER NOT NULL,
- delivery_total INTEGER NOT NULL
+ delivery_total INTEGER NOT NULL,
+ UNIQUE(conversation_k,seq)
 );
-CREATE INDEX {events}_conversation ON {events}(conversation_k,seq);
 CREATE TABLE {deliveries} (
  seq INTEGER NOT NULL,
  recipient_k INTEGER NOT NULL,
@@ -447,14 +447,14 @@ fn deliveries_sql(period: i64, rows: usize) -> String {
         if row > 0 {
             sql.push(',');
         }
-        sql.push_str("(?,?,?)");
+        sql.push_str("(?1,?,?)");
     }
     sql
 }
 
 impl Tx<'_> {
     /// Append one fact: every check, then one event INSERT and one
-    /// multi-row delivery INSERT (per 256 recipients), both at the right
+    /// multi-row delivery INSERT for the full audience, both at the right
     /// edge of their b-trees. Returns the event's sequence.
     pub fn append(&mut self, event: &JournalEvent<'_>) -> Result<i64> {
         let (epochs, correlation, source_kind) = checked(event, self.keys)?;
@@ -465,6 +465,8 @@ impl Tx<'_> {
         } else {
             correlation
         };
+        #[cfg(feature = "test-support")]
+        let _journal_scope = crate::statement_probe::JournalScope::enter();
         let period = self.tally.period;
         let seq = self.keys.seq + 1;
         let fanout = i64::try_from(event.recipients.len()).map_err(|_| Error::Storage)?;
@@ -488,23 +490,21 @@ impl Tx<'_> {
                 total
             ])
             .map_err(storage)?;
-        let mut done = 0;
-        for chunk in event.recipients.chunks(DELIVERY_ROWS) {
-            let mut values = Vec::with_capacity(chunk.len() * 3);
-            for (i, recipient) in chunk.iter().enumerate() {
-                values.push(Value::Integer(seq));
-                values.push(Value::Integer(recipient.recipient.key));
-                values.push(Value::Integer(epochs[done + i]));
-            }
-            let inserted = self
-                .sql
-                .prepare_cached(&deliveries_sql(period, chunk.len()))
-                .and_then(|mut s| s.execute(rusqlite::params_from_iter(values)));
-            if !matches!(inserted, Ok(n) if n == chunk.len()) {
-                // The event row is already written.
-                return self.poison(Error::Storage);
-            }
-            done += chunk.len();
+        // Every delivery shares ?1. Even at MAX_RECIPIENTS this needs just
+        // 8193 parameters, within the bundled SQLite variable limit.
+        let mut values = Vec::with_capacity(1 + 2 * event.recipients.len());
+        values.push(Value::Integer(seq));
+        for (recipient, epoch) in event.recipients.iter().zip(epochs) {
+            values.push(Value::Integer(recipient.recipient.key));
+            values.push(Value::Integer(epoch));
+        }
+        let inserted = self
+            .sql
+            .prepare_cached(&deliveries_sql(period, event.recipients.len()))
+            .and_then(|mut s| s.execute(rusqlite::params_from_iter(values)));
+        if !matches!(inserted, Ok(n) if n == event.recipients.len()) {
+            // The event row is already written. Roll the entire job back.
+            return self.poison(Error::Storage);
         }
         self.keys.seq = seq;
         self.tally.last_delivery_total = total;
@@ -589,12 +589,15 @@ impl State {
             Ok(value) => match c.execute_batch("COMMIT") {
                 Ok(()) => Ok(value),
                 Err(_) => {
-                    let _ = c.execute_batch("ROLLBACK");
+                    self.fenced |= !Self::rollback_proven(c, true);
                     Err(Error::Storage)
                 }
             },
             Err(error) => {
-                let _ = c.execute_batch("ROLLBACK");
+                if !Self::rollback_proven(c, false) {
+                    self.fenced = true;
+                    return Err(Error::Storage);
+                }
                 Err(error)
             }
         }
@@ -678,12 +681,12 @@ impl State {
     /// by the period's recorded totals.
     pub(crate) fn drop_period(&mut self, period: i64) -> Result<PeriodReport> {
         let before = crate::meter::snapshot();
-        let oldest = self
+        let index = self
             .periods
             .iter()
-            .find(|p| !p.dropped)
-            .copied()
+            .position(|p| !p.dropped)
             .ok_or(Error::NotFound)?;
+        let oldest = self.periods[index];
         if oldest.period != period {
             return Err(Error::Conflict("periods are dropped oldest first"));
         }
@@ -709,10 +712,11 @@ impl State {
                 events_table(period)
             ))
             .map_err(storage)?;
-            c.prepare_cached("UPDATE durable_journal_periods SET dropped_at=?2 WHERE period=?1")
+            let changed = c.prepare_cached("UPDATE durable_journal_periods SET dropped_at=?2 WHERE period=?1 AND dropped_at IS NULL")
                 .map_err(storage)?
                 .execute(params![period, now_ms()])
                 .map_err(storage)?;
+            if changed != 1 { return Err(Error::Storage); }
             Ok(tenants)
         })?;
         for (tenant, deliveries) in &tenants {
@@ -724,7 +728,8 @@ impl State {
         }
         self.tally.dropped_seq = last_seq;
         self.tally.dropped_total = last_total;
-        self.periods = periods(&self.connection)?;
+        // As at close, reflect the single committed catalog write.
+        self.periods[index].dropped = true;
         self.publish();
         Ok(PeriodReport {
             period,

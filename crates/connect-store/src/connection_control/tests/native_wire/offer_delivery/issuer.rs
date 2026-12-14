@@ -42,6 +42,23 @@ pub(super) async fn dispatch(
     d::EffectKey,
     crate::SessionOfferLease,
 ) {
+    dispatch_to(f, db, member, owner, request, 4).await
+}
+
+pub(super) async fn dispatch_to(
+    f: &Fixture,
+    db: Arc<d::Durable>,
+    member: usize,
+    owner: d::PrincipalKey,
+    request: &crate::PeerAuthorityRequest,
+    recipients: usize,
+) -> (
+    Arc<d::Durable>,
+    Arc<OfferAudience>,
+    Arc<d::Accepted>,
+    d::EffectKey,
+    crate::SessionOfferLease,
+) {
     let proof = f
         .store
         .admit_session_offer_peer(
@@ -51,7 +68,7 @@ pub(super) async fn dispatch(
         .unwrap();
     let plan = f.store.plan_session_offer(&f.keys[member], &proof).unwrap();
     let audience = plan.audience().unwrap();
-    assert_eq!(audience.recipients().len(), 4);
+    assert_eq!(audience.recipients().len(), recipients);
     let wire = plan.intent();
     let digest = d::offer_audience_digest(
         &hex::decode(plan.digest().unwrap())

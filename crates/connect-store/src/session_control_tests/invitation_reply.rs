@@ -1,11 +1,18 @@
 use super::*;
 use std::cell::Cell;
 
-thread_local! {static READS:Cell<usize>=const {Cell::new(0)};}
+thread_local! {static READS:Cell<(usize,usize)>=const {Cell::new((0,0))};}
 fn trace(sql: &str) {
     let s = sql.trim_start().to_ascii_uppercase();
     if s.starts_with("SELECT ") || s.starts_with("WITH ") {
-        READS.set(READS.get() + 1);
+        let (total, receipts) = READS.get();
+        let exact_lookup = s
+            .contains("O.RECORD_ID FROM OPERATIONS O JOIN OPERATION_CONTROL_RECEIPTS")
+            && s.contains("WHERE O.OWNER_ID=")
+            && s.contains("AND O.OPERATION_ID=")
+            && !s.contains("SESSION_PARTICIPANTS")
+            && !s.contains("FROM SESSIONS");
+        READS.set((total + 1, receipts + usize::from(exact_lookup)));
     }
 }
 
@@ -31,10 +38,11 @@ fn pending_control_reads_only_the_original_receipt_and_fences_its_exact_epoch() 
             command.operation_id = op.into();
             let mut c = f.store.connection().unwrap();
             c.trace(Some(trace));
-            READS.set(0);
+            READS.set((0, 0));
             let recipients =
                 crate::session_control::resources(&c, &f.store, &actor, &command).unwrap();
             c.trace(None);
+            crate::native_handoff_pilot_for_test::watch(&mut c);
             (READS.get(), recipients)
         };
         let (cold, expected) = measure("before");
@@ -42,13 +50,16 @@ fn pending_control_reads_only_the_original_receipt_and_fences_its_exact_epoch() 
         let (fresh, ids) = measure("fresh");
         let (repeated, same) = measure("fresh");
         eprintln!(
-            "{} scope reads before={cold} active={fresh} repeated={repeated}",
+            "{} scope (reads, receipts) before={cold:?} active={fresh:?} repeated={repeated:?}",
             r.action.name()
         );
         assert_eq!(expected, ids);
         assert_eq!(ids, same);
-        assert!(cold > fresh);
-        assert_eq!((fresh, repeated), (1, 0));
+        assert!(cold.0 > fresh.0);
+        // Even consecutive attempts must look for a newly committed receipt.
+        // The running Session supplies the entire current scope both times.
+        assert_eq!(fresh, (1, 1));
+        assert_eq!(repeated, fresh);
         let mut changed = r.clone();
         changed.by_participant = Some(f.pids[2].clone());
         assert!(f.store.live_invitation_reply(&actor, &changed).is_err());

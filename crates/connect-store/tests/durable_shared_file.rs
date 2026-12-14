@@ -223,15 +223,11 @@ async fn a_volatile_journal_joins_only_its_private_store_and_releases_its_exclus
     let cfg = durable::Config {
         installation_id: [1; 16],
         id_secret: [2; 32],
-        transition_journal: Some(durable::TransitionJournal::new(
-            connect_store::register_runtime_journal_writer,
-            |c, k| connect_store::conversation_id_in(c, k).map_err(|_| durable::Error::Storage),
-            |c, entries| {
-                connect_store::append_runtime_journal_in(c, entries)
-                    .map_err(|_| durable::Error::Storage)
-            },
-            connect_store::RuntimeJournalEntry::bound_bytes,
-        )),
+        transition_journal: Some(
+            store
+                .session_capacity(connect_store::runtime_transition_journal())
+                .unwrap(),
+        ),
         ..Default::default()
     };
     let open = || {

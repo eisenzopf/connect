@@ -6,9 +6,10 @@ use super::Refusal;
 use crate::ids::OriginalId;
 use std::collections::{HashMap, VecDeque};
 
-pub(super) struct Originals<A = ()> {
-    applied: HashMap<OriginalId, (Box<str>, u64, A)>,
-    order: VecDeque<OriginalId>,
+#[derive(Clone)]
+pub(super) struct Originals<A = (), K = OriginalId> {
+    applied: HashMap<K, (Box<str>, u64, A)>,
+    order: VecDeque<K>,
     capacity: usize,
 }
 
@@ -22,7 +23,7 @@ impl Originals {
     }
 }
 
-impl<A> Originals<A> {
+impl<A, K: Eq + std::hash::Hash + Clone> Originals<A, K> {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             applied: HashMap::new(),
@@ -34,7 +35,7 @@ impl<A> Originals<A> {
     /// Validate current authority before disclosing a saved revision or a conflict.
     pub(super) fn check_with(
         &self,
-        id: &OriginalId,
+        id: &K,
         digest: &str,
         authorize: impl FnOnce(&A) -> Result<(), Refusal>,
     ) -> Result<Option<u64>, Refusal> {
@@ -48,7 +49,7 @@ impl<A> Originals<A> {
         Ok(Some(*revision))
     }
 
-    pub(super) fn record_with(&mut self, id: &OriginalId, digest: &str, revision: u64, scope: A) {
+    pub(super) fn record_with(&mut self, id: &K, digest: &str, revision: u64, scope: A) {
         if self
             .applied
             .insert(id.clone(), (digest.into(), revision, scope))

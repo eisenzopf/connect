@@ -180,7 +180,7 @@ pub(crate) fn revalidate(
     actor: &Actor,
     now: i64,
 ) -> Result<Option<UserAuthorization>> {
-    let row = crate::authority_facts::read(c, "delegation", &[&actor.credential_id], || {
+    let row = {
         // Source must be ordinary; a successor cannot manufacture a consent chain.
         c.prepare_cached("SELECT d.issuer_credential_id,d.user_identity_id,d.intent_json,EXISTS(SELECT 1 FROM user_delegations s WHERE s.credential_id=d.issuer_credential_id) FROM user_delegations d WHERE d.credential_id=?1")
             .and_then(|mut statement| {
@@ -191,7 +191,7 @@ pub(crate) fn revalidate(
                     .optional()
             })
             .map_err(|_| Error::storage())
-    })?;
+    }?;
     let Some((issuer, user_id, intent, issuer_delegated)): Option<(String, String, String, bool)> =
         row
     else {

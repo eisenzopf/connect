@@ -1,97 +1,76 @@
-//! The Session worker ignores unrelated commits while no legacy work is
-//! outstanding. The lease clock still repairs a dropped or delayed notice.
-use connect_store::{Store, StoreChange, StoreChangeSignal};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+//! Only a live deadline can wake a quiet recovery worker. A failed scan
+//! also listens for a commit or an authority guard release.
+use tokio::time::Instant;
 
 #[derive(Default)]
-struct Changes(AtomicBool);
-
-impl StoreChangeSignal for Changes {
-    fn changed(&self, change: &StoreChange) {
-        if matches!(change, StoreChange::NativeStreamWork) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
-}
-
 pub(super) struct Schedule {
-    inserts: Option<Arc<Changes>>,
-    busy: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Work {
-    Reconcile,
-    CheckIdle,
+    due: Option<Instant>,
+    pub(super) failed: bool,
 }
 
 impl Schedule {
-    pub(super) fn listen(store: &Store) -> Self {
-        let changes = Arc::new(Changes::default());
-        let signal: Arc<dyn StoreChangeSignal> = changes.clone();
-        Self {
-            inserts: store
-                .register_store_changes(&signal)
-                .is_ok()
-                .then_some(changes),
-            busy: true,
-        }
+    pub(super) fn observed(
+        began: i64,
+        deadline: connect_protocol::Result<Option<i64>>,
+        failed: bool,
+    ) -> Self {
+        // An already expired deadline cannot advance this turn. A commit
+        // or the release of a blocking authority guard can. The cursor
+        // retains changes made while processing a full page of expired work.
+        let (deadline, failed) = match deadline {
+            Ok(Some(due)) if due <= began => (None, failed),
+            Ok(due) => (due, failed),
+            Err(_) => (None, true),
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self::at(deadline, failed, now)
     }
 
-    /// Consume hints before reading. A commit during a scan remains pending.
-    pub(super) fn next(&self, retry: bool, commit: bool, clock: bool) -> Option<Work> {
-        let inserted = self
-            .inserts
-            .as_ref()
-            .map_or(commit, |c| c.0.swap(false, Ordering::AcqRel));
-        if inserted || retry || (self.busy && (commit || clock)) {
-            Some(Work::Reconcile)
-        } else {
-            clock.then_some(Work::CheckIdle)
-        }
+    fn at(deadline: Option<i64>, failed: bool, now: std::time::Duration) -> Self {
+        let due = deadline.and_then(|second| {
+            let remaining =
+                std::time::Duration::from_secs(second.max(0) as u64).saturating_sub(now);
+            Instant::now().checked_add(remaining)
+        });
+        Self { due, failed }
     }
 
-    pub(super) fn observed(&mut self, busy: bool) {
-        self.busy = busy;
+    pub(super) async fn deadline(&self) {
+        match self.due {
+            Some(due) => tokio::time::sleep_until(due).await,
+            None => std::future::pending().await,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
-    #[test]
-    fn unrelated_commits_do_not_restart_legacy_work_and_missed_hints_still_recover() {
-        let changes = Arc::new(Changes::default());
-        let mut schedule = Schedule {
-            inserts: Some(changes.clone()),
-            busy: true,
-        };
-        assert_eq!(schedule.next(true, false, false), Some(Work::Reconcile));
-        schedule.observed(false);
-        changes.changed(&StoreChange::RecordWork);
-        for _ in 0..1000 {
-            assert_eq!(schedule.next(false, true, false), None);
+    #[tokio::test(start_paused = true)]
+    async fn idle_and_failed_scans_have_no_tick_and_live_work_wakes_at_its_own_second() {
+        let observed = Duration::from_millis(70_750);
+        let idle = Schedule::at(None, false, observed);
+        let stale = Schedule::observed(70, Ok(Some(68)), false);
+        assert!(!stale.failed && stale.due.is_none());
+        let fault = Schedule::observed(70, Ok(Some(68)), true);
+        let lookup_failure = Schedule::observed(70, Err(connect_protocol::Error::storage()), false);
+        assert!(fault.failed && lookup_failure.failed);
+        assert!(lookup_failure.due.is_none());
+        let active = Schedule::at(Some(115), false, observed);
+        let start = Instant::now();
+        tokio::select! {
+            biased;
+            _ = idle.deadline() => panic!("idle clock"),
+            _ = fault.deadline() => panic!("retrying an expired lease"),
+            _ = active.deadline() => {}
         }
-        assert_eq!(schedule.next(false, false, true), Some(Work::CheckIdle));
-        changes.changed(&StoreChange::NativeStreamWork);
-        changes.changed(&StoreChange::NativeStreamWork);
-        assert_eq!(schedule.next(false, false, false), Some(Work::Reconcile));
-        assert_eq!(schedule.next(false, false, false), None);
-        // A new insert between the SQL observation and settlement cannot
-        // be lost when the earlier scan reports an empty queue.
-        changes.changed(&StoreChange::NativeStreamWork);
-        schedule.observed(false);
-        assert_eq!(schedule.next(false, false, false), Some(Work::Reconcile));
-        schedule.observed(true);
-        assert_eq!(schedule.next(false, true, false), Some(Work::Reconcile));
-        assert_eq!(schedule.next(false, false, true), Some(Work::Reconcile));
-        schedule.observed(false);
-        assert_eq!(schedule.next(true, false, false), Some(Work::Reconcile));
-        schedule.inserts = None;
-        assert_eq!(schedule.next(false, true, false), Some(Work::Reconcile));
+        assert_eq!(start.elapsed(), Duration::from_millis(44_250));
+        let overdue = Schedule::at(Some(69), false, observed);
+        overdue.deadline().await;
+        assert_eq!(start.elapsed(), Duration::from_millis(44_250));
     }
 }

@@ -21,10 +21,7 @@ impl JournalWriter for NoJournal {
     ) -> durable::Result<()> {
         Ok(())
     }
-    fn unit(
-        &self,
-        _rows: usize,
-    ) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
         Ok(None)
     }
     fn conversation_in(
@@ -249,8 +246,8 @@ impl JournalWriter for ExitBeforeCommit {
         self.0.append_in(tx, entries)?;
         std::process::exit(EXIT_BEFORE_COMMIT)
     }
-    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
-        self.0.unit(rows)
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.0.unit()
     }
     fn conversation_in(
         &self,
@@ -582,7 +579,9 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
         session_id: "ses".to_owned(),
         connection_id: Some("conn-1".to_owned()),
         expected_revision: Some(7),
-        authority: Some(durable::OperationAuthority::Replacement(world.replacement_authority("conn-1"))),
+        authority: Some(durable::OperationAuthority::Replacement(
+            world.replacement_authority("conn-1"),
+        )),
     };
     // Persist a mis-bound operation directly. The principal belongs to
     // tenant 1. This recovered row bears tenant 2 with the same principal

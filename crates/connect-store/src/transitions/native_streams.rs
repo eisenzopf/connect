@@ -719,13 +719,26 @@ impl Store {
     /// Bounded metadata recovery only. A started command stays unknown until
     /// attributed local engine evidence settles it; it is never resubmitted.
     pub fn recover_native_streams(&self, limit: u32) -> Result<u32> {
+        self.recover_native_streams_waiting(limit, &mut crate::NativeRecoveryWait::default())
+    }
+
+    /// Preserve the release edge when the coordinator outwaits its bounded
+    /// admission budget. Subsequent attempts still acquire all scopes afresh.
+    pub fn recover_native_streams_waiting(
+        &self,
+        limit: u32,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<u32> {
+        *wake = crate::NativeRecoveryWait::default();
         if !(1..=256).contains(&limit) {
             return Err(invalid());
         }
         let owner = self.require_runtime_owner()?;
         let (ids, scopes) = {
             let c = self.connection()?;
-            let mut statement=c.prepare("SELECT o.record_id FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id WHERE o.state NOT IN ('completed','cancelled','failed','unknown') AND (o.expires_at<=?1 OR (n.effect_started=1 AND (n.attempt_runtime IS NOT ?2 OR o.lease_expires_at IS NULL OR o.lease_expires_at<=?1))) ORDER BY o.created_at,o.record_id LIMIT ?3").map_err(|_|Error::storage())?;
+            let mut statement = c
+                .prepare(super::native_recovery::STREAMS)
+                .map_err(|_| Error::storage())?;
             let ids = statement
                 .query_map(params![crate::now(), self.runtime_epoch(), limit], |r| {
                     r.get::<_, String>(0)
@@ -740,17 +753,14 @@ impl Store {
             (ids, scopes)
         };
         // No candidates means no authority scopes or SQL writes to recover.
-        // A later periodic scan still selects work queued after this read.
+        // The work cursor retains changes committed after this read.
         if ids.is_empty() {
             if !owner.current() {
                 return Err(Error::forbidden());
             }
             return Ok(0);
         }
-        let held = self.acquire_authority(
-            &scopes,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-        )?;
+        let held = wake.acquire(self, &scopes)?;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)

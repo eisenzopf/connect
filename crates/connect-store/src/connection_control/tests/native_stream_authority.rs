@@ -1578,11 +1578,22 @@ fn empty_native_recovery_skips_external_writer_then_recovers_later_original_atte
     let held = writer
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
+    let mut release = crate::NativeRecoveryWait::default();
     assert!(
-        f.store.recover_native_streams(1).is_err(),
+        f.store
+            .recover_native_streams_waiting(1, &mut release)
+            .is_err(),
         "Candidates still require the write transaction"
     );
     held.rollback().unwrap();
+    assert!(
+        std::future::Future::poll(
+            std::pin::pin!(release.released()).as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+        )
+        .is_pending(),
+        "a guard dropped after a SQL failure must not wake the same scan"
+    );
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 1);
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 0);
     let recovered = operation(&f);
@@ -1603,6 +1614,78 @@ fn empty_native_recovery_skips_external_writer_then_recovers_later_original_atte
         .begin_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn expired_native_stream_resumes_on_read_guard_release_without_another_commit() {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    let (f, request, _) = parent(true, true);
+    let proof = admit(&f, &request).unwrap();
+    f.store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, _) = f
+        .store
+        .begin_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    drop(proof);
+    f.change_fixture()
+        .execute(
+            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
+            params![lease.record_id(), crate::now() - 1],
+        )
+        .unwrap();
+    let reader = f
+        .store
+        .try_acquire_authority(&[crate::AuthorityScope::conversation(
+            &f.cid,
+            crate::AuthorityMode::Read,
+        )
+        .unwrap()])
+        .unwrap();
+    let mut work = f.store.native_work_cursor().unwrap();
+    work.begin_scan();
+    let mut release = crate::NativeRecoveryWait::default();
+    assert_eq!(
+        f.store
+            .recover_native_streams_waiting(1, &mut release)
+            .unwrap_err()
+            .code,
+        "authority-busy"
+    );
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(std::pin::pin!(release.released())
+        .as_mut()
+        .poll(&mut cx)
+        .is_pending());
+    // The waiter lost a select race. Release before its replacement polls.
+    drop(reader);
+    assert!(!work.pending(), "there was no native work commit");
+    assert!(std::pin::pin!(release.released())
+        .as_mut()
+        .poll(&mut cx)
+        .is_ready());
+    assert!(std::pin::pin!(release.released())
+        .as_mut()
+        .poll(&mut cx)
+        .is_pending());
+    assert_eq!(
+        f.store
+            .recover_native_streams_waiting(1, &mut release)
+            .unwrap(),
+        1
+    );
+    assert_eq!(operation(&f).effects[0].id, lease.effect_id());
+    assert!(std::pin::pin!(release.released())
+        .as_mut()
+        .poll(&mut cx)
+        .is_pending());
+    assert_eq!(f.store.recover_native_streams(1).unwrap(), 0);
 }
 
 #[test]

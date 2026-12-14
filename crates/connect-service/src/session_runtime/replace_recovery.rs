@@ -21,6 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 /// What recovery did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recovered {
+    pub(crate) membership: Arc<super::membership_journal::Catalog>,
     /// These remain fenced even on a later boot with no new close-outs.
     pub(crate) unresolved_ends: Arc<super::ending::UnresolvedEnds>,
     /// Operations closed: Failed `interrupted`, Failed `expired` or Unknown.
@@ -114,7 +115,7 @@ async fn recover_with_cost(
     let current_epoch = durable.owner_epoch();
     let current = current_epoch.to_string();
     let ids = durable.ids().clone();
-    let mut unit = journal.unit(0).map_err(|_| durable::Error::Storage)?;
+    let unit = journal.unit().map_err(|_| durable::Error::Storage)?;
     durable
         .write(move |tx| {
             let (operations, effects) = {
@@ -230,9 +231,6 @@ async fn recover_with_cost(
             // job. Keep the Store change guard in the job until COMMIT,
             // including when the original caller stops awaiting the result.
             closeouts::append(tx, journal.as_ref(), &ids, &closed)?;
-            if let Some(unit) = unit.as_mut() {
-                unit.appended(closed.len());
-            }
             let mut closed_effects = 0;
             for decision in &plan.effects {
                 if decision.to != recovery::EffectClose::Unknown
@@ -251,6 +249,7 @@ async fn recover_with_cost(
             }
             Ok((
                 Recovered {
+                    membership: Default::default(),
                     unresolved_ends: Arc::new(unresolved_ends),
                     closed,
                     effects: closed_effects,

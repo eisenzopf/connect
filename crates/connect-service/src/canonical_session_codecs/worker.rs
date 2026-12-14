@@ -3,16 +3,8 @@
 use super::*;
 mod schedule;
 use crate::runtime_retention::{spawn_blocking, Kind};
-use schedule::{Schedule, Work};
+use schedule::Schedule;
 use std::collections::HashMap;
-
-async fn retirement_hint(store: &Store, retry: bool) {
-    if retry {
-        // A busy slot or concurrent custodian can delay the exact close.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    store.packet_observers_retiring().await;
-}
 
 struct Installed(Arc<Store>);
 impl Drop for Installed {
@@ -20,20 +12,24 @@ impl Drop for Installed {
         self.0.uninstall_session_codec_coordinator();
     }
 }
-pub(super) async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: CancellationToken) {
+pub(super) async fn run(
+    runtime: Weak<Runtime>,
+    store: Arc<Store>,
+    stop: CancellationToken,
+    mut work: connect_store::NativeWorkCursor,
+) {
     let _installed = Installed(store.clone());
     let mut jobs = tokio::task::JoinSet::new();
     let mut active = HashMap::new();
-    let mut interval = tokio::time::interval(Duration::from_millis(100));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut retirement = std::pin::pin!(retirement_hint(&store, false));
-    let mut schedule = Schedule::listen(&store);
-    let mut recovery = tokio::time::Instant::now();
-    let Some(mut commits) = runtime.upgrade().map(|host| host.media.commits()) else {
+    let mut retirement = std::pin::pin!(store.packet_observers_retiring());
+    let mut schedule = Schedule::default();
+    let mut recovery = connect_store::NativeRecoveryWait::default();
+    let Some((completed, mut commits)) = runtime
+        .upgrade()
+        .map(|host| (host.control_completions(), host.media.commits()))
+    else {
         return;
     };
-    // Startup and a failed read require a scan even without a commit.
-    let mut again = true;
     loop {
         tokio::select! { biased;
             _ = stop.cancelled() => break,
@@ -49,51 +45,84 @@ pub(super) async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: Cancell
                         }
                     };
                     active.remove(&id);
-                    again = true;
                 }
+                // The released execution slot can now take queued work.
+            }
+            _ = completed.notified() => {
+                let Some(host) = runtime.upgrade() else { break };
+                if !host.reap_control_polls() {
+                    let result = spawn_blocking(Kind::CodecScan, move || host.finish_control_reap()).await;
+                    if result.is_err() {
+                        if let Some(host) = runtime.upgrade() {
+                            host.retirement_failed.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                }
+                continue;
             }
             _ = &mut retirement => {
                 let db = store.clone();
                 let result = spawn_blocking(Kind::CodecScan, move || {
-                    db.reap_idle_packet_observers()
+                    db.finish_retiring_packet_observers()
                 }).await;
-                retirement.set(retirement_hint(&store, !matches!(result, Ok(Ok(true)))));
-            }
-            _ = interval.tick() => {
-                let Some(host) = runtime.upgrade() else { break };
-                host.reap_control_polls();
-                drop(host);
-                let recover = recovery.elapsed() >= Duration::from_secs(1);
-                if recover { recovery = tokio::time::Instant::now(); }
-                // Finishing the last idle control is bounded housekeeping.
-                // It must never start a SQL reader or enqueue a blocking job.
-                let Some(work) = schedule.next(again, commits.due(), recover) else { continue };
-                let db = store.clone();
-                again = true;
-                let scan = spawn_blocking(Kind::CodecScan, move || {
-                    if work == Work::CheckIdle && !db.native_media_work_pending()? {
-                        return connect_protocol::Result::Ok((Vec::new(), false));
+                if !matches!(result, Ok(Ok(()))) {
+                    if let Some(host) = runtime.upgrade() {
+                        host.retirement_failed.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    if recover { db.recover_native_streams(64)?; }
-                    let limit = db.limits().connections.min(64);
-                    let processed = db.reconcile_session_codec_jobs(limit)?;
-                    let targets = db.pending_session_codec_targets(db.limits().connections.min(32))?;
-                    let busy = !targets.is_empty() || processed >= limit || db.native_media_work_pending()?;
-                    Ok((targets, busy))
-                }).await;
-                let Ok(Ok((targets, busy))) = scan else { continue };
-                schedule.observed(busy || !active.is_empty());
-                // Running jobs own their individual probes. Fresh commits,
-                // available capacity after join and expiry drive further reads.
-                again = false;
-                for target in targets {
-                    if active.len() >= 16 { break; }
-                    let key = (target.batch_record_id.clone(), target.connection_id.clone());
-                    if active.values().any(|v| v == &key) { continue; }
-                    let job = jobs.spawn(execute(runtime.clone(), store.clone(), stop.child_token(), target));
-                    active.insert(job.id(), key);
+                    break;
                 }
+                retirement.set(store.packet_observers_retiring());
+                continue;
             }
+            _ = work.changed() => {}
+            _ = schedule.deadline() => {}
+            _ = recovery.released(), if schedule.failed => {}
+            _ = commits.committed(), if schedule.failed => {}
+        }
+        // Observe before the first read. A later commit, even during a
+        // failed scan, cannot be consumed by the snapshot we just took.
+        work.begin_scan();
+        commits.arm();
+        let db = store.clone();
+        let result = spawn_blocking(Kind::CodecScan, move || {
+            let began = chrono::Utc::now().timestamp();
+            let mut blocked = connect_store::NativeRecoveryWait::default();
+            let result = scan(&db, &mut blocked);
+            (began, result, db.next_native_recovery_deadline(), blocked)
+        })
+        .await;
+        let Ok((began, result, deadline, blocked)) = result else {
+            if let Some(host) = runtime.upgrade() {
+                host.retirement_failed
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            break;
+        };
+        recovery = blocked;
+        schedule = Schedule::observed(began, deadline, result.is_err());
+        let Ok(targets) = result else {
+            continue;
+        };
+        for target in targets {
+            // Only reconciliation can close an expired target. An already
+            // expired task would complete immediately and rearm itself.
+            if target.expires_at <= chrono::Utc::now().timestamp() {
+                continue;
+            }
+            if active.len() >= 16 {
+                break;
+            }
+            let key = (target.batch_record_id.clone(), target.connection_id.clone());
+            if active.values().any(|v| v == &key) {
+                continue;
+            }
+            let job = jobs.spawn(execute(
+                runtime.clone(),
+                store.clone(),
+                stop.child_token(),
+                target,
+            ));
+            active.insert(job.id(), key);
         }
     }
     // Stop each original execution, then join its pending admission and captured
@@ -108,4 +137,14 @@ pub(super) async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: Cancell
             }
         }
     }
+}
+
+fn scan(
+    store: &Store,
+    blocked: &mut connect_store::NativeRecoveryWait,
+) -> connect_protocol::Result<Vec<SessionCodecTarget>> {
+    store.recover_native_streams_waiting(64, blocked)?;
+    let limit = store.limits().connections.min(64);
+    store.reconcile_session_codec_jobs_waiting(limit, blocked)?;
+    store.pending_session_codec_targets(limit.min(32))
 }

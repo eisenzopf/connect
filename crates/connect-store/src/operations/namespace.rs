@@ -11,17 +11,15 @@ use rusqlite::{Connection, Params};
 fn shared(c: &Connection) -> Result<bool> {
     let absent = |e: &rusqlite::Error, expected: &str| matches!(e, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg == expected);
     let mut standalone = false;
-    let present = crate::authority_facts::schema_checked(c, "operation-namespace", || {
-        match c.prepare("SELECT 1 FROM main.durable_operations") {
-            Ok(_) => true,
-            Err(e) => {
-                standalone = absent(&e, "no such table: main.durable_operations")
-                    && c.prepare("SELECT 1 FROM main.durable_schema")
-                        .is_err_and(|e| absent(&e, "no such table: main.durable_schema"));
-                false
-            }
+    let present = match c.prepare_cached("SELECT 1 FROM main.durable_operations") {
+        Ok(_) => true,
+        Err(e) => {
+            standalone = absent(&e, "no such table: main.durable_operations")
+                && c.prepare("SELECT 1 FROM main.durable_schema")
+                    .is_err_and(|e| absent(&e, "no such table: main.durable_schema"));
+            false
         }
-    });
+    };
     if !present && !standalone {
         return Err(Error::storage());
     }

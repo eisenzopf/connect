@@ -65,7 +65,10 @@ pub fn fixture_before_invitations(db: &rusqlite::Connection) {
 
 pub fn fixture_before_media_reservation(db: &rusqlite::Connection) {
     db.execute_batch(
-        "DELETE FROM durable_schema WHERE version=12;
+        "DELETE FROM durable_schema WHERE version=13;
+         DROP TABLE durable_journal_deliveries;
+         DROP TABLE durable_journal_facts;
+         DELETE FROM durable_schema WHERE version=12;
          ALTER TABLE durable_operations RENAME COLUMN media_reservation TO video_reservation;",
     )
     .expect("build v11 fixture");

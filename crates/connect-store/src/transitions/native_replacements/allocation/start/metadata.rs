@@ -1,10 +1,7 @@
-//! Positive SQL facts only; every read still owns fresh current authority.
+//! One invocation owns each capture. Retain only the original provenance.
 use super::*;
 use crate::peer_authority::NativeReplacementPacketFacts;
-use std::any::Any;
-use std::sync::{Mutex, Weak};
-type Memo = Arc<dyn Any + Send + Sync>;
-const SCENE_KEYS: usize = 4;
+use std::sync::Weak;
 #[derive(Clone)]
 struct MediaFacts {
     source: NativeReplacementPacketFacts,
@@ -16,26 +13,23 @@ struct SceneFacts {
     reads: crate::peer_authority::SceneFacts,
     audience: std::collections::BTreeMap<String, audience::Origin>,
 }
-struct SceneMemo {
-    sources: Vec<Weak<crate::NativeMediaOrigin>>,
-    packet_source: Option<usize>,
-    memo: Memo,
-}
 pub(super) struct Metadata {
     // Exact immutable original provenance identity, not just its Connection ID.
     // Weak keys never pin the provenance or any physical/resource owner.
     root: Weak<NativeReplacementStarted>,
-    unary: Memo,
-    receiver_epoch: Memo,
-    scenes: Mutex<Vec<SceneMemo>>,
+    #[cfg(test)]
+    derivations: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    scene_checks: std::sync::atomic::AtomicU64,
 }
 impl Metadata {
     pub(super) fn new(root: &Arc<NativeReplacementStarted>) -> Self {
         Self {
             root: Arc::downgrade(root),
-            unary: Store::new_packet_projection_metadata::<(MediaFacts, i64)>(),
-            receiver_epoch: Store::new_packet_projection_metadata::<(MediaFacts, i64)>(),
-            scenes: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            derivations: Default::default(),
+            #[cfg(test)]
+            scene_checks: Default::default(),
         }
     }
     fn require(
@@ -61,58 +55,6 @@ impl Metadata {
             .selection
             .require_native_packet_runtime(store, checked)
     }
-    fn scene(
-        &self,
-        sources: &[Arc<crate::NativeMediaOrigin>],
-        packet_source: Option<usize>,
-    ) -> Result<Memo> {
-        let mut entries = self
-            .scenes
-            .try_lock()
-            .map_err(|_| Error::new("authority-busy", "Current replacement metadata is busy"))?;
-        let mut retired = Vec::new();
-        let mut index = 0;
-        while index < entries.len() {
-            if entries[index]
-                .sources
-                .iter()
-                .any(|source| source.strong_count() == 0)
-            {
-                retired.push(entries.remove(index));
-            } else {
-                index += 1;
-            }
-        }
-        let found = entries
-            .iter()
-            .find(|entry| {
-                entry.packet_source == packet_source
-                    && entry.sources.len() == sources.len()
-                    && entry
-                        .sources
-                        .iter()
-                        .zip(sources)
-                        .all(|(old, current)| old.ptr_eq(&Arc::downgrade(current)))
-            })
-            .map(|entry| entry.memo.clone());
-        let result = if let Some(found) = found {
-            found
-        } else {
-            let memo = Store::new_packet_projection_metadata::<(SceneFacts, i64)>();
-            if entries.len() == SCENE_KEYS {
-                retired.push(entries.remove(0));
-            }
-            entries.push(SceneMemo {
-                sources: sources.iter().map(Arc::downgrade).collect(),
-                packet_source,
-                memo: memo.clone(),
-            });
-            memo
-        };
-        drop(entries);
-        drop(retired);
-        Ok(result)
-    }
 }
 fn capture_media(
     store: &Store,
@@ -120,6 +62,11 @@ fn capture_media(
     origin: &NativeReplacementMediaOrigin,
     receiver: bool,
 ) -> Result<(MediaFacts, Vec<AuthorityScope>, i64)> {
+    #[cfg(test)]
+    origin
+        .metadata
+        .derivations
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let start = &origin.started.attempt;
     let selection = &start.allocated.attempt.prepared.selection;
     let source = selection.native_packet_facts(store, c)?;
@@ -174,16 +121,9 @@ pub(super) fn media(
 ) -> Result<NativeReplacementMediaRead> {
     let checked = store.checked_runtime_owner()?;
     origin.metadata.require(store, origin, &checked)?;
-    let memo = if receiver {
-        &origin.metadata.receiver_epoch
-    } else {
-        &origin.metadata.unary
-    };
-    let read = store.try_memoized_current_packet_projection(
-        memo.as_ref(),
+    let read = store.try_current_packet_projection(
         |c| capture_media(store, c, origin, receiver),
         |_, facts, held, expiry| media_read(store, origin, facts, held, expiry, &checked),
-        None,
     )?;
     checked.revalidate()?;
     origin.metadata.require(store, origin, &checked)?;
@@ -222,20 +162,19 @@ fn scene_with_final_hook(
     for source in sources {
         source.require_checked_runtime(store, &checked)?;
     }
-    let packet_source = match custody {
-        Some((_, _, packet)) => Some(
-            sources
-                .iter()
-                .position(|source| std::ptr::eq(source.as_ref(), packet))
-                .ok_or_else(Error::forbidden)?,
-        ),
-        None => None,
-    };
-    let memo = origin.metadata.scene(sources, packet_source)?;
+    if let Some((_, _, packet)) = custody {
+        if !sources
+            .iter()
+            .any(|source| std::ptr::eq(source.as_ref(), packet))
+        {
+            return Err(Error::forbidden());
+        }
+    }
     let prepared = &origin.started.attempt.allocated.attempt.prepared;
-    let read = store.try_memoized_current_packet_projection(
-        memo.as_ref(),
+    let read = store.current_packet_projection_with_custody(
         |c| {
+            #[cfg(test)]
+            let before = checked.owner(store)?.physical_check_count_for_test();
             let (media, mut scopes, expiry) = capture_media(store, c, origin, false)?;
             let context = media.source.context();
             let original_ids = [
@@ -259,6 +198,11 @@ fn scene_with_final_hook(
                 origin.started.attempt.request.credentials.last().ok_or_else(Error::forbidden)?,
             )?;
             let audience = audience::origins(store, c, sources, &media.target, &prepared.record)?;
+            #[cfg(test)]
+            origin.metadata.scene_checks.fetch_add(
+                checked.owner(store)?.physical_check_count_for_test() - before,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let facts = SceneFacts { media, reads, audience };
             let expiry = expiry.min(scene_expiry).min(reservation_expiry);
             Ok((facts, AuthorityScope::merged(&scopes)?, expiry))
@@ -291,27 +235,15 @@ fn scene_with_final_hook(
 }
 #[cfg(test)]
 impl NativeReplacementMediaOrigin {
-    // Counts describe currently retained metadata. Eviction/prune may remove
-    // historical counters; compare stable-key calls, not cumulative lifetimes.
-    pub(crate) fn packet_memo_counts_for_test(&self) -> [u64; 3] {
-        let mut counts = [0; 3];
-        for memo in [&self.metadata.unary, &self.metadata.receiver_epoch] {
-            let values = Store::packet_projection_memo_counts_for_test::<MediaFacts>(memo.as_ref());
-            for (sum, value) in counts.iter_mut().zip(values) {
-                *sum += value;
-            }
-        }
-        for scene in self.metadata.scenes.lock().unwrap().iter() {
-            let values =
-                Store::packet_projection_memo_counts_for_test::<SceneFacts>(scene.memo.as_ref());
-            for (sum, value) in counts.iter_mut().zip(values) {
-                *sum += value;
-            }
-        }
-        counts
+    pub(crate) fn scene_derivation_checks_for_test(&self) -> u64 {
+        self.metadata
+            .scene_checks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
-    pub(crate) fn packet_scene_memo_keys_for_test(&self) -> usize {
-        self.metadata.scenes.lock().unwrap().len()
+    pub(crate) fn packet_derivations_for_test(&self) -> u64 {
+        self.metadata
+            .derivations
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

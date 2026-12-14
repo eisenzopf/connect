@@ -1,6 +1,6 @@
 //! One current conversation model for canonical dispatch and ordinary facades.
 use crate::{
-    conversations::{authorized_conversation, capacity, insert_event},
+    conversations::{authorized_conversation, capacity, insert_events},
     identity::actor_from_connection,
     Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, PeerOperationClaim,
     Store,
@@ -213,13 +213,22 @@ pub(crate) fn create(
             .authority_writer_boundary
             .schedule_idle(id, opened_at.saturating_add(idle))?;
     }
-    for p in request.initial_participants {
+    for p in &request.initial_participants {
         if !resources.contains(&p.identity_id) {
             return Err(Error::forbidden());
         }
         c.execute("INSERT INTO participants(conversation_id,identity_id,tenant_id,kind,role) SELECT ?1,id,tenant_id,kind,?3 FROM identities WHERE id=?2",params![id,p.identity_id,p.role]).map_err(|_|Error::storage())?;
-        insert_event(c, &p.identity_id, id, "conversation_created", None)?;
     }
+    insert_events(
+        c,
+        request
+            .initial_participants
+            .iter()
+            .map(|p| p.identity_id.as_str()),
+        id,
+        "conversation_created",
+        None,
+    )?;
     view(c, actor, id)
 }
 pub(crate) fn close(
@@ -267,9 +276,13 @@ pub(crate) fn close(
         ],
     )
     .map_err(|_| Error::storage())?;
-    for id in recipients {
-        insert_event(c, &id, cid, "conversation_closed", None)?;
-    }
+    insert_events(
+        c,
+        recipients.iter().map(String::as_str),
+        cid,
+        "conversation_closed",
+        None,
+    )?;
     view(c, actor, cid)
 }
 #[derive(Serialize, Deserialize)]

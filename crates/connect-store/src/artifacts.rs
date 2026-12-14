@@ -4,7 +4,7 @@ mod retention;
 pub(crate) mod verification;
 pub(crate) use read::get_chunk;
 
-use crate::{conversations::capacity, conversations::insert_artifact_event, now, Actor, Store};
+use crate::{conversations::capacity, conversations::insert_artifact_events, now, Actor, Store};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use connect_protocol::{Artifact, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -268,10 +268,7 @@ pub(crate) fn metadata(
 }
 
 fn emit(c: &Connection, recipients: &[String], artifact: &Artifact, kind: &str) -> Result<()> {
-    for recipient in recipients {
-        insert_artifact_event(c, recipient, artifact, kind)?;
-    }
-    Ok(())
+    insert_artifact_events(c, recipients, artifact, kind)
 }
 fn invalid(message: &str) -> Error {
     Error::new("invalid-request", message)

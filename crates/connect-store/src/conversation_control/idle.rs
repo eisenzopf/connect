@@ -102,9 +102,13 @@ impl Store {
             [cid],
         )
         .map_err(|_| Error::storage())?;
-        for id in ids {
-            insert_event(&tx, &id, cid, "conversation_closed", None)?;
-        }
+        insert_events(
+            &tx,
+            ids.iter().map(String::as_str),
+            cid,
+            "conversation_closed",
+            None,
+        )?;
         self.require_runtime_owner()?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(IdleDecision::Closed)

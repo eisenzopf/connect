@@ -687,7 +687,8 @@ async fn rebuilding_the_counters_at_open_does_not_grow_with_the_rows() {
         );
         costs.push(cost);
     }
-    // One bound, ledger or catalog read per table, the same at any size.
+    // Two independent provisioning key bounds share a statement. The
+    // Session fact frontier, ledgers and catalog remain constant in size.
     assert_eq!(costs[0].statements, costs[1].statements, "{costs:?}");
     assert_eq!(costs[0].statements, 9, "{costs:?}");
     // A scan would grow 40-fold; b-tree edge reads grow by at most a level.
@@ -925,9 +926,9 @@ async fn closing_a_period_costs_the_same_at_any_period_size() {
         );
         costs.push(report.cost);
     }
-    // 3 totals rows, the catalog UPDATE, the next period's two tables and
-    // index, and its catalog row.
-    assert_eq!(costs[0].data_statements(), 8, "{costs:?}");
+    // 3 totals rows, the catalog UPDATE, the next period's two tables
+    // (with the index created inline), and its catalog row.
+    assert_eq!(costs[0].data_statements(), 7, "{costs:?}");
     assert_eq!(costs[0].data_statements(), costs[1].data_statements());
     // A scan of the period would grow 100-fold.
     assert!(costs[1].vm_steps <= costs[0].vm_steps + 20, "{costs:?}");

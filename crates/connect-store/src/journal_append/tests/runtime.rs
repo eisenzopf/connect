@@ -200,8 +200,8 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
     c.trace(Some(count_inserts));
     let address = |i: usize| &members[i.saturating_sub(1)];
     let before = crate::now();
-    let _unit = f.store.runtime_journal_unit(0).unwrap();
-    for n in [1, 2, 8, 128, 256, 257] {
+    let _unit = f.store.runtime_journal_unit().unwrap();
+    for n in [1, 2, 8, 128, 129, 256, 257] {
         let (baseline, runtime): (Vec<_>, Vec<_>) = (0..n)
             .map(|i| {
                 let item = event(&f, address(i), i);
@@ -209,22 +209,14 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
             })
             .unzip();
         let derived = statement(true);
-        let shapes: std::collections::BTreeSet<_> = runtime
-            .chunks(JOURNAL_WRITE_BATCH)
-            .map(|batch| bound::statement(batch.len()).unwrap())
-            .collect();
-        let sampled = |c: &Connection| {
-            shapes
-                .iter()
-                .map(|sql| costs(c, sql))
-                .fold((0, 0), |(a, b), (r, s)| (a + r, b + s))
-        };
+        let bound = bound::statement(n).unwrap();
+        let sampled = |c: &Connection| costs(c, &bound);
         let _ = costs(&c, &derived);
         let _ = sampled(&c);
         let tx = c.transaction().unwrap();
         INSERTS.set(0);
         assert_eq!(write(&tx, &baseline, true).unwrap(), n);
-        assert_eq!(INSERTS.get(), n.div_ceil(JOURNAL_WRITE_BATCH));
+        assert_eq!(INSERTS.get(), 1);
         let old = costs(&tx, &derived);
         let original = read(&tx, before);
         assert_eq!(original.len(), n);
@@ -240,13 +232,55 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
         // SQLITE_STMTSTATUS_RUN also includes trigger programs. Measure
         // top-level INSERTs by trace and check the full run count separately.
         assert_eq!(old.0, new.0);
-        assert_eq!(INSERTS.get(), n.div_ceil(JOURNAL_WRITE_BATCH));
+        assert_eq!(INSERTS.get(), 1);
         assert!(new.1 > 0 && new.1 < old.1);
         assert_eq!(read(&tx, before), original);
+        INSERTS.set(0);
         assert_eq!(append_runtime_journal_in(&tx, &runtime).unwrap(), 0);
+        assert_eq!(INSERTS.get(), 1);
         assert_eq!(read(&tx, before), original);
         tx.rollback().unwrap();
         assert!(read(&c, before).is_empty());
+    }
+    // Exercise the packed path with complete rows and the JSON-derived
+    // path with an unresolved operation address, including exact replay.
+    for complete in [true, false] {
+        let batch: Vec<_> = (0..4096).map(|i| {
+            RuntimeJournalEntry::operation(
+                format!("bound-packed-{i}"),
+                f.ids[0].clone(),
+                f.cid.clone(),
+                "operation_updated".into(),
+                json!({"operation_id":format!("op-\\-é-{i}"),"record_id":format!("record-{i}"),"state":"completed"}).to_string(),
+                3,
+                (complete || i != 0).then(|| address(0).clone()),
+            )
+        }).collect();
+        let tx = c.transaction().unwrap();
+        for count in [batch.len(), 0] {
+            INSERTS.set(0);
+            assert_eq!(append_runtime_journal_in(&tx, &batch).unwrap(), count);
+            assert_eq!(INSERTS.get(), 1);
+            let received = read(&tx, before);
+            assert_eq!(received.len(), batch.len());
+            for (i, row) in received.iter().enumerate() {
+                assert_eq!(row[1], Value::Text(format!("bound-packed-{i}")));
+                let Value::Text(data) = &row[9] else {
+                    panic!("missing data")
+                };
+                let data: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(data["operation_id"], format!("op-\\-é-{i}"));
+            }
+        }
+        tx.rollback().unwrap();
+        assert!(read(&c, before).is_empty());
+        let mut corrupt = batch;
+        let member = address(0);
+        corrupt.push(event(&f, &(member.0.clone(), member.1 + 1), 0).runtime);
+        let tx = c.transaction().unwrap();
+        assert!(append_runtime_journal_in(&tx, &corrupt).is_err());
+        assert!(read(&tx, before).is_empty());
+        tx.rollback().unwrap();
     }
     let member = address(JOURNAL_WRITE_BATCH);
     let future = (member.0.clone(), member.1 + 1);
@@ -259,6 +293,7 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
         append_runtime_journal_in(&tx, &batch).is_err(),
         "epoch is still checked by the trigger"
     );
+    assert!(read(&tx, before).is_empty(), "failed INSERT left a prefix");
     tx.rollback().unwrap();
     assert!(read(&c, before).is_empty());
 }

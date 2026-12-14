@@ -7,7 +7,6 @@ use super::*;
 /// no reader, packet epoch, private Ready admission or physical route grant.
 pub struct NativeCommittedSuccessorProjection {
     capture: Arc<crate::NativeReplacementCommitted>,
-    metadata: snapshot::MetadataToken,
 }
 impl std::fmt::Debug for NativeCommittedSuccessorProjection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -16,10 +15,7 @@ impl std::fmt::Debug for NativeCommittedSuccessorProjection {
 }
 impl NativeCommittedSuccessorProjection {
     pub(crate) fn new(capture: Arc<crate::NativeReplacementCommitted>) -> Self {
-        Self {
-            capture,
-            metadata: snapshot::new_metadata(),
-        }
+        Self { capture }
     }
     /// Exact original activation identity; metadata only, never IO authority.
     pub fn activation(&self) -> &Arc<NativeReplacementActivation> {
@@ -40,12 +36,6 @@ impl<'a> NativeReplacementPacketProjection<'a> {
         match self {
             Self::Pending(activation) => activation,
             Self::Committed(projection) => projection.activation().as_ref(),
-        }
-    }
-    fn metadata(self) -> &'a snapshot::MetadataToken {
-        match self {
-            Self::Pending(activation) => &activation.metadata,
-            Self::Committed(projection) => &projection.metadata,
         }
     }
 }
@@ -277,10 +267,9 @@ impl Store {
         }
         Ok((scopes, until))
     }
-    /// Exact pending target/source pair only. This returns domain readers, not
-    /// a Core route grant. Only immutable facts reuse the existing exact-version
-    /// memo. Every call owns fresh authority or validates the actual held source
-    /// interval; no retry, old-route fallback or retained grant is introduced.
+    /// Return domain readers for the exact pending target/source pair. Each
+    /// invocation derives current facts and acquires fresh authority or checks
+    /// coverage under the actual held source interval.
     pub fn try_native_replacement_continuation_media_read(
         &self,
         target: &NativeMediaOrigin,
@@ -318,7 +307,6 @@ impl Store {
             return Err(Error::forbidden());
         }
         current_owner(self, target)?;
-        // These checks must precede memo lookup, including on a positive hit.
         // Equal logical IDs never let another origin borrow an activation.
         if target_activation
             .is_some_and(|a| !std::ptr::eq(target, a.activation().origin().as_ref()))
@@ -348,18 +336,14 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        // A pending target has its own immutable phase token. A pending source
-        // also keys by that token, so neither phase can borrow ordinary facts.
-        // The existing memo bounds entries and retains only weak source tokens.
-        let metadata = target_activation.map_or(
-            &target.metadata,
-            NativeReplacementPacketProjection::metadata,
-        );
-        let memo = &metadata
-            .downcast_ref::<snapshot::Metadata>()
-            .ok_or_else(Error::storage)?
-            .continuation;
         let derive = |c: &Connection| {
+            #[cfg(test)]
+            if let Some(activation) = target_activation {
+                activation
+                    .activation()
+                    .derivations
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let (target_view, mut scopes, mut expiry) =
                 current_facts(self, c, target, target_activation)
                     .map_err(|e| native_view_error("continuation target facts", e))?;
@@ -389,13 +373,9 @@ impl Store {
                 AuthorityScope::merged(&scopes)?,
             ))
         };
-        let source_token =
-            source.map(|(o, a)| a.map_or(&o.metadata, NativeReplacementPacketProjection::metadata));
         let ((target_view, source_view, mut expires_at, may_subscribe), interval) =
-            snapshot::cached_media(
+            snapshot::project(
                 self,
-                memo,
-                source_token,
                 source_read.map(NativeMediaRead::interval),
                 derive,
                 |_| Ok(()),

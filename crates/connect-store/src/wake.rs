@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Signal {
     epoch: Mutex<u64>,
     changed: Condvar,
+    async_waiters: std::sync::OnceLock<event_listener::Event>,
 }
 impl Signal {
     pub(crate) fn new() -> Arc<Self> {
@@ -21,12 +22,20 @@ impl Signal {
     pub(crate) fn seen(&self) -> u64 {
         self.epoch.lock().map(|epoch| *epoch).unwrap_or(u64::MAX)
     }
+    /// Register before attempting admission so a release between failure
+    /// and the first asynchronous poll is retained.
+    pub(crate) fn listen(&self) -> event_listener::EventListener {
+        self.async_waiters.get_or_init(Default::default).listen()
+    }
     /// The guarded state changed: wake every waiter.
     pub(crate) fn notify(&self) {
         if let Ok(mut epoch) = self.epoch.lock() {
             *epoch = epoch.wrapping_add(1);
         }
         self.changed.notify_all();
+        if let Some(waiters) = self.async_waiters.get() {
+            waiters.notify(usize::MAX);
+        }
     }
     /// Blocks until a notification after `seen`, `until`, or `stop()`.
     /// `slice` bounds one block for a holder that cannot notify (another

@@ -24,8 +24,8 @@ impl JournalWriter for FailSecond {
         }
         Ok(())
     }
-    fn unit(&self, rows: usize) -> Result<Option<RuntimeJournalUnit>, DurableError> {
-        self.store.unit(rows)
+    fn unit(&self) -> Result<Option<RuntimeJournalUnit>, DurableError> {
+        self.store.unit()
     }
     fn conversation_in(
         &self,

@@ -70,7 +70,11 @@ fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String,
             },
         )
         .unwrap();
-    let origin = consultation_reads::ready(&f, target_actor);
+    // A provider destination requires a committed Ready for its exact
+    // appearance. Updating the controlled Connection row alone is insufficient.
+    let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
+    let (_, origin) =
+        native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
     (f, origin, endpoint_id, target_actor)
 }
 #[test]
@@ -226,6 +230,60 @@ fn reserve(
         .unwrap();
     f.store.prepare_native_assistant_provider(id, read).unwrap()
 }
+#[test]
+fn assistant_provider_binds_the_destination_readiness_and_rejects_a_later_retirement() {
+    let (f, target, endpoint, actor) = setup(true);
+    let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+    let _context = reserve(&f, &target, &endpoint, "provider-ready");
+    {
+        let scope =
+            crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
+        let held = f.store.try_acquire_authority(&[scope]).unwrap();
+        let c = f.store.connection_with_authority(&held).unwrap();
+        // The context issuer, its native destination, and other recipients
+        // are distinct. Only the physical peer's original event is evidence.
+        let ready: i64 = c
+            .query_row(
+                "SELECT j.sequence FROM native_assistant_providers a
+                 JOIN journal j ON j.sequence=a.ready_sequence
+                 WHERE a.operation_id='provider-ready' AND a.owner_id!=j.recipient
+                   AND j.recipient=?1 AND j.recipient_participant_id=?2
+                   AND j.recipient_epoch=?3 AND j.kind='connection_ready'",
+                rusqlite::params![identity, target.participant_id(), target.membership_epoch()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(c
+            .execute(
+                "UPDATE native_assistant_providers SET ready_sequence=?1",
+                [ready + 1]
+            )
+            .is_err());
+        // Leave the controlled test origin current to isolate the committed
+        // journal evidence from ordinary physical lease cancellation.
+        let count = crate::journal_append::insert_as_append(
+            &c,
+            "INSERT INTO journal(id,recipient,conversation_id,kind,recipient_participant_id,
+                 recipient_epoch,observed_at,resource_revision,source_json,data_json)
+             SELECT 'assistant-test-retired',recipient,conversation_id,'connection_retired',
+                 recipient_participant_id,recipient_epoch,observed_at,resource_revision+1,source_json,
+                 json_set(data_json,'$.connection.state','retired','$.connection.generation',2,
+                           '$.connection.revision',resource_revision+1)
+             FROM journal WHERE sequence=?1",
+            [ready],
+        ).unwrap();
+        assert_eq!(count, 1);
+    }
+    let read = f
+        .store
+        .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
+        .unwrap();
+    assert!(matches!(
+        f.store.prepare_native_assistant_provider("after-retirement", read),
+        Err(error) if error.code == "forbidden"
+    ));
+}
+
 #[test]
 fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() {
     let (f, target, endpoint, _) = setup(true);

@@ -140,30 +140,41 @@ fn load(
 ) -> Result<Option<SessionInvitationCancellation>> {
     crate::authority_facts::row(c, "SELECT s.conversation_id,s.session_id,c.by_participant_id,c.by_membership_epoch,c.reason_code,c.reason,c.cancelled_at FROM session_invitation_cancellations c JOIN session_invitation_sources s ON s.id=c.source_id WHERE c.source_id=?1 AND c.participant_id=?2 AND c.membership_epoch=?3", params![source.source,source.participant,source.epoch], |r|Ok(SessionInvitationCancellation{conversation_id:r.get(0)?,session_id:r.get(1)?,by_participant_id:r.get(2)?,by_membership_epoch:r.get(3)?,reason_code:r.get(4)?,reason:r.get(5)?,cancelled_at:r.get(6)?}))
 }
+/// Immutable result of one exact, fenced notification admission. It dies
+/// with that request's peer guard. Physical delivery checks the route anew.
+pub(crate) struct Delivery {
+    source: SessionInvitationSource,
+    receipt: SessionInvitationCancellation,
+}
+
+pub(crate) fn admission(
+    c: &Connection,
+    command: &crate::PeerCommand,
+) -> Result<Option<Box<Delivery>>> {
+    let crate::PeerCommand::SessionInvitationCancellationRead(source) = command else {
+        return Ok(None);
+    };
+    let receipt = load(c, source)?.ok_or_else(Error::forbidden)?;
+    Ok(Some(Box::new(Delivery {
+        source: source.clone(),
+        receipt,
+    })))
+}
+
+/// Plan the recipient fences without reading protected cancellation data.
+/// Only the final check in the same committed view can issue a delivery.
 pub(crate) fn scopes(
     store: &Store,
     c: &Connection,
     actor: &Actor,
     source: &SessionInvitationSource,
 ) -> Result<Vec<AuthorityScope>> {
-    authorize(store, c, actor, source).map(|(_, scopes)| scopes)
-}
-
-fn authorize(
-    store: &Store,
-    c: &Connection,
-    actor: &Actor,
-    source: &SessionInvitationSource,
-) -> Result<(SessionInvitationCancellation, Vec<AuthorityScope>)> {
     if !source.owner.current() || source.runtime != store.runtime_epoch {
         return Err(Error::forbidden());
     }
-    let receipt = load(c, source)?.ok_or_else(Error::forbidden)?;
-    // Resolved metadata still requires both original and current source access,
-    // current inviter/target epochs and the recipient's current ceiling. Only
-    // the pending-state predicate is replaced by the immutable cancellation.
-    let (_, scopes) = metadata_state(c, actor, source, true)?;
-    Ok((receipt, scopes))
+    // Both original and current access, inviter/target epochs, and the
+    // recipient ceiling still apply to resolved invitation metadata.
+    metadata_state(c, actor, source, true).map(|(_, scopes)| scopes)
 }
 impl Store {
     /// Protected runtime metadata only; no recipient authorization is retained.
@@ -187,13 +198,18 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let delivery = peer
+            .invitation_cancellation
+            .as_deref()
+            .filter(|delivery| &delivery.source == source)
+            .ok_or_else(Error::forbidden)?;
         let c = self.connection()?;
         self.require_peer_source(&c, peer, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
-        let (receipt, needed) = authorize(self, &c, &actor, source)?;
-        if !self.authority_covers(Self::peer_scopes(peer), &needed) {
+        let needed = scopes(self, &c, &actor, source)?;
+        if !self.authority_covers(Self::peer_scopes(peer), &needed) || !peer.current() {
             return Err(Error::forbidden());
         }
-        Ok(receipt)
+        Ok(delivery.receipt.clone())
     }
 }

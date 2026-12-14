@@ -1,7 +1,7 @@
 //! A single current-authority writer for addressed messages and provider speech.
 use crate::{
     audience,
-    conversations::{authorized_conversation, capacity, insert_event},
+    conversations::{authorized_conversation, capacity, insert_events},
     Actor, Store,
 };
 use connect_protocol::{
@@ -154,8 +154,14 @@ fn write_members(
             ],
         )
         .map_err(|_| Error::storage())?;
-        insert_event(c, &member.identity_id, cid, "message", Some(&id))?;
     }
+    insert_events(
+        c,
+        members.iter().map(|m| m.identity_id.as_str()),
+        cid,
+        "message",
+        Some(&id),
+    )?;
     for attachment in &draft.attachments {
         c.execute(
             "INSERT INTO message_attachments VALUES(?1,?2,?3,?4,?5)",

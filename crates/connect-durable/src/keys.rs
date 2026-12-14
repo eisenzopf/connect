@@ -173,6 +173,8 @@ pub(crate) struct Keys {
     pub writer: u64,
     pub effect: i64,
     pub seq: i64,
+    /// Dense immutable Session facts, restored with every savepoint.
+    pub session_seq: i64,
     /// Highest reserved block per [`KeyKind`] (index `code - 1`).
     pub blocks: [i64; 3],
 }

@@ -55,7 +55,7 @@ pub(crate) trait JournalWriter: Send + Sync + 'static {
     ) -> durable::Result<()>;
     /// Held from before the job is queued until its commit or rollback is
     /// reported, so the Store's in-process facts see the append.
-    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
     /// The conversation ID a stored key names, read in `tx` (start-up
     /// close-outs only).
     fn conversation_in(
@@ -73,8 +73,8 @@ impl JournalWriter for connect_store::Store {
     ) -> durable::Result<()> {
         tx.append_transition_journal(entries)
     }
-    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
-        self.runtime_journal_unit(rows)
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.runtime_journal_unit()
             .map(Some)
             .map_err(|_| DurableError::Refused)
     }

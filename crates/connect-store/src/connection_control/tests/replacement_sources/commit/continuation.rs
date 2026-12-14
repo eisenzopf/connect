@@ -244,7 +244,7 @@ fn pending_pair_refuses_foreign_worker_attempt_and_current_authority_loss() {
             )
         };
         assert!(read().unwrap().current(), "positive {mutation}");
-        continuation_actual_hit(&activation, || read());
+        fresh_continuation_read(&activation, || read());
         let writer = fixture_writer(&m, &m.f.store, &activation);
         let c = m.f.store.connection_with_authority(&writer).unwrap();
         let record = activation.origin().offer_record_id();
@@ -447,23 +447,17 @@ fn pending_receiver_metadata_observes_subscribe_withdrawal_on_the_same_actor() {
     assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
 }
 
-fn continuation_actual_hit(
+fn fresh_continuation_read(
     activation: &crate::NativeReplacementActivation,
     mut read: impl FnMut() -> Result<crate::NativeMediaRead>,
 ) {
-    for _ in 0..8 {
-        let before = activation.continuation_memo_counts_for_test();
-        drop(read().unwrap());
-        let after = activation.continuation_memo_counts_for_test();
-        if after[1] > before[1] {
-            return;
-        }
-    }
-    panic!("no actual unchanged-version continuation memo hit");
+    let before = activation.continuation_derivations_for_test();
+    drop(read().unwrap());
+    assert!(activation.continuation_derivations_for_test() > before);
 }
 
 #[test]
-fn pending_continuation_memo_reuses_facts_but_reacquires_current_authority_on_every_observer() {
+fn pending_continuation_reacquires_current_authority_on_every_observer() {
     let m = fixture_scoped(true, &["stream.subscribe"]);
     let scene =
         m.f.store
@@ -503,13 +497,13 @@ fn pending_continuation_memo_reuses_facts_but_reacquires_current_authority_on_ev
         let expected_source =
             serde_json::to_value(cold.source().unwrap().connection.clone()).unwrap();
         drop(cold);
-        continuation_actual_hit(&activation, || read());
+        fresh_continuation_read(&activation, || read());
         let before = m.f.store.authority.test_admission_attempts();
         let warm = read().unwrap();
         assert_eq!(
             m.f.store.authority.test_admission_attempts() - before,
             1,
-            "an unchanged SQL memo must acquire one NEW file authority interval"
+            "a repeated observation must acquire one new authority interval"
         );
         assert_eq!(
             serde_json::to_value(warm.target().connection.clone()).unwrap(),
@@ -529,8 +523,7 @@ fn pending_continuation_memo_reuses_facts_but_reacquires_current_authority_on_ev
         );
         drop(warm);
         drop(m.f.store.try_acquire_authority(&[writer.clone()]).unwrap());
-        // An acquired writer also excludes a warmed positive; no old reader is
-        // retained by the memo and no cached grant can bypass current admission.
+        // A writer excludes a new read even after successful admission.
         let held_writer = m.f.store.try_acquire_authority(&[writer.clone()]).unwrap();
         assert_eq!(read().err().unwrap().code, "authority-busy");
         drop(held_writer);
@@ -541,7 +534,7 @@ fn pending_continuation_memo_reuses_facts_but_reacquires_current_authority_on_ev
 }
 
 #[test]
-fn pending_continuation_memo_separates_phase_source_and_observes_external_commits() {
+fn pending_continuation_separates_phase_source_and_observes_external_commits() {
     let m = fixture_scoped(true, &["stream.subscribe"]);
     let scene =
         m.f.store
@@ -569,7 +562,7 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
             None,
         )
     };
-    continuation_actual_hit(&activation, || read());
+    fresh_continuation_read(&activation, || read());
     // A warmed pending phase never authorizes the ordinary origin before the
     // durable commit; removing or changing the actual activation cannot borrow it.
     assert!(m
@@ -612,8 +605,7 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
         )
         .is_err());
     drop(wrong_source);
-    // The unary namespace must not inherit a paired source. Both are bounded
-    // entries of the existing memo, with the original None/Weak source key.
+    // A unary read must never inherit a paired source.
     let unary =
         m.f.store
             .try_native_replacement_continuation_media_read(
@@ -626,9 +618,8 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
     assert!(unary.source().is_none());
     drop(unary);
     assert!(read().unwrap().source().is_some());
-    continuation_actual_hit(&activation, || read());
-    // Time itself can withdraw a credential without a SQL commit. A positive
-    // memo must never turn its captured expiry into an authorization TTL.
+    fresh_continuation_read(&activation, || read());
+    // Time itself can withdraw a credential without a SQL commit.
     let external = Store::open_administration(m.f.store.path(), crate::Limits::default()).unwrap();
     let original_expiry: i64 = external
         .connection()
@@ -648,7 +639,7 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
         )
         .unwrap()
     });
-    continuation_actual_hit(&activation, || read());
+    fresh_continuation_read(&activation, || read());
     let short = read().unwrap();
     assert!(short.expires_at() <= short_expiry);
     drop(short);
@@ -668,7 +659,7 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
         )
         .unwrap()
     });
-    continuation_actual_hit(&activation, || read());
+    fresh_continuation_read(&activation, || read());
     // A second handle in this process is also a distinct writer. It cannot be
     // hidden behind a Manager-local epoch or this observer's total_changes.
     // Exercise its reversible expiry changes before the final revocation.
@@ -689,8 +680,8 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
         .unwrap();
     });
     drop(admin);
-    continuation_actual_hit(&activation, || read());
-    let before = activation.continuation_memo_counts_for_test();
+    fresh_continuation_read(&activation, || read());
+    let before = activation.continuation_derivations_for_test();
     // This independent SQLite connection has its own total_changes value:
     // PRAGMA data_version, not an in-process notification, must invalidate us.
     // Revocation is intentionally final; the schema forbids unrevocation.
@@ -702,9 +693,9 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
         .unwrap()
     });
     assert_eq!(read().err().unwrap().code, "unauthorized");
-    let after = activation.continuation_memo_counts_for_test();
+    let after = activation.continuation_derivations_for_test();
     assert!(
-        after[0] > before[0],
+        after > before,
         "external commit must force fresh current derivation"
     );
     drop(external);
@@ -712,7 +703,7 @@ fn pending_continuation_memo_separates_phase_source_and_observes_external_commit
 }
 
 #[test]
-fn pending_continuation_positive_memo_keeps_phase_source_and_expiry_across_clock_steps() {
+fn pending_continuation_keeps_phase_source_and_expiry_across_clock_steps() {
     let base = crate::now();
     let clock = crate::test_clock::Clock::at(base);
     let m = fixture_scoped(true, &["stream.subscribe"]);
@@ -757,7 +748,7 @@ fn pending_continuation_positive_memo_keeps_phase_source_and_expiry_across_clock
         assert!(expires > base + 2 && expires <= base + 4);
         let expected = serde_json::to_value(cold.target().connection.clone()).unwrap();
         drop(cold);
-        let before = activation.continuation_memo_counts_for_test();
+        let before = activation.continuation_derivations_for_test();
         for second in [base + 2, base + 1] {
             clock.set(second);
             let held = held_complete_source_pair(&m, &activation);
@@ -778,9 +769,8 @@ fn pending_continuation_positive_memo_keeps_phase_source_and_expiry_across_clock
             );
             assert!(std::sync::Arc::ptr_eq(current.interval(), held.interval()));
         }
-        let after = activation.continuation_memo_counts_for_test();
-        assert_eq!(after[0], before[0]);
-        assert_eq!(after[1], before[1] + 2);
+        let after = activation.continuation_derivations_for_test();
+        assert_eq!(after, before + 2);
         assert!(m
             .f
             .store

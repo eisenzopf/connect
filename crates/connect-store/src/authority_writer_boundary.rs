@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 mod route_changes;
-pub(crate) use route_changes::{install_endpoint_triggers, signed_metadata_change};
+pub(crate) use route_changes::install_endpoint_triggers;
 mod session_owner_changes;
 mod session_owner_commit;
 pub(crate) use session_owner_changes::install_session_owner_triggers;
@@ -61,8 +61,6 @@ struct Slot {
     // Identity of the actual primary Connection borrowed by this Unit. This
     // tag is compared only; it is never dereferenced or an authorization grant.
     connection: usize,
-    /// Rows that connection had changed when this Unit began.
-    changes_before: u64,
     next_birth_nonce: u64,
     birth: Option<BirthKey>,
     phase_ledger: Option<phase_ledger::Active>,
@@ -74,9 +72,7 @@ struct Slot {
     /// Changes a commit in this Unit made. Kept across a later rollback in the
     /// same Unit: a spurious wake is harmless, a lost one not.
     committed_changes: Vec<StoreChange>,
-    /// This Unit changed an authority fact; caching resumes when it ends.
-    facts_change: Option<crate::authority_facts::Change>,
-    /// This Unit reached COMMIT; state facts are kept again when it ends.
+    /// Brackets COMMIT until this writer releases the SQL unit.
     state_change: Option<crate::authority_facts::Change>,
     endpoint_changes: crate::endpoint_directory::Suspended,
     membership_changes: crate::runtime_membership::Suspended,
@@ -188,26 +184,12 @@ impl State {
         self.register_established_changes(connection)?;
         self.register_owner_receipts(connection)?;
         self.register_store_changes(connection)?;
-        let state = self.clone();
-        crate::authority_facts::register(connection, move || {
-            state.slot.lock().is_ok_and(|mut slot| {
-                if slot.facts_change.is_none() {
-                    let owner = slot.owner.clone();
-                    slot.facts_change = Some(crate::authority_facts::Change::begin(
-                        owner,
-                        crate::authority_facts::Kind::Authority,
-                    ));
-                }
-                true
-            })
-        })?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
         connection.commit_hook(Some(move || state.before_commit()));
         let state = self.clone();
         connection.rollback_hook(Some(move || {
-            crate::authority_facts::footprint::undone();
             let previous = if let Ok(mut slot) = state.slot.lock() {
                 slot.birth = None;
                 slot.history = None;
@@ -429,8 +411,6 @@ impl State {
         slot.active = true;
         slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
-        slot.changes_before = connection.total_changes();
-        crate::authority_facts::footprint::unit_begins();
         Ok(Unit {
             state: self.clone(),
         })
@@ -509,7 +489,6 @@ impl Unit {
     /// The SQL mutex is still held. Complete or roll back SQL before dropping
     /// pinned Write guards and their publication-exclusion notices.
     pub(crate) fn finish(&self, store: &Store, connection: &Connection) {
-        let statements = crate::authority_facts::footprint::unit_ends();
         let clean = connection.is_autocommit()
             || (connection.execute_batch("ROLLBACK").is_ok() && connection.is_autocommit());
         if !clean {
@@ -527,14 +506,8 @@ impl Unit {
             owners,
             tokens,
             changes,
-            mut facts,
+            change,
         ) = if let Ok(mut slot) = self.state.slot.lock() {
-            if let Some(owner) = &slot.owner {
-                let rows = connection
-                    .total_changes()
-                    .saturating_sub(slot.changes_before);
-                crate::authority_facts::rows_changed(owner, rows);
-            }
             slot.failed |= !clean
                 || slot.birth.is_some()
                 || slot.phase_ledger.is_some()
@@ -558,7 +531,7 @@ impl Unit {
                 std::mem::take(&mut slot.owner_suspended),
                 std::mem::take(&mut slot.owner_tokens),
                 std::mem::take(&mut slot.committed_changes),
-                (slot.facts_change.take(), slot.state_change.take()),
+                slot.state_change.take(),
             )
         } else {
             (
@@ -571,29 +544,12 @@ impl Unit {
                 Vec::new(),
                 Default::default(),
                 Vec::new(),
-                (None, None),
+                None,
             )
         };
         // SQL has committed or rolled back, and nobody else can write yet.
-        let committed = facts.1.is_some();
-        let known = owner.as_ref().map(|owner| owner.facts().known());
-        let read = crate::authority_facts::settle(
-            known.filter(|_| clean && committed),
-            connection,
-            statements.as_ref(),
-        );
-        if let (Some(change), Some(owner), Some(statements)) = (&mut facts.1, &owner, &statements) {
-            let known = owner.facts().known();
-            change.wrote(
-                clean
-                    .then(|| {
-                        crate::authority_facts::footprint::written(known, connection, statements)
-                    })
-                    .flatten(),
-            );
-            change.read(read);
-        }
-        drop(facts);
+        let committed = change.is_some();
+        drop(change);
         if !tokens.is_empty() || !owners.is_empty() {
             let committed = clean
                 .then(|| session_owner_commit::take_committed(connection, &tokens))

@@ -15,6 +15,9 @@ use std::{
     },
 };
 
+mod native_work;
+pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
+
 type Fingerprint = (u64, u64, u32);
 /// Negative lifetime hint only. Implementations must not block or reenter Store.
 pub trait RuntimeRetirementSignal: Send + Sync {
@@ -84,10 +87,11 @@ pub struct InstallationOwnership {
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
+    native_work: Arc<native_work::Source>,
     facts: crate::authority_facts::Facts,
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
-    pub(crate) session_offers:crate::peer_authority::SessionOffers,
+    pub(crate) session_offers: crate::peer_authority::SessionOffers,
     pub(crate) session_writer: OnceLock<crate::ephemeral_journal::SessionWriter>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
@@ -180,10 +184,11 @@ impl InstallationOwnership {
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
             change_signals: Mutex::new(vec![]),
+            native_work: Default::default(),
             facts: Default::default(),
             memberships: Default::default(),
-            session_offers:Default::default(),
-            session_writer:Default::default(),
+            session_offers: Default::default(),
+            session_writer: Default::default(),
             credential_generations: Default::default(),
             #[cfg(test)]
             physical_checks: std::sync::atomic::AtomicU64::new(0),
@@ -243,6 +248,12 @@ impl InstallationOwnership {
     ) {
         if changes.is_empty() && !committed {
             return;
+        }
+        // Pending::native_streams is one sticky bit, independent of all
+        // bounded lists. Advance after SQL settlement and before best-effort
+        // delivery to weak subscribers, including when their pool is full.
+        if changes.contains(&StoreChange::NativeStreamWork) {
+            self.native_work.committed();
         }
         let live: Vec<_> = match self.change_signals.lock() {
             Ok(signals) => signals.iter().filter_map(Weak::upgrade).collect(),
@@ -641,9 +652,13 @@ impl Store {
         value
     }
     /// Wait for the last scope and observation to leave an original batch.
-    /// Call reap_idle_packet_observers on a blocking worker after this hint.
+    /// Call finish_retiring_packet_observers on a blocking worker after this hint.
     pub async fn packet_observers_retiring(&self) {
         self.packet_connections.retiring().await
+    }
+    /// Wait for actual slot release only from the background custodian.
+    pub fn finish_retiring_packet_observers(&self) -> Result<()> {
+        self.packet_connections.finish_retiring()
     }
     /// Drive the exact queued idle batch from an existing owned blocking
     /// custodian, with no caller SQL/file-authority/registry guard retained.

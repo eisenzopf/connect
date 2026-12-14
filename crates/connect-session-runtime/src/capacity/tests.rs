@@ -418,6 +418,134 @@ fn overflowing_budgets_refuse_instead_of_wrapping() {
     );
 }
 
+#[test]
+fn immediate_cost_cannot_wrap_before_the_scope_check() {
+    let mut l = CapacityLedger::new();
+    let max = limits(u64::MAX, u64::MAX);
+    for (immediate, budget) in [
+        (u(u64::MAX, 0), CapacityError::Journal),
+        (u(0, u64::MAX), CapacityError::Receipts),
+    ] {
+        assert_eq!(
+            l.admit_within(1, t("a"), Kind::Task, immediate, max, None),
+            Err(Refused::Limit {
+                scope: Over::Store,
+                budget,
+                already_over: false,
+            })
+        );
+        assert!(l.is_empty());
+        assert_eq!(l.tenants(), 0);
+        assert_eq!(l.held(Scope::All), NONE);
+    }
+    let exact = u(u64::MAX - 1, u64::MAX - 1);
+    assert_eq!(
+        l.admit_within(1, t("a"), Kind::Task, exact, max, None),
+        Ok(u(1, 1))
+    );
+    assert_eq!(l.held(Scope::All), u(1, 1));
+}
+
+#[test]
+fn fresh_admission_cannot_start_at_a_discounted_phase() {
+    let mut l = CapacityLedger::new();
+    for kind in [
+        unknown_native(3, false),
+        Kind::Native {
+            reserve: 3,
+            phase: Phase::Live,
+        },
+        Kind::Native {
+            reserve: 3,
+            phase: Phase::InFlight {
+                unknown: false,
+                cancel_requested: true,
+            },
+        },
+        Kind::Stream {
+            stage: StreamStage::Accepted,
+            cancel_requested: true,
+        },
+        Kind::Stream {
+            stage: StreamStage::Preparing,
+            cancel_requested: false,
+        },
+        Kind::stream().at_restart(),
+    ] {
+        assert_eq!(
+            admit(&mut l, 1, "a", kind),
+            Err(CapacityError::WrongPhase),
+            "{kind:?}"
+        );
+        assert!(l.is_empty());
+        assert_eq!(l.held(Scope::All), NONE);
+    }
+    let owed = unknown_native(3, true);
+    l.rehold(1, t("a"), owed).unwrap();
+    assert_eq!(
+        admit(&mut l, 1, "a", Kind::native(3)),
+        Err(CapacityError::AlreadyReserved)
+    );
+    // The API suppresses a duplicate observation. An actual second
+    // transition is still rejected by the chart, even for this holder.
+    assert_eq!(
+        Change::Uncertain.apply(owed, true),
+        Err(CapacityError::WrongPhase)
+    );
+    assert_eq!(
+        Change::Uncertain.apply(owed, false),
+        Err(CapacityError::WrongPhase)
+    );
+    l.uncertain(&1).unwrap();
+    assert_eq!(l.held(Scope::All), owed.units());
+    assert_eq!(l.release(&1), Some(owed.units()));
+}
+
+#[test]
+fn a_different_tenant_cannot_lend_headroom_to_the_one_being_charged() {
+    let mut ledger = CapacityLedger::new();
+    let held = admit(&mut ledger, 1, "a", Kind::native(2)).unwrap();
+    assert_eq!(
+        ledger.admit(
+            2,
+            t("a"),
+            2,
+            NONE,
+            Scope::Tenant(&t("b")),
+            budget(held.journal),
+            budget(10)
+        ),
+        Err(CapacityError::WrongTenant)
+    );
+    assert_eq!(ledger.held(Scope::All), held);
+    assert_eq!(ledger.held(Scope::Tenant(&t("b"))), NONE);
+    assert_eq!(ledger.kind(&2), None);
+}
+
+#[test]
+fn a_mismatched_holder_cannot_change_or_release_a_reservation() {
+    let mut ledger = CapacityLedger::new();
+    let held = admit(&mut ledger, 1, "a", Kind::native(2)).unwrap();
+    assert_eq!(ledger.uncertain(&2), Err(CapacityError::Unknown));
+    assert_eq!(ledger.cancel_requested(&2), Err(CapacityError::Unknown));
+    assert_eq!(ledger.live(&2), Err(CapacityError::Unknown));
+    assert_eq!(ledger.release(&2), None);
+    assert_eq!(ledger.held(Scope::All), held);
+    assert_eq!(ledger.kind(&1), Some(Kind::native(2)));
+    for (kind, change) in [
+        (Kind::native(3), Change::Uncertain),
+        (Kind::native(3), Change::Live),
+        (unknown_native(3, false), Change::Live),
+        (Kind::stream(), Change::Advance(StreamStage::Preparing)),
+        (Kind::stream(), Change::CancelRequested),
+    ] {
+        assert_eq!(change.apply(kind, false), Err(CapacityError::WrongPhase));
+        assert!(!chart::release(kind, false));
+        assert!(change.apply(kind, true).is_ok());
+        assert!(chart::release(kind, true));
+    }
+}
+
 // ---- counter-test against a literal model of budget.rs -------------------
 
 struct Rng(u64);

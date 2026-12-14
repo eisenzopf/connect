@@ -5,6 +5,33 @@ use super::{oneshot, write_to, Arc, Done, Durable, Error, Job, Result, Tx};
 use std::sync::Mutex;
 
 impl Durable {
+    /// Queue an owner transaction without waiting for capacity. The completion
+    /// belongs to the writer, even when the requesting future has been dropped.
+    /// Success follows the outer commit. A rejection can follow a proven
+    /// savepoint rollback before the group commits. An ambiguous commit or
+    /// failed cleanup requires a verified reopen. Never wait on IO here.
+    /// If admission fails the caller still owns the unsubmitted proposal.
+    pub fn try_write_observed<R, F>(
+        &self,
+        body: F,
+        completed: impl FnOnce(Result<Done<R>>) + Send + 'static,
+    ) -> Result<()>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let sender = self.sender()?;
+        let permit = sender.try_reserve().map_err(|e| match e {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => Error::Busy,
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        permit.send(Job::Write {
+            run: write_to(body, completed),
+            solo: false,
+        });
+        Ok(())
+    }
+
     /// For an owner retaining its in-flight future across a request's
     /// cancellation. Losing the wakeup cannot discard an accepted handle or
     /// cause another write. A rollback still returns its actual error.

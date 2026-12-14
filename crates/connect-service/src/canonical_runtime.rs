@@ -1,6 +1,7 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
 mod control_work;
+pub(crate) use control_work::Work as ControlWork;
 mod guarded_media;
 mod listeners;
 #[cfg(test)]
@@ -70,6 +71,8 @@ pub(crate) struct Runtime {
     #[cfg(feature = "test-support")]
     pub(crate) selection_probe: crate::canonical_native_streams::selection_probe::Slot,
     #[cfg(feature = "test-support")]
+    pub(crate) publisher_probe: crate::canonical_native_subscriptions::publisher_probe::Slot,
+    #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot:
         std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
@@ -91,7 +94,8 @@ pub(crate) struct Runtime {
     pub(crate) endpoints: connect_store::EndpointDirectory,
     pub(crate) durable: Arc<connect_durable::Durable>,
     /// Capacity start-up recovery holds again before the owner admits.
-    pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
+    pub(crate) replace_rehold: Mutex<crate::session_runtime::replace_wiring::RecoveredCapacity>,
+    pub(crate) membership_catalog: Arc<crate::session_runtime::membership_journal::Catalog>,
     pub(crate) end_holds: Arc<crate::session_runtime::ending::EndHolds>,
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
@@ -103,7 +107,7 @@ pub(crate) struct Runtime {
     pub(crate) host_configuration_closed: Mutex<bool>,
     physical: Mutex<Vec<Weak<Physical>>>,
     capacity: usize,
-    pub(crate) work: Mutex<tokio::task::JoinSet<()>>,
+    pub(crate) work: Mutex<ControlWork>,
     control_polls: Arc<control_work::Polls>,
     pub(crate) native_workers: crate::canonical_native::workers::Workers,
     pub(crate) credential_refresh_receipts: Mutex<
@@ -120,7 +124,8 @@ pub(crate) struct Runtime {
     // physical/Core transport and never a detached test/channel adapter.
     quic_native: Arc<CanonicalNativeAdapter>,
     pub(crate) webtransport_native: Arc<CanonicalNativeAdapter>,
-    pub(crate) capability_listeners: listeners::Listeners<crate::canonical_capability_delivery::Listener>,
+    pub(crate) capability_listeners:
+        listeners::Listeners<crate::canonical_capability_delivery::Listener>,
     pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
@@ -305,6 +310,8 @@ impl Runtime {
         let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
             .inspect_err(|error| tracing::error!(?error, "Durable startup refused"))
             .map_err(|_| Error::storage())?;
+        let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
+            .map_err(|_| Error::storage())?;
         let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
         let core = Orchestrator::new_with_guarded_media_executor(
             rvoip_core::Config {
@@ -377,11 +384,13 @@ impl Runtime {
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         store.load_runtime_memberships()?;
         store.bind_session_writer(&durable)?;
+        let control_polls = Arc::new(control_work::Polls::default());
         let runtime = Arc::new(Self {
             model,
             endpoints: store.endpoint_directory()?,
             durable,
-            replace_rehold: Mutex::new(recovered.rehold),
+            replace_rehold: Mutex::new(capacity),
+            membership_catalog: recovered.membership,
             end_holds: crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends),
             replacer: Default::default(),
             native_session_observe_owner,
@@ -391,6 +400,8 @@ impl Runtime {
             catalog_probe: Default::default(),
             #[cfg(feature = "test-support")]
             selection_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            publisher_probe: Default::default(),
             control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),
@@ -407,8 +418,8 @@ impl Runtime {
             session_reconnect_worker: Mutex::new(None),
             invitation_callers: Mutex::new(Default::default()),
             host_configuration_closed: Mutex::new(false),
-            work: Mutex::new(tokio::task::JoinSet::new()),
-            control_polls: Default::default(),
+            work: Mutex::new(control_polls.work()),
+            control_polls,
             native_workers: Default::default(),
             credential_refresh_receipts: Mutex::new(Default::default()),
             stop,

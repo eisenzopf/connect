@@ -110,7 +110,8 @@ impl Session {
     /// Installation happens before the old physical lifetime is continued.
     pub(super) fn transfer_presence(&self, next: Option<&Session>, withdrawals: &mut Withdrawals) {
         let compatible = next.filter(|new| {
-            self.tenant == new.tenant
+            self.id == new.id
+                && self.tenant == new.tenant
                 && self.source == new.source
                 && self.view.initiator_identity == new.view.initiator_identity
                 && self.view.session.conversation_id == new.view.session.conversation_id
@@ -127,14 +128,24 @@ impl Session {
                     .iter()
                     .filter(|(_, m)| m.active)
                     .all(|(pid, member)| {
-                        self.original.get(pid).is_some_and(|old| {
-                            old.active
-                                && old.epoch == member.epoch
-                                && old.identity == member.identity
-                        })
+                        // Adding a genuinely new participant changes the
+                        // audience of future offers. It cannot retire an
+                        // unrelated current physical appearance. An existing
+                        // identity or participant at a new epoch still fences.
+                        match self.original.get(pid) {
+                            None => !self.identities.contains(&member.identity),
+                            Some(old) => {
+                                old.active
+                                    && old.epoch == member.epoch
+                                    && old.identity == member.identity
+                            }
+                        }
                     })
         });
         for (pid, prior) in &self.original {
+            if prior.kind == connect_protocol::provisioning::IdentityKind::Ai {
+                self.transfer_assistant(pid, prior, next, withdrawals);
+            }
             let Some(shared) = prior.presence.get() else {
                 continue;
             };

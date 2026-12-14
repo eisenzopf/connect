@@ -21,24 +21,7 @@ pub(in crate::transitions) fn operation_source_scopes(
     let row = rows::find_for_authority(c, &tenant, &actor.identity_id, target)?
         .ok_or_else(Error::forbidden)?;
     let row = &row.0;
-    let actor_key = crate::authority_facts::actor_key(actor)?;
-    let claim_key = serde_json::to_string(&(
-        &claim.action,
-        &claim.conversation_id,
-        &claim.session_id,
-        &claim.connection_id,
-    ))
-    .map_err(|_| Error::storage())?;
-    let second = crate::now().to_string();
-    let key = [
-        row.record.record_id.as_str(),
-        &actor_key,
-        &claim_key,
-        &second,
-    ];
-    let mut sources = crate::authority_facts::read_state(c, "operation-scopes", &key, || {
-        current_scopes(c, actor, claim, row)
-    })?;
+    let mut sources = current_scopes(c, actor, claim, row)?;
     if let Some(store) = recover {
         if matches!(&claim.action, OperationAction::Get { .. }) {
             if row.telephone_commit_attempt

@@ -62,7 +62,7 @@ th{font-weight:600}
 </div></header>
 
 <section class="band"><div class="wrap">
-<h2>Running now</h2>
+<h2>Current work</h2>
 <ul class="now" id="now"></ul>
 </div></section>
 
@@ -95,27 +95,27 @@ th{font-weight:600}
 {
 const S={
 updated:"December 14, 2026",
-commit:"cc4423e51",
+commit:"96b538da6 + local integration",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"SQLite no longer stores separate presence and lifecycle hint rows. Session and library cutovers are still under verification.",
+summary:"Rust membership transactions and restart recovery pass on a fresh journal-only Session database. Ordinary signed and HTTP Session commands still use legacy Store tables. The integration branch includes Claude’s work. Main has not advanced.",
 
-figs:[["0", "command switches accepted"], ["153", "Store checks passed on schema 151"], ["247", "SDK checks passed on the lease build"], ["50", "signed checks passed on the earlier build"], ["7", "signed checks failed on the earlier build"]],
-now:["The Store run on fresh schema 151 passed 153 targeted tests. Connected presence and ordered lifecycle hints now come from immutable facts. The earlier handoff regression passed a four-party rollback check and its original control.", "The SDK run passed 247 targeted checks with the idle subscription timer removed. Reliable data wakeups and in-memory invitation decisions are under separate verification.", "The earlier eleven signed suites passed 50 and failed seven. Audio, acknowledgement, withdrawal, retry and catalog results remain open. A queued data invalidation also varied across Store runs."],
+figs:[["2", "INSERTs per addressed journal batch"], ["198", "progress callbacks on one reinvitation"], ["17", "focused host checks passed"], ["795", "component checks passed"], ["7", "component checks ignored"]],
+now:["Connect current admission, invitation delivery, media projections and installation restart to the same Rust membership owner on both signed and HTTP paths.", "Recheck the 14 signed failures and remaining Store calls. Preserve the original media thresholds and current-authority checks.", "Keep publication and the full Gate 6 matrix on hold. This page records implementation evidence only."],
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
-["RT-0", "Baseline counters", "prog", "Dec 12, old path on the test fixture: 199 statements per replace (326 counting trigger bodies), about 30,850 VM steps, 27.7 ms in release. New path: 5 durable statements in unit tests, not switched. Earlier live figure: 740–758 statements on r083 (Dec 12).", "Measure the new path on the same fixture when replace switches."],
-["RT-1", "Session runtime crate", "prog", "Dec 12–13: recovery, connections (R1), Session gate and membership (R2), handoff (R3), credential binding and capacity (R5, R5b) and re-hold (R4) merged; 207 library tests. Dec 13: found hand-written since 8d6980c9 (Dec 5) without the owner’s authorization, drifting from the YAML in 16 rules.", "YAML model v3, then generate the runtime area by area."],
+["RT-0", "SQL measurement", "prog", "One reinvitation on the new writer used two INSERTs, two transaction controls and 198 SQLite progress callbacks. The historical Store trace included 31 reads, 12 writes and 7,588 callbacks.", "Compare the same signed end-to-end operation after the ingress switch."],
+["RT-1", "Session runtime crate", "prog", "The Rust Session owns the staged roster. Opening, invitation, reply, cancellation, role and departure decisions share the route slot and generation. Seventeen isolated host tests passed.", "Verify real credential and conversation activation for each ingress path."],
 ["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
 ["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
-["RT-4", "Durable Store worker", "prog", "Superseded Dec 12 by connect-durable (D6). Schema 1 merged (cf1c2423, 8417dc0f, Dec 12). Schema v3: replace 4 statements and 260 VM steps; group commit p50 2.8 ms, p99 11 ms; approved by both validators and merged on the branch (Dec 13; rules suite 100 of 100 at 27a8477a).", "The journal move."],
-["RT-5", "Exact authority fences", "prog", "Dec 13: the Session permission gate is real, with binding fences and leases (R2, ef95f1a6); credential binding index fences revocation (R5, 5f7fd3a4). Not switched.", "Close the store-projection exception when sessions and membership switch."],
-["RT-6", "connection.replace on the owner", "prog", "Dec 13: refused move reservation handled (5fd8f71b). Replace switch step 3 wiring on connect-durable v3 in progress; switch gate not run; nothing deleted.", "Wire the service, pass the switch gate, then delete the old replace code and tables in one change."],
+["RT-4", "Durable journal", "prog", "Migration 13 appends ordered facts and exact recipient epochs in at most two statements per batch. A worker with an ambiguous commit retires.", "Retire legacy writes as each reader moves to the same authority."],
+["RT-5", "Exact authority fences", "prog", "The conversation owner holds reverse grants. The host withdrew one identity from two Sessions before dispatch and restored the later revision without reopening access.", "Exercise withdrawal through signed peers during live media."],
+["RT-6", "connection.replace on the owner", "prog", "Service startup shares the runtime and journal across replacement and membership. Two signed replacements and the cost probe failed on the earlier snapshot.", "Recheck the exact signed cases and uninterrupted public audio."],
 ["RT-7", "Handoff beyond the pilot", "prog", "Dec 12–13: handoff family merged in the runtime (R3, 96bd76d8 and follow-ups) with its mutation sweep (d218047c). Not switched.", "Switch after replace; B4 strict tests are its gate."],
 ["RT-8", "Status and selective views", "prog", "730883ba: every status read for a followed replacement is also answered from the owner\u2019s receipt index without SQL and counted (agree, behind, ahead, contradict). The Store\u2019s answer is still returned. 14 of 14 owner tests pass.", "Live comparison on r057; then serve followed replacements from the owner."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
-["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
+["RT-10", "Session end", "prog", "The durable worker holds capacity before effects. Schema 152 freezes the original membership epochs with the terminal fact.", "Recheck installation recovery, current access, failed terminal writes and the original signed shutdown case."],
 ["RT-11", "Adapter parity", "prog", "Dec 13: SIP initial-telephone switch in progress on its branch; the runtime SIP leg writes no connect-store rows.", "Pass the hangup gate, then the telephone suites."],
-["RT-12", "Remove duplicate authorities", "idle", "0 live tables deleted (Dec 13).", "Each command’s old tables go when it switches."],
+["RT-12", "Remove duplicate authorities", "prog", "Removed the SQL result cache and several derived audience and hint tables. The Rust owner holds consumable capacity and revocable scopes.", "Finish removing legacy Store decisions and verify event-driven wakes with no idle SQL."],
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
@@ -143,6 +143,17 @@ issues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 14", "Migration 13, YAML and Rust components. 795 passed, 7 ignored on the Mac. Includes the two journal INSERTs, failure before and after commit, withdrawal, guarded activation, refusal to install an unsettled proposal, immediate fencing and the grace deadline during reload, and the Rust dependency boundary. The separate trace covers all 7 audience sizes."],
+["Dec 14", "Isolated service membership writer. 17 passed on a fresh journal-only Session database. One call, three original guests and one reinvitation used 2 data statements, 2 controls and 198 progress callbacks in 520 and 517 µs on two separate runs. Tests covered startup address discovery, immediate physical fencing, overlapping withdrawals ordered after a submitted commit, a later verified membership epoch, a missing delivery, a 64-row page crossing, voluntary leave and re-entry, bidirectional address checks and an evicted terminal Session. A failed withdrawal kept the uncommitted revision hidden and stopped a later append. Inputs were supplied directly to the writer. Two independent reviews checked the corrections to key reuse, epoch retirement, failed propagation and physical closure. They did not assess or approve the public cutover."],
+["Dec 14", "Uncached Store and authority. 165 passed and one ignored in the earlier focused run. Reinviting one guest on Store required 31 reads and 12 writes with 7,588 progress callbacks. The later wide run passed 617, failed the new late-subscriber test and ignored one. The new failure reproduced in isolation and passed after stale offer filtering was corrected."],
+["Dec 14", "Earlier signed SDK and service snapshot fa5b5f3e. 267 focused service tests passed. The 9 signed targets passed 40, failed 14 and ignored 5. The failures were 9 assistant cases, 2 replacements, delivery, catalog replies and the replacement cost probe. The signed replacement result counted 142 Store and 22 durable statements, including 2 journal writes. This snapshot predates the new writer and later fixes."],
+["Dec 14", "Uncached Store rerun. 618 passed and 1 ignored. The new late-subscriber control passed along with authority, assistant context, stale epochs, revocations, invitation handling and terminal journal checks."],
+["Dec 14", "Service runtime and codec workers. 261 passed and 0 ignored on the local Mac. Includes service startup sharing the journal and clock. This build began before the last changes to withdrawal and recovery."],
+["Dec 14", "Signed server compilation. Cargo checked the nine server targets before the last changes to fencing and cold activation. This compile-only check leaves the signed failures open."],
+["Dec 14", "Server compilation after address validation. All nine targets compiled. The build started before the final withdrawal acknowledgement changes. The isolated writer and component tests above include those changes."],
+["Dec 14", "All seven budgets passed. For 1, 16, 256, 257 and 4,096 recipients the writer executed two INSERTs and two transaction statements. At 4,096 the warmed job measured 69,689 VM steps and 2,960 µs. The result covers the journal only. Commands may also write receipts, outcomes or external effects."],
+["Dec 14", "764 checks passed with 7 ignored. Includes generated capacity transitions, receipt recovery, the trigger counter control and the pure Rust runtime dependency boundary. This component run predates the latest hold revisions."],
+["Dec 14", "The first run passed 422 with one failure. A later selection passed 148 with four failures in invitation projection, end scope, invitation plan and invitation reply. The large audience, replay, competing writer and assistant join controls passed. Repeat the failed cases with the current receipt and admission changes."],
 ["Dec 14", "Signed SDK at 1d3e689a9 passed 27 and failed 6. The two separate continuous media diagnostics passed for the endpoint and failed for the candidate. All failures stay open against their original checks."],
 ["Dec 14", "Durable schema 11 at 59b3b7f69 passed 150 checks with 4 ignored. Shared-file, recovery and schema integration passed 10. The additional normalized table has no live invitation dispatcher yet."],
 ["Dec 14", "YAML v3 now requires the exact committed selector for server materialization. At 3de154d88 the combined runtime, orchestration, media and durable run passed 691 with 7 ignored. At e73adfa02 the Store passed 92 selected checks."],
@@ -204,7 +215,7 @@ log:[
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const label={done:"Done",prog:"In progress",idle:"Not started"};
 document.getElementById("summary").textContent=S.summary;
-document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · local branch codex/connect-runtime-v3 at ${esc(S.commit)} · <a href="${esc(S.pr)}">starting draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a>`;
+document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · local branch codex/connect-runtime-v3 at ${esc(S.commit)} · <a href="${esc(S.pr)}">starting draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a> · <a href="session-runtime-transactions.html">transaction map and measurements</a>`;
 document.getElementById("strip").innerHTML=S.ws.map(w=>`<a class="cell ${w[2]}" href="#row-${w[0]}" title="${esc(w[1])}">${esc(w[0])}</a>`).join("");
 document.getElementById("figs").innerHTML=S.figs.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("");
 document.getElementById("now").innerHTML=S.now.map(n=>`<li>${esc(n)}</li>`).join("");

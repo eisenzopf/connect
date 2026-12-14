@@ -269,6 +269,7 @@ pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -
     )?;
     Ok(fits && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes)
 }
+#[cfg(test)]
 pub(crate) fn insert_event(
     c: &Connection,
     recipient: &str,
@@ -276,9 +277,19 @@ pub(crate) fn insert_event(
     kind: &str,
     message: Option<&str>,
 ) -> Result<()> {
-    crate::journal_append::append(
-        c,
-        crate::journal_append::JournalRow {
+    insert_events(c, [recipient], conversation, kind, message)
+}
+
+pub(crate) fn insert_events<'a>(
+    c: &Connection,
+    recipients: impl IntoIterator<Item = &'a str>,
+    conversation: &str,
+    kind: &str,
+    message: Option<&str>,
+) -> Result<()> {
+    let rows = recipients
+        .into_iter()
+        .map(|recipient| crate::journal_append::JournalRow {
             message_id: message,
             ..crate::journal_append::JournalRow::new(
                 uuid::Uuid::new_v4().to_string(),
@@ -286,44 +297,50 @@ pub(crate) fn insert_event(
                 conversation,
                 kind,
             )
-        },
-    )
+        })
+        .collect::<Vec<_>>();
+    crate::journal_append::append_all(c, &rows)
 }
-pub(crate) fn insert_session_event(
+
+pub(crate) fn insert_session_events(
     c: &Connection,
-    recipient: &str,
+    recipients: &[String],
     session: &connect_protocol::Session,
     kind: &str,
 ) -> Result<()> {
-    crate::journal_append::append(
-        c,
-        crate::journal_append::JournalRow {
-            session_json: Some(serde_json::to_string(session).map_err(|_| Error::storage())?),
+    let body = serde_json::to_string(session).map_err(|_| Error::storage())?;
+    let rows = recipients
+        .iter()
+        .map(|recipient| crate::journal_append::JournalRow {
+            session_json: Some(body.clone()),
             ..crate::journal_append::JournalRow::new(
                 uuid::Uuid::new_v4().to_string(),
                 recipient,
                 &session.conversation_id,
                 kind,
             )
-        },
-    )
+        })
+        .collect::<Vec<_>>();
+    crate::journal_append::append_all(c, &rows)
 }
-pub(crate) fn insert_artifact_event(
+pub(crate) fn insert_artifact_events(
     c: &Connection,
-    recipient: &str,
+    recipients: &[String],
     artifact: &connect_protocol::Artifact,
     kind: &str,
 ) -> Result<()> {
-    crate::journal_append::append(
-        c,
-        crate::journal_append::JournalRow {
-            artifact_json: Some(serde_json::to_string(artifact).map_err(|_| Error::storage())?),
+    let body = serde_json::to_string(artifact).map_err(|_| Error::storage())?;
+    let rows = recipients
+        .iter()
+        .map(|recipient| crate::journal_append::JournalRow {
+            artifact_json: Some(body.clone()),
             ..crate::journal_append::JournalRow::new(
                 uuid::Uuid::new_v4().to_string(),
                 recipient,
                 &artifact.conversation_id,
                 kind,
             )
-        },
-    )
+        })
+        .collect::<Vec<_>>();
+    crate::journal_append::append_all(c, &rows)
 }

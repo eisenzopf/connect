@@ -27,7 +27,7 @@ pub struct OperationStateChange {
 pub enum StoreChange {
     /// A terminal record or its retention deadline may need attention.
     RecordWork,
-    /// A native stream attempt or codec batch was inserted. The coordinator
+    /// A native attempt or codec batch changed its recovery needs. The coordinator
     /// must still read the committed original before doing any work.
     NativeStreamWork,
     /// Recheck the indicated original under the normal close authority.
@@ -142,6 +142,17 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 }
 
 impl State {
+    /// Issuing, settling or losing a stream can change the nearest deadline.
+    /// Coalesce with its original insertion and publish only on commit.
+    pub(crate) fn schedule_native_recovery(&self) -> Result<()> {
+        self.slot
+            .lock()
+            .map_err(|_| Error::storage())?
+            .pending_changes
+            .native_streams = true;
+        Ok(())
+    }
+
     pub(crate) fn schedule_idle(&self, conversation: &str, second: i64) -> Result<()> {
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
         let pending = &mut slot.pending_changes;
@@ -167,7 +178,12 @@ impl State {
                     "session_record_intents" | "session_records" | "record_retention_jobs"
                 );
                 let native = action == rusqlite::hooks::Action::SQLITE_INSERT
-                    && matches!(table, "native_stream_operations" | "session_codec_batches");
+                    && matches!(
+                        table,
+                        "native_stream_operations"
+                            | "session_codec_batches"
+                            | "session_codec_targets"
+                    );
                 if records || native {
                     if let Ok(mut slot) = state.slot.lock() {
                         slot.pending_changes.records |= records;

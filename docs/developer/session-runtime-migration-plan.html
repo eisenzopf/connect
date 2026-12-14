@@ -98,11 +98,32 @@ td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-n
 <p class="legend">Numbers are the December 2026 native PCMU handoff comparison at commit 734c0330 (one run per arm, one Mac, fixed order). The target's zero-SQL status and settle steps are goals, not yet measured. Durable commits the contract promises are counted separately from owner work.</p>
 </div></header>
 
-<nav class="scroll" aria-label="Sections"><a href="#current">Where things stand (Dec 13)</a><a href="#yaml">YAML-driven runtime</a><a href="#evidence">What the benchmarks showed</a><a href="#target">Target design</a><a href="#today">Code today</a><a href="#work">Workstreams</a><a href="#sequence">Sequence</a><a href="#rt6">Native replace map</a><a href="#proof">How each step is proved</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a></nav>
+<nav class="scroll" aria-label="Sections"><a href="#current">Where things stand (Dec 14)</a><a href="#yaml">YAML-driven runtime</a><a href="#evidence">What the benchmarks showed</a><a href="#target">Target design</a><a href="#today">Code today</a><a href="#work">Workstreams</a><a href="#sequence">Sequence</a><a href="#rt6">Native replace map</a><a href="#proof">How each step is proved</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a></nav>
 
 <section class="band" id="current"><div class="wrap">
-<h2>Where things stand on December 13, 2026</h2>
-<p><b>Commands switched to the new path: 0. Live tables deleted: 0.</b> Every merged piece below runs beside the old Store path; no command uses it yet, and no old table, trigger or table-reading test has been removed.</p>
+<h2>Where things stand on December 14, 2026</h2>
+<p><b>The new Rust membership writer runs against a journal-only Session database.</b> The service starts it on the same directory, clock, and ordered writer as replacement. Ordinary HTTP and signed Session commands still use the Store for membership decisions, projection and delivery. The <a href="session-runtime-transactions.html#legacy">Store call sites by transaction</a> show why the old tables are still required. The integration branch contains Claude’s changes. No new revision has been published to main.</p>
+<p><a href="session-runtime-transactions.html">Review the transaction map, SQL and Rust owners</a> · <a href="session-runtime-migration-status.html">Check current results</a> · <a href="connect-orchestration-state-machine-plan.json">Open the evidence ledger</a> · <a href="connect-orchestration-verification.html">Review qualification coverage</a></p>
+<h3>December 14 implementation</h3>
+<div class="scroll"><table class="stack"><thead><tr><th>Boundary</th><th>Implemented</th><th>Local evidence</th></tr></thead><tbody>
+<tr><td><a href="../../crates/connect-durable/migrations/013_session_journal.sql">Durable migration 13</a></td><td>Append facts and exact recipient epochs to two strict tables. Index originals, unresolved attempts, terminal results, subject history and recipient delivery. Retire the worker if an uncertain commit cannot be rolled back with certainty.</td><td>Eight ordered journal tests and three direct SQLite checks passed. The synthetic 4,096-recipient case still uses two data statements. The worker also passed injected failures before and after commit.</td></tr>
+<tr><td><a href="../../crates/connect-service/src/session_runtime/membership_journal.rs">Membership writer</a></td><td>Stage opening, invitation, acceptance, rejection, cancellation, departure and role changes in Rust. Check the issuer and epoch, register grants, run one precommit guard, then publish the exact confirmed result.</td><td>Seventeen focused host tests passed. One Session with three original guests, one guest invited back, used two INSERTs, two transaction controls and 198 SQLite progress callbacks in 520 and 517 µs on two runs. The timer excludes transport and startup. The old Store scenario measured 31 reads, 12 writes and 7,588 callbacks over a different boundary.</td></tr>
+<tr><td><a href="../../crates/connect-service/src/session_runtime/membership_journal/recovery.rs">Restart and withdrawal</a></td><td>Replay ordered pages into a private Session, rederive the full audience and confirm current grants before publication. Close all dependent appearances before dispatch. Keep unconfirmed revisions hidden and block later changes after an append failure.</td><td>Two Sessions lost access before the first callback. The tests rejected reuse of a numeric key before and after restart. A failed withdrawal prevented the next revision from being appended. The restored directory omitted the revoked identity. A separate replay crossed the 64-fact page boundary with an unrelated Session in the sequence. A torn audience exposed no partial state.</td></tr>
+</tbody></table></div>
+<h3>Journal write budget</h3>
+<p>Allow at most two SQL writes per journal append batch, including trigger writes. Count reads, transaction control, trigger invocations, executed trigger bodies, VM steps and elapsed time separately. A full command may also require a durable receipt, outcome or external effect record.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Recipients</th><th>Data writes</th><th>Transaction statements</th><th>VM steps</th><th>Elapsed µs</th></tr></thead><tbody>
+<tr><td>1</td><td>2</td><td>2</td><td>68</td><td>252</td></tr>
+<tr><td>16</td><td>2</td><td>2</td><td>329</td><td>235</td></tr>
+<tr><td>256</td><td>2</td><td>2</td><td>4,409</td><td>502</td></tr>
+<tr><td>257</td><td>2</td><td>2</td><td>4,426</td><td>492</td></tr>
+<tr><td>4,096</td><td>2</td><td>2</td><td>69,689</td><td>2,960</td></tr>
+</tbody></table></div>
+<p>The local Mac ran the warmed <a href="../../crates/connect-durable/tests/budgets.rs">durable budget fixture</a>. These single observations include the transaction. They do not measure an end-to-end replacement or establish carrier latency.</p>
+<h3>Remaining work</h3>
+<ul><li>Bind the verified credentials, live conversation directory, resource limits, invitation delivery and projections on both ordinary ingress paths. Startup now indexes journal addresses. Complete authenticated activation and verify the whole server with the old Session tables absent.</li>
+<li>Recheck assistant removal, restart, live audio, replacement, delivery and catalog replies with the signed SDK. The previous nine-target run had 40 passes, 14 failures and five ignored cases. The tests ran on an earlier source snapshot.</li>
+<li>Finish remaining YAML v3 and event-driven adapter work and classify the Gate 6 failures against the original cases. The full matrix remains on hold.</li></ul>
 <h3>Direction since December 12 (D6)</h3>
 <ul>
 <li>The runtime (<code>connect-session-runtime</code>) keeps live state in memory only. It runs no SQL.</li>

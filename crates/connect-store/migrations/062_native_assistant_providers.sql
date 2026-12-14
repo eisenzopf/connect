@@ -5,7 +5,10 @@ CREATE TABLE native_assistant_providers (
  owner_id TEXT NOT NULL REFERENCES identities(id),
  operation_id TEXT NOT NULL CHECK(length(operation_id) BETWEEN 1 AND 128),
  context_credential_id TEXT NOT NULL REFERENCES credentials(id),
- connection_id TEXT NOT NULL REFERENCES connections(id),
+ connection_id TEXT NOT NULL,
+ -- The original physical offer is attested by the recipient's Ready event.
+ -- Retention may prune that journal delivery after this immutable capture.
+ ready_sequence INTEGER NOT NULL CHECK(ready_sequence>0),
  generation INTEGER NOT NULL CHECK(generation>0),
  runtime_epoch TEXT NOT NULL,
  endpoint_id TEXT NOT NULL REFERENCES endpoints(id),
@@ -37,16 +40,7 @@ CREATE TABLE native_assistant_providers (
  CHECK((end_expires_at IS NULL)=(end_started=0)),
  CHECK(closed_at IS NULL OR created_at IS NOT NULL)
 );
-CREATE TRIGGER native_assistant_provider_binding BEFORE INSERT ON native_assistant_providers
- WHEN NOT EXISTS(SELECT 1 FROM connections c JOIN sessions s ON s.id=c.session_id JOIN context_deliveries d ON d.id=NEW.delivery_id
- JOIN credentials k ON k.id=NEW.context_credential_id
- JOIN endpoints e ON e.id=NEW.endpoint_id AND e.identity_id=c.identity_id
- WHERE c.id=NEW.connection_id AND c.generation=NEW.generation
- AND d.conversation_id=s.conversation_id AND d.session_id=c.session_id
- AND d.owner_id=NEW.owner_id AND NEW.owner_id=k.identity_id AND d.provider='vapi' AND d.state='pending'
- AND e.transport='vapi-voice' AND e.verification_state='verified')
- BEGIN SELECT RAISE(ABORT,'assistant provider requires original native binding'); END;
-CREATE TRIGGER native_assistant_provider_immutable BEFORE UPDATE OF delivery_id,owner_id,operation_id,context_credential_id,connection_id,generation,runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,prepared_expires_at ON native_assistant_providers
+CREATE TRIGGER native_assistant_provider_immutable BEFORE UPDATE OF delivery_id,owner_id,operation_id,context_credential_id,connection_id,ready_sequence,generation,runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,prepared_expires_at ON native_assistant_providers
  BEGIN SELECT RAISE(ABORT,'assistant provider binding is immutable'); END;
 CREATE TRIGGER native_assistant_provider_retained BEFORE DELETE ON native_assistant_providers
  BEGIN SELECT RAISE(ABORT,'assistant provider effect identity remains reserved'); END;

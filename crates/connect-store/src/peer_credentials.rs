@@ -54,7 +54,7 @@ impl Store {
     /// Current issuer facts, never inferred from the time a token is validated.
     pub fn credential_metadata(&self, credential_id: &str) -> Result<CredentialMetadata> {
         let c = self.connection()?;
-        crate::authority_facts::steady(&c, |tx| credential_metadata(tx, credential_id))
+        credential_metadata(&c, credential_id)
     }
 
     /// One current lookup. The caller must retain a separate owned authority
@@ -72,38 +72,10 @@ impl Store {
 }
 
 mod signing;
-pub(crate) use signing::{peer_signing_key, session_offer_key};
+pub(crate) use signing::{peer_signing_key, signed_device_key};
 
-pub(crate) fn credential_metadata(
-    c: &Connection,
-    credential_id: &str,
-) -> Result<CredentialMetadata> {
-    let actor = actor_from_connection(c, credential_id)?;
-    let enrollment = crate::enrollment::credential_binding(c, credential_id)?;
-    type Issue = (i64, String, String, Option<(i64, i64)>);
-    let (issued_at, tenant_id, installation_id, durable_keys): Issue =
-        crate::authority_facts::read(c, "credential-issue", &[credential_id], || {
-            c.prepare_cached("SELECT c.issued_at,i.tenant_id,n.id,i.durable_tenant_k,i.durable_principal_k FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n WHERE c.id=?1 AND n.singleton=1").map_err(|_|Error::storage())?.query_row([credential_id],|r|{
-                let keys = match (r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?) {
-                    (Some(t), Some(p)) => Some((t, p)),
-                    _ => None,
-                };
-                Ok((r.get(0)?,r.get(1)?,r.get(2)?,keys))
-            }).map_err(|_|Error::storage())
-        })?;
-    if issued_at <= 0 || issued_at > now() || issued_at >= actor.expires_at {
-        return Err(Error::unauthorized());
-    }
-    Ok(CredentialMetadata {
-        enrollment: enrollment.map(Box::new),
-        user_authorization: crate::user_delegation::revalidate(c, &actor, now())?,
-        actor,
-        tenant_id,
-        installation_id,
-        issued_at,
-        durable_keys,
-    })
-}
+mod lookup;
+pub(crate) use lookup::{credential_metadata, metadata_for_verifier};
 
 pub(crate) fn key_outcome(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
     c.query_row("SELECT identity_id,device_id,algorithm,not_before,expires_at,revision,revoked FROM peer_signing_keys WHERE key_id=?1",[id],|r|Ok(ProvisioningOutcome::SigningKey {

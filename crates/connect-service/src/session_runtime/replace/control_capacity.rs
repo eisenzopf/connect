@@ -36,7 +36,7 @@ impl ServiceReplacer {
                     journal: 1,
                     receipts: 1,
                 },
-                Scope::Tenant(&tenant),
+                Scope::All,
                 journal,
                 receipts,
             )

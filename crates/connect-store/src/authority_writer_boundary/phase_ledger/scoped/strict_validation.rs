@@ -40,12 +40,8 @@ fn exists(c: &Connection, table: Table, key: &str) -> Result<Row> {
 /// Generic footprints.json validation does not guarantee this independent
 /// typed tuple's column list was updated alongside a future schema migration.
 /// Check xinfo, including hidden/generated columns, against the closed tuple.
-fn complete_columns(store: &Store, c: &Connection, table: Table) -> Result<()> {
-    let owner = store.require_runtime_owner().ok();
-    let checked =
-        crate::authority_facts::schema_checked_by(owner.as_ref(), c, table.name(), || {
-            columns_match(c, table).is_ok()
-        });
+fn complete_columns(_store: &Store, c: &Connection, table: Table) -> Result<()> {
+    let checked = columns_match(c, table).is_ok();
     if checked {
         Ok(())
     } else {

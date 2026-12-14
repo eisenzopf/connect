@@ -136,7 +136,7 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
     readmit(&f, 2);
     assert!(!lease.current());
     let cursors: Vec<_> = f.keys.iter().map(|key| cursor(&f, key)).collect();
-    let guard = f.store.runtime_journal_unit(4).unwrap();
+    let guard = f.store.runtime_journal_unit().unwrap();
     let result = db
         .write(move |tx| {
             let (result, trace) = d::statement_probe::count_here(|| {

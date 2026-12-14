@@ -178,6 +178,48 @@ impl Fixture {
     }
 }
 #[test]
+fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
+    for available in [1, 2] {
+        let mut f = Fixture::new();
+        let message = f.private();
+        let path = f.dir.path().join("state.sqlite3");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let used: u64 = c
+            .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
+            .unwrap();
+        drop(f.store);
+        f.store = Store::open(
+            &path,
+            Limits {
+                journal_events: used + available,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let request = f.report(1, "report", &message, ClientReceiptState::Read);
+        let result = f.store.execute(&f.keys[1], &request);
+        assert_eq!(result, f.store.execute(&f.keys[1], &request));
+        let recipients: Vec<String> = c.prepare(
+            "SELECT recipient FROM journal WHERE kind='message_receipt' AND json_extract(data_json,'$.receipt.message_id')=?1 ORDER BY sequence",
+        ).unwrap().query_map([&message], |r| r.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        let reports: u64 = c.query_row(
+            "SELECT count(*) FROM message_receipts WHERE message_id=?1 AND provenance='client_reported'",
+            [&message], |r| r.get(0),
+        ).unwrap();
+        if available == 1 {
+            assert_eq!(result.unwrap_err().code, "capacity-exceeded");
+            assert!(recipients.is_empty());
+            assert_eq!(reports, 0);
+        } else {
+            assert!(matches!(result, Ok(Outcome::ReceiptAcknowledged(_))));
+            assert_eq!(recipients, [f.ids[1].clone(), f.ids[0].clone()]);
+            assert_eq!(reports, 1);
+        }
+    }
+}
+
+#[test]
 fn queued_is_journal_acceptance_and_only_original_recipient_can_report_delivery() {
     let f = Fixture::new();
     let m = f.private();

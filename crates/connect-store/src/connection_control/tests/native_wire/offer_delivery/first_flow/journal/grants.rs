@@ -113,3 +113,4 @@ async fn failed_join_keeps_the_same_signed_catalog_and_snapshot() {
 }
 
 mod fences;
+mod late_invitation;

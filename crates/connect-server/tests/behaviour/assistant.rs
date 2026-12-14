@@ -44,6 +44,9 @@ use connection_offer_support::*;
 mod assistant_support;
 use assistant_support::*;
 
+#[path = "assistant_recovery.rs"]
+mod recovery;
+
 fn payload(kind: &str, value: Value) -> rvoip_uctp::v2::payloads::Payload {
     serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()
 }
@@ -155,7 +158,7 @@ async fn assistant_joins_hears_the_call_and_leaves() {
         "the provider hears the call"
     );
 
-    let all = wait_receipts(
+    let all = assert_receipts(
         &r.f,
         &r.guest_config.credential,
         &r.cid,
@@ -180,14 +183,12 @@ async fn assistant_joins_hears_the_call_and_leaves() {
         .await
         .unwrap();
         let problem = stopped(&host, &cid, &a, Duration::from_secs(10)).await;
-        // Whether the stop is reported as clean is checked strictly by
-        // `assistant_leaving_is_a_clean_stop`.
-        eprintln!("stop after leaving: {problem:?}");
+        assert_eq!(problem, None, "voluntary Session leave");
     })
     .await;
     assert_continuous("assistant leaving", &idle, &during);
     assert_eq!(a.provider.ends(), 1, "the provider call is ended once");
-    let all = wait_receipts(
+    let all = assert_receipts(
         &r.f,
         &r.guest_config.credential,
         &r.cid,
@@ -261,7 +262,7 @@ async fn assistant_removed_mid_call() {
         join(&mut r, &a, &mut ai, &host).await,
         AssistantVapiStatus::ContextReady
     );
-    let all = wait_receipts(
+    let all = assert_receipts(
         &r.f,
         &r.guest_config.credential,
         &r.cid,
@@ -297,12 +298,11 @@ async fn assistant_removed_mid_call() {
         stopped(&host, &cid, &a, Duration::from_secs(20)).await
     })
     .await;
-    eprintln!("stop after removal: {problem:?}");
     assert!(problem.is_some(), "authority loss is a stop with a problem");
     assert_continuous("assistant removed", &idle, &during);
     assert_eq!(a.provider.ends(), 1, "the provider call is ended once");
     assert_eq!(a.provider.creates(), 1, "no new provider call");
-    let all = wait_receipts(
+    let all = assert_receipts(
         &r.f,
         &r.guest_config.credential,
         &r.cid,
@@ -313,7 +313,7 @@ async fn assistant_removed_mid_call() {
         },
     )
     .await;
-    eprintln!("receipts after removal: {all:?}");
+    assert_eq!(public_session(&all).len(), 1);
     let people = connections(&r.f, &r.f.client.credential, &r.cid).await;
     assert_eq!(people["host-conn"], "ready");
     assert_eq!(people["guest-conn"], "ready");
@@ -353,7 +353,7 @@ async fn assistant_accept_retried_with_same_operation_id() {
         settled(&host, &r.cid, &a).await,
         AssistantVapiStatus::ContextReady
     );
-    wait_receipts(
+    assert_receipts(
         &r.f,
         &r.guest_config.credential,
         &r.cid,
@@ -368,7 +368,6 @@ async fn assistant_accept_retried_with_same_operation_id() {
     let mut http_ai = http(&r.f, &a.config.credential).await;
     let over_http = http_ai.session_command(accept.clone()).await.unwrap();
     assert_eq!(first, over_http);
-    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(host.job_count(), 1, "no second job");
     assert_eq!(a.provider.creates(), 1, "no second provider call");
     assert_eq!(a.provider.exports(), 1, "no second export");
@@ -383,6 +382,57 @@ async fn assistant_accept_retried_with_same_operation_id() {
     r.host.close();
     r.guest.close();
     r.f.server.shutdown().await.unwrap();
+    // Shutdown drains all queued host notifications, including both replays.
+    assert_eq!(
+        (
+            a.provider.creates(),
+            a.provider.exports(),
+            a.provider.ends()
+        ),
+        (1, 1, 1)
+    );
+}
+
+/// An acknowledged provider termination must remain confirmed on restart.
+#[tokio::test]
+async fn graceful_shutdown_preserves_confirmed_cleanup() {
+    let mut r = room(guest_scope(), vec![]).await;
+    establish_call(&mut r).await;
+    let a = add_assistant(&mut r, assistant_scope()).await;
+    let host = host_assistant(&r.f, &a);
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
+    assert_eq!(
+        join(&mut r, &a, &mut ai, &host).await,
+        AssistantVapiStatus::ContextReady
+    );
+    let before = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
+    let receipt = public_session(&before)[0].id.clone();
+    drop(host);
+    r.f.server.shutdown().await.unwrap();
+    assert_eq!(a.provider.ends(), 1);
+    ai.close();
+    r.host.close();
+    r.guest.close();
+    r.f.server = RunningCanonicalServer::start(r.f.config.clone())
+        .await
+        .unwrap();
+    let after = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
+    let delivered = after.iter().find(|r| r.id == receipt).unwrap();
+    assert_eq!(delivered.state, "delivered");
+    assert_eq!(delivered.problem, None);
+    assert!(delivered
+        .lifecycle
+        .as_ref()
+        .is_some_and(|l| l.closed && l.delivery_confirmed && l.cleanup_uncertain == Some(false)));
+    assert_eq!(
+        (
+            a.provider.creates(),
+            a.provider.exports(),
+            a.provider.ends()
+        ),
+        (1, 1, 1)
+    );
+    r.f.server.shutdown().await.unwrap();
 }
 
 /// A restart ends the assistant with everything else that was live. Its
@@ -390,77 +440,12 @@ async fn assistant_accept_retried_with_same_operation_id() {
 /// receipt says the end is uncertain. People rejoin with new connections.
 #[tokio::test]
 async fn restart_ends_the_assistant_and_people_rejoin() {
-    let mut r = room(guest_scope(), vec![]).await;
-    establish_call(&mut r).await;
-    let mut a = add_assistant(&mut r, assistant_scope()).await;
-    let host = host_assistant(&r.f, &a);
-    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
-    assert_eq!(
-        join(&mut r, &a, &mut ai, &host).await,
-        AssistantVapiStatus::ContextReady
-    );
-    let all = wait_receipts(
-        &r.f,
-        &r.guest_config.credential,
-        &r.cid,
-        "delivered receipt",
-        |all| public_session(all).iter().any(|d| d.state == "delivered"),
-    )
-    .await;
-    let receipt = public_session(&all)[0].id.clone();
-
-    // Abrupt stop: the host and its jobs go with the server.
-    drop(host);
-    ai.close();
-    drop(r.f.server);
-    r.host.close();
-    r.guest.close();
-    let end = tokio::time::Instant::now() + Duration::from_secs(8);
-    r.f.server = loop {
-        match RunningCanonicalServer::start(r.f.config.clone()).await {
-            Ok(server) => break server,
-            Err(error)
-                if error
-                    .downcast_ref::<connect_protocol::Error>()
-                    .is_some_and(|e| e.code == "installation-busy")
-                    && tokio::time::Instant::now() < end =>
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await
-            }
-            Err(error) => panic!("successor server could not start: {error}"),
-        }
-    };
-    r.f.client.endpoint = r.f.server.address;
-    r.guest_config.endpoint = r.f.server.address;
-    a.config.endpoint = r.f.server.address;
-    let ai_config = a.config.clone();
-
+    let (r, a) =
+        recovery::after_crash("assistant::restart_ends_the_assistant_and_people_rejoin").await;
     let creates_before = a.provider.creates();
-    let all = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
-    eprintln!("receipts after restart: {all:?}");
-    let old = all
-        .iter()
-        .find(|d| d.id == receipt)
-        .expect("receipt survives restart");
-    // The provider call left the process with the server, so its end cannot
-    // be confirmed: the receipt must say so (problem Unknown, cleanup
-    // uncertain) rather than read as a clean, still-running delivery.
-    assert_eq!(
-        old.problem,
-        Some(connect_protocol::ContextDeliveryProblem::Unknown),
-        "{old:?}"
-    );
-    assert!(
-        old.lifecycle
-            .as_ref()
-            .is_some_and(|l| l.closed || l.cleanup_uncertain == Some(true)),
-        "{old:?}"
-    );
-    let people = connections(&r.f, &r.f.client.credential, &r.cid).await;
-    assert!(people.values().all(|s| s == "retired"), "{people:?}");
 
     // Rejoin: people come back with new connections.
-    let host = host_assistant(&r.f, &a);
+    let _host = host_assistant(&r.f, &a);
     let mut hc = CanonicalClient::open(r.f.client.clone()).await.unwrap();
     let mut gc = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
     let h = offer_connection(
@@ -487,13 +472,6 @@ async fn restart_ends_the_assistant_and_people_rejoin() {
         OperationState::Completed,
     )
     .await;
-    // Nothing the old assistant started is resubmitted after the restart.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(
-        a.provider.creates(),
-        creates_before,
-        "no provider call resubmitted"
-    );
     subscribe(
         &mut gc,
         &r.cid,
@@ -510,93 +488,26 @@ async fn restart_ends_the_assistant_and_people_rejoin() {
     hc.close();
     gc.close();
     r.f.server.shutdown().await.unwrap();
+    assert_eq!(
+        a.provider.creates(),
+        creates_before,
+        "no provider call resubmitted"
+    );
+    assert_eq!(a.provider.exports(), 1);
+    assert_eq!(
+        a.provider.ends(),
+        0,
+        "an uncertain old call cannot be ended by guesswork"
+    );
 }
 
 /// After a restart the assistant can be brought back like any fresh join:
 /// the host invites it, it accepts, a new provider call starts (the old one
 /// is never resubmitted) and it hears the call.
-///
-/// FINDINGS (8b1dfc93):
-/// - A2: the Session still lists the assistant as accepted after the
-///   restart although its job ended with the server, so a fresh invitation
-///   conflicts; it has to leave first.
-/// - A3: even after leave, invite and accept, the assistant fails with
-///   `public-native-peer-failed`. The host derives its connection and offer
-///   operation IDs from (conversation, Session, identity, membership epoch),
-///   so a second join in the same epoch reuses the first join's offer
-///   operation ID and gets the old outcome instead of a new answer.
-/// Ignored so the suite stays green; un-ignore at the switch.
 #[tokio::test]
-#[ignore = "findings A2 and A3: the assistant cannot rejoin after a restart on 8b1dfc93"]
 async fn assistant_rejoins_after_restart() {
-    let mut r = room(guest_scope(), vec![]).await;
-    establish_call(&mut r).await;
-    let mut a = add_assistant(&mut r, assistant_scope()).await;
-    let host = host_assistant(&r.f, &a);
-    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
-    assert_eq!(
-        join(&mut r, &a, &mut ai, &host).await,
-        AssistantVapiStatus::ContextReady
-    );
-    let all = wait_receipts(
-        &r.f,
-        &r.guest_config.credential,
-        &r.cid,
-        "delivered receipt",
-        |all| public_session(all).iter().any(|d| d.state == "delivered"),
-    )
-    .await;
-    let receipt = public_session(&all)[0].id.clone();
-
-    // Abrupt stop: the host and its jobs go with the server.
-    drop(host);
-    ai.close();
-    drop(r.f.server);
-    r.host.close();
-    r.guest.close();
-    let end = tokio::time::Instant::now() + Duration::from_secs(8);
-    r.f.server = loop {
-        match RunningCanonicalServer::start(r.f.config.clone()).await {
-            Ok(server) => break server,
-            Err(error)
-                if error
-                    .downcast_ref::<connect_protocol::Error>()
-                    .is_some_and(|e| e.code == "installation-busy")
-                    && tokio::time::Instant::now() < end =>
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await
-            }
-            Err(error) => panic!("successor server could not start: {error}"),
-        }
-    };
-    r.f.client.endpoint = r.f.server.address;
-    r.guest_config.endpoint = r.f.server.address;
-    a.config.endpoint = r.f.server.address;
-    let ai_config = a.config.clone();
-
+    let (r, a) = recovery::after_crash("assistant::assistant_rejoins_after_restart").await;
     let creates_before = a.provider.creates();
-    let all = receipts(&r.f, &r.guest_config.credential, &r.cid).await;
-    eprintln!("receipts after restart: {all:?}");
-    let old = all
-        .iter()
-        .find(|d| d.id == receipt)
-        .expect("receipt survives restart");
-    // The provider call left the process with the server, so its end cannot
-    // be confirmed: the receipt must say so (problem Unknown, cleanup
-    // uncertain) rather than read as a clean, still-running delivery.
-    assert_eq!(
-        old.problem,
-        Some(connect_protocol::ContextDeliveryProblem::Unknown),
-        "{old:?}"
-    );
-    assert!(
-        old.lifecycle
-            .as_ref()
-            .is_some_and(|l| l.closed || l.cleanup_uncertain == Some(true)),
-        "{old:?}"
-    );
-    let people = connections(&r.f, &r.f.client.credential, &r.cid).await;
-    assert!(people.values().all(|s| s == "retired"), "{people:?}");
 
     // Rejoin: people come back with new connections.
     let host = host_assistant(&r.f, &a);
@@ -627,7 +538,7 @@ async fn assistant_rejoins_after_restart() {
     )
     .await;
     // Bring the assistant back the way a fresh join works: invite, accept.
-    let mut ai = CanonicalClient::open(ai_config).await.unwrap();
+    let mut ai = CanonicalClient::open(a.config.clone()).await.unwrap();
     hc.session_command(invite_request(
         &r.cid,
         "assistant-invite-2",
@@ -635,19 +546,17 @@ async fn assistant_rejoins_after_restart() {
         topology(&r.f, &r.cid).await,
     ))
     .await
-    .expect("finding A2: the assistant is still listed as accepted after restart");
-    let rejoin = ai
-        .session_command(accept_request(
-            &r.cid,
-            "assistant-accept-2",
-            &a.participant,
-            topology(&r.f, &r.cid).await,
-        ))
-        .await;
-    eprintln!("assistant rejoin: {rejoin:?}");
-    rejoin.unwrap();
+    .expect("a new invitation can follow the interrupted appearance's Left fact");
+    ai.session_command(accept_request(
+        &r.cid,
+        "assistant-accept-2",
+        &a.participant,
+        topology(&r.f, &r.cid).await,
+    ))
+    .await
+    .unwrap();
     assert_eq!(
-        settled(&host, &r.cid, &a).await,
+        settled_for(&host, &r.cid, &a, "assistant-accept-2").await,
         AssistantVapiStatus::ContextReady
     );
     assert_eq!(
@@ -668,20 +577,27 @@ async fn assistant_rejoins_after_restart() {
         2,
         "one receipt per join: {all:?}"
     );
+    let deliveries = public_session(&all);
+    assert_eq!(deliveries.len(), 2);
+    assert_ne!(deliveries[0].id, deliveries[1].id);
+    assert_ne!(deliveries[0].destination, deliveries[1].destination);
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|d| d.problem == Some(connect_protocol::ContextDeliveryProblem::Unknown))
+            .count(),
+        1
+    );
     ai.close();
     hc.close();
     gc.close();
     r.f.server.shutdown().await.unwrap();
+    assert_eq!(a.provider.ends(), 1, "only the new call can be ended");
 }
 
 /// An assistant that leaves the call on its own stops cleanly: no problem is
 /// reported, unlike a removal or revocation.
-///
-/// FINDING A1 (8b1dfc93): leaving reports `Stopped { problem: "forbidden" }`,
-/// the same as losing authority, so a host cannot tell a normal leave from a
-/// revocation. Ignored so the suite stays green; un-ignore at the switch.
 #[tokio::test]
-#[ignore = "finding A1: a voluntary leave stops the assistant as forbidden on 8b1dfc93"]
 async fn assistant_leaving_is_a_clean_stop() {
     let mut r = room(guest_scope(), vec![]).await;
     establish_call(&mut r).await;
@@ -714,14 +630,7 @@ async fn assistant_leaving_is_a_clean_stop() {
 
 /// An assistant that left can be invited again and rejoin the same call:
 /// a new provider call, a new receipt, and it hears the call.
-///
-/// FINDING A3 (8b1dfc93): the rejoin's acceptance succeeds but no provider
-/// call starts; the host keeps the first join's stopped job, because jobs
-/// (and their connection and offer operation IDs) are keyed by conversation,
-/// Session, identity and membership epoch, which a rejoin does not change.
-/// Ignored so the suite stays green; un-ignore at the switch.
 #[tokio::test]
-#[ignore = "finding A3: an assistant cannot rejoin in the same membership epoch on 8b1dfc93"]
 async fn assistant_rejoins_after_leaving() {
     let mut r = room(guest_scope(), vec![]).await;
     let call = establish_call(&mut r).await;
@@ -732,6 +641,9 @@ async fn assistant_rejoins_after_leaving() {
         join(&mut r, &a, &mut ai, &host).await,
         AssistantVapiStatus::ContextReady
     );
+    a.provider
+        .hold_end
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     ai.session_command(leave_request(
         &r.cid,
         "assistant-leave",
@@ -740,7 +652,9 @@ async fn assistant_rejoins_after_leaving() {
     ))
     .await
     .unwrap();
-    stopped(&host, &r.cid, &a, Duration::from_secs(10)).await;
+    tokio::time::timeout(Duration::from_secs(5), a.provider.ending.notified())
+        .await
+        .unwrap();
     r.host
         .session_command(invite_request(
             &r.cid,
@@ -758,26 +672,18 @@ async fn assistant_rejoins_after_leaving() {
     ))
     .await
     .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        let status = host.status(&r.cid, SESSION, &a.identity, a.epoch);
-        if a.provider.creates() >= 2 || tokio::time::Instant::now() >= until {
-            break status;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    eprintln!(
-        "status after rejoin: {status:?}, creates {}",
-        a.provider.creates()
+    // No overlap while the first provider call still awaits end confirmation.
+    assert_eq!(a.provider.creates(), 1);
+    a.provider.confirm_end.notify_one();
+    assert_eq!(
+        settled_for(&host, &r.cid, &a, "assistant-accept-2").await,
+        AssistantVapiStatus::ContextReady
     );
+    assert_eq!(a.provider.ends(), 1);
     assert_eq!(
         a.provider.creates(),
         2,
         "a new provider call for the rejoin"
-    );
-    assert_eq!(
-        settled(&host, &r.cid, &a).await,
-        AssistantVapiStatus::ContextReady
     );
     assert!(
         feed_until_heard(

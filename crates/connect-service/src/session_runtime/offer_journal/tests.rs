@@ -124,8 +124,8 @@ impl JournalWriter for FailAfterInsert {
         self.0.append_in(tx, entries)?;
         Err(durable::Error::Storage)
     }
-    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
-        self.0.unit(rows)
+    fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.0.unit()
     }
     fn conversation_in(
         &self,

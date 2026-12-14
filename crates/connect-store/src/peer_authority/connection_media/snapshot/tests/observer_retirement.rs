@@ -1,23 +1,26 @@
 use super::*;
 #[test]
-fn same_slot_reopen_invalidates_old_memo_despite_equal_sql_counters() {
+fn same_slot_reopen_always_rederives_despite_equal_sql_counters() {
     let mut f = Fixture::new();
-    let memo = Memo::default();
     let calls = std::cell::Cell::new(0);
-    let read = || {
-        cached(&f.store, &memo, None, |c| {
-            calls.set(calls.get() + 1);
-            f.derive(c)
-        })
+    let latest = std::cell::Cell::new(None);
+    let read = |f: &Fixture| {
+        acquire_at(
+            &f.store,
+            |c, stamp| {
+                calls.set(calls.get() + 1);
+                latest.set(Some(stamp));
+                f.derive(c)
+            },
+            |_| Ok(()),
+        )
     };
-    drop(read().unwrap());
-    let first = memo.0.lock().unwrap()[0].version;
+    drop(read(&f).unwrap());
+    let first = latest.get().unwrap();
     let old_address = {
         let c = f.store.packet_connections[0].lock().unwrap();
         &**c as *const Connection as usize
     };
-    // The facts remain deliberately retained; no weak callback eviction hides
-    // whether the actual generation stamp rejects the old cache entry.
     drop(f.packet_scope.take());
     assert!(f.store.reap_idle_packet_observers().unwrap());
     f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
@@ -30,14 +33,8 @@ fn same_slot_reopen_invalidates_old_memo_despite_equal_sql_counters() {
         "same fixed slot stores the reopened Connection at the same address"
     );
     let before = calls.get();
-    drop(
-        cached(&f.store, &memo, None, |c| {
-            calls.set(calls.get() + 1);
-            f.derive(c)
-        })
-        .unwrap(),
-    );
-    let second = memo.0.lock().unwrap()[0].version;
+    drop(read(&f).unwrap());
+    let second = latest.get().unwrap();
     assert_eq!(
         first.database, second.database,
         "reopening an observer commits nothing"
@@ -45,21 +42,14 @@ fn same_slot_reopen_invalidates_old_memo_despite_equal_sql_counters() {
     assert_eq!(first.changes, second.changes);
     assert_ne!(
         first.connection, second.connection,
-        "address/counter reuse cannot restore old memo validity"
+        "address/counter reuse cannot restore old observer identity"
     );
     assert!(
         calls.get() > before,
         "reopened observer must derive fresh current facts"
     );
-    assert_eq!(
-        memo.0.lock().unwrap().len(),
-        1,
-        "old generations are pruned on access/publication"
-    );
     let writer = f.store.try_acquire_authority(&[f.write.clone()]).unwrap();
-    assert!(
-        matches!(cached(&f.store,&memo,None,|c|f.derive(c)),Err(e) if e.code=="authority-busy")
-    );
+    assert!(matches!(acquire(&f.store,|c|f.derive(c)),Err(e) if e.code=="authority-busy"));
     drop(writer);
 }
 #[test]

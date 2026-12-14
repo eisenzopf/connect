@@ -435,9 +435,9 @@ async fn native_control_poll_panic_remains_a_failed_drain() {
 }
 
 #[tokio::test]
-async fn periodic_custodian_joins_completed_controls_without_new_submission_or_cancelling_pending()
-{
+async fn completion_signal_joins_completed_controls_without_new_submission_or_cancelling_pending() {
     let (_directory, _store, runtime) = fixture();
+    let completed = runtime.control_completions();
     let barrier = Arc::new(tokio::sync::Barrier::new(9));
     let (release, pending) = tokio::sync::oneshot::channel::<()>();
     runtime
@@ -454,11 +454,12 @@ async fn periodic_custodian_joins_completed_controls_without_new_submission_or_c
     barrier.wait().await;
     {
         let held = runtime.work.lock().expect("contended control registry");
-        runtime.reap_control_polls();
+        assert!(!runtime.reap_control_polls());
         assert_eq!(held.len(), 9, "contention preserves every original owner");
     }
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
+            completed.notified().await;
             runtime.reap_control_polls();
             if runtime
                 .operational_resources()
@@ -466,11 +467,10 @@ async fn periodic_custodian_joins_completed_controls_without_new_submission_or_c
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("periodic join of completed outer tasks");
+    .expect("notified join of completed outer tasks");
     assert!(
         !release.is_closed(),
         "reaping cannot cancel original pending work"
@@ -478,6 +478,7 @@ async fn periodic_custodian_joins_completed_controls_without_new_submission_or_c
     release.send(()).expect("release same original control");
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
+            completed.notified().await;
             runtime.reap_control_polls();
             if runtime
                 .operational_resources()
@@ -485,7 +486,6 @@ async fn periodic_custodian_joins_completed_controls_without_new_submission_or_c
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -691,8 +691,11 @@ async fn another_admission_cannot_consume_a_failed_offer_and_report_a_clean_drai
     assert!(runtime.native_offer_intake().unwrap().is_empty());
     assert!(!runtime.retirement_failed.load(Ordering::Acquire));
 
-    let registration = runtime.native_workers.register("offer", 1, &runtime.stop)
-        .unwrap().unwrap();
+    let registration = runtime
+        .native_workers
+        .register("offer", 1, &runtime.stop)
+        .unwrap()
+        .unwrap();
     let abandoned = runtime.work.lock().unwrap().spawn(async move {
         let _guard = registration;
         std::future::pending::<()>().await;
@@ -702,12 +705,46 @@ async fn another_admission_cannot_consume_a_failed_offer_and_report_a_clean_drai
         tokio::task::yield_now().await;
     }
     // Use the admission path that previously discarded a failed JoinError.
-    // Check immediately before any other control or periodic reaper can run.
+    // Check immediately before any other control or completion reaper can run.
     assert!(runtime.native_offer_intake().unwrap().is_empty());
     assert!(runtime.retirement_failed.load(Ordering::Acquire));
-    assert!(runtime.native_workers.register("offer", 1, &runtime.stop)
-        .unwrap().is_none(), "abandoned custody must stay closed");
+    assert!(
+        runtime
+            .native_workers
+            .register("offer", 1, &runtime.stop)
+            .unwrap()
+            .is_none(),
+        "abandoned custody must stay closed"
+    );
     assert!(runtime.retirement_failed.load(Ordering::Acquire));
     assert!(join_controls(&runtime).await);
     assert!(runtime.retirement_failed.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn abandoned_poll_wakes_both_slot_owner_and_reaper_after_actual_completion() {
+    let polls = Arc::new(Polls::default());
+    let (release, held) = std::sync::mpsc::channel();
+    let (began, entered) = tokio::sync::oneshot::channel();
+    let owner = polls
+        .submit(1, move || {
+            began.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(2)).unwrap();
+            Poll::Ready(())
+        })
+        .unwrap();
+    entered.await.unwrap();
+    drop(owner);
+    assert_eq!(polls.len(), Some(1));
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        polls.completed.notified().await;
+        polls.available.notified().await;
+    })
+    .await
+    .expect("completion wakes both consumers, including a late listener");
+    let mut jobs = polls.jobs.lock().unwrap();
+    polls.reap(&mut jobs);
+    assert!(jobs.active.is_empty() && jobs.abandoned.is_empty());
+    assert!(!polls.failed.load(Ordering::Acquire));
 }

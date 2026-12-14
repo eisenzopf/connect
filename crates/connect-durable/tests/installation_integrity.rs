@@ -18,6 +18,11 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
             "DELETE FROM durable_schema WHERE version=12",
         ),
         ("missing-invitees", "DROP TABLE durable_session_invitees"),
+        ("missing-facts", "DROP TABLE durable_journal_facts"),
+        ("missing-deliveries", "DROP TABLE durable_journal_deliveries"),
+        ("missing-terminal", "DROP INDEX journal_terminal"),
+        ("wrong-settlement", "DROP INDEX journal_settled; CREATE INDEX journal_settled ON durable_journal_facts(attempt_seq)"),
+        ("extra-facts", "DELETE FROM durable_schema WHERE version=13"),
         (
             "extra-invitees",
             "DELETE FROM durable_schema WHERE version=11",
@@ -156,7 +161,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                12
+                13
             );
         }
     }

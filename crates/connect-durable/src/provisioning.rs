@@ -29,13 +29,15 @@ macro_rules! public_owner {
 pub(crate) use public_owner;
 
 pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
-    let max = |sql: &str| -> Result<i64> {
-        c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))
-            .map(|v| v.unwrap_or(0))
-            .map_err(storage)
-    };
-    keys.tenant = max("SELECT max(tenant_k) FROM durable_tenants")?;
-    keys.principal = max("SELECT max(principal_k) FROM durable_principals")?;
+    // Both installation-wide frontiers are independent PK edge seeks.
+    (keys.tenant, keys.principal) = c
+        .query_row(
+            "SELECT coalesce((SELECT max(tenant_k) FROM durable_tenants),0),
+                coalesce((SELECT max(principal_k) FROM durable_principals),0)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(storage)?;
     Ok(())
 }
 

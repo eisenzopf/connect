@@ -109,19 +109,38 @@ class Selection(unittest.TestCase):
         phases = "".join(
             f"replace phase={phase} cumulative Store=SqlCounts {{ statements: {n}, select: {n}, "
             "with_cte: 0, dml: 0, transaction: 0, pragma: 0, other: 0, nested: 0 } "
-            "durable=Counts { statements: 4, triggers: 1, bodies: 2, commits: 3 }\n"
+            "durable=Counts { statements: 4, triggers: 1, bodies: 2, commits: 3, controls: 3, reads: 1, writes: 2, journal_writes: 1 } "
+            f"store_triggers=0 store_vm_progress={10*n} durable_vm_progress=200 elapsed_us={50000*n}\n"
             for n, phase in enumerate(PHASES, 1)
         )
-        total = "replace executed=14 heard=11 max_gap=100ms Store shapes={}"
+        total = ("replace executed=14 heard=11 max_gap=100ms vm_progress=280 "
+                 "reply_us=350000 elapsed_us=400000 Store shapes={}")
         report = (f"running 1 test\ntest {COST} ... ok\n{phases}{total}\n"
                   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1s\n")
-        self.assertEqual(check_results(report, [COST], {COST}, 0)["executed"], 14)
+        sample = check_results(report, [COST], {COST}, 0)
+        self.assertEqual(sample["executed"], 14)
+        self.assertEqual(sample["durable_bodies"], 2)
+        self.assertEqual(sample["vm_progress"], 280)
+        self.assertEqual(sample["journal_writes"], 1)
+        self.assertEqual(sample["reply_us"], 350000)
+        self.assertEqual(sample["elapsed_us"], 400000)
         for bad in (report.replace(phases, ""), report + total, report.replace(total, ""),
                     report.replace("phase=ready", "phase=media"), report.replace("commits: 3", "commits: 0"),
                     report.replace("dml: 0", "dml: 1"), report.replace("other: 0", "other: 1"),
                     report.replace("statements: 8", "statements: 2"), report.replace("100ms", "101ms"),
                     report.replace("heard=11", "heard=9"), report.replace("executed=14", "executed=13"),
-                    report.replace("executed=14", "executed=100")):
+                    report.replace("executed=14", "executed=15"), report.replace("executed=14", "executed=100"),
+                    report.replace("store_triggers=0", "store_triggers=1"),
+                    report.replace("nested: 0", "nested: 1"),
+                    report.replace("journal_writes: 1", "journal_writes: 0"),
+                    report.replace("journal_writes: 1", "journal_writes: 3"),
+                    report.replace("reads: 1", "reads: 2"),
+                    report.replace("store_vm_progress=80", "store_vm_progress=0"),
+                    report.replace("durable_vm_progress=200", "durable_vm_progress=0"),
+                    report.replace("vm_progress=280", "vm_progress=281"),
+                    report.replace("reply_us=350000", "reply_us=400000"),
+                    report.replace("elapsed_us=400000", "elapsed_us=1"),
+                    report.replace("elapsed_us=400000", "")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check_results(bad, [COST], {COST}, 0)
 

@@ -2,6 +2,7 @@
 use super::*;
 use connect_protocol::membership::MemberView;
 use connect_protocol::session_control::Target;
+mod interrupted;
 mod members;
 
 /// Data for one authorized turn. It is consumed inside the same writer
@@ -10,9 +11,22 @@ pub(crate) struct Invitation {
     pub(super) request: Request,
     pub(super) issuer: MemberView,
     pub(super) targets: Vec<MemberView>,
+    pub(super) new: bool,
 }
 
 impl Invitation {
+    /// The final writer check already bound the actor to this exact room
+    /// membership. An invitation cannot change the issuer's membership.
+    pub(crate) fn receipt_origin(&self) -> crate::membership::control::Origin {
+        crate::membership::control::Origin {
+            authority: "member",
+            participant: Some((
+                self.issuer.participant_id.clone(),
+                self.issuer.membership_epoch,
+            )),
+        }
+    }
+
     pub(crate) fn apply(
         self,
         c: &Connection,
@@ -29,7 +43,7 @@ impl Invitation {
             &self.request,
             store,
             self.issuer,
-            Some(self.targets),
+            Some((self.targets, self.new)),
             publication,
         )
     }
@@ -69,7 +83,13 @@ pub(super) fn targets(
     }
     Ok((checked, ordinary))
 }
-fn current_count(c: &Connection, r: &Request, targets: &[MemberView]) -> Result<u64> {
+fn current_count(
+    c: &Connection,
+    store: &Store,
+    r: &Request,
+    targets: &[MemberView],
+) -> Result<(u64, Vec<interrupted::Appearance>)> {
+    let mut interrupted = Vec::new();
     let proposed: BTreeSet<_> = targets
         .iter()
         .map(|m| (m.participant_id.as_str(), m.membership_epoch))
@@ -89,11 +109,12 @@ fn current_count(c: &Connection, r: &Request, targets: &[MemberView]) -> Result<
             .map_err(|_| Error::storage())?;
         let epoch = row.get(1).map_err(|_| Error::storage())?;
         if proposed.contains(&(member, epoch)) {
-            return Err(conflict());
+            interrupted.push(interrupted::original(c, store, r, member, epoch)?);
+        } else {
+            live += 1;
         }
-        live += 1;
     }
-    Ok(live)
+    Ok((live, interrupted))
 }
 
 pub(super) fn apply(
@@ -124,12 +145,12 @@ pub(super) fn apply(
         Some(targets) => targets,
         None => targets(c, store, &r.conversation_id, participants)?.0,
     };
-    let count = if new {
-        0
+    let (count, interrupted) = if new {
+        (0, Vec::new())
     } else {
         // Each target is already resolved against the current active
         // membership. Count and reject overlapping appearances in one read.
-        current_count(c, r, &targets)?
+        current_count(c, store, r, &targets)?
     };
     if count + targets.len() as u64 + u64::from(new) > store.limits.participants as u64 {
         return Err(Error::new(
@@ -193,6 +214,9 @@ pub(super) fn apply(
             intent,
             capabilities,
         )?;
+        for prior in interrupted {
+            prior.reserved(&source, &targets)?;
+        }
         if ordinary {
             return Ok(Some(
                 crate::session_invitations::publication::Publication::issue(

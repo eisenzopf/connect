@@ -187,6 +187,7 @@ fn seed(connection: &Connection) -> Result<(Keys, Tally, Vec<Period>)> {
     operations::seed(connection, &mut keys, &mut tally)?;
     journal::seed(connection, &mut keys, &mut tally, &mut periods)?;
     external_effects::seed(connection, &mut keys)?;
+    crate::session_journal::seed(connection, &mut keys)?;
     Ok((keys, tally, periods))
 }
 
@@ -273,6 +274,7 @@ impl Durable {
                         }
                     };
                 let mut state = State {
+                    fenced: false,
                     signals: Default::default(),
                     transition: config.transition_journal,
                     connection,

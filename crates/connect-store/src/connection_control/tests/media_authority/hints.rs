@@ -1,18 +1,15 @@
 use super::*;
 
 #[test]
-fn native_observation_hints_do_not_admit_media_and_current_mutation_invalidates_them() {
+fn legacy_origins_never_offer_role_hints_or_keep_current_grants_between_invocations() {
     let f = Fixture::new();
     let origin = f.origin(0, "hint-source");
-    // What is read right after a write is read once more; see `outside`.
-    std::thread::sleep(Duration::from_millis(30));
     assert!(f
         .store
         .try_native_session_role_hint(&origin)
         .unwrap()
         .is_none());
     let read = f.store.try_native_media_read(&origin, None).unwrap();
-    let role = read.target().presence_role.clone();
     drop(read);
     assert!(f.store.try_native_connection_current(&origin).unwrap());
     let write = f
@@ -21,11 +18,14 @@ fn native_observation_hints_do_not_admit_media_and_current_mutation_invalidates_
             AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()
         ])
         .unwrap();
+    assert_eq!(f.store.try_native_session_role_hint(&origin).unwrap(), None);
     assert_eq!(
-        f.store.try_native_session_role_hint(&origin).unwrap(),
-        Some(role)
+        f.store
+            .try_native_connection_current(&origin)
+            .unwrap_err()
+            .code,
+        "authority-busy"
     );
-    assert!(f.store.try_native_connection_current(&origin).unwrap());
     assert_eq!(
         f.store
             .try_native_media_read(&origin, None)
@@ -70,15 +70,13 @@ fn native_observation_hints_cannot_extend_actual_original_source_expiry() {
         .native_media_origin_with_peer(&f.keys[0], &proof, &lease)
         .unwrap();
     drop(proof);
-    // What is read right after a write is read once more; see `outside`.
-    std::thread::sleep(Duration::from_millis(30));
     drop(f.store.try_native_media_read(&origin, None).unwrap());
     assert!(f.store.try_native_connection_current(&origin).unwrap());
     assert!(f
         .store
         .try_native_session_role_hint(&origin)
         .unwrap()
-        .is_some());
+        .is_none());
     std::thread::sleep(Duration::from_millis(2100));
     assert!(f.store.try_native_connection_current(&origin).is_err());
     assert!(f.store.try_native_session_role_hint(&origin).is_err());

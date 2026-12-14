@@ -179,12 +179,24 @@ impl Store {
         cid: &str,
         sid: &str,
     ) -> Result<(Vec<Arc<NativeMediaOrigin>>, Generation)> {
+        self.session_roster_where(cid, sid, |_| true)
+    }
+
+    pub(super) fn session_roster_where(
+        &self,
+        cid: &str,
+        sid: &str,
+        include: impl Fn(&NativeMediaOrigin) -> bool,
+    ) -> Result<(Vec<Arc<NativeMediaOrigin>>, Generation)> {
         let owner = self.require_runtime_owner()?;
-        let (origins, stamp) = owner
+        let (mut origins, stamp) = owner
             .session_offers
             .snapshot(cid, sid)?
-            .filter(|(active, _)| !active.is_empty())
             .ok_or_else(Error::forbidden)?;
+        origins.retain(|origin| include(origin));
+        if origins.is_empty() {
+            return Err(Error::forbidden());
+        }
         for origin in &origins {
             check_original_runtime(origin, &owner)?;
             if origin.session_offer_live() != Some(true) {

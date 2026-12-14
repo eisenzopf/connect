@@ -218,6 +218,3 @@ impl ControlTurn {
         done.then_some(()).ok_or(ConnectionError::WrongState)
     }
 }
-
-#[cfg(test)]
-mod tests;

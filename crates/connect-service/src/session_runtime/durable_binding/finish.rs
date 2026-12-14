@@ -40,7 +40,7 @@ impl DurableBinding {
         let (handle, effects) = open.for_finish(self, accepted)?;
         let confirmation = open.confirmation(outcome);
         let handoff = confirmation.clone();
-        let mut unit = self.journal.unit(0)?;
+        let unit = self.journal.unit()?;
         let written = self.write(move |tx| {
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
             for effect in effects {
@@ -83,13 +83,6 @@ impl DurableBinding {
             }
             Ok(view)
         });
-        // A refused job rolled back. A failed COMMIT can be uncertain,
-        // so retain the conservative upper bound for that case.
-        if matches!(&written, Ok(_) | Err(durable::Error::Storage)) {
-            if let Some(unit) = unit.as_mut() {
-                unit.appended(journal.len());
-            }
-        }
         drop(unit);
         let view = match written {
             Ok(view) => view,

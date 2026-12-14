@@ -516,7 +516,65 @@ impl Store {
             routing,
         };
         tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",params![context.delivery,context.origin.conversation_id(),context.origin.session_id(),view.watermark,encoded,crate::now(),facts.actor.identity_id]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO native_assistant_providers(delivery_id,operation_id,context_credential_id,connection_id,generation,runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,owner_id,prepared_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![context.delivery,operation_id,context.credential,context.origin.connection_id(),context.origin.generation(),self.runtime_epoch(),context.endpoint,crate::provisioning::canonical_json(&facts.endpoint)?,serde_json::to_string(&facts.audience).map_err(|_|Error::storage())?,context.attempt,facts.actor.identity_id,facts.expires]).map_err(|_|Error::storage())?;
+        // Select the latest observation for this exact origin in the INSERT.
+        // A later retirement must not allow us to fall back to an older Ready.
+        // The runtime handoff cursor excludes observations from prior hosts.
+        let origin = &context.origin;
+        let first = if origin.session_active().is_some() {
+            self.require_runtime_owner()?
+                .session_writer
+                .get()
+                .ok_or_else(Error::forbidden)?
+                .previous
+        } else {
+            0
+        };
+        let inserted = tx
+            .execute(
+                "INSERT INTO native_assistant_providers(
+                    delivery_id,operation_id,context_credential_id,connection_id,generation,
+                    runtime_epoch,endpoint_id,endpoint_json,audience_json,attempt_id,owner_id,
+                    prepared_expires_at,ready_sequence)
+                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,j.sequence
+                 FROM (
+                    SELECT sequence,kind,data_json FROM journal
+                    WHERE conversation_id=?13 AND recipient=?14
+                      AND recipient_participant_id=?15 AND recipient_epoch=?16
+                      AND kind IN ('connection_ready','connection_retired') AND sequence>?17
+                      AND json_extract(source_json,'$.correlation_id')=?4
+                    ORDER BY sequence DESC LIMIT 1
+                 ) j
+                 WHERE j.kind='connection_ready'
+                   AND json_extract(j.data_json,'$.connection.endpoint_id')=?18
+                   AND json_extract(j.data_json,'$.connection.device_id')=?19
+                   AND json_extract(j.data_json,'$.operation_id')=?20",
+                params![
+                    context.delivery,
+                    operation_id,
+                    context.credential,
+                    origin.connection_id(),
+                    origin.generation(),
+                    self.runtime_epoch(),
+                    context.endpoint,
+                    crate::provisioning::canonical_json(&facts.endpoint)?,
+                    serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?,
+                    context.attempt,
+                    facts.actor.identity_id,
+                    facts.expires,
+                    origin.conversation_id(),
+                    facts.delegate.identity_id,
+                    origin.participant_id(),
+                    origin.membership_epoch(),
+                    first,
+                    origin.bound_endpoint(),
+                    facts.view.device_id,
+                    origin.intent.operation_id,
+                ],
+            )
+            .map_err(|_| Error::storage())?;
+        if inserted != 1 {
+            return Err(Error::forbidden());
+        }
         if initialization {
             tx.execute(
                 "INSERT INTO native_assistant_initializations(delivery_id) VALUES(?1)",

@@ -3,6 +3,8 @@ use super::*;
 use connect_durable as d;
 use rusqlite::TransactionBehavior::Immediate;
 mod offers;
+mod replace;
+mod unowned;
 
 fn writer(store: &Store) -> d::Durable {
     let journal = d::TransitionJournal::new(
@@ -50,11 +52,10 @@ async fn committed_append_counts_before_the_receiver_drops_its_unit() {
     store.limits.journal_events = count(&store) + 1;
     let db = writer(&store);
     assert!(fits_one(&store));
-    let mut unit = store.runtime_journal_unit(0).unwrap();
+    let unit = store.runtime_journal_unit().unwrap();
     let reply = db
         .write(move |tx| {
             tx.append_transition_journal(&[entry("rt-hold", &owner, &cid)])?;
-            unit.appended(1);
             Ok(unit)
         })
         .await
@@ -145,4 +146,42 @@ fn rolled_back_retention_never_publishes_a_lower_journal_count() {
     tx.rollback().unwrap();
     let tx = c.transaction_with_behavior(Immediate).unwrap();
     assert!(!crate::conversations::capacity(&tx, 1, 0, &store).unwrap());
+}
+
+#[test]
+fn each_store_commit_preempts_the_ordered_writer_before_store_guard_release() {
+    let (_dir, mut store, owner, _, cid) = fixture();
+    let before = count(&store);
+    store.limits.journal_events = before + 4;
+    let db = writer(&store);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ordered = |id| {
+        let row = entry(id, &owner, &cid);
+        runtime.block_on(db.write(move |tx| tx.append_transition_journal(&[row])))
+    };
+
+    ordered("rt-ordered-1").unwrap();
+    // Keep the original Store unit open. The ordered worker uses an
+    // independent connection and can acquire the writer lock immediately
+    // after either COMMIT, before deferred notifications are dispatched.
+    let mut c = store.connection_for_local_mutation().unwrap();
+    let mut commit = |id| {
+        let tx = c.transaction_with_behavior(Immediate).unwrap();
+        assert!(crate::conversations::capacity(&tx, 1, 0, &store).unwrap());
+        assert_eq!(
+            append_runtime_journal_in(&tx, &[entry(id, &owner, &cid)]).unwrap(),
+            1
+        );
+        tx.commit().unwrap();
+    };
+    commit("rt-store-1");
+    ordered("rt-ordered-2").unwrap();
+    commit("rt-store-2");
+    assert!(matches!(ordered("rt-over"), Err(d::Error::Busy)));
+    drop(c);
+    assert_eq!(count(&store), before + 4);
+    assert!(!fits_one(&store));
 }

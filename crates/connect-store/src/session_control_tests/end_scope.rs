@@ -159,10 +159,15 @@ fn a_stale_or_rolled_back_end_never_consumes_the_live_roster() {
 #[test]
 fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_lookup() {
     use std::cell::Cell;
-    thread_local! {static SELECTS: Cell<usize> = const {Cell::new(0)};}
+    thread_local! {static READS: Cell<(usize, usize)> = const {Cell::new((0, 0))};}
     fn trace(sql: &str) {
-        if sql.trim_start().to_ascii_uppercase().starts_with("SELECT ") {
-            SELECTS.set(SELECTS.get() + 1);
+        let sql = sql.trim_start().to_ascii_uppercase();
+        if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
+            let (total, receipts) = READS.get();
+            let receipt = sql.contains("OPERATION_CONTROL_RECEIPTS")
+                && !sql.contains("SESSION_PARTICIPANTS")
+                && !sql.contains("FROM SESSIONS");
+            READS.set((total + 1, receipts + usize::from(receipt)));
         }
     }
     let f = Fixture::new();
@@ -173,22 +178,24 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
         let mut request = end(&f, 1);
         request.operation_id = operation.into();
         let mut c = f.store.connection().unwrap();
-        SELECTS.set(0);
+        READS.set((0, 0));
         c.trace(Some(trace));
         let ids = crate::session_control::resources(&c, &f.store, &actor, &request).unwrap();
         c.trace(None);
-        (SELECTS.get(), ids)
+        let reads = READS.get();
+        crate::native_handoff_pilot_for_test::watch(&mut c);
+        (reads, ids)
     };
     let (before, old) = measure("unloaded-original");
     f.store.load_runtime_memberships().unwrap();
-    // A previously looked-up operation ID can reuse the writer's existing
-    // receipt fact. Measure a fresh key first and repeat it separately.
+    // An absent durable receipt is never memoized. Both attempts must ask
+    // the journal, and neither may reload the active Session roster.
     let (after, live) = measure("active-original");
     let (again, repeated) = measure("active-original");
-    eprintln!("end scope SELECT statements before={before} active={after} repeated={again}");
+    eprintln!("end scope (reads, receipts) before={before:?} active={after:?} repeated={again:?}");
     assert_eq!(live, old);
     assert_eq!(repeated, live);
-    assert!(before > after);
-    assert_eq!(after, 1);
-    assert_eq!(again, 0);
+    assert!(before.0 > after.0);
+    assert_eq!(after, (1, 1));
+    assert_eq!(again, after);
 }

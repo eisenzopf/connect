@@ -61,6 +61,61 @@ fn unknown_guards_effects_and_wrong_operand_types_are_rejected() {
 }
 
 #[test]
+fn a_region_cannot_be_smuggled_into_a_guard_operand() {
+    reject(
+        |input| input["guards"]["currentAuthority"]["left"] = json!("Session.permit"),
+        "invalid operand namespace Session.permit",
+    );
+    reject(
+        |input| input["guards"]["currentRevision"]["right"] = json!("Session.permit"),
+        "invalid operand namespace Session.permit",
+    );
+}
+
+#[test]
+fn each_generated_predicate_reads_exactly_its_own_source_regions() {
+    use connect_orchestration::SUPERSEDED_V2_ROWS;
+    use std::collections::BTreeMap;
+
+    // The behavioral checks vary one unrelated region at a time. Also inspect
+    // the actual compiled predicates so an extra condition requiring two
+    // unrelated regions together cannot escape those checks.
+    let chart: model::Chart = serde_json::from_str(CHART).unwrap();
+    let mut expected: BTreeMap<_, _> = chart
+        .transitions
+        .iter()
+        .filter(|row| !SUPERSEDED_V2_ROWS.contains(&row.id.as_str()))
+        .map(|row| {
+            let fields: Vec<_> = row.from.keys().map(|r| generate::snake(r)).collect();
+            (row.id.as_str(), fields)
+        })
+        .collect();
+    let mut fields = Vec::new();
+    for line in include_str!(concat!(env!("OUT_DIR"), "/typed.rs")).lines() {
+        if line.starts_with("//") {
+            continue;
+        }
+        for read in line.split("state.").skip(1) {
+            let field = read
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .unwrap();
+            fields.push(field);
+        }
+        if let Some((_, row)) = line.split_once("Step { id: ") {
+            let id = row.split('"').nth(1).unwrap();
+            let from = expected
+                .remove(id)
+                .unwrap_or_else(|| panic!("unexpected row {id}"));
+            assert_eq!(fields, from, "{id}");
+            fields.clear();
+        }
+    }
+    assert!(fields.is_empty(), "unscoped reads: {fields:?}");
+    assert!(expected.is_empty(), "missing rows: {expected:?}");
+}
+
+#[test]
 fn assignments_cannot_touch_unobserved_regions_or_unreachable_states() {
     reject(
         |input| input["transitions"][0]["assign"]["Operation.lifecycle"] = json!("done"),

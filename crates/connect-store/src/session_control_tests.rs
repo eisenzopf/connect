@@ -5,6 +5,8 @@ use connect_protocol::{
 };
 use serde_json::json;
 
+#[path = "session_control_tests/assistant_join.rs"]
+mod assistant_join;
 #[path = "session_control_tests/end_capacity.rs"]
 mod end_capacity;
 #[path = "session_control_tests/end_fence.rs"]
@@ -20,13 +22,13 @@ mod invitation_delivery;
 #[path = "session_control_tests/invitation_origins.rs"]
 mod invitation_origins;
 #[cfg(feature = "test-support")]
+#[path = "session_control_tests/invitation_plan.rs"]
+mod invitation_plan;
+#[cfg(feature = "test-support")]
 #[path = "session_control_tests/invitation_reply.rs"]
 mod invitation_reply;
 #[path = "session_control_tests/invitation_wake.rs"]
 mod invitation_wake;
-#[cfg(feature = "test-support")]
-#[path = "session_control_tests/invitation_plan.rs"]
-mod invitation_plan;
 #[cfg(feature = "test-support")]
 #[path = "session_control_tests/invitation_writes.rs"]
 mod invitation_writes;

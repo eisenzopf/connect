@@ -43,20 +43,21 @@ fn a_new_grant_does_not_inherit_the_previous_epochs_reject_receipt() {
         Ok(Answer::Replay { revision: 1 })
     );
     m.revoke(&mut s, &revocation("bob", 1)).unwrap();
+    applied(m.accept(&mut s, &orig("carol"), &a("carol"), Some(1)));
     applied(m.invite(
         &mut s,
         &orig("next"),
         &a("alice"),
-        Some(1),
+        Some(2),
         vec![grant("bob", 2)],
     ));
     assert_eq!(
         m.reject(&mut s, &op, &a("bob"), None, "busy"),
         Err(Refusal::Forbidden)
     );
-    assert_eq!(m.revision(), 2);
+    assert_eq!(m.revision(), 3);
     assert_eq!(m.state_of(&p("bob")), Some(PresenceState::Invited));
-    applied(m.accept(&mut s, &orig("accept-next"), &a("bob"), Some(2)));
+    applied(m.accept(&mut s, &orig("accept-next"), &a("bob"), Some(3)));
 }
 
 #[test]
@@ -73,16 +74,17 @@ fn the_same_actor_cannot_replay_accept_as_reject_with_the_same_digest() {
 #[test]
 fn manager_replay_needs_current_scope_and_its_own_identity() {
     let (mut m, mut s, _) = opened("alice", &["bob", "carol"]);
+    applied(m.accept(&mut s, &orig("accept-bob"), &a("bob"), Some(0)));
     let op = orig("manager-invite");
-    applied(m.invite(&mut s, &op, &admin("bob"), Some(0), vec![grant("dave", 1)]));
+    applied(m.invite(&mut s, &op, &admin("bob"), Some(1), vec![grant("dave", 1)]));
     assert_eq!(m.replay(&op, &a("bob")), Err(Refusal::Forbidden));
     assert_eq!(m.replay(&op, &admin("carol")), Err(Refusal::Forbidden));
-    assert_eq!(m.replay(&op, &admin("bob")), Ok(Some(1)));
+    assert_eq!(m.replay(&op, &admin("bob")), Ok(Some(2)));
     let mut changed = op.clone();
     changed.digest.push('!');
     assert_eq!(m.replay(&changed, &admin("carol")), Err(Refusal::Forbidden));
     assert_eq!(m.replay(&changed, &admin("bob")), Err(Refusal::Conflict));
-    assert_eq!(m.revision(), 1);
+    assert_eq!(m.revision(), 2);
 }
 
 #[test]

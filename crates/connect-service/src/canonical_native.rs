@@ -251,7 +251,7 @@ pub(crate) struct Reply {
 impl Runtime {
     pub(crate) fn native_offer_intake(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, tokio::task::JoinSet<()>>> {
+    ) -> Result<std::sync::MutexGuard<'_, crate::canonical_runtime::ControlWork>> {
         let mut work = self.work.lock().map_err(|_| Error::storage())?;
         self.reap_control_work(&mut work);
         if self.stop.is_cancelled()

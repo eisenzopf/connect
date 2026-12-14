@@ -1380,8 +1380,6 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let _snapshots =
-            crate::authority_writer_boundary::phase_ledger::scoped::snapshots::begin(&tx);
         timing.body();
         #[cfg(test)]
         crate::scoped_phase_timing::mark("publication-body-start");

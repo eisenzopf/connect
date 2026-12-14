@@ -46,6 +46,25 @@ pub(crate) struct CommitWaiter {
     read: Option<tokio::time::Instant>,
 }
 impl CommitWaiter {
+    /// Arm before the attempted read. A commit during that read remains
+    /// observable if the worker must recover from a failure.
+    pub(crate) fn arm(&mut self) {
+        if let Some(commits) = self.commits.as_mut() {
+            commits.mark_unchanged();
+        }
+    }
+
+    pub(crate) async fn committed(&mut self) {
+        if let Some(commits) = self.commits.as_mut() {
+            if commits.changed().await.is_ok() {
+                return;
+            }
+        }
+        // Registration is optional. Another source owns authoritative
+        // work notifications and the actual deadline.
+        std::future::pending().await
+    }
+
     /// Returns when rows or the second may have changed since the last call,
     /// never sooner than `SPACING`. `again` asks for the next turn regardless.
     pub(crate) async fn next(&mut self, again: bool) {

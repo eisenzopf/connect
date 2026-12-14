@@ -19,20 +19,10 @@ pub(crate) struct Saved {
     pub authority: String,
 }
 pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
-    let record: Option<String> = crate::authority_facts::read_state(
-        c,
-        "receipt-record",
-        &[actor, id],
-        || {
-            crate::authority_facts::row(c, "SELECT /*rows of operation ?2*/ o.record_id FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor,id], |r|r.get(0))
-        },
-    )?;
+    let record: Option<String> = crate::authority_facts::row(c, "SELECT /*rows of operation ?2*/ o.record_id FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor,id], |r|r.get(0))?;
     record.map(|record| by_record(c, &record)).transpose()
 }
 pub(crate) fn by_record(c: &Connection, record: &str) -> Result<Saved> {
-    crate::authority_facts::read_state(c, "receipt", &[record], || load(c, record))
-}
-fn load(c: &Connection, record: &str) -> Result<Saved> {
     let row=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ o.digest,o.intent_json,o.result_json,o.problem_json,o.state,o.conversation_id,x.resources_json,x.task_id,x.grant_id,x.actor_participant_id,x.actor_membership_epoch,x.actor_authority FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.record_id=?1", rusqlite::params![record], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,Option<u64>>(10)?,r.get::<_,String>(11)?)))?;
     let (
         digest,
@@ -249,9 +239,17 @@ pub(super) fn save(
         Ok(Outcome::SessionDecision(v)) => Some(v.session_id.clone()),
         _ => None,
     });
-    // A failed creation has an asserted target in its immutable intent, but
-    // cannot manufacture a foreign-key reference to a Session that never existed.
-    let sid = if let Some(id) = sid {
+    // A successful Session control returned this exact row from the same
+    // writer transaction. Failed creations and unprojected outcomes still
+    // need an existence check before retaining a foreign-key reference.
+    let projected = matches!((operation, result),
+        (Operation::SessionControl { .. }, Ok(Outcome::SessionControl(v)))
+            if !c.is_autocommit()
+                && sid.as_ref() == Some(&v.session.id)
+                && cid.as_ref() == Some(&v.session.conversation_id));
+    let sid = if projected {
+        sid
+    } else if let Some(id) = sid {
         c.query_row_cached(
             "SELECT id FROM sessions WHERE id=?1 AND conversation_id=?2",
             params![id, cid],

@@ -33,12 +33,15 @@ const TOKEN: &str = "assistant-behaviour-token";
 /// panic would not fail the test, so the test checks the counts.
 #[derive(Clone, Default)]
 pub(super) struct Provider {
-    base: String,
+    pub(super) base: String,
     pub(super) creates: Arc<AtomicUsize>,
     pub(super) exports: Arc<AtomicUsize>,
     pub(super) ends: Arc<AtomicUsize>,
     pub(super) audio: Arc<AtomicUsize>,
     pub(super) unauthorized: Arc<AtomicUsize>,
+    pub(super) hold_end: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) ending: Arc<tokio::sync::Notify>,
+    pub(super) confirm_end: Arc<tokio::sync::Notify>,
 }
 impl Provider {
     pub(super) fn creates(&self) -> usize {
@@ -98,6 +101,10 @@ async fn socket(s: Provider, mut ws: WebSocket) {
                 }
                 if v["type"] == "end-call" {
                     s.ends.fetch_add(1, Ordering::SeqCst);
+                    if s.hold_end.swap(false, Ordering::SeqCst) {
+                        s.ending.notify_one();
+                        s.confirm_end.notified().await;
+                    }
                     let _ = ws
                         .send(Message::Text(
                             json!({"type":"status-update","status":"ended"})
@@ -142,7 +149,7 @@ pub(super) struct Assistant {
     pub(super) config: CanonicalClientConfig,
     pub(super) endpoint: String,
     pub(super) provider: Provider,
-    provider_task: tokio::task::JoinHandle<()>,
+    pub(super) provider_task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Assistant {
     fn drop(&mut self) {
@@ -392,21 +399,38 @@ pub(super) async fn settled(
     cid: &str,
     a: &Assistant,
 ) -> AssistantVapiStatus {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match host.status(cid, SESSION, &a.identity, a.epoch) {
-            Some(
-                status @ (AssistantVapiStatus::ContextReady | AssistantVapiStatus::Stopped { .. }),
-            ) => return status,
-            _ => {}
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
+    settled_for(host, cid, a, "assistant-accept").await
+}
+
+pub(super) async fn settled_for(
+    host: &PublicVapiCoordinator,
+    cid: &str,
+    a: &Assistant,
+    acceptance: &str,
+) -> AssistantVapiStatus {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut state = host
+            .watch_job(cid, SESSION, &a.identity, a.epoch, acceptance)
+            .await
+            .unwrap();
+        let settled = state
+            .wait_for(|s| {
+                matches!(
+                    s,
+                    AssistantVapiStatus::ContextReady | AssistantVapiStatus::Stopped { .. }
+                )
+            })
+            .await
+            .unwrap();
+        settled.clone()
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
             "assistant did not settle: {:?}",
             host.status(cid, SESSION, &a.identity, a.epoch)
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        )
+    })
 }
 
 pub(super) async fn stopped(
@@ -415,20 +439,27 @@ pub(super) async fn stopped(
     a: &Assistant,
     within: Duration,
 ) -> Option<String> {
-    let until = tokio::time::Instant::now() + within;
-    loop {
-        if let Some(AssistantVapiStatus::Stopped { problem }) =
-            host.status(cid, SESSION, &a.identity, a.epoch)
-        {
-            return problem;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
+    tokio::time::timeout(within, async {
+        let mut state = host
+            .watch_job(cid, SESSION, &a.identity, a.epoch, "assistant-accept")
+            .await
+            .unwrap();
+        let stopped = state
+            .wait_for(|s| matches!(s, AssistantVapiStatus::Stopped { .. }))
+            .await
+            .unwrap();
+        let AssistantVapiStatus::Stopped { problem } = &*stopped else {
+            unreachable!()
+        };
+        problem.clone()
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
             "assistant did not stop: {:?}",
             host.status(cid, SESSION, &a.identity, a.epoch)
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        )
+    })
 }
 
 /// Send host audio until the provider hears it, or give up after `limit`.
@@ -495,24 +526,16 @@ pub(super) async fn receipts(
     }
 }
 
-/// Wait until the receipts satisfy `done`, and return them.
-pub(super) async fn wait_receipts(
+/// The host publishes ContextReady and Stopped only after recording the
+/// corresponding receipt. Require it to be visible on the first read.
+pub(super) async fn assert_receipts(
     f: &Fixture,
     credential: &str,
     cid: &str,
     what: &str,
     done: impl Fn(&[connect_protocol::ContextDelivery]) -> bool,
 ) -> Vec<connect_protocol::ContextDelivery> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let all = receipts(f, credential, cid).await;
-        if done(&all) {
-            return all;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "{what}: receipts {all:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let all = receipts(f, credential, cid).await;
+    assert!(done(&all), "{what}: receipts {all:?}");
+    all
 }

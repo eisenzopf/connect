@@ -1,0 +1,844 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn config() -> connect_durable::Config {
+    connect_durable::Config {
+        installation_id: [0x11; 16],
+        id_secret: [0x42; 32],
+        meter: true,
+        owner_epoch: 1,
+        ..Default::default()
+    }
+}
+fn writer(path: &std::path::Path) -> Writer {
+    Writer {
+        catalog: Default::default(),
+        bindings: Default::default(),
+        gate: Arc::new(|_, open| open()),
+        runtime: Arc::new(Runtime::new(4, 32)),
+        journal: Arc::new(Durable::open(path, config()).unwrap()),
+        clock: Instant::now(),
+        limits: SessionLimits::default(),
+    }
+}
+fn member(i: i64) -> Member {
+    Member {
+        principal: i,
+        identity: format!("id{i}"),
+        participant: format!("pid{i}"),
+        epoch: 1,
+        role: "participant".into(),
+    }
+}
+fn room() -> Arc<Directory> {
+    Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            0,
+            (1..=4).map(member).collect(),
+        )
+        .unwrap(),
+    )
+}
+fn admission(directory: &Arc<Directory>, i: i64, initial: bool) -> Admission {
+    Admission {
+        actor: Actor::member(IdentityId::new(member(i).identity).unwrap()),
+        directory: directory.clone(),
+        session_k: 101,
+        deadline: 60_000,
+        occurred_ms: 1_765_432_100_000,
+        initial,
+        pending: None,
+    }
+}
+fn req(id: &str, expected_revision: Option<u64>, action: Action) -> Request {
+    Request {
+        operation_id: id.into(),
+        session_id: "call".into(),
+        conversation_id: "room".into(),
+        expected_revision,
+        action,
+        by_participant: None,
+    }
+}
+fn invite(targets: &[&str]) -> Action {
+    Action::Invite {
+        participants: targets.iter().map(|s| s.to_string()).collect(),
+        medium: "voice".into(),
+        intent: "conference".into(),
+        capabilities: json!({"audio":["opus"]}),
+    }
+}
+fn accept() -> Action {
+    Action::Accept {
+        capabilities: json!({"audio":["opus"]}),
+    }
+}
+fn slot(w: &Writer) -> SlotRef {
+    w.runtime
+        .resolve(&SessionKey {
+            tenant: TenantId::new("tenant").unwrap(),
+            session: SessionId::new("call").unwrap(),
+        })
+        .unwrap()
+}
+async fn first(w: &Writer, d: &Arc<Directory>) {
+    let r = w
+        .execute(
+            admission(d, 1, true),
+            req("create", None, invite(&["id2", "pid3", "pid4"])),
+            || true,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        r,
+        Outcome::Applied {
+            revision: 0,
+            seq: 1,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn one_session_reinvite_writes_one_fact_and_one_audience_without_the_old_tables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("session.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    let first_target = admission(&d, 2, false);
+    let old = w
+        .runtime
+        .read_membership(slot(&w), |m| m.pending_invitation(&first_target.actor))
+        .unwrap()
+        .unwrap();
+    w.execute(
+        first_target,
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    w.execute(
+        admission(&d, 2, false),
+        req(
+            "leave",
+            Some(1),
+            Action::Leave {
+                participant_id: "pid2".into(),
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let mut request = req("reinvite", Some(2), invite(&["pid2"]));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let checking = checks.clone();
+    let start = Instant::now();
+    let applied = w
+        .execute(
+            admission(&d, 1, false),
+            request.clone(),
+            move || checking.fetch_add(1, Ordering::AcqRel) == 0,
+            |_, decision| assert_eq!(decision.revision, 3),
+        )
+        .await
+        .unwrap();
+    let elapsed = start.elapsed();
+    let Outcome::Applied {
+        seq,
+        revision,
+        cost,
+    } = applied
+    else {
+        panic!("missing new decision")
+    };
+    assert_eq!((seq, revision, checks.load(Ordering::Acquire)), (4, 3, 1));
+    assert_eq!(cost.data_statements(), 2);
+    assert_eq!(cost.control_statements, 2);
+    eprintln!(
+        "owner_reinvite sessions=1 targets=1 seq={seq} data={} control={} vm={} us={}",
+        cost.data_statements(),
+        cost.control_statements,
+        cost.vm_steps,
+        elapsed.as_micros()
+    );
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, false),
+            request.clone(),
+            || true,
+            |_, _| panic!("republication")
+        )
+        .await
+        .unwrap(),
+        Outcome::Replay { revision: 3 }
+    ));
+    request.action = invite(&["pid3"]);
+    assert!(matches!(
+        w.execute(admission(&d, 1, false), request, || true, |_, _| {})
+            .await,
+        Err(Refusal::Conflict)
+    ));
+    let mut stale = admission(&d, 2, false);
+    stale.pending = Some(old);
+    assert!(w
+        .execute(stale, req("stale", Some(3), accept()), || true, |_, _| {})
+        .await
+        .is_err());
+    assert_eq!(
+        w.runtime
+            .read_membership(slot(&w), |m| m.revision())
+            .unwrap(),
+        3
+    );
+    drop(w);
+    let reopened = writer(&path);
+    let entries = reopened
+        .journal
+        .read(|r| r.session_history(9, 11, 0, 32))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(entries.len(), 4);
+    let sid = SessionId::new("call").unwrap();
+    assert_eq!(
+        reopened
+            .recover(d.clone(), sid.clone(), 101, || false)
+            .await,
+        Err(Refusal::Forbidden)
+    );
+    assert!(reopened
+        .runtime
+        .resolve(&SessionKey {
+            tenant: d.tenant.clone(),
+            session: sid.clone()
+        })
+        .is_err());
+    let recovered = reopened
+        .recover(d.clone(), sid.clone(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .runtime
+            .read_membership(recovered, |m| m.revision())
+            .unwrap(),
+        3
+    );
+    assert!(reopened
+        .recover(d.clone(), sid, 101, || true)
+        .await
+        .is_err());
+    assert!(matches!(
+        reopened
+            .execute(
+                admission(&d, 1, false),
+                req("reinvite", Some(2), invite(&["pid2"])),
+                || true,
+                |_, _| panic!("duplicate effect")
+            )
+            .await,
+        Ok(Outcome::Replay { revision: 3 })
+    ));
+    let mut crossed = admission(&d, 2, false);
+    crossed.session_k = 102;
+    assert!(matches!(
+        reopened
+            .execute(crossed, req("after", Some(3), accept()), || true, |_, _| {})
+            .await,
+        Err(Refusal::WrongScope)
+    ));
+    assert!(matches!(
+        reopened
+            .execute(
+                admission(&d, 2, false),
+                req("after", Some(3), accept()),
+                || true,
+                |_, _| {}
+            )
+            .await,
+        Ok(Outcome::Applied {
+            seq: 5,
+            revision: 4,
+            ..
+        })
+    ));
+    let last = entries.last().unwrap();
+    assert_eq!(last.seq, 4);
+    let body: Body = serde_json::from_slice(&last.fact.body).unwrap();
+    assert_eq!(body.request.operation_id, "reinvite");
+    assert_eq!(body.targets, vec![member(2)]);
+    assert!(last
+        .fact
+        .deliveries
+        .iter()
+        .any(|r| r.recipient_k == 2 && r.membership_epoch == Some(1)));
+}
+
+#[tokio::test]
+async fn revoke_at_writer_rolls_back_before_publication_and_same_original_can_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let d = room();
+    first(&w, &d).await;
+    let command = req("accept", Some(0), accept());
+    let refused = w
+        .execute(
+            admission(&d, 2, false),
+            command.clone(),
+            || false,
+            |_, _| panic!("exposed failed decision"),
+        )
+        .await;
+    assert!(matches!(refused, Err(Refusal::Forbidden)), "{refused:?}");
+    assert_eq!(
+        w.runtime
+            .read_membership(slot(&w), |m| m.revision())
+            .unwrap(),
+        0
+    );
+    assert!(w
+        .journal
+        .read(|r| r.session_original(9, 2, "accept"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    assert!(matches!(
+        w.execute(admission(&d, 2, false), command, || true, |_, _| {})
+            .await
+            .unwrap(),
+        Outcome::Applied { seq: 2, .. }
+    ));
+}
+
+#[test]
+fn activation_refuses_duplicate_keys_and_ambiguous_identity_aliases() {
+    let mut other = member(2);
+    other.participant = member(1).identity;
+    for rows in [vec![member(1), other], vec![member(1), member(1)]] {
+        assert!(Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            0,
+            rows
+        )
+        .is_err());
+    }
+}
+
+#[tokio::test]
+async fn losing_the_request_future_does_not_abandon_a_writer_or_dispatch_twice() {
+    for authorized in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("session.sqlite"));
+        let d = room();
+        first(&w, &d).await;
+        let (arrived, waiting) = oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let seen = posts.clone();
+        let request = req("gone", Some(0), accept());
+        let mut call = Box::pin(w.execute(
+            admission(&d, 2, false),
+            request.clone(),
+            move || {
+                let _ = arrived.send(());
+                blocked
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .is_ok()
+                    && authorized
+            },
+            move |_, _| {
+                seen.fetch_add(1, Ordering::AcqRel);
+            },
+        ));
+        tokio::select! {
+            result = &mut call => panic!("writer returned before release: {result:?}"),
+            result = waiting => result.unwrap(),
+        }
+        drop(call);
+        assert_eq!(
+            w.runtime
+                .read_membership(slot(&w), |m| m.revision())
+                .unwrap(),
+            0
+        );
+        release.send(()).unwrap();
+        let fact = w
+            .journal
+            .read(|r| r.session_original(9, 2, "gone"))
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(fact.is_some(), authorized);
+        assert_eq!(posts.load(Ordering::Acquire), usize::from(authorized));
+        let result = w
+            .execute(admission(&d, 2, false), request, || true, |_, _| {})
+            .await
+            .unwrap();
+        match (authorized, result) {
+            (true, Outcome::Replay { revision: 1 })
+            | (
+                false,
+                Outcome::Applied {
+                    revision: 1,
+                    seq: 2,
+                    ..
+                },
+            ) => {}
+            _ => panic!("lost waiter changed the final disposition"),
+        }
+        assert_eq!(posts.load(Ordering::Acquire), usize::from(authorized));
+    }
+}
+
+#[tokio::test]
+async fn storage_failure_resolves_only_the_exact_committed_original() {
+    #[derive(Clone, Copy, Debug)]
+    enum Evidence {
+        BeforePrecommit,
+        RolledBack,
+        Committed,
+        WrongEpoch,
+        WrongSequence,
+    }
+    use Evidence::*;
+    for evidence in [
+        BeforePrecommit,
+        RolledBack,
+        Committed,
+        WrongEpoch,
+        WrongSequence,
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&tmp.path().join("session.sqlite"));
+        let d = room();
+        first(&w, &d).await;
+        let slot = slot(&w);
+        let request = MembershipRequest {
+            actor: admission(&d, 2, false).actor,
+            original: Original {
+                id: OriginalId::new("missing").unwrap(),
+                digest: hex::encode([42; 32]),
+            },
+            expected: Some(0),
+            deadline: 60_000,
+            action: MembershipAction::Accept,
+        };
+        let MembershipStage::Write { stamp, intent } = w
+            .runtime
+            .stage_membership(slot, tick(w.clock), request.clone())
+            .unwrap()
+        else {
+            panic!("expected first submission")
+        };
+        let mut fact = Fact {
+            tenant_k: d.tenant_k,
+            conversation_k: Some(d.conversation_k),
+            session_k: Some(101),
+            subject_kind: SUBJECT_SESSION,
+            subject_k: 101,
+            revision: Some(intent.revision as i64),
+            actor_k: 2,
+            occurred_ms: 1_765_432_100_000,
+            phase: Phase::Immediate {
+                mutation_id: "missing".into(),
+                digest: [42; 32],
+            },
+            body: serde_jcs::to_vec(&req("missing", Some(0), accept())).unwrap(),
+            deliveries: recipients(&d, &stamp).unwrap(),
+        };
+        fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
+        let runtime = w.runtime.clone();
+        let gate = stamp.clone();
+        let written = fact.clone();
+        let journal = w
+            .journal
+            .write(move |tx| {
+                let ids = tx.append_session_facts(&[written])?;
+                if matches!(evidence, BeforePrecommit) {
+                    return Err(Storage::Storage);
+                }
+                runtime.precommit_membership(&gate, 2, true).unwrap();
+                if matches!(evidence, RolledBack) {
+                    return Err(Storage::Storage);
+                }
+                Ok(ids[0])
+            })
+            .await;
+        let sequence = match evidence {
+            BeforePrecommit => {
+                assert!(journal.is_err());
+                0
+            }
+            RolledBack => {
+                assert!(journal.is_err());
+                2
+            }
+            WrongSequence => journal.unwrap().value + 1,
+            WrongEpoch => {
+                fact.deliveries[0].membership_epoch = Some(99);
+                journal.unwrap().value
+            }
+            Committed => journal.unwrap().value,
+        };
+        let posts = Arc::new(AtomicUsize::new(0));
+        let seen = posts.clone();
+        let outcome = receipt::lost_result(
+            &w,
+            slot,
+            stamp.clone(),
+            fact,
+            sequence,
+            move |_, decision| {
+                assert_eq!(decision.revision, 1);
+                seen.fetch_add(1, Ordering::AcqRel);
+            },
+        )
+        .await;
+        let retry = w.runtime.stage_membership(slot, tick(w.clock), request);
+        match evidence {
+            BeforePrecommit | RolledBack => {
+                assert!(matches!(outcome, Err(Refusal::Unavailable)));
+                let MembershipStage::Write { stamp, .. } = retry.unwrap() else {
+                    panic!("confirmed rollback lost original")
+                };
+                w.runtime
+                    .finish_membership(&stamp, tick(w.clock), MembershipWrite::RolledBack)
+                    .unwrap();
+            }
+            Committed => {
+                let Outcome::Applied {
+                    seq,
+                    revision,
+                    cost,
+                } = outcome.unwrap()
+                else {
+                    panic!("lost a committed decision")
+                };
+                assert_eq!((seq, revision, cost.data_statements()), (2, 1, 2));
+                assert!(matches!(retry, Ok(MembershipStage::Replay { revision: 1 })));
+            }
+            WrongEpoch | WrongSequence => {
+                assert!(matches!(outcome, Err(Refusal::Unavailable)));
+                assert!(matches!(retry, Err(Refusal::Unavailable)));
+                assert_eq!(w.runtime.read_membership(slot, |m| m.revision()), Ok(0));
+                assert!(w.runtime.close(slot).is_err());
+            }
+        }
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            matches!(evidence, Committed) as usize
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_refuses_an_incomplete_audience_without_publishing_the_prefix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("session.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    let Stage::Append(_, _, mut next, _) = w
+        .turn()
+        .stage(
+            &w.runtime,
+            admission(&d, 2, false),
+            req("accept", Some(0), accept()),
+            Some(&w),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(next.deliveries.pop().is_some());
+    w.journal
+        .write(move |tx| tx.append_session_facts(&[next]))
+        .await
+        .unwrap();
+    drop(w);
+    let w = writer(&path);
+    let sid = SessionId::new("call").unwrap();
+    assert_eq!(
+        w.recover(d.clone(), sid.clone(), 101, || true).await,
+        Err(Refusal::Conflict)
+    );
+    assert!(w
+        .runtime
+        .resolve(&SessionKey {
+            tenant: d.tenant.clone(),
+            session: sid
+        })
+        .is_err());
+}
+
+#[tokio::test]
+async fn expiry_before_admission_never_opens_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("session.sqlite"));
+    let d = room();
+    let mut expired = admission(&d, 1, true);
+    expired.deadline = 0;
+    assert!(matches!(
+        w.execute(
+            expired,
+            req("create", None, invite(&["id2"])),
+            || panic!(),
+            |_, _| panic!()
+        )
+        .await,
+        Err(Refusal::Unavailable)
+    ));
+    assert!(w
+        .runtime
+        .resolve(&SessionKey {
+            tenant: d.tenant.clone(),
+            session: SessionId::new("call").unwrap()
+        })
+        .is_err());
+}
+
+/// Invoked by the service startup test on its actual installation handle.
+pub(crate) async fn exercise_owner(w: &Writer) {
+    let d = room();
+    first(w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        w.runtime
+            .read_membership(slot(w), |m| m.revision())
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        w.journal
+            .read(|read| read.session_subject(9, SUBJECT_SESSION, 101, 0, 64))
+            .await
+            .unwrap()
+            .value
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn withdrawing_an_identity_fences_all_dependent_sessions_before_dispatch_and_survives_restart(
+) {
+    use connect_session_runtime::membership::{PresenceState, RevocationCause};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("session.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    let mut other = admission(&d, 1, true);
+    other.session_k = 102;
+    let mut command = req("open-second", None, invite(&["id2", "id3"]));
+    command.session_id = "second".into();
+    w.execute(other, command, || true, |_, _| {}).await.unwrap();
+    let pid = ParticipantId::new("pid2").unwrap();
+    let other = w
+        .runtime
+        .resolve(&SessionKey {
+            tenant: d.tenant.clone(),
+            session: SessionId::new("second").unwrap(),
+        })
+        .unwrap();
+    let mut calls = 0;
+    w.withdraw(
+        &d,
+        &Original {
+            id: OriginalId::new("binding-close").unwrap(),
+            digest: "original".into(),
+        },
+        &IdentityId::new("id2").unwrap(),
+        RevocationCause::IdentityRevoked,
+        1_765_432_100_100,
+        |_, decision| {
+            assert!(decision.intent.is_none());
+            for s in [slot(&w), other] {
+                assert_eq!(
+                    w.runtime
+                        .read_membership(s, |m| m.presence(&pid).unwrap().state)
+                        .unwrap(),
+                    PresenceState::Removed
+                );
+            }
+            calls += 1;
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(d.owner.lock().unwrap().dependents(&pid).count(), 0);
+    assert!(matches!(
+        w.execute(
+            admission(&d, 2, false),
+            req("revoked", Some(1), accept()),
+            || true,
+            |_, _| panic!()
+        )
+        .await,
+        Err(Refusal::Forbidden)
+    ));
+    assert!(matches!(
+        w.execute(
+            admission(&room(), 3, false),
+            req("alias", Some(1), accept()),
+            || true,
+            |_, _| panic!()
+        )
+        .await,
+        Err(Refusal::WrongScope)
+    ));
+    w.execute(
+        admission(&d, 3, false),
+        req("join-three", Some(1), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    drop(w);
+    drop(d);
+    let fresh = writer(&path);
+    let active = Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            1,
+            [1, 3, 4].into_iter().map(member).collect(),
+        )
+        .unwrap(),
+    );
+    let recovered = fresh
+        .recover(active.clone(), SessionId::new("call").unwrap(), 101, || {
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh
+            .runtime
+            .read_membership(recovered, |m| m.revision())
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        fresh
+            .runtime
+            .read_membership(recovered, |m| m.presence(&pid).unwrap().state)
+            .unwrap(),
+        PresenceState::Removed
+    );
+    assert_eq!(active.owner.lock().unwrap().dependents(&pid).count(), 0);
+    assert_eq!(
+        active
+            .owner
+            .lock()
+            .unwrap()
+            .dependents(&ParticipantId::new("pid3").unwrap())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn multi_page_recovery_folds_only_the_named_session_with_gaps_in_sequence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("paged.sqlite");
+    let w = writer(&path);
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("join", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    for n in 1..=68 {
+        if n == 60 {
+            let mut alias = admission(&d, 1, true);
+            alias.session_k = 102;
+            let mut another = req("another", None, invite(&["id2"]));
+            another.session_id = "unrelated".into();
+            w.execute(alias, another, || true, |_, _| {}).await.unwrap();
+        }
+        let role = if n % 2 == 1 {
+            "observer"
+        } else {
+            "participant"
+        };
+        let change = req(
+            &format!("role-{n}"),
+            Some(n),
+            Action::Role {
+                participant_id: "pid2".into(),
+                role: role.into(),
+            },
+        );
+        w.execute(admission(&d, 1, false), change, || true, |_, _| {})
+            .await
+            .unwrap();
+    }
+    drop(w);
+    drop(d);
+    let w = writer(&path);
+    let d = room();
+    let restored = w
+        .recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.runtime
+            .read_membership(restored, |m| m.revision())
+            .unwrap(),
+        69
+    );
+    assert!(w
+        .runtime
+        .resolve(&SessionKey {
+            tenant: d.tenant.clone(),
+            session: SessionId::new("unrelated").unwrap()
+        })
+        .is_err());
+    let owner = d.owner.lock().unwrap();
+    assert_eq!(
+        owner.grants_held(
+            &ParticipantId::new("pid2").unwrap(),
+            &SessionId::new("call").unwrap()
+        ),
+        1
+    );
+}
+
+#[path = "races.rs"]
+mod races;

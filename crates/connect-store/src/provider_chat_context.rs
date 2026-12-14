@@ -111,15 +111,13 @@ impl crate::Store {
             [job_id],
         )
         .map_err(|_| Error::storage())?;
-        for member in members {
-            crate::conversations::insert_event(
-                &tx,
-                &member,
-                &conversation,
-                "provider_job_discarded",
-                Some(&message),
-            )?;
-        }
+        crate::conversations::insert_events(
+            &tx,
+            members.iter().map(String::as_str),
+            &conversation,
+            "provider_job_discarded",
+            Some(&message),
+        )?;
         // The context-delivery row retains its failed state and exact selection.
         tx.commit().map_err(|_| Error::storage())
     }

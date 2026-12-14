@@ -2,6 +2,7 @@
 //! substitute for current manager, actual physical origin and media authority.
 use super::*;
 mod pending;
+mod reconcile;
 use connect_protocol::{
     session_codecs::{ReconciliationCounts, ReconciliationOutcome, ReconciliationReference},
     session_control::{Action, Request, SessionView},
@@ -210,7 +211,7 @@ impl Store {
         if limit == 0 || limit > self.limits().connections {
             return Err(invalid());
         }
-        let c = self.try_connection()?;
+        let c = self.connection()?;
         let mut query=c.prepare("SELECT t.batch_record_id,t.connection_id,t.generation,b.codec_preferences_json,b.expires_at FROM session_codec_targets t JOIN session_codec_batches b ON b.operation_record_id=t.batch_record_id JOIN operations o ON o.record_id=b.operation_record_id WHERE t.state='queued' AND o.state IN ('accepted','preparing') AND b.runtime_epoch=?1 ORDER BY o.rowid,t.connection_id LIMIT ?2").map_err(|_|Error::storage())?;
         let result = query
             .query_map(params![self.runtime_epoch(), limit as u64], |r| {
@@ -276,18 +277,29 @@ impl Store {
         }
         tx.commit().map_err(|_| Error::storage())
     }
-    /// Periodic SQL truth repairs lost wake hints and aggregates only durable
-    /// children. It never resubmits an effect or reconstructs a native lease.
+    /// The coordinator checks the journal after a work hint or while recovering
+    /// originals. It never resubmits an effect or reconstructs a native lease.
     pub fn reconcile_session_codec_jobs(&self, limit: usize) -> Result<usize> {
+        self.reconcile_session_codec_jobs_waiting(limit, &mut crate::NativeRecoveryWait::default())
+    }
+
+    /// Preserve the release edge when the coordinator outwaits its bounded
+    /// admission budget. Subsequent attempts still acquire all scopes afresh.
+    pub fn reconcile_session_codec_jobs_waiting(
+        &self,
+        limit: usize,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<usize> {
+        *wake = crate::NativeRecoveryWait::default();
         let owner = self.require_runtime_owner()?;
         if limit == 0 || limit > self.limits().connections {
             return Err(invalid());
         }
         // Select the exact bounded original IDs and release SQL before file
-        // admission. Newly queued batches wait for the next periodic scan.
+        // admission. Newly queued batches rearm the work cursor.
         let (ids, scopes) = {
-            let c = self.try_connection()?;
-            let ids = reconciliation_ids(&c, limit)?;
+            let c = self.connection()?;
+            let ids = reconcile::candidates(&c, limit)?;
             let mut scopes = Vec::new();
             for id in &ids {
                 scopes.extend(codec_mutation_scopes(&c, id)?);
@@ -301,9 +313,10 @@ impl Store {
                 Err(Error::forbidden())
             };
         }
-        let held = self.try_acquire_authority(&scopes)?;
-        let mut c = self.try_connection()?;
-        c.bind_available_mutation_authority(self, &held)?;
+        // The coordinator owns a blocking worker. Wait for the actual
+        // writer release here, outside any SQL or media custody.
+        let held = wake.acquire(self, &scopes)?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -317,7 +330,7 @@ impl Store {
                 continue;
             }
             tx.execute("UPDATE session_codec_targets SET state=CASE WHEN EXISTS(SELECT 1 FROM session_codec_batches b JOIN operations o ON o.record_id=b.operation_record_id JOIN session_control s ON s.session_id=o.session_id WHERE b.operation_record_id=?1 AND s.codec_policy_operation_id!=b.policy_operation_id) THEN 'superseded' WHEN (SELECT cancel_requested FROM operations WHERE record_id=?1)=1 THEN 'cancelled' ELSE 'unavailable' END WHERE batch_record_id=?1 AND state='queued' AND native_operation_record_id IS NULL AND (EXISTS(SELECT 1 FROM session_codec_batches b JOIN operations o ON o.record_id=b.operation_record_id JOIN session_control s ON s.session_id=o.session_id WHERE b.operation_record_id=?1 AND (b.runtime_epoch!=?2 OR b.expires_at<=?3 OR o.cancel_requested=1 OR s.codec_policy_operation_id!=b.policy_operation_id)) OR EXISTS(SELECT 1 FROM connections c JOIN operations o ON o.record_id=?1 JOIN sessions s ON s.id=o.session_id WHERE c.id=session_codec_targets.connection_id AND (c.generation!=session_codec_targets.generation OR c.state NOT IN ('ready','active') OR s.state IN ('ended','cancelled','rejected','failed'))))",params![id,self.runtime_epoch(),crate::now()]).map_err(|_|Error::storage())?;
-            tx.execute("UPDATE session_codec_targets SET state=CASE WHEN (SELECT state FROM operations WHERE record_id=native_operation_record_id)='completed' THEN CASE WHEN COALESCE((SELECT json_extract(result_json,'$.resources_changed') FROM operations WHERE record_id=native_operation_record_id),1)=1 THEN 'updated' ELSE 'unchanged' END WHEN (SELECT state FROM operations WHERE record_id=native_operation_record_id) IN ('failed','cancelled') THEN CASE WHEN (SELECT cancel_requested FROM operations WHERE record_id=?1)=1 THEN 'cancelled' ELSE 'refused' END ELSE 'unknown' END WHERE batch_record_id=?1 AND state IN ('preparing','unknown') AND native_operation_record_id IS NOT NULL AND (SELECT state FROM operations WHERE record_id=native_operation_record_id) IN ('completed','failed','cancelled','unknown','interrupted')",[id]).map_err(|_|Error::storage())?;
+            reconcile::observe_children(&tx, id)?;
             settle(&tx, id, self)?;
             reconciled += 1;
         }
@@ -334,16 +347,6 @@ fn codec_mutation_scopes(c: &Connection, id: &str) -> Result<Vec<crate::Authorit
         return Err(Error::forbidden());
     }
     admission::mutation_row_scopes(&row)
-}
-
-fn reconciliation_ids(c: &Connection, limit: usize) -> Result<Vec<String>> {
-    let mut q=c.prepare("SELECT b.operation_record_id FROM session_codec_batches b JOIN operations o ON o.record_id=b.operation_record_id WHERE o.state IN ('accepted','preparing','unknown') ORDER BY CASE WHEN o.state='unknown' THEN 1 ELSE 0 END,o.rowid LIMIT ?1").map_err(|_|Error::storage())?;
-    let ids = q
-        .query_map([limit as u64], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    Ok(ids)
 }
 
 pub(crate) fn settle(c: &Connection, record: &str, store: &Store) -> Result<()> {

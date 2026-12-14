@@ -43,10 +43,12 @@ mod tests;
 
 pub use conversation::{Conversation, ConversationLimits, Invitation, Member};
 pub use lane::{Coalesce, Mailbox, Next, PriorityCommand};
+pub(crate) use lifecycle::Owner;
 pub use lifecycle::{
     CancelInvitation, CancelledInvitations, EndDispatch, EndFrom, EndJoin, EndKind, EndTurn,
-    GraceTimer, InvitationReply, InvitationSource, PendingInvitation, Permission, Phase, Presence,
-    PresenceState, SessionLimits, SessionMember, SessionMembership, TerminalFence,
+    GraceTimer, InvitationReply, InvitationSource, MembershipAction, MembershipRequest,
+    MembershipStage, MembershipStamp, MembershipWrite, PendingInvitation, Permission, Phase,
+    Presence, PresenceState, SessionLimits, SessionMember, SessionMembership, TerminalFence,
 };
 pub use load::{Loading, Snapshot};
 

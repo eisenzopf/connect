@@ -1,11 +1,11 @@
 use super::*;
 use connect_protocol::session_control::{Action, Request};
 use serde_json::json;
-#[path = "invitation_resolutions.rs"]
-mod invitation_resolutions;
 #[cfg(feature = "test-support")]
 #[path = "invitation_projection.rs"]
 mod invitation_projection;
+#[path = "invitation_resolutions.rs"]
+mod invitation_resolutions;
 fn request(f: &Fixture) -> Request {
     let target = f.store.create_identity("session-target").unwrap().id;
     let Outcome::Conversation(room) = f
@@ -652,6 +652,10 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
     let (host, invite, claim) = owned_invitation(&f);
     let mut request = f.request.clone();
     request.command = PeerCommand::SessionInvitationCancellationRead(claim.source.clone());
+    assert_eq!(
+        f.store.check_peer_authority(&request).unwrap_err().code,
+        "forbidden"
+    );
     assert_eq!(f.admit(&request).unwrap_err().code, "forbidden");
     f.store
         .execute(
@@ -689,7 +693,9 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
     assert_eq!(original.reason, "request-cancelled");
     assert_eq!(original.session_id, "owned-invitation-session");
     assert_eq!(
-        f.store.session_invitation_resolution(&claim.source).unwrap(),
+        f.store
+            .session_invitation_resolution(&claim.source)
+            .unwrap(),
         Some(crate::SessionInvitationResolution::Cancelled(original))
     );
     drop(proof);
@@ -738,11 +744,10 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
     f.store
         .check_session_update_member(&source, &invite.session_id, &initial)
         .unwrap();
-    assert!(
-        f.store
-            .check_session_update_member(&source, "other-session", &initial)
-            .is_err()
-    );
+    assert!(f
+        .store
+        .check_session_update_member(&source, "other-session", &initial)
+        .is_err());
     drop(initial);
 
     let wait = || AuthorityWait::new(Duration::from_secs(1));

@@ -3,7 +3,6 @@
 //! the interval between journal commit and physical publication.
 use super::*;
 use connect_protocol::membership::MemberView;
-use std::sync::Arc;
 
 const HISTORY: &str = "
 SELECT p.identity_id, json_extract(j.data_json,'$.connection'),
@@ -99,19 +98,7 @@ pub(super) fn retired(
     if sessions.is_empty() {
         return Ok(result);
     }
-    let actor_key = crate::authority_facts::actor_key(actor)?;
-    let facts = crate::authority_facts::read_state(
-        c,
-        "retired_session_offers",
-        &[
-            &actor_key,
-            &member.conversation_id,
-            &member.participant_id,
-            &member.membership_epoch.to_string(),
-            &previous.to_string(),
-        ],
-        || read(c, actor, member, previous).map(Arc::new),
-    )?;
+    let facts = read(c, actor, member, previous)?;
     for state in facts
         .iter()
         .filter(|s| sessions.contains(s.session_id.as_str()))

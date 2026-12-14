@@ -1,4 +1,4 @@
-//! Load the positive key/Device row once. Enrollment, caller-supplied
+//! Read the current key and Device together. Enrollment, caller-supplied
 //! fields and all clock bounds must still match on each use.
 use super::*;
 
@@ -10,24 +10,14 @@ pub(crate) fn peer_signing_key(
     algorithm: &str,
 ) -> Result<PeerSigningKey> {
     let key = [credential_id, tenant, key_id, algorithm];
-    let different: bool = crate::authority_facts::read(c, "other-key", &key, || {
-        c.prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM client_enrollments WHERE credential_id=?1 AND key_id!=?2)",
-        )
-        .and_then(|mut statement| statement.query_row(params![credential_id, key_id], |r| r.get(0)))
-        .map_err(|_| Error::storage())
-    })?;
-    if different {
-        return Err(Error::forbidden());
-    }
     Ok(current_key(c, key)?.key)
 }
 
-/// Only for a fresh signed Session admission. The caller obtains metadata
+/// For a fresh signed command admission. The caller obtains metadata
 /// in the same read and repeats both checks under the authority guard.
 /// The enrollment lookup is unique by credential and checks its stored
 /// key ID against the signed enrollment before issuing this binding.
-pub(crate) fn session_offer_key(
+pub(crate) fn signed_device_key(
     c: &Connection,
     meta: &CredentialMetadata,
     device: &crate::PeerDeviceClaim,
@@ -70,8 +60,7 @@ struct BoundKey {
 }
 
 fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
-    let bound = crate::authority_facts::read(c, "signing-key", &lookup, || {
-        c.prepare_cached(
+    let bound = c.prepare_cached(
             "SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at,
                     cr.issued_at,cr.expires_at,d.kind,d.platform
              FROM peer_signing_keys k
@@ -80,7 +69,8 @@ fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
              JOIN identities i ON i.id=k.identity_id AND i.tenant_id=k.tenant_id
              JOIN devices d ON d.id=k.device_id AND d.identity_id=k.identity_id AND d.tenant_id=k.tenant_id
              WHERE b.credential_id=?1 AND k.tenant_id=?2 AND k.key_id=?3 AND k.algorithm=?4
-               AND i.revoked=0 AND d.revoked=0 AND k.revoked=0 AND cr.revoked=0",
+               AND i.revoked=0 AND d.revoked=0 AND k.revoked=0 AND cr.revoked=0
+               AND NOT EXISTS(SELECT 1 FROM client_enrollments e WHERE e.credential_id=?1 AND e.key_id!=?3)",
         )
         .and_then(|mut statement| {
             statement.query_row(lookup, |r| {
@@ -102,8 +92,7 @@ fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
         })
         .optional()
         .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)
-    })?;
+        .ok_or_else(Error::forbidden)?;
     bound
         .current_at(now())
         .then_some(bound)
@@ -121,7 +110,7 @@ impl BoundKey {
 }
 
 #[test]
-fn the_cached_row_is_valid_only_for_the_intersection_of_both_intervals() {
+fn the_bound_key_is_valid_only_for_the_intersection_of_both_intervals() {
     let mut row = BoundKey {
         key: PeerSigningKey {
             identity_id: "actor".into(),

@@ -359,6 +359,9 @@ impl Store {
                     native_member,
                     membership,
                     credential_sources.pin(&owner, expires_at)?,
+                    // The exact recipient scopes are held and rechecked above.
+                    // Read the immutable result only in this final interval.
+                    crate::session_invitations::cancellations::admission(tx, &request.command)?,
                 )))
             })?;
             let Some((
@@ -369,6 +372,7 @@ impl Store {
                 native_member,
                 membership,
                 credential_witness,
+                invitation_cancellation,
             )) = admitted
             else {
                 drop(guard);
@@ -405,6 +409,7 @@ impl Store {
                 &guard,
             )?;
             let proof = PeerAuthorityGuard {
+                invitation_cancellation,
                 offer_issuer: connection_projection::Issuer::capture(
                     request,
                     &metadata,

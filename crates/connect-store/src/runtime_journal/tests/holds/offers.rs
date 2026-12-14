@@ -180,3 +180,103 @@ async fn a_finished_offer_keeps_only_its_exact_lifetime_until_retirement_commits
         assert!(matches!(retry, Err(d::Error::Conflict(_))));
     }
 }
+
+fn close_unknown(tx: &mut d::Tx<'_>, handle: &d::Accepted) -> d::Result<d::OperationRecord> {
+    let (started, effect) = tx.begin_effect_kept(
+        handle,
+        d::EffectIntent {
+            provider: d::Provider::DeviceSignal,
+            provider_ref: None,
+        },
+    )?;
+    let row = tx.close_operation(
+        started.op(),
+        d::OperationState::Committing,
+        started.revision(),
+        d::Close::Unknown,
+    )?;
+    tx.lose_effect_outcome(effect)?;
+    Ok(row)
+}
+
+#[tokio::test]
+async fn unknown_offer_and_reconciliation_cannot_spend_the_same_finish_twice() {
+    let (_dir, mut store, id, _, cid) = fixture();
+    let before = count(&store);
+    store.limits.journal_events = before + 6;
+    let db = writer(&store);
+    let handle = std::sync::Arc::new(admit(&store, &db, &id, &cid).await.unwrap());
+    let first = ["rt-original", "rt-left-1", "rt-left-2"].map(|tag| entry(tag, &id, &cid));
+    let extra = ["rt-late", "rt-late-1", "rt-late-2"].map(|tag| entry(tag, &id, &cid));
+    let attempt = handle.clone();
+    let result = db
+        .write(move |tx| {
+            let unknown = close_unknown(tx, &attempt)?;
+            tx.append_transition_journal(&first)?;
+            tx.reconcile_operation(unknown.op, unknown.revision, d::Outcome::Cancelled(None))?;
+            // Swallowing the refusal must still poison this entire savepoint.
+            let _ = tx.append_transition_journal(&extra);
+            Ok(())
+        })
+        .await;
+    assert!(matches!(result, Err(d::Error::Busy)));
+    assert_eq!(count(&store), before + 1);
+    assert_eq!(held(&store), 5);
+    let retry = entry("rt-unknown", &id, &cid);
+    db.write(move |tx| {
+        close_unknown(tx, &handle)?;
+        tx.append_transition_journal(&[retry])
+    })
+    .await
+    .unwrap();
+    assert_eq!(held(&store), 2);
+    assert_eq!(count(&store), before + 2);
+}
+
+#[tokio::test]
+async fn settlement_of_an_unknown_offer_releases_or_rebinds_its_retirement() {
+    for succeeded in [false, true] {
+        let (_dir, mut store, id, _, cid) = fixture();
+        let before = count(&store);
+        store.limits.journal_events = before + 7;
+        let db = writer(&store);
+        let handle = admit(&store, &db, &id, &cid).await.unwrap();
+        let first = entry("rt-original", &id, &cid);
+        let next = entry("rt-resolved", &id, &cid);
+        let (old, current) = db
+            .write(move |tx| {
+                let old = close_unknown(tx, &handle)?;
+                tx.append_transition_journal(&[first])?;
+                let outcome = if succeeded {
+                    d::Outcome::Succeeded(None)
+                } else {
+                    d::Outcome::Cancelled(None)
+                };
+                let current = tx.reconcile_operation(old.op, old.revision, outcome)?;
+                tx.append_transition_journal(&[next])?;
+                Ok((old, current))
+            })
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(held(&store), if succeeded { 2 } else { 0 });
+        assert!(matches!(
+            db.write(move |tx| tx.retiring_offer(&old, 2)).await,
+            Err(d::Error::Conflict(_))
+        ));
+        let rows = ["rt-release-1", "rt-release-2"].map(|tag| entry(tag, &id, &cid));
+        let retired = db
+            .write(move |tx| {
+                tx.retiring_offer(&current, rows.len())?;
+                tx.append_transition_journal(&rows)
+            })
+            .await;
+        if succeeded {
+            retired.unwrap();
+        } else {
+            assert!(matches!(retired, Err(d::Error::Conflict(_))));
+        }
+        assert_eq!(held(&store), 0);
+        assert_eq!(count(&store), before + if succeeded { 5 } else { 3 });
+    }
+}
