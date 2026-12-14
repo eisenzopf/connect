@@ -126,12 +126,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let scope = &replay.scope;
         let record = match &replay.source {
             ReplaySource::Live(slot, id, named) => {
-                if cancel {
-                    let view = self.view(*slot, id).ok_or_else(Error::forbidden)?;
-                    if view.record_id != permitted {
+                if cancel && !self.cancel_record(*slot, id, permitted) {
+                    // A closed Session can still have a committed receipt.
+                    // Confirm that receipt without addressing a reused slot.
+                    let (view, status) =
+                        self.view_status(*slot, id).ok_or_else(Error::forbidden)?;
+                    if view.record_id != permitted
+                        || !matches!(
+                            status,
+                            ReplaceStatus::Finished(_) | ReplaceStatus::Committing
+                        )
+                    {
                         return Err(Error::forbidden());
                     }
-                    self.cancel(*slot, id);
                 }
                 let (view, status) = self.view_status(*slot, id).ok_or_else(|| {
                     Error::new("authority-busy", "Replacement observation expired")

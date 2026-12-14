@@ -245,6 +245,16 @@ async fn operation_grant_keeps_one_exact_read_and_never_turns_eviction_into_acce
     let observe = || r.replacer.observe_operation(&key).unwrap().unwrap();
     let live = observe();
     let record = &live.scope.record;
+    let other = r
+        .replacer
+        .owner()
+        .open(SessionKey {
+            tenant: TenantId::new("other").unwrap(),
+            session: SessionId::new("ses").unwrap(),
+        })
+        .unwrap();
+    assert!(!r.replacer.cancel_record(other, &o("observe"), record));
+    assert!(!r.replacer.cancel_record(r.slot, &o("observe"), "foreign"));
     assert!(r
         .replacer
         .observed_record(&live, &key, "foreign", true)
