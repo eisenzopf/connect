@@ -172,7 +172,9 @@ pub(crate) struct ExternalAttempt {
 pub(crate) struct JournalNote {
     pub(crate) recipient: String,
     pub(crate) kind: &'static str,
-    pub(crate) body_json: String,
+    /// Validated input only. The journal stores the committed state and
+    /// address. The operation outcome owns the full result.
+    pub(crate) body_json: std::sync::Arc<str>,
     /// The recipient's active participant and epoch, as the owner knew them.
     pub(crate) membership: Option<(String, u64)>,
 }
