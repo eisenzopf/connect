@@ -185,7 +185,7 @@ fn replace_with_drain_keeps_old_device_receive_only_until_exact_takeover() {
     );
 
     let effects = s
-        .complete_cut(&o("r1"), CutOutcome::Published, 100)
+        .complete_cut(&plan.attempt, CutOutcome::Published, 100)
         .unwrap();
     assert!(effects.contains(&Effect::ArmDrain {
         original: o("r1"),
@@ -199,7 +199,7 @@ fn replace_with_drain_keeps_old_device_receive_only_until_exact_takeover() {
     assert_eq!(
         s.receipt(&o("r1")).unwrap().state,
         ReceiptState::Published {
-            route_generation: plan.route_generation
+            route_generation: plan.attempt.route_generation
         }
     );
     let laptop = s.attachment(&c("laptop")).unwrap();
@@ -255,8 +255,8 @@ fn drain_deadline_retires_with_its_own_reason_through_the_directory() {
     rt.turn(slot, 0, |s| {
         *s = two_party();
         prepared(s, replace("r1", Some(500)));
-        s.begin_cut(&o("r1"), 10).unwrap();
-        s.complete_cut(&o("r1"), CutOutcome::Published, 100)
+        let plan = s.begin_cut(&o("r1"), 10).unwrap();
+        s.complete_cut(&plan.attempt, CutOutcome::Published, 100)
             .unwrap();
     })
     .unwrap();
@@ -285,7 +285,7 @@ fn replace_without_drain_retires_old_device_at_the_cut() {
     prepared(&mut s, replace("r1", None));
     let plan = s.begin_cut(&o("r1"), 10).unwrap();
     assert_eq!(plan.remove.len(), 2, "old receive legs end at the cut");
-    s.complete_cut(&o("r1"), CutOutcome::Published, 100)
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 100)
         .unwrap();
     assert_eq!(
         s.attachment(&c("laptop")).unwrap().state,
@@ -340,8 +340,10 @@ fn transfer(disposition: Disposition) -> MoveRequest {
 fn transfer_with_observe_fences_old_sender_and_keeps_only_its_receive_leg() {
     let mut s = transfer_fixture();
     prepared(&mut s, transfer(Disposition::Observe));
-    s.begin_cut(&o("h1"), 1).unwrap();
-    let effects = s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    let plan = s.begin_cut(&o("h1"), 1).unwrap();
+    let effects = s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 2)
+        .unwrap();
     let mut now = edges(&s);
     now.sort();
     assert_eq!(
@@ -367,8 +369,9 @@ fn transfer_with_observe_fences_old_sender_and_keeps_only_its_receive_leg() {
 fn transfer_with_leave_removes_the_former_speaker() {
     let mut s = transfer_fixture();
     prepared(&mut s, transfer(Disposition::Leave));
-    s.begin_cut(&o("h1"), 1).unwrap();
-    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    let plan = s.begin_cut(&o("h1"), 1).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 2)
+        .unwrap();
     let mut now = edges(&s);
     now.sort();
     assert_eq!(
@@ -419,7 +422,7 @@ fn revocation_while_the_cut_is_in_flight_withdraws_the_published_generation() {
         "the adapter owns the in-flight attachments until it reports"
     );
     let effects = s
-        .complete_cut(&o("r1"), CutOutcome::Published, 100)
+        .complete_cut(&plan.attempt, CutOutcome::Published, 100)
         .unwrap();
     let fenced = effects
         .iter()
@@ -432,7 +435,7 @@ fn revocation_while_the_cut_is_in_flight_withdraws_the_published_generation() {
             _ => None,
         })
         .expect("the publication is withdrawn in the same turn");
-    assert!(fenced.0 > plan.route_generation);
+    assert!(fenced.0 > plan.attempt.route_generation);
     assert!(fenced.1.iter().all(|e| e.source == c("phone")));
     assert_eq!(fenced.2, vec![c("phone")]);
     assert!(
@@ -449,16 +452,16 @@ fn revocation_while_the_cut_is_in_flight_withdraws_the_published_generation() {
 fn unpublished_cut_can_retry_but_revocation_meanwhile_ends_the_move() {
     let mut s = two_party();
     prepared(&mut s, replace("r1", None));
-    s.begin_cut(&o("r1"), 10).unwrap();
+    let plan = s.begin_cut(&o("r1"), 10).unwrap();
     assert!(s
-        .complete_cut(&o("r1"), CutOutcome::Unpublished, 11)
+        .complete_cut(&plan.attempt, CutOutcome::Unpublished, 11)
         .unwrap()
         .is_empty());
     assert_eq!(s.receipt(&o("r1")).unwrap().state, ReceiptState::Preparing);
-    s.begin_cut(&o("r1"), 12).unwrap();
+    let plan = s.begin_cut(&o("r1"), 12).unwrap();
     s.withdraw(&p("alice"), Withdrawal::Send, 1);
     let effects = s
-        .complete_cut(&o("r1"), CutOutcome::Unpublished, 13)
+        .complete_cut(&plan.attempt, CutOutcome::Unpublished, 13)
         .unwrap();
     assert!(effects.contains(&Effect::Settle {
         original: o("r1"),
@@ -472,12 +475,13 @@ fn uncertain_publication_reconciles_under_the_same_original() {
     let mut s = two_party();
     prepared(&mut s, replace("r1", None));
     let plan = s.begin_cut(&o("r1"), 10).unwrap();
-    let effects = s.complete_cut(&o("r1"), CutOutcome::Uncertain, 11).unwrap();
+    let effects = s
+        .complete_cut(&plan.attempt, CutOutcome::Uncertain, 11)
+        .unwrap();
     assert_eq!(
         effects,
         vec![Effect::Reconcile {
-            original: o("r1"),
-            route_generation: plan.route_generation
+            attempt: plan.attempt.clone()
         }]
     );
     assert_eq!(s.begin_cut(&o("r1"), 12), Err(CutRefusal::InFlight));
@@ -485,8 +489,9 @@ fn uncertain_publication_reconciles_under_the_same_original() {
         s.subscribe(e("bob", "phone", "data")).is_err(),
         "no new route on an uncertain attachment"
     );
-    s.complete_cut(&o("r1"), CutOutcome::Published, 13).unwrap();
-    assert_eq!(s.route_generation(), plan.route_generation);
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 13)
+        .unwrap();
+    assert_eq!(s.route_generation(), plan.attempt.route_generation);
 }
 
 #[test]
@@ -570,8 +575,9 @@ fn closed_slot_handles_are_stale_and_lookups_do_not_grow_with_residency() {
         .turn(slot, 0, |s| {
             *s = two_party();
             prepared(s, replace("r1", None));
-            s.begin_cut(&o("r1"), 1).unwrap();
-            s.complete_cut(&o("r1"), CutOutcome::Published, 2).unwrap();
+            let plan = s.begin_cut(&o("r1"), 1).unwrap();
+            s.complete_cut(&plan.attempt, CutOutcome::Published, 2)
+                .unwrap();
             s.work()
         })
         .unwrap();
@@ -721,7 +727,7 @@ fn an_incumbent_lost_during_the_cut_is_fenced_now_and_detached_after_publication
         "programmes wait for the cut outcome"
     );
     let effects = s
-        .complete_cut(&plan.original, CutOutcome::Published, 20)
+        .complete_cut(&plan.attempt, CutOutcome::Published, 20)
         .unwrap();
     assert!(
         effects.iter().any(|e| matches!(
@@ -764,7 +770,8 @@ fn the_successor_receives_only_the_sources_its_grant_names() {
         2,
         "sending still moves to both peers"
     );
-    s.complete_cut(&o("g1"), CutOutcome::Published, 20).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 20)
+        .unwrap();
     assert!(!edges(&s).contains(&trip("carol", "phone", "audio")));
     assert!(edges(&s).contains(&trip("phone", "carol", "audio")));
 }
@@ -1067,15 +1074,14 @@ fn a_definite_no_cut_restores_the_original_timer_even_if_it_elapsed_while_pendin
         prepared(s, replace("move", Some(5)));
     })
     .unwrap();
-    assert!(
-        rt.turn_with_deadline(slot, 1, |s| s.begin_cut(&id, 1).unwrap())
-            .unwrap()
-            .1
-    );
+    let (plan, changed) = rt
+        .turn_with_deadline(slot, 1, |s| s.begin_cut(&id, 1).unwrap())
+        .unwrap();
+    assert!(changed);
     assert_eq!(rt.fire_shard_due(0, 1_001, &mut Vec::new()), Ok(None));
     assert!(
         rt.turn_with_deadline(slot, 1_002, |s| s
-            .complete_cut(&id, CutOutcome::Unpublished, 1_002)
+            .complete_cut(&plan.attempt, CutOutcome::Unpublished, 1_002)
             .unwrap())
             .unwrap()
             .1

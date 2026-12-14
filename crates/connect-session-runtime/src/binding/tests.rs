@@ -554,7 +554,7 @@ fn revoked_during_the_cut_the_successor_stops_sending_and_receiving_in_the_revok
     assert!(!plan.add_receivers.is_empty());
     s.publish_routes();
     // The adapter already holds the post-cut table and may switch to it.
-    let pending = view.pending(&o("r1")).expect("pending table");
+    let pending = view.pending(&plan.attempt).expect("pending table");
     assert!(pending.admits(&c("bob"), &c("phone"), &t("audio")));
     let r = ix.revoke(credential("cp"), 10_000, 11);
     let effects = deliver(&mut s, &r.fences);
@@ -578,10 +578,15 @@ fn revoked_during_the_cut_the_successor_stops_sending_and_receiving_in_the_revok
     let now = view.current();
     assert!(now.fences_receive("phone") && now.fences_send("phone"));
     assert!(!now.admits(&c("bob"), &c("phone"), &t("audio")));
-    assert!(view.pending(&o("r1")).is_none(), "pending table withdrawn");
+    assert!(
+        view.pending(&plan.attempt).is_none(),
+        "pending table withdrawn"
+    );
     // The adapter reports the publication: the move settles Revoked and no
     // route is installed for the successor.
-    let effects = s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    let effects = s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 12)
+        .unwrap();
     assert!(effects.contains(&Effect::Settle {
         original: o("r1"),
         state: ReceiptState::Revoked
@@ -646,10 +651,10 @@ fn a_passed_lease_is_refused_at_the_gate_before_its_timer_turn() {
 fn revoked_during_an_unpublished_cut_the_incumbent_keeps_serving() {
     let (mut s, mut ix) = fixture();
     prepare(&mut s);
-    s.begin_cut(&o("r1"), 10).unwrap();
+    let plan = s.begin_cut(&o("r1"), 10).unwrap();
     let r = ix.revoke(device("d-cp"), 100, 11);
     deliver(&mut s, &r.fences);
-    s.complete_cut(&o("r1"), CutOutcome::Unpublished, 12)
+    s.complete_cut(&plan.attempt, CutOutcome::Unpublished, 12)
         .unwrap();
     assert!(!touches(&s, "phone"));
     assert!(touches(&s, "laptop"));
@@ -660,8 +665,9 @@ fn revoked_during_an_unpublished_cut_the_incumbent_keeps_serving() {
 fn revoked_after_the_cut_the_successor_loses_every_route_in_one_turn() {
     let (mut s, mut ix) = fixture();
     prepare(&mut s);
-    s.begin_cut(&o("r1"), 10).unwrap();
-    s.complete_cut(&o("r1"), CutOutcome::Published, 12).unwrap();
+    let plan = s.begin_cut(&o("r1"), 10).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 12)
+        .unwrap();
     assert!(touches(&s, "phone"));
     assert!(matches!(
         s.phase(&o("r1")),

@@ -35,7 +35,11 @@ impl Session {
             prepare_in_time: self.now < m.request.deadline,
             ..GuardValues::default()
         };
-        let route_generation = self.route_generation + 1;
+        let route_generation = self
+            .route_generation
+            .checked_add(1)
+            .ok_or(CutRefusal::Changed)?;
+        let sequence = self.next_cut.checked_add(1).ok_or(CutRefusal::Changed)?;
         let m = self.moves.get_mut(original).expect("original held");
         let step = m
             .flow
@@ -56,6 +60,7 @@ impl Session {
             })?;
         // The cut is issued only if the chart emitted its compare operation.
         assert_eq!(step.effects, &[Command::CoreCompareAndPublishOriginal]);
+        self.next_cut = sequence;
         self.work.cut_attempts += 1;
         let incumbent = m.request.variant.incumbent().clone();
         let successor = m.request.variant.successor().clone();
@@ -67,8 +72,11 @@ impl Session {
         };
         let may_receive = m.request.successor_may_receive.clone();
         let mut plan = CutPlan {
-            original: original.clone(),
-            route_generation,
+            attempt: CutAttempt {
+                original: original.clone(),
+                route_generation,
+                sequence,
+            },
             switch_sources: Vec::new(),
             add_receivers: Vec::new(),
             remove: Vec::new(),
@@ -109,15 +117,24 @@ impl Session {
         Ok(plan)
     }
 
+    /// A coordinator can join an already-issued decision before the external
+    /// action starts. Capture this token at that boundary, never on reply.
+    pub fn issued_cut(&self, original: &OriginalId) -> Option<&CutAttempt> {
+        self.moves.get(original)?.plan.as_ref().map(|p| &p.attempt)
+    }
+
     /// Feed the adapter's physical publication result back to its original.
     pub fn complete_cut(
         &mut self,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
         now: u64,
     ) -> Result<Vec<Effect>, MoveError> {
-        self.at(now);
-        let mut effects = self.complete_cut_inner(original, outcome, now)?;
+        // An old report cannot advance authority time for its replacement.
+        if self.issued_cut(&attempt.original) == Some(attempt) {
+            self.at(now);
+        }
+        let mut effects = self.complete_cut_inner(attempt, outcome, self.now)?;
         let ready: Vec<ConnectionId> = self
             .pending_detach
             .iter()
@@ -133,22 +150,23 @@ impl Session {
 
     fn complete_cut_inner(
         &mut self,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
         now: u64,
     ) -> Result<Vec<Effect>, MoveError> {
+        let original = &attempt.original;
         let m = self
             .moves
             .get_mut(original)
             .ok_or(MoveError::UnknownOriginal)?;
         let plan = m.plan.as_ref().ok_or(MoveError::NotPreparing)?;
-        let route_generation = plan.route_generation;
-        let correlated = plan.original == *original && m.request.original == *original;
+        let route_generation = attempt.route_generation;
+        let correlated = plan.attempt == *attempt && m.request.original == *original;
         let event = match outcome {
             CutOutcome::Uncertain => Event::MovePublishUnknown,
             CutOutcome::Unpublished if !m.deferred.is_empty() => Event::MoveCutUnpublishedWithdrawn,
             CutOutcome::Unpublished => Event::MoveCutUnpublished,
-            CutOutcome::Published => return self.publish(original, route_generation, now),
+            CutOutcome::Published => return self.publish(attempt, now),
         };
         let data = Witness {
             route_generation,
@@ -165,13 +183,18 @@ impl Session {
                 },
                 data,
             )
-            .map_err(|_| MoveError::NotPreparing)?;
+            .map_err(|_| {
+                if correlated {
+                    MoveError::NotPreparing
+                } else {
+                    MoveError::StaleAttempt
+                }
+            })?;
         match step.effects {
             [Command::ExecutorReconcileOriginalCut] => {
                 self.receipts.set(original, ReceiptState::Uncertain);
                 Ok(vec![Effect::Reconcile {
-                    original: original.clone(),
-                    route_generation,
+                    attempt: attempt.clone(),
                 }])
             }
             [] => {

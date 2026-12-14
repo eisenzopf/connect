@@ -189,11 +189,11 @@ async fn durable_reservation_precedes_preparation_and_the_cut_reaches_the_adapte
     .await;
     let (cut_slot, plan) = fake.cuts.lock().unwrap()[0].clone();
     assert_eq!(cut_slot, slot);
-    assert_eq!(plan.original, o("m1"));
+    assert_eq!(plan.attempt.original, o("m1"));
     assert_eq!(plan.fence_senders, vec![c("laptop")]);
     assert_eq!(state(&owner, slot, "m1"), Some(ReceiptState::Publishing));
     owner
-        .complete_cut(slot, &o("m1"), CutOutcome::Published)
+        .complete_cut(slot, &plan.attempt, CutOutcome::Published)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -229,8 +229,9 @@ async fn a_held_store_delays_neither_preparation_nor_the_cut_nor_status() {
         !fake.cuts.lock().unwrap().is_empty()
     })
     .await;
+    let plan = fake.cuts.lock().unwrap()[0].1.clone();
     owner
-        .complete_cut(slot, &o("m2"), CutOutcome::Published)
+        .complete_cut(slot, &plan.attempt, CutOutcome::Published)
         .unwrap()
         .unwrap();
     // Status answers from the receipt index while no durable write finished.

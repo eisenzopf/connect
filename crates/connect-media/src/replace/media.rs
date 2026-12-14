@@ -43,10 +43,11 @@ mod tests {
         fn event(&self, _: SlotRef, event: OwnerEvent, _: &ReplaceLive) -> Vec<MediaEffect> {
             match event {
                 OwnerEvent::CutResult {
-                    original,
+                    attempt,
                     outcome: CutOutcome::Unpublished,
-                    ..
-                } => vec![MediaEffect::CommitNotSubmitted { original }],
+                } => vec![MediaEffect::CommitNotSubmitted {
+                    original: attempt.original.to_string(),
+                }],
                 OwnerEvent::TargetLost { original, .. } => {
                     vec![MediaEffect::StartUncertain { original }]
                 }
@@ -77,8 +78,11 @@ mod tests {
         queue.deliver(
             slot,
             OwnerEvent::CutResult {
-                original: "op-1".into(),
-                route_generation: 2,
+                attempt: connect_session_runtime::CutAttempt {
+                    original: connect_session_runtime::OriginalId::new("op-1").unwrap(),
+                    route_generation: 2,
+                    sequence: 7,
+                },
                 outcome: CutOutcome::Unpublished,
             },
         );

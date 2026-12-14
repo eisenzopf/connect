@@ -53,11 +53,11 @@ impl Session {
                     let Some(plan) = &m.plan else { continue };
                     let guards = GuardValues {
                         correlated: m.request.original == original,
-                        current_binding: plan.original == original,
+                        current_binding: plan.attempt.original == original,
                         ..GuardValues::default()
                     };
                     let data = Witness {
-                        route_generation: plan.route_generation,
+                        route_generation: plan.attempt.route_generation,
                         ..Witness::default()
                     };
                     let Ok(step) = m

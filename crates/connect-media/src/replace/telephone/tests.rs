@@ -899,6 +899,7 @@ fn published(role: CutRole) -> CutObservation {
 fn committing() -> Leg {
     let mut leg = leg_until(Stage::Commit);
     leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
     leg
 }
 
@@ -1349,12 +1350,34 @@ fn the_fake_refuses_a_write_after_the_finish() {
 
 // ---- owner events (no polling) ----
 
+fn cut_attempt(original: &str) -> CutAttempt {
+    CutAttempt {
+        original: connect_session_runtime::OriginalId::new(original).unwrap(),
+        route_generation: 2,
+        sequence: 3,
+    }
+}
+
 fn cut_result(original: &str, outcome: CutOutcome) -> OwnerEvent {
     OwnerEvent::CutResult {
-        original: original.into(),
-        route_generation: 2,
+        attempt: cut_attempt(original),
         outcome,
     }
+}
+
+#[test]
+fn a_stale_cut_for_the_same_original_and_generation_cannot_end_the_current_leg() {
+    let mut leg = committing();
+    let before = leg.clone();
+    let mut stale = cut_attempt("op-1");
+    stale.sequence -= 1;
+    assert_eq!(leg.bind_cut(&live(), &stale), Err(Refusal::Forbidden));
+    let event = OwnerEvent::CutResult {
+        attempt: stale,
+        outcome: CutOutcome::Unpublished,
+    };
+    assert_eq!(leg.event(&live(), &event), Ok(None));
+    assert_eq!(leg, before);
 }
 
 fn lost(original: &str, connection: &str) -> OwnerEvent {

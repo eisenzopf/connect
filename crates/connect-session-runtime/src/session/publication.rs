@@ -4,12 +4,13 @@ use super::*;
 impl Session {
     pub(super) fn publish(
         &mut self,
-        original: &OriginalId,
-        route_generation: u64,
+        attempt: &CutAttempt,
         now: u64,
     ) -> Result<Vec<Effect>, MoveError> {
         // A physically applied cut cannot be retried even if its successor
         // lost authority while the publication outcome was in flight.
+        let original = &attempt.original;
+        let route_generation = attempt.route_generation;
         let m = &self.moves[original];
         let successor = m.request.variant.successor();
         let plan = m.plan.as_ref().expect("a cut in flight carries its plan");
@@ -27,19 +28,19 @@ impl Session {
             Event::PhysicalPublicationNoDrain
         };
         let guards = GuardValues {
-            correlated: m.request.original == *original && plan.original == *original,
-            applied_witness: plan.route_generation == route_generation,
+            correlated: m.request.original == *original && plan.attempt == *attempt,
+            applied_witness: plan.attempt.route_generation == route_generation,
             // Reconciliation binds the *issued cut*, not a later lease or
             // permission generation. A revoked binding still has to learn
             // whether the original physical cut was published.
             current_binding: matches!(m.flow.phase(),
                 MovePhase::CutInFlight { route_generation: g } | MovePhase::Uncertain { route_generation: g }
-                if *g == plan.route_generation),
+                if *g == plan.attempt.route_generation),
             ..GuardValues::default()
         };
         let data = Witness {
             route_generation: if revoked {
-                self.route_generation.max(route_generation) + 1
+                self.route_generation.max(plan.attempt.route_generation) + 1
             } else {
                 route_generation
             },
@@ -51,10 +52,14 @@ impl Session {
             }),
         };
         let m = self.moves.get_mut(original).expect("original held");
-        let step = m
-            .flow
-            .advance(event, guards, data)
-            .map_err(|_| MoveError::NotPreparing)?;
+        let correlated = guards.correlated;
+        let step = m.flow.advance(event, guards, data).map_err(|_| {
+            if correlated {
+                MoveError::NotPreparing
+            } else {
+                MoveError::StaleAttempt
+            }
+        })?;
         match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
                 return Ok(self.publish_revoked(original))
@@ -206,7 +211,7 @@ impl Session {
         self.busy.remove(&incumbent);
         self.busy.remove(&successor);
         self.receipts.set(original, ReceiptState::Revoked);
-        self.route_generation = self.route_generation.max(plan.route_generation) + 1;
+        self.route_generation = self.route_generation.max(plan.attempt.route_generation) + 1;
         let route_generation = self.route_generation;
         let mut touched: BTreeSet<ConnectionId> = BTreeSet::from([incumbent, successor]);
         for e in &removed {

@@ -16,8 +16,8 @@ mod topology;
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::selection::Witness;
 use crate::moves::{
-    CutOutcome, CutPlan, CutRefusal, Disposition, Expected, Move, MovePhase, MoveRequest,
-    MoveVariant, Readiness, ReadyOutcome, RetireReason, TimerKind,
+    CutAttempt, CutOutcome, CutPlan, CutRefusal, Disposition, Expected, Move, MovePhase,
+    MoveRequest, MoveVariant, Readiness, ReadyOutcome, RetireReason, TimerKind,
 };
 use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use connect_orchestration::{
@@ -129,10 +129,7 @@ pub enum Effect {
         state: ReceiptState,
     },
     /// The physical outcome is unknown; reconcile under the same original.
-    Reconcile {
-        original: OriginalId,
-        route_generation: u64,
-    },
+    Reconcile { attempt: CutAttempt },
     /// Media: release a prepared candidate that will never be published.
     Discard {
         original: OriginalId,
@@ -184,6 +181,8 @@ pub enum MoveError {
     WrongParticipant,
     InvalidRequest,
     UnknownOriginal,
+    /// This result names a different attempt or version.
+    StaleAttempt,
     NotPreparing,
     AlreadyPublished,
     /// The membership owner has not published a permit that covers this
@@ -236,6 +235,7 @@ pub struct Session {
     epochs: HashMap<ParticipantId, u64>,
     route_generation: u64,
     next_generation: u64,
+    next_cut: u64,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -286,6 +286,7 @@ impl Session {
             epochs: HashMap::new(),
             route_generation: 0,
             next_generation: 0,
+            next_cut: 0,
             moves: HashMap::new(),
             busy: HashMap::new(),
             receipts: ReceiptIndex::new(receipt_capacity),
@@ -381,7 +382,7 @@ impl Session {
             receivers.insert(successor.clone());
         }
         crate::routes::RouteTable::new(
-            plan.route_generation,
+            plan.attempt.route_generation,
             edges,
             senders,
             self.known(),
@@ -408,9 +409,9 @@ impl Session {
                     && m.deferred.is_empty()
                     && self.connection_authorized(m.request.variant.successor())
             })
-            .filter_map(|(o, m)| {
+            .filter_map(|(_, m)| {
                 let plan = m.plan.as_ref()?;
-                Some((o.clone(), self.projected(m, plan)))
+                Some((plan.attempt.clone(), self.projected(m, plan)))
             })
             .collect();
         self.view.publish(current, pending)

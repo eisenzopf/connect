@@ -54,8 +54,8 @@
 //! [`Handoffs::cut_completed`], the event that unblocks it.
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::{
-    CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness, ReadyOutcome,
-    RoleScope, TimerKind,
+    CutAttempt, CutOutcome, Disposition, MovePhase, MoveRequest, MoveVariant, Readiness,
+    ReadyOutcome, RoleScope, TimerKind,
 };
 use crate::receipts::{Admission, Receipt, ReceiptIndex, ReceiptState};
 use crate::session::{
@@ -1022,12 +1022,13 @@ impl Handoffs {
     pub fn cut_completed(
         &mut self,
         s: &mut Session,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
         now: u64,
     ) -> Result<Vec<HandoffEffect>, MoveError> {
+        let original = &attempt.original;
         let mut effects: Vec<HandoffEffect> =
-            session(s.complete_cut(original, outcome, now)?).collect();
+            session(s.complete_cut(attempt, outcome, now)?).collect();
         // A linked handoff whose successor was revoked while its cut was in
         // flight settles as revoked, not as a success, with the generation
         // the cut published.

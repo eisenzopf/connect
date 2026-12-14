@@ -17,9 +17,9 @@
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 mod deadlines;
 use connect_session_runtime::{
-    route, AdmitOutcome, ConnectionId, CutOutcome, CutPlan, CutRefusal, Dispatch, Effect,
-    MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError, Session,
-    SessionKey, SlotRef, TrackId, TrackKey,
+    route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
+    Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
+    Session, SessionKey, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -203,7 +203,13 @@ impl SessionRuntime {
         carriers: Arc<dyn Carriers>,
         stop: CancellationToken,
     ) -> Arc<Self> {
-        Self::with_model(crate::RuntimeModel::compiled(), shards, receipt_capacity, carriers, stop)
+        Self::with_model(
+            crate::RuntimeModel::compiled(),
+            shards,
+            receipt_capacity,
+            carriers,
+            stop,
+        )
     }
 
     /// Start the lane workers and shard timers on the current Tokio runtime.
@@ -532,11 +538,11 @@ impl SessionRuntime {
     pub(crate) fn complete_cut(
         &self,
         slot: SlotRef,
-        original: &OriginalId,
+        attempt: &CutAttempt,
         outcome: CutOutcome,
     ) -> Result<Result<(), MoveError>, RuntimeError> {
         let now = self.now();
-        self.turn(slot, |s| match s.complete_cut(original, outcome, now) {
+        self.turn(slot, |s| match s.complete_cut(attempt, outcome, now) {
             Ok(effects) => (Ok(()), effects),
             Err(error) => (Err(error), Vec::new()),
         })
