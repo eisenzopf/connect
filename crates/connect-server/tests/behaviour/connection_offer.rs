@@ -790,3 +790,44 @@ async fn unconfirmed_offer_after_restart_is_interrupted_or_unknown() {
 
     r.f.server.shutdown().await.unwrap();
 }
+
+/// A startup scan cannot be the only source of idle deadlines. This
+/// conversation is created on the running listener, after authentication.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_idle_deadline_closes_only_the_due_conversation() {
+    use connect_protocol::conversations::*;
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let request = |idle_close_secs| CreateRequest {
+        tenant_id: Some("tnt_default".into()),
+        policy: ConversationPolicy::Ephemeral,
+        idle_close_secs: Some(idle_close_secs),
+        metadata: None,
+        initial_participants: vec![],
+    };
+    let later = client.create_conversation("later", request(60)).await.unwrap();
+    let due = client.create_conversation("due", request(1)).await.unwrap();
+    assert_ne!(due.id, later.id);
+    assert!(!due.closed);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let page = client.list_conversations(ListQuery {
+                filter: ListFilter {
+                    state: ConversationState::All,
+                    ..ListFilter::default()
+                },
+                ..ListQuery::default()
+            }).await.unwrap();
+            let original = |id: &str| page.conversations.iter().find(|c| c.id == id).unwrap();
+            assert!(!original(&later.id).closed);
+            let item = original(&due.id);
+            if item.closed {
+                assert_eq!(item.reason.as_deref(), Some("idle timeout"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("the due conversation should close without another change");
+    drop(client);
+    f.server.shutdown().await.unwrap();
+}
