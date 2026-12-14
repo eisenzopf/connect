@@ -9,12 +9,21 @@ use connect_store::{PeerAuthorityGuard, PeerOperationClaim, RuntimeOperationGuar
 enum Permission<'a> {
     Replacement(&'a str),
     Offer(&'a str),
+    SessionEnd(&'a str),
 }
 
 fn permission<'a>(
     peer: Option<&'a PeerAuthorityGuard>,
     http: Option<&'a RuntimeOperationGuard>,
 ) -> Result<Option<Permission<'a>>> {
+    let end = match (peer, http) {
+        (Some(p), None) => p.session_end_record(),
+        (None, Some(h)) => h.session_end_record(),
+        _ => None,
+    };
+    if let Some(id) = end {
+        return Ok(Some(Permission::SessionEnd(id)));
+    }
     match (peer, http) {
         (Some(peer), None) => match (peer.replacement_record(), peer.offer_record()) {
             (Some(id), None) => Ok(Some(Permission::Replacement(id))),
@@ -84,6 +93,15 @@ impl Service {
                     return Err(Error::forbidden());
                 }
                 self.replacement_observation(record, original, get)?
+            }
+            (Some(RuntimeObservation::SessionEnd(original)), Some(Permission::SessionEnd(id))) => {
+                OperationObservation {
+                    record: original.respond(caller, claim, id)?,
+                    session_prepared: None,
+                    intent: None,
+                    phase: None,
+                    bridge: None,
+                }
             }
             (Some(RuntimeObservation::Offer(original)), Some(Permission::Offer(id))) => {
                 offer_response(caller, claim, id, original)?

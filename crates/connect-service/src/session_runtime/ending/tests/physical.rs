@@ -14,7 +14,7 @@ async fn retain_the_fenced_slot_through_the_terminal_journal_transaction() {
         let runtime = service.canonical_runtime.get().unwrap();
         runtime.ensure_session_owner();
         let writer = &runtime.durable;
-        provision(&world.store, writer, &world.owner).await.unwrap();
+        let keys = provision(&world.store, writer, &world.owner).await.unwrap();
         let invite = invitation(&world);
         if project {
             service
@@ -132,6 +132,66 @@ async fn retain_the_fenced_slot_through_the_terminal_journal_transaction() {
             panic!("replay")
         };
         assert_eq!(recovered, row);
+        use connect_protocol::transitions::OperationAction;
+        use connect_store::{AuthorityWait, PeerOperationClaim};
+        let key = crate::session_runtime::durable_sink::OperationKey {
+            operation: request.operation_id.clone(),
+            owner: world.owner.clone(),
+            tenant: world
+                .store
+                .identity_durable_keys(&world.owner)
+                .unwrap()
+                .tenant_id,
+            keys,
+        };
+        let observed = Observation::stored(&key, writer.ids().encode(row.op), &recovered).unwrap();
+        observed.scope.retry(&request).unwrap();
+        let mut changed = request.clone();
+        changed.action = Action::End {
+            reason_code: 486,
+            reason: "busy".into(),
+        };
+        assert_eq!(observed.scope.retry(&changed).unwrap_err().code, "conflict");
+        let mut claim = PeerOperationClaim {
+            conversation_id: Some(world.conversation.clone()),
+            session_id: Some(session.id.clone()),
+            connection_id: None,
+            action: OperationAction::Get {
+                operation_id: request.operation_id.clone(),
+            },
+        };
+        let read = |credential: &str, claim: &PeerOperationClaim| {
+            let wait = AuthorityWait::new(std::time::Duration::from_secs(2));
+            world.store.admit_runtime_end_operation(
+                credential,
+                i64::MAX,
+                claim,
+                &observed.scope,
+                &wait,
+            )
+        };
+        let guard = read(&world.key, &claim).unwrap();
+        assert_eq!(
+            guard.session_end_record(),
+            Some(observed.scope.record.as_str())
+        );
+        assert!(guard.offer_record().is_none());
+        drop(guard);
+        claim.connection_id = Some(session.id.clone());
+        assert!(read(&world.key, &claim).is_err());
+        claim.connection_id = None;
+        let narrow = world
+            .store
+            .issue(
+                &world.owner,
+                connect_store::Scope {
+                    operations: vec!["operation.get".into()],
+                    recipients: vec!["*".into()],
+                },
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        assert!(read(&narrow.id, &claim).is_err());
         runtime.stop.cancel();
     }
 }

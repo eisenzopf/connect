@@ -85,6 +85,7 @@ fn status(
     // Neither runtime command supports manual reconciliation. In particular
     // a colliding legacy name cannot grant access to this runtime original.
     match &observation {
+        RuntimeObservation::SessionEnd(end) => end.scope.operation(claim)?,
         RuntimeObservation::Offer(offer) => {
             offer.scope.operation(claim)?;
         }
@@ -167,6 +168,9 @@ pub(super) fn admit(
         (PeerCommand::Operation(claim), Some(replacer)) => {
             if let Some(observation) = status(replacer, &binding()?, claim)? {
                 let proof = match &observation {
+                    RuntimeObservation::SessionEnd(end) => {
+                        store.admit_runtime_end_peer(request, wait, &end.scope)
+                    }
                     RuntimeObservation::Offer(offer) => {
                         store.admit_runtime_offer_peer(request, wait, &offer.scope)
                     }
@@ -250,6 +254,9 @@ impl crate::canonical_runtime::Runtime {
                 .timestamp();
             let credential = binding.credential_id();
             let guard = match &original {
+                RuntimeObservation::SessionEnd(end) => store.admit_runtime_end_operation(
+                    credential, until, &claim, &end.scope, &wait,
+                ),
                 RuntimeObservation::Offer(offer) => store.admit_runtime_offer_operation(
                     credential,
                     until,

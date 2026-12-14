@@ -163,7 +163,7 @@ mod control_origin;
 pub use control_origin::{ControlBinding, ControlOrigin};
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
-    RuntimeConnectionCommand, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeConnectionCommand, RuntimeEndRecord, RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

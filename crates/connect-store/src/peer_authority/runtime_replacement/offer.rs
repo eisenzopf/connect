@@ -260,7 +260,7 @@ impl Store {
             wait,
             GuardScope {
                 record: &offer.record,
-                offer: true,
+                kind: RecordKind::Offer,
                 resources: offer.scopes(claim)?,
             },
             |c, meta| offer.check(self, c, meta, claim),

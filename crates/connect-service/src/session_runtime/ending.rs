@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 mod journal;
 mod physical;
+mod observation;
+pub(crate) use observation::Observation;
 pub(super) use journal::terminal;
 
 pub(super) fn source(
