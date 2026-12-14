@@ -1,0 +1,98 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions.rs
+@@ -272,6 +272,11 @@
+         operation: &str,
+         reply: &super::native_requests::NativeRequestReply,
+     ) -> Result<(), super::auth_dispatch::DispatchError>;
++    /// A single recording job may park its observer until it can acknowledge
++    /// the original result. A stored notification only requests a fresh check.
++    fn observation_pending(&self, _operation: &str) -> Option<std::sync::Arc<tokio::sync::Notify>> {
++        None
++    }
+     /// Record the exact local/uncertain outcome in the host's existing journal.
+     /// Reuse held authority; never reenter its domain behind a queued writer.
+     async fn observe(
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_subscriptions/runtime.rs
+@@ -82,6 +82,17 @@
+             if runtime.cancel.is_cancelled() || !runtime.origin.current() {
+                 return;
+             }
++            // No adapter, media reader, reservation or invocation lives across
++            // a wait for the original receipt. Recheck its state after waking.
++            if known.is_some() {
++                if let Some(wake) = pending.as_deref().and_then(|id| runtime.policy.observation_pending(id)) {
++                    tokio::select! { biased;
++                        _ = runtime.cancel.cancelled() => return,
++                        _ = tokio::time::sleep_until(runtime.origin.deadline()) => return,
++                        _ = wake.notified() => continue,
++                    }
++                }
++            }
+             let Some(core) = runtime.core.upgrade() else {
+                 return;
+             };
+@@ -118,7 +129,8 @@
+                 || authorization_pending || known.is_some() || pending.is_some()
+                 || observed_clock != Some(clock)
+                 || clock.0 == u64::MAX || clock.1 == u64::MAX || clock.2 == u64::MAX;
+-            let plan = if read_catalog {
++            let historical = known.is_some();
++            let plan = if read_catalog && !historical {
+                 catalog_retry = false;
+                 #[cfg(feature = "test-support")]
+                 let mut diagnostics = NativeCatalogReadDiagnosticsForTest::default();
+@@ -225,10 +237,13 @@
+                                 known = Some((outcome.clone(), no_effect.clone()));
+                                 committed_plan = Some(plan.clone());
+                                 let held = invocation.lease();
++                                // Give the outcome sink its first synchronous poll even
++                                // when the media deadline expired inside the adapter.
++                                // Neither cancellation nor expiry grants fresh media IO.
+                                 let observed = tokio::select! {biased;
++                                    result=runtime.policy.observe(invocation.scope(),&operation,&outcome,Some(&held),no_effect.as_ref())=>result,
+                                     _=runtime.cancel.cancelled()=>return,
+                                     _=tokio::time::sleep_until(invocation.deadline())=>Err(DispatchError::Closed),
+-                                    result=runtime.policy.observe(invocation.scope(),&operation,&outcome,Some(&held),no_effect.as_ref())=>result,
+                                 };
+                                 if observed.is_ok() {
+                                     authorization_pending =
+@@ -274,6 +289,26 @@
+             }
+             drop(adapter);
+             drop(core);
++            if known.is_some() && pending.as_deref()
++                .is_some_and(|id| runtime.policy.observation_pending(id).is_some())
++            {
++                continue;
++            }
++            // Listen before reading every generation. Changes received while
++            // recording a previous plan still need a new catalog observation.
++            if historical && known.is_none() && observed_clock != Some(clock) {
++                force_catalog = true;
++                continue;
++            }
++            let retry_at = if retry || catalog_retry || authorization_pending || known.is_some()
++                || pending.is_some() || !runtime.origin.ready()
++            {
++                Instant::now() + Duration::from_millis(25)
++            } else if force_catalog || [clock.0, clock.1, clock.2].contains(&u64::MAX) {
++                Instant::now() + Duration::from_millis(500)
++            } else {
++                runtime.origin.deadline()
++            };
+             tokio::select! {biased;
+                 _=runtime.cancel.cancelled()=>return,
+                 // Even an explicit same-generation hint requests a real read.
+@@ -281,8 +316,7 @@
+                 _=&mut flow_changed=>{force_catalog=true;},
+                 _=&mut broker_changed=>{force_catalog=true;},
+                 _=&mut policy_changed=>{last=None;force_catalog=true;},
+-                _=tokio::time::sleep_until(runtime.origin.deadline().min(Instant::now() +
+-                    if retry || catalog_retry || authorization_pending || known.is_some() || pending.is_some() || !runtime.origin.ready(){Duration::from_millis(25)}else{Duration::from_millis(500)}))=>{},
++                _=tokio::time::sleep_until(runtime.origin.deadline().min(retry_at))=>{},
+             }
+         }
+     }

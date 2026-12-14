@@ -123,13 +123,48 @@ impl Registered {
         self.inner.respond(query)
     }
 
+    pub(crate) fn committing(&self) -> Result<()> {
+        self.inner.committing()
+    }
+
+    /// The endpoint queries Preparing on this exact child before answering.
+    /// This capability cannot extend the lifetime of a dropped registration.
+    pub(crate) fn await_parameters(&self) -> Result<Confirmation> {
+        if !matches!(
+            self.inner.scope.command,
+            connect_store::RuntimeConnectionCommand::Reconcile(_)
+        ) || !self.inner.open.attempt.acknowledged()
+            || !self.inner.dispatchable()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Confirmation(Arc::downgrade(&self.inner)))
+    }
+}
+
+pub(crate) struct Confirmation(Weak<Active>);
+
+impl Confirmation {
+    pub(crate) fn answered(&self, operation: &str, revision: u64) -> Result<()> {
+        let active = self.0.upgrade().ok_or_else(Error::forbidden)?;
+        if active.scope.operation != operation
+            || active.open.request.source.expected_revision != Some(revision)
+        {
+            return Err(Error::forbidden());
+        }
+        active.committing()
+    }
+}
+
+impl Active {
     /// Fences an arriving cancellation against the decision to activate.
     /// Only the durable reply may publish the final state.
-    pub(crate) fn committing(&self) -> Result<()> {
-        let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
-        if state.cancel_requested
-            || !self.inner.open.attempt.acknowledged()
-            || self.inner.stop.is_cancelled()
+    fn committing(&self) -> Result<()> {
+        let mut state = self.state.lock().map_err(|_| Error::storage())?;
+        if self.released.load(std::sync::atomic::Ordering::Acquire)
+            || state.cancel_requested
+            || !self.open.attempt.acknowledged()
+            || self.stop.is_cancelled()
             || state.state != OperationState::Preparing
             || state
                 .expires_at

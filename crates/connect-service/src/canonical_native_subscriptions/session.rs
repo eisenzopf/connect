@@ -10,7 +10,12 @@ use connect_protocol::native_streams::{CodecBinding, Command, SelectionObservati
 use connect_session_runtime::connection::OfferOutcome;
 use tokio::sync::oneshot;
 
-pub(super) type Observer = oneshot::Sender<Report>;
+use crate::session_runtime::offer_journal::Confirmation;
+
+pub(super) struct Observer {
+    tx: oneshot::Sender<Report>,
+    pub(super) answer: Option<Confirmation>,
+}
 pub(super) enum Report {
     NotExposed,
     Observed(Arc<Recording>, Option<Vec<CodecBinding>>),
@@ -22,7 +27,7 @@ impl Ticket {
     pub(super) fn expose(mut self) -> Result<Observer, DispatchError> {
         self.0
             .take()
-            .filter(|tx| !tx.is_closed())
+            .filter(|observer| !observer.tx.is_closed())
             .ok_or(DispatchError::Closed)
     }
 }
@@ -30,13 +35,13 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         if let Some(tx) = self.0.take() {
-            let _ = tx.send(Report::NotExposed);
+            let _ = tx.tx.send(Report::NotExposed);
         }
     }
 }
 
 pub(super) fn capture(
-    tx: Observer,
+    observer: Observer,
     recording: Arc<Recording>,
     runtime: &Runtime,
     id: &ConnectionId,
@@ -45,7 +50,9 @@ pub(super) fn capture(
         Captured::Success(revision, _) => captured_projection(runtime, id, revision),
         _ => None,
     };
-    tx.send(Report::Observed(recording, projection))
+    observer
+        .tx
+        .send(Report::Observed(recording, projection))
         .map_err(|_| DispatchError::SubmissionUnknown)
 }
 
@@ -61,14 +68,15 @@ impl Policy {
         let listener = self.listener.clone();
         runtime
             .spawn_native_control(async move {
-                let armed = match prepare(&host, grant, stop).await {
+                let (armed, answer) = match prepare(&host, grant, stop).await {
                     Ok(armed) => armed,
                     Err(error) => {
                         let _ = tx.send(Err(error));
                         return;
                     }
                 };
-                let (observer, outcome) = oneshot::channel();
+                let (sender, outcome) = oneshot::channel();
+                let observer = Observer { tx: sender, answer };
                 // If the original waiter is gone, dropping the undeliverable
                 // ticket signals a definite pre-adapter refusal to the worker.
                 let _ = tx.send(Ok(Ticket(Some(observer))));
@@ -91,7 +99,7 @@ async fn prepare(
     runtime: &Runtime,
     grant: Arc<Grant>,
     stop: CancellationToken,
-) -> Result<Armed, DispatchError> {
+) -> Result<(Armed, Option<Confirmation>), DispatchError> {
     let source = grant.source.subscription()?;
     let (plan, slot) = runtime
         .media
@@ -107,12 +115,14 @@ async fn prepare(
         .start_reconciliation(plan, slot, source, stop)
         .await
         .map_err(deferred)?;
-    if !grant.current() || armed.commit_reconciliation(runtime, source).is_err() {
-        let outcome = armed.refused();
-        armed.fail(runtime, outcome).await.map_err(deferred)?;
-        return Err(DispatchError::Authority);
+    if grant.current() {
+        if let Ok(answer) = armed.dispatch_reconciliation(runtime, source) {
+            return Ok((armed, answer));
+        }
     }
-    Ok(armed)
+    let outcome = armed.refused();
+    armed.fail(runtime, outcome).await.map_err(deferred)?;
+    Err(DispatchError::Authority)
 }
 
 fn deferred(error: connect_protocol::Error) -> DispatchError {

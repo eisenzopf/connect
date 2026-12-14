@@ -26,6 +26,7 @@ impl Captured {
 pub(super) struct Recording {
     pub(super) captured: Captured,
     done: AtomicBool,
+    ready: Arc<tokio::sync::Notify>,
 }
 
 impl Recording {
@@ -33,11 +34,21 @@ impl Recording {
         Self {
             captured,
             done: AtomicBool::new(false),
+            ready: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
     pub(super) fn committed(&self) {
         self.done.store(true, Ordering::Release);
+        // One observer per physical port. Remember a completion between its
+        // state check and its first poll.
+        self.ready.notify_one();
+    }
+
+    pub(super) fn pending(&self) -> Option<Arc<tokio::sync::Notify>> {
+        // A journaled uncertainty never authorizes another adapter attempt.
+        (!self.done.load(Ordering::Acquire) || matches!(self.captured, Captured::Unknown(_)))
+            .then(|| self.ready.clone())
     }
 
     pub(super) fn acknowledge(&self, captured: &Captured) -> Result<(), DispatchError> {

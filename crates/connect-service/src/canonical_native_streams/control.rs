@@ -11,7 +11,9 @@ use crate::{
     peer_authority::Grant,
     session_runtime::{
         durable_sink::{DurableKeys, OperationKey},
-        offer_journal::{Admission, Observation, Open, Pending, Registered, Reservation},
+        offer_journal::{
+            Admission, Confirmation, Observation, Open, Pending, Registered, Reservation,
+        },
         replace::control_capacity::StreamHold,
     },
 };
@@ -160,26 +162,35 @@ impl Armed {
 
     pub(crate) fn committing(&mut self, runtime: &Runtime, action: ControlEffect) -> Result<()> {
         let turn = self.permit(runtime, action, None)?;
-        self.dispatch(turn)
+        self.dispatch(turn, false)
     }
 
-    pub(crate) fn commit_reconciliation(
+    pub(crate) fn dispatch_reconciliation(
         &mut self,
         runtime: &Runtime,
         source: &NativeReconciliationRead,
-    ) -> Result<()> {
+    ) -> Result<Option<Confirmation>> {
         self.prepared
             .check_reconciliation(&runtime.media.store, source)?;
         let turn = self.permit(runtime, ControlEffect::ReplaceProgram, Some(source))?;
-        self.dispatch(turn)
+        let resources = self.prepared.intent().payload["plan"]["resources_changed"]
+            .as_bool()
+            .ok_or_else(Error::forbidden)?;
+        let answer = resources
+            .then(|| self.registered.await_parameters())
+            .transpose()?;
+        self.dispatch(turn, resources)?;
+        Ok(answer)
     }
 
-    fn dispatch(&mut self, turn: ControlTurn) -> Result<()> {
+    fn dispatch(&mut self, turn: ControlTurn, awaiting_answer: bool) -> Result<()> {
         let (handle, effect) = self.open.begun()?;
         self.slot.dispatch(&self.prepared, handle, effect)?;
-        if let Err(error) = self.registered.committing() {
-            self.slot.no_effect();
-            return Err(error);
+        if !awaiting_answer {
+            if let Err(error) = self.registered.committing() {
+                self.slot.no_effect();
+                return Err(error);
+            }
         }
         self.turn = Some(turn);
         Ok(())

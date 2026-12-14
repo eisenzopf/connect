@@ -257,10 +257,9 @@ impl Policy {
                 // Historical result custody may outlive the permission/deadline that
                 // allowed the possible effect. It confers no new media authority.
             }
-            let mut state = self
-                .attempt
-                .try_lock()
-                .map_err(|_| DispatchError::Capacity)?;
+            // The exact first observation must reach the worker even if a
+            // metadata reader coincides with the exchange deadline.
+            let mut state = self.attempt.lock().map_err(|_| DispatchError::Authority)?;
             let attempt = state
                 .as_mut()
                 .filter(|a| a.operation == operation)
@@ -294,6 +293,55 @@ impl NativeSubscriptionPolicy for Policy {
     ) -> Result<NativeSubscriptionAuthority, DispatchError> {
         self.reconcile_body(scope, plan, pending).await
     }
+    fn observation_pending(&self, operation: &str) -> Option<Arc<tokio::sync::Notify>> {
+        let state = self.attempt.lock().ok()?;
+        state
+            .as_ref()
+            .filter(|a| a.operation == operation)?
+            .captured
+            .as_ref()?
+            .pending()
+    }
+
+    fn confirm_parameters(
+        &self,
+        operation: &str,
+        reply: &rvoip_uctp::v2::native_requests::NativeRequestReply,
+    ) -> Result<(), DispatchError> {
+        let grant = reply
+            .authority::<Arc<Grant>>()
+            .ok_or(DispatchError::Authority)?;
+        if !Arc::ptr_eq(&grant.domain, &self.domain)
+            || !grant.matches(reply.scope())
+            || grant.operation != operation
+            || !grant.resources
+            || grant
+                .proposal
+                .lock()
+                .map_err(|_| DispatchError::Authority)?
+                .as_ref()
+                .is_none_or(|request| !same_proposal(request, reply.proposal()))
+        {
+            return Err(DispatchError::Authority);
+        }
+        let held = self.attempt.lock().map_err(|_| DispatchError::Authority)?;
+        let lease = held
+            .as_ref()
+            .filter(|a| a.operation == operation)
+            .and_then(|a| a.lease.as_ref())
+            .ok_or(DispatchError::Authority)?;
+        match (lease, grant.source.subscription()?.session_owned()) {
+            (Lease::Store(_), false) => Ok(()),
+            (Lease::Session(observer), true) => observer
+                .answer
+                .as_ref()
+                .ok_or(DispatchError::Authority)?
+                .answered(operation, reply.scope().stream_revision)
+                .map_err(|_| DispatchError::Authority),
+            _ => Err(DispatchError::Authority),
+        }
+    }
+
     async fn observe(
         &self,
         scope: &NativeRequestScope,
