@@ -38,7 +38,7 @@ impl Store {
         }
         meta.actor.require("sip_dial")?;
         let mut sources = credential_witness::Sources::default();
-        sources.include(&meta);
+        sources.include_telephone_route(&meta);
         let witness = sources
             .pin(&owner, meta.actor.expires_at)?
             .ok_or_else(Error::forbidden)?;
