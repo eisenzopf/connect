@@ -1,0 +1,37 @@
+//! Preserve distinct live stream observations while coalescing repeated
+//! notices for the same resource exactly as the physical reader promises.
+use super::*;
+
+fn opened(stream: &str, local: u64) -> Envelope {
+    let mut value = envelope(
+        "stream.opened",
+        json!({"stream":{
+            "strm_id":stream,"kind":"audio","codec":{"name":"opus","clock_rate":48000},
+            "direction":"sendrecv","stream_local_id":local,"opened_at":chrono::Utc::now()
+        }}),
+    );
+    value["cid"] = json!("conv_one");
+    value["sid"] = json!("session_one");
+    value["connid"] = json!("source_one");
+    Envelope::from_value(value).unwrap()
+}
+
+#[test]
+fn different_logical_streams_on_one_connection_preserve_each_latest_opening() {
+    let mut inbox = Inbox::default();
+    let first = opened("microphone", 1);
+    let auxiliary = opened("auxiliary", 2);
+    let latest = opened("microphone", 1);
+    inbox.push(first).unwrap();
+    inbox.push(auxiliary.clone()).unwrap();
+    inbox.push(latest.clone()).unwrap();
+    assert_eq!(inbox.frames.len(), 2);
+    for expected in [auxiliary, latest] {
+        assert_eq!(
+            inbox.next().unwrap().unwrap().original(),
+            expected.original()
+        );
+    }
+    assert!(inbox.next().unwrap().is_none());
+    assert_eq!(inbox.bytes, 0);
+}
