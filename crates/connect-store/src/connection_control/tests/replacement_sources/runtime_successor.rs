@@ -5,6 +5,8 @@ use crate::{NativeMediaOrigin, PeerAuthorityRequest, RuntimeReplacement, Runtime
 use connect_protocol::connection_control::PreparedConnection;
 use std::sync::Arc;
 
+mod publication;
+
 const CORE: &str = "replace-target-exact";
 
 struct Scene {

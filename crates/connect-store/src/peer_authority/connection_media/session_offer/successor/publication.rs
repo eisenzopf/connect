@@ -3,7 +3,8 @@
 use super::*;
 use connect_durable::{ReplacementTransport, SuccessorPublication};
 use connect_protocol::{
-    provisioning::EndpointTransport, replacement_activation::NativeActivationBoundary,
+    provisioning::EndpointTransport,
+    replacement_activation::{NativeActivationAudience, NativeActivationBoundary},
 };
 
 #[derive(serde::Deserialize)]
@@ -57,13 +58,19 @@ impl Successor {
                 .as_ref()
                 .is_some_and(|id| id != &c.connection_id)
             || !matches!(
-                (&target.endpoint_transport, scope.transport),
+                (
+                    &target.endpoint_transport,
+                    scope.transport,
+                    &boundary.audience
+                ),
                 (
                     EndpointTransport::Quic | EndpointTransport::Webtransport,
-                    Some(ReplacementTransport::Native)
+                    Some(ReplacementTransport::Native),
+                    NativeActivationAudience::Public { .. }
                 ) | (
                     EndpointTransport::Webrtc,
-                    Some(ReplacementTransport::Webrtc)
+                    Some(ReplacementTransport::Webrtc),
+                    NativeActivationAudience::Unsupported { .. }
                 )
             )
             || receipt.activation_state != "ready"
@@ -116,7 +123,12 @@ impl NativeMediaOrigin {
                 .map_err(|_| Error::forbidden())?;
             active
                 .stream_revision
-                .compare_exchange(0,receipt.native_activation.stream_revision,Ordering::AcqRel,Ordering::Acquire)
+                .compare_exchange(
+                    0,
+                    receipt.native_activation.stream_revision,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
                 .map_err(|_| Error::forbidden())?;
             active
                 .phase
