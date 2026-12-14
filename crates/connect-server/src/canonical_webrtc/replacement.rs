@@ -149,7 +149,10 @@ async fn run(
         if !answer.starts_with("v=0\r\n") || answer.len()>512*1024 || answer.contains('\0') {return Err(engine_error());}
         diagnostic_stage = "source-current-before-answer";
         bounded_read(&stop,p.deadline,||p.source.current()).await?;
-        state.send_replace(State::Answered(answer.clone()));
+        // The replacement has one SDP reader. Its signed readiness is
+        // established separately on the original physical binding. A
+        // connectivity tick cannot give this reader a different answer.
+        state.send_replace(State::Answered(answer));
         let mut interval=tokio::time::interval(Duration::from_millis(50));interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {biased;
@@ -161,7 +164,6 @@ async fn run(
                         Err(error) if matches!(error.code.as_str(),"authority-busy"|"storage-unavailable"|"handoff-pending")=>continue,
                         Err(error)=>{diagnostic_stage="source-current-lifetime";return Err(error);},
                     }
-                    if peer.is_connected(){state.send_if_modified(|s|if matches!(s,State::Connected(_)){false}else{*s=State::Connected(answer.clone());true});}
                 }
             }
         }
