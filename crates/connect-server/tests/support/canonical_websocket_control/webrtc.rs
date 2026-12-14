@@ -280,7 +280,7 @@ impl connect_service::canonical_webrtc::Host for AlteredHost {
 }
 #[async_trait::async_trait]
 impl connect_service::canonical_webrtc::Attempt for AlteredAttempt {
-    fn original_attempt(&self) -> &connect_store::NativeOfferLease {
+    fn original_attempt(&self) -> &connect_service::canonical_webrtc::OfferWitness {
         self.inner.original_attempt()
     }
     fn release_invocation(&self) {
@@ -468,7 +468,7 @@ impl Host for QuarantinedAnswerHost {
 }
 #[async_trait::async_trait]
 impl connect_service::canonical_webrtc::Attempt for QuarantinedAnswerAttempt {
-    fn original_attempt(&self) -> &connect_store::NativeOfferLease {
+    fn original_attempt(&self) -> &connect_service::canonical_webrtc::OfferWitness {
         self.inner.original_attempt()
     }
     fn release_invocation(&self) {

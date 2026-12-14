@@ -181,7 +181,7 @@ impl Host for SignalingHost {
 }
 #[async_trait]
 impl Attempt for Owned {
-    fn original_attempt(&self) -> &NativeOfferLease {
+    fn original_attempt(&self) -> &OfferWitness {
         self.0.original_attempt()
     }
     fn release_invocation(&self) {
