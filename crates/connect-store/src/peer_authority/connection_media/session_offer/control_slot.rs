@@ -5,6 +5,14 @@ use connect_durable as durable;
 use connect_protocol::native_streams::{Command, SelectionObservation};
 mod publication;
 
+/// The slot and selector change under one lock. A selection can change
+/// without advancing the stream revision if no port needed replacement.
+#[derive(Default)]
+pub(super) struct ControlState {
+    pub(super) held: Option<Weak<OfferAudience>>,
+    pub(super) selector: Option<Arc<str>>,
+}
+
 impl Active {
     pub(super) fn revision(&self) -> Result<u64> {
         match self.stream_revision.load(Ordering::Acquire) {
@@ -26,16 +34,17 @@ pub struct ControlSlot {
 impl Drop for ControlSlot {
     fn drop(&mut self) {
         if self.dispatched.is_none() || self.resolved {
-            let mut held = self
+            let mut control = self
                 .active
-                .control_held
+                .control
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if held
+            if control
+                .held
                 .as_ref()
                 .is_some_and(|item| item.ptr_eq(&self.audience))
             {
-                *held = None;
+                control.held = None;
             }
         }
     }
@@ -50,14 +59,14 @@ impl PreparedControl {
             .ok_or_else(Error::forbidden)?;
         let audience = Arc::downgrade(self.audience());
         {
-            let mut held = active.control_held.lock().map_err(|_| Error::storage())?;
-            if held.is_some() {
+            let mut control = active.control.lock().map_err(|_| Error::storage())?;
+            if control.held.is_some() {
                 return Err(Error::new(
                     "conflict",
                     "An earlier control still owns this connection",
                 ));
             }
-            *held = Some(audience.clone());
+            control.held = Some(audience.clone());
         }
         let slot = ControlSlot {
             active: active.clone(),

@@ -12,13 +12,20 @@ pub struct NativeReconciliationRead {
     pub(crate) device: String,
     pub(crate) expires_at: i64,
     pub(crate) revision: u64,
-    metadata: CredentialMetadata,
-    signing_key: PeerSigningKey,
-    peer_device: crate::PeerDeviceClaim,
+    pub(super) selector: Option<session_offer::Selector>,
+    pub(super) metadata: CredentialMetadata,
+    pub(super) signing_key: PeerSigningKey,
+    pub(super) peer_device: crate::PeerDeviceClaim,
 }
 impl NativeReconciliationRead {
     pub fn current(&self) -> bool {
-        self.media.current() && self.media.permits_subscriptions()
+        crate::now() < self.expires_at
+            && self.media.current()
+            && self.media.permits_subscriptions()
+            && self
+                .selector
+                .as_ref()
+                .is_none_or(|selector| selector.current(self.revision))
     }
     pub fn media(&self) -> &NativeMediaRead {
         &self.media
@@ -87,6 +94,9 @@ impl Store {
         &self,
         origin: &NativeMediaOrigin,
     ) -> Result<NativeReconciliationRead> {
+        if matches!(origin.attempt, NativeMediaAdmission::Session(_)) {
+            return self.session_selector_read(origin);
+        }
         let mut media = self.try_native_media_read(origin, None)?;
         if !media.permits_subscriptions() {
             return Err(Error::forbidden());
@@ -119,6 +129,7 @@ impl Store {
             key: origin.binding.key_id.clone(),
             device: origin.binding.device.id.clone(),
             revision,
+            selector: None,
             metadata,
             signing_key,
             peer_device: origin.binding.device.clone(),

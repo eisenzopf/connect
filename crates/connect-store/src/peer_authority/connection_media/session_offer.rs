@@ -16,6 +16,8 @@ mod signed;
 mod catalog;
 mod control_origin;
 mod selection;
+mod selector;
+pub(super) use selector::Selector;
 pub use control::PreparedControl;
 mod control_slot;
 pub use control_slot::ControlSlot;
@@ -41,7 +43,7 @@ pub(super) struct Active {
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
-    control_held: std::sync::Mutex<Option<Weak<OfferAudience>>>,
+    control: std::sync::Mutex<control_slot::ControlState>,
     audience: Audience,
     topology_floor: std::sync::OnceLock<u64>,
 }
@@ -294,7 +296,7 @@ impl Store {
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
             catalog: Default::default(),
-            control_held: Default::default(),
+            control: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
             topology_floor: Default::default(),
         });

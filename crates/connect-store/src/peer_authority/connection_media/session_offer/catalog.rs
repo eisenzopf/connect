@@ -35,16 +35,20 @@ impl PreparedControl {
             serde_json::from_slice(row.outcome.as_deref().ok_or_else(Error::forbidden)?)
                 .map_err(|_| Error::forbidden())?;
         self.require_advertisement(&receipt)?;
+        Ok(Arc::new(Current {
+            record: self.committed_record(row)?,
+            receipt,
+        }))
+    }
+
+    pub(super) fn committed_record(&self, row: &OperationRecord) -> Result<String> {
         let writer = self
             .origin()
             .owner
             .upgrade()
             .and_then(|owner| owner.session_writer.get()?.durable.upgrade())
             .ok_or_else(Error::forbidden)?;
-        Ok(Arc::new(Current {
-            record: writer.ids().encode(row.op),
-            receipt,
-        }))
+        Ok(writer.ids().encode(row.op))
     }
 }
 

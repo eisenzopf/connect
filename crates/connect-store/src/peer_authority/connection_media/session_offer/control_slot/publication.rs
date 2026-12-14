@@ -105,11 +105,28 @@ impl ControlSlot {
         } else {
             (control.next_revision(row)?, None)
         };
+        let selector = matches!(
+            control.intent().command,
+            Command::Subscribe | Command::Unsubscribe
+        )
+        .then(|| control.committed_record(row).map(Arc::<str>::from))
+        .transpose()?;
+        let mut current = self.active.control.lock().map_err(|_| Error::storage())?;
+        if current
+            .held
+            .as_ref()
+            .is_none_or(|held| !held.ptr_eq(&self.audience))
+        {
+            return Err(Error::forbidden());
+        }
         proof.consume(signal, row).map_err(|_| Error::forbidden())?;
         self.active
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        if let Some(selector) = selector {
+            current.selector = Some(selector);
+        }
         if let Some(item) = catalog {
             self.active.catalog.store(Some(item));
         }

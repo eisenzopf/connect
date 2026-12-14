@@ -307,8 +307,9 @@ impl PreparedControl {
                 Some(OfferAccess::Receipt { audience: Some(held), .. })
                     if held.ptr_eq(&Arc::downgrade(&self.audience)))
             || self.origin.session_active().is_none_or(|active| {
-                !active.control_held.lock().is_ok_and(|slot| {
-                    slot.as_ref()
+                !active.control.lock().is_ok_and(|slot| {
+                    slot.held
+                        .as_ref()
                         .is_some_and(|held| held.ptr_eq(&Arc::downgrade(&self.audience)))
                 })
             })
