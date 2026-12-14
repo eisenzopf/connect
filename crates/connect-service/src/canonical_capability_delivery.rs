@@ -428,12 +428,18 @@ impl Policy {
             .to_std()
             .map_err(|_| DispatchError::Authority)?;
             let current = read.clone();
+            let original = self.source.clone();
             let physical = self.target.physical.clone();
             let stop = runtime.stop.clone();
             Ok(AuthorityLease::checking(
                 read,
                 Instant::now() + remaining.min(Duration::from_secs(1)),
-                move || current.current() && !physical.is_cancelled() && !stop.is_cancelled(),
+                move || {
+                    current.current() && !physical.is_cancelled() && !stop.is_cancelled()
+                        && original.entry.origin.session_advertisement_current(
+                            &original.record, original.declaration.payload(),
+                        ) != Some(false)
+                },
             ))
         })
     }

@@ -66,6 +66,7 @@ impl control::PreparedControl {
         if target.target().connection.state != "ready" {
             return Err(Error::forbidden());
         }
+        let target = store.seal_session_selection(receiver, None, target)?;
         let mut reads = Vec::with_capacity(origins.len());
         for origin in origins {
             if Arc::ptr_eq(receiver, &origin) {
@@ -83,8 +84,10 @@ impl control::PreparedControl {
                     if source.connection.state == "ready"
                         && source.presence_role != "observer"
                         && !source.publication_suspended
+                        && read.permits_subscriptions()
                     {
-                        reads.push((origin, read));
+                        let pair = store.seal_session_selection(receiver, Some(&origin), read)?;
+                        reads.push((origin, pair));
                     }
                 }
                 Err(error) if error.code == "forbidden" => (),

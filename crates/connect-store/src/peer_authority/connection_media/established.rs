@@ -821,6 +821,9 @@ impl Store {
         source: Option<&NativeMediaOrigin>,
     ) -> Result<NativeMediaRead> {
         let mut read = self.try_native_media_read(target, source)?;
+        if Seal::session_pair(target, source) {
+            return self.seal_session_selection(target, source, read);
+        }
         let c = self.try_connection()?;
         self.seal_native_establishment(&c, target, source, &mut read)?;
         Ok(read)

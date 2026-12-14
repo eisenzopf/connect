@@ -6,6 +6,11 @@ use std::sync::{
     Arc, OnceLock, Weak,
 };
 
+#[cfg(any(test, feature = "store-projection"))]
+mod observation;
+#[cfg(any(test, feature = "store-projection"))]
+pub use observation::DirectionObservation;
+
 /// Host-side read of one immutable authority generation. Implementations
 /// must be wait-free, retain no SQL or scoped readers and rely solely on
 /// their published lifetime, expiry and revocation metadata.

@@ -1343,10 +1343,7 @@ struct InstalledEntry<'a> {
     _activation: super::published::Write<'a, Option<Arc<crate::canonical_replacement::Activation>>>,
     _binding: super::published::Write<'a, Option<rvoip_core::relationships::ConnectionBinding>>,
 
-    _entries: super::published::Write<
-        'a,
-        std::collections::BTreeMap<ConnectionId, Arc<super::Connection>>,
-    >,
+    _entries: super::published::Write<'a, super::directory::Entries<Arc<super::Connection>>>,
     _provisional: super::published::Write<
         'a,
         std::collections::BTreeMap<

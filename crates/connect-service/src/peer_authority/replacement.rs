@@ -126,6 +126,7 @@ pub(super) fn admit(
             if matches!(
                 intent.command,
                 connect_protocol::native_streams::Command::End
+                    | connect_protocol::native_streams::Command::Advertise
                     | connect_protocol::native_streams::Command::Subscribe
                     | connect_protocol::native_streams::Command::Unsubscribe
             ) || intent.local_update()

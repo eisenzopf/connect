@@ -11,6 +11,7 @@ pub(crate) mod preparation;
 mod private;
 pub(crate) mod publication;
 mod reservation;
+pub(in crate::canonical_media) mod roles;
 mod turn;
 pub(crate) use super::owner_turn::Outcome;
 pub(in crate::canonical_media) mod scene;

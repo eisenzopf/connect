@@ -85,10 +85,14 @@ impl Observation {
         let (state, result) = match record.status().map_err(|_| Error::storage())? {
             S::Accepted => (P::Accepted, None),
             S::Committing => (P::Committing, None),
-            S::Succeeded => (
-                P::Completed,
-                Some(super::control::details(&record, original, generation)?),
-            ),
+            S::Succeeded => {
+                let mut details = super::control::details(&record, original, generation)?;
+                if record.command == durable::Command::CapabilityAdvertise {
+                    details["advertisement_record_id"] =
+                        serde_json::Value::String(record_id.clone());
+                }
+                (P::Completed, Some(details))
+            }
             S::Cancelled => (P::Cancelled, None),
             S::Failed(_) | S::Expired | S::Interrupted => (P::Failed, None),
             S::Unknown => (P::Unknown, None),

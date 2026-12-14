@@ -9,6 +9,7 @@ use connect_session_runtime::connection::{ConnectionFact, ConnectionState};
 use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
 use durable::{Command, OperationAuthority as Authority};
 use serde_json::Value;
+mod catalog;
 mod update;
 
 pub(super) fn issuer(
@@ -27,6 +28,7 @@ pub(super) fn kind(command: Command, digest: [u8; 32]) -> durable::Result<Kind> 
         Command::ConnectionOffer => Kind::Offer,
         Command::ConnectionEnd => Kind::End(digest),
         Command::ConnectionUpdate => Kind::Update(digest),
+        Command::CapabilityAdvertise => Kind::Advertise(digest),
         Command::StreamSubscribe => Kind::Subscribe(digest),
         Command::StreamUnsubscribe => Kind::Unsubscribe(digest),
         _ => return Err(durable::Error::Invalid("unsupported Session operation")),
@@ -49,6 +51,7 @@ impl Admission {
         let authority = match wire.command {
             Wire::End => Authority::End(actor),
             Wire::Update if wire.local_update() || wire.codec_update() => Authority::Update(actor),
+            Wire::Advertise => Authority::Advertise(actor),
             Wire::Subscribe => Authority::Subscribe(actor),
             Wire::Unsubscribe => Authority::Unsubscribe(actor),
             _ => return Err(Error::forbidden()),
@@ -89,7 +92,14 @@ impl Admission {
             (Some(Authority::Update(_)), false) if self.source.expected_revision.is_some() => {
                 Ok(Command::ConnectionUpdate)
             }
-            (Some(a @ (Authority::Subscribe(_) | Authority::Unsubscribe(_))), false) => {
+            (
+                Some(
+                    a @ (Authority::Advertise(_)
+                    | Authority::Subscribe(_)
+                    | Authority::Unsubscribe(_)),
+                ),
+                false,
+            ) => {
                 if self.source.expected_revision.is_none()
                     || self
                         .audience
@@ -99,11 +109,12 @@ impl Admission {
                 {
                     return Err(invalid);
                 }
-                Ok(if matches!(a, Authority::Subscribe(_)) {
-                    Command::StreamSubscribe
-                } else {
-                    Command::StreamUnsubscribe
-                })
+                match a {
+                    Authority::Subscribe(_) => Ok(Command::StreamSubscribe),
+                    Authority::Unsubscribe(_) => Ok(Command::StreamUnsubscribe),
+                    Authority::Advertise(_) => Ok(Command::CapabilityAdvertise),
+                    _ => Err(invalid),
+                }
             }
             _ => Err(invalid),
         }
@@ -170,6 +181,7 @@ pub(super) fn details(
         Command::ConnectionUpdate => {
             return update::details(bytes, id, generation, source.expected_revision)
         }
+        Command::CapabilityAdvertise => return catalog::details(bytes, source, generation),
         Command::StreamSubscribe => Wire::Subscribe,
         Command::StreamUnsubscribe => Wire::Unsubscribe,
         _ => return Err(Error::storage()),

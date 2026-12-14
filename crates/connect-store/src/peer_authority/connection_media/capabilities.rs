@@ -38,6 +38,10 @@ impl Store {
         record: &str,
         payload: &serde_json::Value,
     ) -> Result<bool> {
+        if let Some(latest) = source.session_advertisement_current(record, payload) {
+            current_owner(self, source)?;
+            return Ok(latest);
+        }
         let c = self.try_connection()?;
         latest(self, &c, source, record, payload)
     }
@@ -52,6 +56,9 @@ impl Store {
         record: &str,
         payload: &serde_json::Value,
     ) -> Result<NativeMediaRead> {
+        if source.session_active().is_some() || target.session_active().is_some() {
+            return self.session_capability_read(target, source, record, payload);
+        }
         let read = self.try_native_media_read(target, Some(source))?;
         let c = self.try_connection()?;
         // The joint media scope includes this exact original credential's

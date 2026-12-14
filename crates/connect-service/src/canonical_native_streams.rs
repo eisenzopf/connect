@@ -2,6 +2,7 @@
 pub(crate) mod control;
 pub(crate) mod end;
 mod selection;
+mod catalog;
 mod subscription_resources;
 mod update;
 use connect_protocol::{
@@ -11,6 +12,7 @@ use connect_protocol::{
 use rvoip_uctp::v2::{Envelope, Scope};
 
 mod ledger;
+pub(crate) mod metadata;
 mod projection;
 mod recording;
 pub(crate) mod subscription_observation;
@@ -68,6 +70,7 @@ impl Runtime {
     ) {
         if proof(&a).is_ok_and(|proof| proof.offer_record().is_some()) {
             let outcome = match a.envelope().kind() {
+                "capability.advertise" => self.session_catalog(a, physical, &credential).await,
                 "connection.end" => self.session_end(a, physical, &credential).await,
                 "connection.update" => self.session_update(a, physical, &credential).await,
                 "stream.subscribe" | "stream.unsubscribe" => {

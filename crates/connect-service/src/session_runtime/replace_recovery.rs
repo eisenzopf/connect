@@ -46,6 +46,7 @@ fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
         record.command,
         durable::Command::ConnectionEnd
             | durable::Command::ConnectionUpdate
+            | durable::Command::CapabilityAdvertise
             | durable::Command::StreamSubscribe
             | durable::Command::StreamUnsubscribe
     ) {
@@ -131,6 +132,7 @@ async fn recover_with_cost(
                     durable::Command::ConnectionOffer
                     | durable::Command::ConnectionEnd
                     | durable::Command::ConnectionUpdate
+                    | durable::Command::CapabilityAdvertise
                     | durable::Command::StreamSubscribe
                     | durable::Command::StreamUnsubscribe
                         if record.source.is_some() =>

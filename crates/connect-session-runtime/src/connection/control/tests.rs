@@ -26,6 +26,7 @@ fn exact_installed_v3_rows_admit_only_the_declared_effect_and_correlated_result(
         (Mute, ReplaceProgram),
         (Unmute, ReplaceProgram),
         (Quality, PublishQuality),
+        (Advertise, RecordCapabilityCatalog),
         (Codecs, PrepareParameters),
         (End, FenceAndJoin),
     ] {
@@ -79,4 +80,6 @@ fn a_codec_commit_needs_the_matching_binding_and_quality_needs_signal_scope() {
     assert!(model.control(ControlIntent::Quality, revoked).is_err());
     let change = model.control(ControlIntent::Codecs, current()).unwrap();
     assert!(change.applied(true, true, false).is_err());
+    let catalog = model.control(ControlIntent::Advertise, revoked).unwrap();
+    assert!(catalog.applied(true, true, false).is_err());
 }

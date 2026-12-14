@@ -2,6 +2,21 @@
 //! credential dependencies with them. They never have SQL lifetime rows.
 use super::*;
 
+impl Store {
+    /// Only selected RTP preparation gets a reusable installation proof.
+    /// Ordinary Session media reads remain temporary. Recheck both origins
+    /// against the held interval before binding the publisher and receiver.
+    pub(in crate::peer_authority::connection_media) fn seal_session_selection(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        mut read: NativeMediaRead,
+    ) -> Result<NativeMediaRead> {
+        read.established = Some(Seal::session(self, target, source, &read)?);
+        Ok(read)
+    }
+}
+
 impl Seal {
     pub(super) fn session_current(&self) -> bool {
         self.captured.target.session.current()

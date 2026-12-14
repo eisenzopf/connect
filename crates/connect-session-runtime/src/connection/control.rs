@@ -18,6 +18,7 @@ pub enum ControlIntent {
     Unmute,
     Codecs,
     Quality,
+    Advertise,
     End,
 }
 
@@ -26,6 +27,7 @@ pub enum ControlEffect {
     ReplaceProgram,
     PrepareParameters,
     PublishQuality,
+    RecordCapabilityCatalog,
     FenceAndJoin,
 }
 
@@ -76,6 +78,7 @@ impl RuntimeModel {
             Mute => stream::Event::ConnectionUpdateMute,
             Unmute => stream::Event::ConnectionUpdateUnmute,
             End => return transport_turn(transport::Event::ConnectionEnd, facts),
+            Advertise => return transport_turn(transport::Event::CapabilityAdvertise, facts),
             Quality => return transport_turn(transport::Event::ConnectionUpdateQuality, facts),
             Codecs => {
                 return transport_turn(transport::Event::ConnectionUpdateCodecRenegotiate, facts)
@@ -123,6 +126,9 @@ fn transport_turn(event: transport::Event, facts: ControlFacts) -> Result<Contro
         (State::Ending, [Effect::AuthorityFenceConnection, Effect::ExecutorJoinConnection]) => {
             ControlEffect::FenceAndJoin
         }
+        (State::Usable, [Effect::JournalRecordCapabilityCatalog]) => {
+            ControlEffect::RecordCapabilityCatalog
+        }
         (State::Usable, [Effect::WorkerPublishQualityPolicy]) => ControlEffect::PublishQuality,
         (State::Renegotiating, [Effect::AdapterPrepareNewParameters]) => {
             ControlEffect::PrepareParameters
@@ -162,6 +168,9 @@ impl ControlTurn {
             Cursor::Transport(state) => {
                 let (event, expected) = match self.effect {
                     ControlEffect::PublishQuality => return Ok(()),
+                    ControlEffect::RecordCapabilityCatalog => {
+                        return binding.then_some(()).ok_or(ConnectionError::WrongState)
+                    }
                     ControlEffect::PrepareParameters => {
                         (transport::Event::ParameterBatchApplied, State::Usable)
                     }

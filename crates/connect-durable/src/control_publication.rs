@@ -79,7 +79,10 @@ impl Tx<'_> {
         if handle.control().is_none_or(|a| !a.matches(record))
             || !matches!(
                 record.command,
-                Command::StreamSubscribe | Command::StreamUnsubscribe | Command::ConnectionUpdate
+                Command::StreamSubscribe
+                    | Command::StreamUnsubscribe
+                    | Command::ConnectionUpdate
+                    | Command::CapabilityAdvertise
             )
             || record
                 .source
