@@ -1,8 +1,8 @@
 //! Capture the journal recipients and the narrower set of outstanding
 //! invitations in one owner turn, before ending releases the appearances.
 use super::*;
-use connect_orchestration::typed::participant_appearance::{
-    step, Event, GuardValues, ParticipantAppearance, State,
+use connect_orchestration::typed::{
+    invitation::Decision as JournalDecision, participant_appearance::Event,
 };
 
 /// Current authenticated conversation member and command data supplied by
@@ -125,9 +125,13 @@ impl SessionMembership {
                 epoch: presence.epoch,
             };
             let pending = match presence.state {
-                PresenceState::Invited => {
-                    Some(check_invitation(presence, self.revision(), authorized)?)
-                }
+                PresenceState::Invited => Some(invitations::check_invitation(
+                    presence,
+                    self.revision(),
+                    authorized,
+                    Event::SessionCancel,
+                    JournalDecision::Cancel,
+                )?),
                 _ => None,
             };
             recipients.push((member, pending));
@@ -148,26 +152,4 @@ impl SessionMembership {
         }
         Ok(fact)
     }
-}
-
-fn check_invitation(
-    presence: &Presence,
-    revision: u64,
-    authorized: bool,
-) -> Result<Arc<InvitationSource>, Refusal> {
-    let source = presence.invitation.as_ref().ok_or(Refusal::WrongState)?;
-    let inputs = GuardValues {
-        fact_current_authority: authorized,
-        event_invite_matches_fact_invite: presence.registered && source.revision <= revision,
-        ..Default::default()
-    };
-    let state = State {
-        participant_appearance: ParticipantAppearance::Invited,
-    };
-    let (next, row) =
-        step(state, Event::SessionCancel, &inputs).map_err(|_| Refusal::WrongState)?;
-    if next != state || row.effects != [connect_orchestration::Effect::JournalCancelInvitation] {
-        return Err(Refusal::Unavailable);
-    }
-    Ok(source.clone())
 }
