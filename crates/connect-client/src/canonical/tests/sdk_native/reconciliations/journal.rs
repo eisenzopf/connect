@@ -1,10 +1,12 @@
 //! No dedicated hint or native callback: only a resumed durable operation fact.
 use super::*;
 mod blocked;
+mod parked_hint;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
     Normal,
     PendingSelector,
+    WaitingHint,
     MalformedParent,
     NoCapture,
     EqualNoCapture,
@@ -115,6 +117,9 @@ pub(super) async fn emit(
     signer: &Sig9421Signer,
     signal: &Notify,
 ) {
+    if matches!(case, Case::WaitingHint) {
+        return parked_hint::emit(reader, writer, signer, signal).await;
+    }
     let mut queries = 0;
     let mut parent_reads = 0;
     let mut permission_reads = 0;

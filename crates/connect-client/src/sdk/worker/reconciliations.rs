@@ -1,7 +1,9 @@
 //! Bounded server callback jobs share the owned reader, media loop and slots.
 use super::*;
+mod hints;
 mod routing;
 use crate::canonical::{Envelope, Scope};
+use hints::Hint;
 pub(in crate::sdk) use routing::RoutingWaiters;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
@@ -12,7 +14,7 @@ mod answer_probe;
 pub use answer_probe::ReconciliationAnswerProbe;
 const ORIGIN_CAPACITY: usize = 64;
 const RETIRED_QUERIES: usize = 64;
-const POLL: Duration = Duration::from_millis(100);
+const STATUS_RETRY: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub(super) struct Origin {
     key: OperationKey,
@@ -283,19 +285,6 @@ pub(super) fn observe(
     }
     Ok(())
 }
-// A routing-only commit can preserve the native revision. Observe that new
-// journal identity only when its predecessor is still installed; older results
-// and repeats of the current observation cannot replace progress.
-fn current_hint(
-    entry: &NativeConnection,
-    key: &OperationKey,
-    hint: &connect_protocol::native_streams::ReconciliationHint,
-) -> bool {
-    let installed = entry.selected.stream_revision.get();
-    (hint.stream_revision > installed
-        || hint.stream_revision == installed && hint.expected_revision == installed)
-        && !entry.reconciliation.as_ref().is_some_and(|s| s.key == *key)
-}
 struct Job {
     key: OperationKey,
     offer: Option<Envelope>,
@@ -307,30 +296,16 @@ struct Job {
     confirmed: bool,
     _slot: OwnedSemaphorePermit,
 }
-struct Hint {
-    key: OperationKey,
-    value: connect_protocol::native_streams::ReconciliationHint,
-    at: Instant,
-}
 #[derive(Default)]
 pub(super) struct Driver {
     jobs: Vec<Job>,
     retired: VecDeque<String>,
     hints: BTreeMap<ConnectionId, Hint>,
+    waiting_slot: bool,
 }
 impl Driver {
     pub(super) fn busy(&self, key: &OperationKey) -> bool {
         self.jobs.iter().any(|j| j.key.scope == key.scope)
-    }
-    pub(super) fn wakeup(&self) -> Option<Instant> {
-        self.jobs
-            .iter()
-            .map(|j| {
-                j.deadline
-                    .min(j.query.as_ref().map_or(j.due, |q| q.deadline))
-            })
-            .chain((!self.hints.is_empty()).then(|| Instant::now() + POLL))
-            .min()
     }
     fn retire(
         &mut self,
@@ -354,13 +329,7 @@ impl Driver {
             );
         }
     }
-    pub(super) async fn tick(
-        &mut self,
-        peer: &mut CanonicalClient,
-        cache: &std::sync::Mutex<NativeCache>,
-        slots: &Arc<Semaphore>,
-    ) -> Result<()> {
-        let now = Instant::now();
+    fn expire_jobs(&mut self, cache: &std::sync::Mutex<NativeCache>, now: Instant) {
         for index in (0..self.jobs.len()).rev() {
             if now >= self.jobs[index].deadline
                 || self.jobs[index]
@@ -371,55 +340,16 @@ impl Driver {
                 self.retire(index, cache, Some(ErrorKind::Deadline));
             }
         }
-        self.hints
-            .retain(|_, hint| now.saturating_duration_since(hint.at) < Duration::from_secs(30));
-        let ready = {
-            let mut cache = cache
-                .lock()
-                .map_err(|_| Error::local(ErrorKind::Protocol))?;
-            self.hints.iter().find_map(|(id, hint)| {
-                let entry = exact(&mut cache, &hint.key).ok().flatten()?;
-                (entry.prepared.is_none()
-                    && current_hint(entry, &hint.key, &hint.value)
-                    && !self.busy(&hint.key)
-                    && entry.selectors.iter().any(|o| {
-                        o.completed
-                            && o.record.as_ref().map(OperationRecordId::as_str)
-                                == Some(hint.value.subscription_record_id.as_str())
-                    }))
-                .then(|| id.clone())
-            })
-        };
-        if let Some(id) = ready {
-            if let Ok(slot) = slots.clone().try_acquire_owned() {
-                let hint = self.hints.remove(&id).expect("pending hint");
-                let mut cache = cache.lock().map_err(|_| bad(&hint.key))?;
-                if let Some(entry) = exact(&mut cache, &hint.key)? {
-                    if current_hint(entry, &hint.key, &hint.value) {
-                        entry.reconciliation = Some(NativeReconciliation {
-                            key: hint.key.clone(),
-                            expected_revision: hint.value.expected_revision,
-                            record_id: None,
-                            subscription_record_id: None,
-                            phase: NativeReconciliationPhase::Authorizing,
-                            bindings_adopted: false,
-                            error: None,
-                        });
-                        self.jobs.push(Job {
-                            key: hint.key,
-                            expected: hint.value.expected_revision,
-                            offer: None,
-                            announced: Some(hint.value),
-                            deadline: hint.at + Duration::from_secs(30),
-                            due: now,
-                            query: None,
-                            confirmed: true,
-                            _slot: slot,
-                        });
-                    }
-                }
-            }
-        }
+    }
+    pub(super) async fn tick(
+        &mut self,
+        peer: &mut CanonicalClient,
+        cache: &std::sync::Mutex<NativeCache>,
+        slots: &Arc<Semaphore>,
+    ) -> Result<()> {
+        self.expire_jobs(cache, Instant::now());
+        self.admit_hint(cache, slots)?;
+        let now = Instant::now();
         if let Some(job) = self
             .jobs
             .iter_mut()
@@ -440,92 +370,6 @@ impl Driver {
             job.query = Some(query);
         }
         Ok(())
-    }
-    pub(super) fn hint(
-        &mut self,
-        cache: &std::sync::Mutex<NativeCache>,
-        frame: &Envelope,
-    ) -> Result<bool> {
-        if frame.kind() != "operation.updated"
-            || frame.scope(Scope::Reply).is_some()
-            || frame.original()["payload"]["journal_hint"] != true
-        {
-            return Ok(false);
-        }
-        let value = match serde_json::from_value::<
-            connect_protocol::native_streams::ReconciliationHint,
-        >(frame.original()["payload"].clone())
-        {
-            Ok(value) if value.validate().is_ok() => value,
-            _ => return Ok(true),
-        };
-        if frame.scope(Scope::Operation) != Some(value.operation_id.as_str())
-            || frame.expected_revision().is_some()
-        {
-            return Ok(true);
-        }
-        let parse = || {
-            Some(OperationKey {
-                operation_id: value.operation_id.parse().ok()?,
-                command: "stream.reconcile".into(),
-                scope: OperationScope {
-                    conversation_id: Some(frame.scope(Scope::Conversation)?.parse().ok()?),
-                    session_id: Some(frame.scope(Scope::Session)?.parse().ok()?),
-                    connection_id: Some(frame.scope(Scope::Connection)?.parse().ok()?),
-                },
-            })
-        };
-        let Some(key) = parse() else { return Ok(true) };
-        let mut cache = cache.lock().map_err(|_| bad(&key))?;
-        let Some(entry) = key
-            .scope
-            .connection_id
-            .as_ref()
-            .and_then(|id| cache.get_mut(id))
-            .filter(|e| {
-                !e.ended
-                    && Some(&e.session) == key.scope.session_id.as_ref()
-                    && Some(&e.conversation) == key.scope.conversation_id.as_ref()
-            })
-        else {
-            return Ok(false);
-        };
-        if !current_hint(entry, &key, &value) || self.jobs.iter().any(|job| job.key == key) {
-            return Ok(true);
-        }
-        if !entry.selectors.iter().any(|o| {
-            o.completed
-                && o.record.as_ref().map(OperationRecordId::as_str)
-                    == Some(value.subscription_record_id.as_str())
-        }) && !entry.selectors.iter().any(|o| !o.completed)
-        {
-            return Ok(true);
-        }
-        let id = key
-            .scope
-            .connection_id
-            .as_ref()
-            .expect("hint connection")
-            .clone();
-        if self
-            .hints
-            .get(&id)
-            .is_some_and(|h| h.value.stream_revision >= value.stream_revision)
-        {
-            return Ok(true);
-        }
-        if self.hints.len() >= NATIVE_CONNECTION_CAPACITY && !self.hints.contains_key(&id) {
-            return Ok(true);
-        }
-        self.hints.insert(
-            id,
-            Hint {
-                key,
-                value,
-                at: Instant::now(),
-            },
-        );
-        Ok(true)
     }
     pub(super) async fn offer(
         &mut self,
@@ -786,7 +630,7 @@ impl Driver {
                 }
             }
         }
-        self.jobs[index].due = Instant::now() + POLL;
+        self.jobs[index].due = Instant::now() + STATUS_RETRY;
         Ok(())
     }
 }
