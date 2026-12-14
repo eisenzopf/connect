@@ -39,6 +39,8 @@ struct Policy {
     attempt: Mutex<Option<Attempt>>,
     listener: Arc<crate::canonical_reconciliation_delivery::Listener>,
 }
+#[cfg(feature = "test-support")]
+pub(crate) mod publisher_probe;
 mod recording;
 mod session;
 
@@ -180,7 +182,10 @@ impl Policy {
             )?;
             let source = grant.source.subscription()?;
             let ticket = if source.session_owned() {
-                Some(self.reserve(&runtime, grant.clone(), stop).await?)
+                let reserved = self.reserve(&runtime, grant.clone(), stop).await;
+                #[cfg(feature = "test-support")]
+                publisher_probe::observed(&runtime, &grant, reserved.is_ok());
+                Some(reserved?)
             } else {
                 None
             };

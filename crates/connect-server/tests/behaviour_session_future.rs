@@ -37,6 +37,9 @@ mod cancellation;
 #[path = "behaviour/session_catalog_sdk.rs"]
 mod catalog_sdk;
 #[cfg(feature = "test-support")]
+#[path = "behaviour/session_future_pending.rs"]
+mod pending;
+#[cfg(feature = "test-support")]
 #[path = "behaviour/session_future_reply.rs"]
 mod resource_reply;
 #[path = "behaviour/session_future_room.rs"]

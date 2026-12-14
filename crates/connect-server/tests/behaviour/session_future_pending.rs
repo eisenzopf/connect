@@ -1,0 +1,82 @@
+//! A Core-visible camera whose signed Session offer has not yet committed
+//! cannot provide a publisher grant to a retained participant selector.
+use super::*;
+
+fn children(f: &Fixture, target: &sdk::Connection) -> (i64, i64) {
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT count(DISTINCT o.op_k),count(e.effect_k)
+         FROM durable_operations o LEFT JOIN durable_external_effects e USING(op_k)
+         WHERE o.connection_id=?1 AND o.session_id=?2 AND o.expected_revision=2",
+        [target.id().as_str(), target.session_id().as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_core_visible_camera_must_publish_before_one_automatic_offer() {
+    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    let (_publisher, sending, subscriber, receiving) = room::open(&f).await;
+    let (source, target, participant) = room::peers(&sending, &receiving).await;
+    let selector = target
+        .subscribe(
+            one(StreamSelector::Participant {
+                participant_id: participant.participant_id.clone(),
+                kinds: None,
+            }),
+            revision(1),
+            mutation("pending-publisher-selector"),
+        )
+        .await
+        .unwrap()
+        .wait(options())
+        .await
+        .unwrap();
+    assert_eq!(selector.value.stream_revision, revision(2));
+    assert!(selector.snapshot.record_id.is_some());
+    assert_eq!(children(&f, &target), (0, 0));
+    let gate = f
+        .server
+        .service
+        .hold_pending_publisher_for_test(
+            target.session_id().as_str(),
+            "camera-source",
+            "camera-source-offer",
+            target.id().as_str(),
+        )
+        .unwrap();
+    let publish = room::publish(&sending, &participant);
+    tokio::pin!(publish);
+    let admitted = tokio::select! {
+        _ = &mut publish => panic!("camera passed the held publication"),
+        result = tokio::time::timeout(Duration::from_secs(6), gate.admitted()) => {
+            result.expect("the Core plan names this exact camera before publication")
+        }
+    };
+    let pending = children(&f, &target);
+    let hint = target.native_reconciliation().unwrap();
+    gate.release();
+    eprintln!("pre-publication reservation={admitted}, operations/effects={pending:?}");
+    assert!(!admitted);
+    assert_eq!(pending, (0, 0));
+    assert!(hint.is_none());
+    let camera = publish.await;
+    let receipt = materialize(&subscriber, &target, &selector.snapshot).await;
+    assert_eq!(receipt.stream_revision, revision(3));
+    assert_eq!(children(&f, &target), (1, 1));
+    let mic = source.stream_by_id("voice".parse().unwrap());
+    let audio = target.stream_by_id("monitor-audio".parse().unwrap());
+    let tx = camera.stream_by_id(CAMERA.parse().unwrap());
+    let rx = target.stream_by_id(CAMERA.parse().unwrap());
+    drain(&audio).await;
+    drain(&rx).await;
+    let (_, av) = tokio::join!(send(mic, tx, 0, Instant::now()), receive(audio, rx, true));
+    let loud = media::decoded_audio(f.temp.path(), &av.0);
+    let pixels = media::decoded_video(f.temp.path(), &av.1.unwrap());
+    eprintln!("after publication decoded {loud} loud samples, {pixels} RGB bytes");
+}

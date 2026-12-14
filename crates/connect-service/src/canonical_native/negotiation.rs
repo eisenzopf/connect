@@ -280,6 +280,12 @@ impl Runtime {
                 .participant_revision_until(&sid, deadline, &a.invocation_cancellation())
                 .await?,
         });
+        #[cfg(feature = "test-support")]
+        let publisher = crate::canonical_native_subscriptions::publisher_probe::watch(
+            self,
+            &entry.origin,
+            lease.operation_id(),
+        );
         *stage = "activate-resources";
         let outcome = if isolated {
             prepared.activate_muted(invocation.clone()).await
@@ -386,6 +392,10 @@ impl Runtime {
             self.native_preflight(&a, deadline, || evidence.observe())
                 .await?;
             offer.ready(self, &evidence.controller, &evidence.expected)?;
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(probe) = publisher {
+            probe.hold(self).await;
         }
         *stage = "ready-commit";
         let record = match lease {
