@@ -31,7 +31,7 @@ fn generation(
 async fn an_observation_cannot_hide_competing_authority_loss_or_revive_it_after_rollback() {
     let mut f = Fixture::new();
     let _watch = f.store.start_media_authorization_watcher().unwrap();
-    let (_db, leases, request) = observed_roster(&mut f).await;
+    let (_db, leases, request) = observed_roster(&mut f, false).await;
     let held = admit(&f, &request);
     let owner = f.store.require_runtime_owner().unwrap();
     let suspend = |relations: &[&str]| {
@@ -72,7 +72,7 @@ async fn losing_one_sender_role_retires_the_prior_grant_but_preserves_physical_p
     };
     let mut f = Fixture::new();
     let _watch = f.store.start_media_authorization_watcher().unwrap();
-    let (_db, leases, request) = observed_roster(&mut f).await;
+    let (_db, leases, request) = observed_roster(&mut f, true).await;
     let guest = leases[1].origin();
     let epoch = guest.membership_epoch();
     let issued = generation(&f, &leases, epoch).unwrap();
@@ -126,7 +126,7 @@ async fn losing_one_sender_role_retires_the_prior_grant_but_preserves_physical_p
 async fn failed_projection_read_withdraws_every_preserved_control() {
     let mut f = Fixture::new();
     let _watch = f.store.start_media_authorization_watcher().unwrap();
-    let (_db, leases, request) = observed_roster(&mut f).await;
+    let (_db, leases, request) = observed_roster(&mut f, false).await;
     let held = admit(&f, &request);
     let owner = f.store.require_runtime_owner().unwrap();
     let mut ticket = Suspended::new();

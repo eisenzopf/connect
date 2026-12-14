@@ -6,6 +6,7 @@ use std::time::Duration;
 
 async fn observed_roster(
     f: &mut Fixture,
+    subscribe: bool,
 ) -> (
     Arc<d::Durable>,
     Vec<crate::SessionOfferLease>,
@@ -19,6 +20,10 @@ async fn observed_roster(
         .any(|op| op == "capability.advertise")
     {
         scope.operations.push("capability.advertise".into());
+    }
+    if subscribe {
+        // The default voice-only credential cannot enroll an incoming route.
+        scope.operations.push("stream.subscribe".into());
     }
     f.keys[0] = f.store.issue(&host, scope, crate::now() + 600).unwrap().id;
     let (db, signed) = roster(f).await;
@@ -60,7 +65,7 @@ fn admit(f: &Fixture, request: &crate::PeerAuthorityRequest) -> crate::PeerAutho
 async fn genuine_joins_and_start_keep_the_existing_signed_catalog_authority() {
     let mut f = Fixture::new();
     let _watch = f.store.start_media_authorization_watcher().unwrap();
-    let (_db, leases, request) = observed_roster(&mut f).await;
+    let (_db, leases, request) = observed_roster(&mut f, false).await;
     let held = admit(&f, &request);
     let plan = f.store.prepare_session_control(&held).unwrap();
     let read = plan.local_update_read(&f.store, &held).unwrap();
@@ -85,7 +90,7 @@ async fn genuine_joins_and_start_keep_the_existing_signed_catalog_authority() {
 async fn failed_join_keeps_the_same_signed_catalog_and_snapshot() {
     let mut f = Fixture::new();
     let _watch = f.store.start_media_authorization_watcher().unwrap();
-    let (_db, leases, request) = observed_roster(&mut f).await;
+    let (_db, leases, request) = observed_roster(&mut f, false).await;
     let held = admit(&f, &request);
     let plan = f.store.prepare_session_control(&held).unwrap();
     let read = plan.local_update_read(&f.store, &held).unwrap();
