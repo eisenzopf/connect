@@ -363,6 +363,32 @@ fn session_codec_captured_success_survives_recording_failure_and_uncertainty_wit
         status(&f, &manager, &receipt).state,
         OperationState::Unknown
     );
+    // An uncertain original is still retained, but observing the same
+    // unresolved attempt is neither a transition nor a new write job.
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_repeated_unknown BEFORE UPDATE OF state
+             ON session_codec_targets WHEN OLD.state='unknown' AND NEW.state='unknown'
+             BEGIN SELECT RAISE(ABORT,'repeated unknown'); END;",
+        )
+        .unwrap();
+    assert!(f.store.native_media_work_pending().unwrap());
+    assert_eq!(f.store.reconcile_session_codec_jobs(8).unwrap(), 0);
+    f.store
+        .connection()
+        .unwrap()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let mut writer = rusqlite::Connection::open(f.store.path()).unwrap();
+    let held = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(f.store.reconcile_session_codec_jobs(8).unwrap(), 0);
+    assert!(!held.is_autocommit());
+    held.rollback().unwrap();
+    assert_eq!(f.count("operation_effects"), 2);
     f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_codec_capture BEFORE UPDATE OF state ON session_codec_targets WHEN NEW.state='updated' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(f.store.complete_native_stream(&captured).is_err());
     assert_eq!(
