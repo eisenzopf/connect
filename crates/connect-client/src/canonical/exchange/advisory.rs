@@ -1,0 +1,107 @@
+//! Recognize only the typed snapshots with no remaining SDK consumer.
+//! UCTP keeps unknown optional fields in the original JSON. Check their
+//! presence without reserializing a payload on each quality interval.
+use super::*;
+
+const READY: &[&str] = &["strm_id", "kind", "codec", "direction", "stream_local_id"];
+const QUALITY: &[&str] = &[
+    "strm_id",
+    "loss_pct",
+    "jitter_ms",
+    "rtt_ms",
+    "mos",
+    "bitrate_bps",
+    "packets_sent",
+    "packets_received",
+];
+
+fn only(value: &Value, fields: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.keys().all(|name| fields.contains(&name.as_str())))
+}
+fn rows(value: &Value, fields: &[&str]) -> bool {
+    value
+        .as_array()
+        .is_some_and(|array| array.iter().all(|row| only(row, fields)))
+}
+
+pub(super) fn consumed(frame: &Envelope) -> bool {
+    if frame.scope(Scope::Reply).is_some()
+        || frame.scope(Scope::Operation).is_some()
+        || frame.expected_revision().is_some()
+        || frame.scope(Scope::Conversation).is_none()
+        || frame.scope(Scope::Session).is_none()
+        || !only(
+            frame.original(),
+            &[
+                "v",
+                "type",
+                "id",
+                "ts",
+                "cid",
+                "sid",
+                "connid",
+                "payload",
+                "signature",
+            ],
+        )
+    {
+        return false;
+    }
+    // The codec and capability catalogs are opaque JSON by contract. All
+    // other structured fields must belong to the current payload schema.
+    let p = &frame.original()["payload"];
+    match (frame.scope(Scope::Connection), frame.kind()) {
+        (Some(_), "capability.advertise") => {
+            only(p, &["by_participant", "capabilities", "trigger"])
+        }
+        (Some(_), "connection.quality") => {
+            only(p, &["interval_ms", "streams"]) && rows(&p["streams"], QUALITY)
+        }
+        (Some(_), "connection.ready") => only(p, &["streams"]) && rows(&p["streams"], READY),
+        (Some(_), "stream.opened") => {
+            only(p, &["stream"])
+                && only(
+                    &p["stream"],
+                    &[
+                        "strm_id",
+                        "kind",
+                        "codec",
+                        "direction",
+                        "stream_local_id",
+                        "opened_at",
+                    ],
+                )
+        }
+        (None, "session.participant.joined") => {
+            only(p, &["participant", "via_connection"])
+                && only(
+                    &p["participant"],
+                    &[
+                        "participant_id",
+                        "identity_id",
+                        "kind",
+                        "role",
+                        "display_name",
+                        "joined_at",
+                    ],
+                )
+        }
+        (None, "session.started") => {
+            only(
+                p,
+                &[
+                    "started_at",
+                    "participants_present",
+                    "active_connections",
+                    "negotiated_capabilities",
+                ],
+            ) && rows(
+                &p["active_connections"],
+                &["connid", "participant_id", "transport"],
+            )
+        }
+        _ => false,
+    }
+}

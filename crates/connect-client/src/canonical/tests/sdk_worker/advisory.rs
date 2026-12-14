@@ -2,6 +2,7 @@
 //! The physical reader cannot coalesce across the intervening completed ACK.
 use super::*;
 mod catch_up;
+mod extensions;
 
 const COUNT: usize = MAX_BATCH_FRAMES + 2;
 const KINDS: [&str; 6] = [
@@ -17,6 +18,7 @@ const KINDS: [&str; 6] = [
 pub(in crate::canonical) enum Sequence {
     Sustained,
     CatchUp,
+    Extensions,
     Receipts,
     Direct,
     Correlated,
@@ -80,7 +82,7 @@ pub(super) async fn emit(
     let count = match sequence {
         Sequence::Sustained => COUNT,
         Sequence::Receipts => MAX_BATCH_FRAMES + 1,
-        Sequence::Direct => KINDS.len(),
+        Sequence::Direct | Sequence::Extensions => KINDS.len(),
         _ => 1,
     };
     for i in 0..count {
@@ -105,6 +107,9 @@ pub(super) async fn emit(
         } else {
             notice(i)
         };
+        if matches!(sequence, Sequence::Extensions) {
+            extensions::extend(&mut frame);
+        }
         if matches!(sequence, Sequence::Correlated) {
             frame["in_reply_to"] = json!(request.id());
         }

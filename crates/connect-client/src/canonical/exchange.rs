@@ -1,4 +1,5 @@
 //! Bounded correlation shared by serial callers and the owned SDK driver.
+mod advisory;
 use super::*;
 
 pub(crate) struct Exchange {
@@ -147,51 +148,9 @@ impl CanonicalClient {
     // An unsolicited live snapshot has no remaining consumer here. Preserve
     // replies, journal evidence, operations and unrecognized extensions.
     pub(crate) fn retain_unmatched_frame(&mut self, frame: Envelope) -> Result<()> {
-        if sdk_advisory(&frame) {
+        if advisory::consumed(&frame) {
             return Ok(());
         }
         self.queue_event(frame)
     }
-}
-
-fn sdk_advisory(frame: &Envelope) -> bool {
-    if frame.scope(Scope::Reply).is_some()
-        || frame.scope(Scope::Operation).is_some()
-        || frame.expected_revision().is_some()
-        || frame.scope(Scope::Conversation).is_none()
-        || frame.scope(Scope::Session).is_none()
-    {
-        return false;
-    }
-    let (connection, fields): (bool, &[&str]) = match frame.kind() {
-        "capability.advertise" => (true, &["by_participant", "capabilities", "trigger"]),
-        "connection.quality" => (true, &["interval_ms", "streams"]),
-        "connection.ready" => (true, &["streams"]),
-        "stream.opened" => (true, &["stream"]),
-        "session.participant.joined" => (false, &["participant", "via_connection"]),
-        "session.started" => (
-            false,
-            &[
-                "started_at",
-                "participants_present",
-                "active_connections",
-                "negotiated_capabilities",
-            ],
-        ),
-        _ => return false,
-    };
-    // Never consume a new wire extension just because its outer kind
-    // matches a currently understood hint.
-    frame.scope(Scope::Connection).is_some() == connection
-        && frame.original().as_object().is_some_and(|envelope| {
-            envelope.keys().all(|name| {
-                matches!(
-                    name.as_str(),
-                    "v" | "type" | "id" | "ts" | "cid" | "sid" | "connid" | "payload" | "signature"
-                )
-            })
-        })
-        && frame.original()["payload"]
-            .as_object()
-            .is_some_and(|value| value.keys().all(|name| fields.contains(&name.as_str())))
 }
