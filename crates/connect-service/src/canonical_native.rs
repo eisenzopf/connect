@@ -310,6 +310,14 @@ impl Runtime {
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
+            == "connect-replacement-preparation-v1"
+        {
+            let result = tokio::task::spawn_blocking(move || self.allocate_session_target(&a, &physical))
+                .await.map_err(|_| Error::storage()).and_then(|r| r);
+            let _ = tx.send(result);
+            return Ok(());
+        }
+        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
         {
             let outcome = self

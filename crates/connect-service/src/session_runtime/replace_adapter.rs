@@ -3,6 +3,20 @@
 use super::*;
 use crate::session_runtime::replace_wiring::ServiceReplacer;
 
+impl ServiceReplacer {
+    pub(crate) fn native_plan(
+        &self,
+        record: &str,
+    ) -> Option<Arc<crate::canonical_media::owner_move::NativeMove>> {
+        let live = self.carriers.lock();
+        let (_, entry) = live.target(record)?;
+        if !entry.prepared {
+            return None;
+        }
+        entry.scope.native.clone()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ServiceMedia(OnceLock<Weak<ServiceReplacer>>);
 

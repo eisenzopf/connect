@@ -93,7 +93,10 @@ enum Phase {
     /// Begun under `lease`; Core has not answered.
     Pending { lease: Lease, intent: OfferIntent },
     /// Done for this signed intent on this physical binding.
-    Done { intent: OfferIntent, physical: u64 },
+    Done {
+        intent: OfferIntent,
+        physical: Physical,
+    },
     /// Core's outcome is unknown; the original needs reconciliation.
     Uncertain,
 }
@@ -251,9 +254,14 @@ pub fn begin_allocation(
         &preparation.context.conversation_id,
         &allocation.target.actor,
     )?;
+    check_target_transport(
+        &preparation.context.target_transport,
+        offer.physical,
+        offer.webrtc_host,
+    )?;
     match &state.allocation {
         Some(Phase::Done { intent, physical })
-            if intent == offer.intent && *physical == offer.physical.id =>
+            if intent == offer.intent && *physical == offer.physical =>
         {
             return Ok(AllocationStep::Replay)
         }
@@ -272,11 +280,6 @@ pub fn begin_allocation(
         }
         None => {}
     }
-    check_target_transport(
-        &preparation.context.target_transport,
-        offer.physical,
-        offer.webrtc_host,
-    )?;
     let lease = owner.issue(LeaseKind::Target, &live.original);
     state.pending_physical = Some(offer.physical);
     state.allocation = Some(Phase::Pending {
@@ -405,10 +408,7 @@ pub fn settle_allocation(
             ),
         ));
     }
-    state.allocation = Some(Phase::Done {
-        intent,
-        physical: physical.id,
-    });
+    state.allocation = Some(Phase::Done { intent, physical });
     Ok(vec![MediaEffect::Allocated { original }])
 }
 
@@ -451,7 +451,7 @@ pub fn begin_start(
     offer: &StartOffer<'_>,
 ) -> Result<StartStep> {
     match &state.allocation {
-        Some(Phase::Done { physical, .. }) if *physical == offer.physical.id => {}
+        Some(Phase::Done { physical, .. }) if *physical == offer.physical => {}
         Some(Phase::Done { .. }) => return Err(Refusal::forbidden()),
         _ => {
             return Err(Refusal::new(

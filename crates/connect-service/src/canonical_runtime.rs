@@ -425,6 +425,8 @@ impl Runtime {
     }
 }
 pub(crate) struct Physical {
+    /// Correlation only. Authorization also checks the exact physical Arc.
+    pub(crate) binding_id: u64,
     _packet_observers: connect_store::PacketObserverScope,
     pub(crate) browser_origin: Option<String>,
     pub(crate) lifecycle: rvoip_uctp::v2::native_lifecycle::NativeLifecycleMux,
@@ -444,7 +446,9 @@ impl Physical {
         context: NativeTransportContext,
         packet_observers: connect_store::PacketObserverScope,
     ) -> Arc<Self> {
+        static NEXT_BINDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
+            binding_id: NEXT_BINDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             _packet_observers: packet_observers,
             browser_origin: context.browser_origin().map(str::to_owned),
             lifetime: context.lifetime.clone(),

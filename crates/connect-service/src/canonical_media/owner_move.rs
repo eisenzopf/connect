@@ -31,6 +31,7 @@ pub(crate) struct NativeMove {
     pub(crate) deadline: Instant,
     pub(crate) cancel: CancellationToken,
     pub(crate) prepared: OnceLock<Arc<DeviceReplacementPreparation>>,
+    pub(super) allocated: OnceLock<super::owner_allocation::Allocation>,
 }
 
 impl std::fmt::Debug for NativeMove {
@@ -124,6 +125,7 @@ impl NativeMove {
             deadline,
             cancel: runtime.stop.child_token(),
             prepared: OnceLock::new(),
+            allocated: OnceLock::new(),
         });
         plan.current()?;
         submit.scope.native = Some(plan);

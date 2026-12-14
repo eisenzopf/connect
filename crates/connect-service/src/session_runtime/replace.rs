@@ -1595,7 +1595,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 }
 
 #[path = "replace_target.rs"]
-mod target;
+pub(crate) mod target;
 
 #[cfg(test)]
 #[path = "replace_tests.rs"]
