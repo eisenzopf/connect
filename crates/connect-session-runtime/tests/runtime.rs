@@ -2,6 +2,8 @@
 //! Behaviour of the in-memory Session owner: the typed move plan, readiness,
 //! the guarded cut, exact authority withdrawal, receipts and the directory.
 use connect_session_runtime::*;
+#[path = "runtime/publication.rs"]
+mod publication;
 
 /// Test fixture: publish a full permit for the participant (as the
 /// membership owner would once it is present), then attach through the

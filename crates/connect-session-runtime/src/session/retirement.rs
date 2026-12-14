@@ -169,6 +169,7 @@ impl Session {
     }
 
     pub(super) fn cleanup_move(&mut self, original: &OriginalId, step: Step) -> Vec<Effect> {
+        self.cut_waiters.remove(original);
         let m = &self.moves[original];
         self.scheduled.push(DeadlineChange::Disarm(
             original.clone(),

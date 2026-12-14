@@ -236,6 +236,11 @@ pub struct Session {
     route_generation: u64,
     next_generation: u64,
     next_cut: u64,
+    // Moves editing opposite ends of one edge wait on each other's
+    // physical outcome. Independent cuts may proceed in the same Session.
+    publishing: BTreeSet<OriginalId>,
+    cut_waiters: HashMap<OriginalId, OriginalId>,
+    ended: bool,
     moves: HashMap<OriginalId, Move>,
     busy: HashMap<ConnectionId, OriginalId>,
     receipts: ReceiptIndex,
@@ -287,6 +292,9 @@ impl Session {
             route_generation: 0,
             next_generation: 0,
             next_cut: 0,
+            publishing: BTreeSet::new(),
+            cut_waiters: HashMap::new(),
+            ended: false,
             moves: HashMap::new(),
             busy: HashMap::new(),
             receipts: ReceiptIndex::new(receipt_capacity),
@@ -348,7 +356,9 @@ impl Session {
         let successor = m.request.variant.successor();
         let mut edges = self.edges.clone();
         for edge in &plan.switch_sources {
-            edges.remove(edge);
+            if !edges.remove(edge) {
+                continue;
+            }
             edges.insert(Edge {
                 source: successor.clone(),
                 receiver: edge.receiver.clone(),
@@ -356,7 +366,9 @@ impl Session {
             });
         }
         for edge in &plan.add_receivers {
-            edges.insert(edge.clone());
+            if self.retains_source(incumbent, edge) {
+                edges.insert(edge.clone());
+            }
         }
         for edge in &plan.remove {
             edges.remove(edge);
@@ -382,7 +394,7 @@ impl Session {
             receivers.insert(successor.clone());
         }
         crate::routes::RouteTable::new(
-            plan.attempt.route_generation,
+            self.route_generation + 1,
             edges,
             senders,
             self.known(),
@@ -402,14 +414,15 @@ impl Session {
             self.receivers(),
         );
         let pending = self
-            .moves
+            .publishing
             .iter()
-            .filter(|(_, m)| {
+            .filter_map(|original| self.moves.get(original))
+            .filter(|m| {
                 matches!(m.flow.phase(), MovePhase::CutInFlight { .. })
                     && m.deferred.is_empty()
                     && self.connection_authorized(m.request.variant.successor())
             })
-            .filter_map(|(_, m)| {
+            .filter_map(|m| {
                 let plan = m.plan.as_ref()?;
                 Some((plan.attempt.clone(), self.projected(m, plan)))
             })
@@ -699,7 +712,8 @@ impl Session {
     /// The connection's own authority: not fenced, and its lease (if bound)
     /// has not passed at the host's latest tick.
     fn connection_authorized(&self, connection: &ConnectionId) -> bool {
-        !self.fenced.contains(connection)
+        !self.ended
+            && !self.fenced.contains(connection)
             && self
                 .leases
                 .get(connection)

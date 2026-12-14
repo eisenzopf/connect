@@ -2,6 +2,17 @@
 use super::*;
 
 impl Session {
+    // A plan is immutable. A departing or revoked counterparty can still
+    // withdraw its edge while the external adapter owns that plan.
+    pub(super) fn retains_source(&self, incumbent: &ConnectionId, added: &Edge) -> bool {
+        self.edges.contains(&Edge {
+            source: added.source.clone(),
+            receiver: incumbent.clone(),
+            track: added.track.clone(),
+        }) && self.may_send(&added.source)
+            && self.may_receive(&added.receiver)
+    }
+
     pub(super) fn publish(
         &mut self,
         attempt: &CutAttempt,
@@ -10,7 +21,9 @@ impl Session {
         // A physically applied cut cannot be retried even if its successor
         // lost authority while the publication outcome was in flight.
         let original = &attempt.original;
-        let route_generation = attempt.route_generation;
+        // Keep the issued stamp for attribution. The installed table also
+        // includes every intervening fence and needs a fresh generation.
+        let route_generation = self.route_generation + 1;
         let m = &self.moves[original];
         let successor = m.request.variant.successor();
         let plan = m.plan.as_ref().expect("a cut in flight carries its plan");
@@ -29,7 +42,7 @@ impl Session {
         };
         let guards = GuardValues {
             correlated: m.request.original == *original && plan.attempt == *attempt,
-            applied_witness: plan.attempt.route_generation == route_generation,
+            applied_witness: plan.attempt.route_generation == attempt.route_generation,
             // Reconciliation binds the *issued cut*, not a later lease or
             // permission generation. A revoked binding still has to learn
             // whether the original physical cut was published.
@@ -81,7 +94,9 @@ impl Session {
         let successor = variant.successor().clone();
         let mut touched: BTreeSet<ConnectionId> = BTreeSet::new();
         for edge in &plan.switch_sources {
-            self.remove_edge(edge);
+            if !self.remove_edge(edge) {
+                continue;
+            }
             touched.insert(edge.receiver.clone());
             self.insert_edge(Edge {
                 source: successor.clone(),
@@ -90,6 +105,9 @@ impl Session {
             });
         }
         for edge in &plan.add_receivers {
+            if !self.retains_source(&incumbent, edge) {
+                continue;
+            }
             touched.insert(edge.source.clone());
             self.insert_edge(edge.clone());
         }
@@ -198,7 +216,7 @@ impl Session {
         }
         let incumbent_state = match &variant {
             MoveVariant::TransferResponsibility { disposition, .. }
-                if *disposition == Disposition::Observe =>
+                if !self.ended && *disposition == Disposition::Observe =>
             {
                 AttachmentState::Active
             }
@@ -207,7 +225,12 @@ impl Session {
         let g_inc = self.generation();
         let g_suc = self.generation();
         self.set_attachment(&incumbent, g_inc, false, incumbent_state);
-        self.set_attachment(&successor, g_suc, false, AttachmentState::Active);
+        let successor_state = if self.ended {
+            AttachmentState::Retired
+        } else {
+            AttachmentState::Active
+        };
+        self.set_attachment(&successor, g_suc, false, successor_state);
         self.busy.remove(&incumbent);
         self.busy.remove(&successor);
         self.receipts.set(original, ReceiptState::Revoked);

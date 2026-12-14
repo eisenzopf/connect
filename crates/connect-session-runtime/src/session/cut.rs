@@ -35,6 +35,16 @@ impl Session {
             prepare_in_time: self.now < m.request.deadline,
             ..GuardValues::default()
         };
+        if matches!(m.flow.phase(), MovePhase::Preparing)
+            && !self.publishing.is_empty()
+            && m.readiness.ready()
+            && self.now < m.request.deadline
+        {
+            if let Some(blocker) = self.overlapping_cut(m.request.variant.incumbent()) {
+                self.cut_waiters.insert(original.clone(), blocker);
+                return Err(CutRefusal::NotReady);
+            }
+        }
         let route_generation = self
             .route_generation
             .checked_add(1)
@@ -61,6 +71,8 @@ impl Session {
         // The cut is issued only if the chart emitted its compare operation.
         assert_eq!(step.effects, &[Command::CoreCompareAndPublishOriginal]);
         self.next_cut = sequence;
+        self.cut_waiters.remove(original);
+        self.publishing.insert(original.clone());
         self.work.cut_attempts += 1;
         let incumbent = m.request.variant.incumbent().clone();
         let successor = m.request.variant.successor().clone();
@@ -117,6 +129,18 @@ impl Session {
         Ok(plan)
     }
 
+    fn overlapping_cut(&self, incumbent: &ConnectionId) -> Option<OriginalId> {
+        self.by_connection.get(incumbent)?.iter().find_map(|edge| {
+            let other = if &edge.source == incumbent {
+                &edge.receiver
+            } else {
+                &edge.source
+            };
+            let original = self.busy.get(other)?;
+            self.publishing.contains(original).then(|| original.clone())
+        })
+    }
+
     /// A coordinator can join an already-issued decision before the external
     /// action starts. Capture this token at that boundary, never on reply.
     pub fn issued_cut(&self, original: &OriginalId) -> Option<&CutAttempt> {
@@ -145,6 +169,18 @@ impl Session {
             self.pending_detach.remove(&connection);
             effects.extend(self.detach(&connection));
         }
+        if self.issued_cut(&attempt.original).is_none() {
+            self.publishing.remove(&attempt.original);
+            self.cut_waiters.retain(|original, blocker| {
+                if *blocker != attempt.original {
+                    return true;
+                }
+                effects.push(Effect::Runnable {
+                    original: original.clone(),
+                });
+                false
+            });
+        }
         Ok(effects)
     }
 
@@ -164,7 +200,9 @@ impl Session {
         let correlated = plan.attempt == *attempt && m.request.original == *original;
         let event = match outcome {
             CutOutcome::Uncertain => Event::MovePublishUnknown,
-            CutOutcome::Unpublished if !m.deferred.is_empty() => Event::MoveCutUnpublishedWithdrawn,
+            CutOutcome::Unpublished if self.ended || !m.deferred.is_empty() => {
+                Event::MoveCutUnpublishedWithdrawn
+            }
             CutOutcome::Unpublished => Event::MoveCutUnpublished,
             CutOutcome::Published => return self.publish(attempt, now),
         };

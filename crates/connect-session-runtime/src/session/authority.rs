@@ -187,6 +187,11 @@ impl Session {
     /// End the Session: fence every route at once, then report cleanup work.
     /// Access stops in this turn; teardown confirmation is the caller's.
     pub fn end(&mut self) -> Vec<Effect> {
+        if self.ended {
+            return Vec::new();
+        }
+        self.ended = true;
+        self.cut_waiters.clear();
         let mut effects = Vec::new();
         let originals: Vec<OriginalId> = self.moves.keys().cloned().collect();
         for original in originals {
