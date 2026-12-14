@@ -1,6 +1,7 @@
 mod dispatch;
 mod readiness;
 mod receipts;
+mod uncertainty;
 use super::*;
 use crate::session_runtime::{
     durable_open::{self, TestStore, TEST_KEYS},
