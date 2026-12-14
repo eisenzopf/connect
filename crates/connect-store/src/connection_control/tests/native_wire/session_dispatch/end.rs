@@ -130,13 +130,13 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         let control = f.store.prepare_session_control(&proof).unwrap();
         {
             let _occupied = f.store.connection().unwrap();
-            let (receiver, sources) = control.selection_reads(&f.store, &proof).unwrap();
+            let (receiver, sources) = control.selection_reads(&f.store, &proof, None).unwrap();
             assert!(receiver.current());
             assert!(sources
                 .iter()
                 .any(|(s, r)| Arc::ptr_eq(s, publisher.origin()) && r.current()));
-            assert!(control.selection_reads(&f.store, &current).is_err());
-            assert!(prepared.selection_reads(&f.store, &current).is_err());
+            assert!(control.selection_reads(&f.store, &current, None).is_err());
+            assert!(prepared.selection_reads(&f.store, &current, None).is_err());
         }
         assert_eq!(control.intent(), &input);
         assert!(control.revision_matches());
@@ -169,6 +169,12 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
         assert!(second
             .check_resumed(&f.store, &resume, &subscription)
             .is_err());
+        assert!(control.selection_reads(&f.store, &resume, None).is_err());
+        let (rx, sources) = control
+            .selection_reads(&f.store, &resume, Some(&subscription))
+            .unwrap();
+        assert!(rx.current() && sources.iter().any(|(origin,read)| Arc::ptr_eq(origin,publisher.origin()) && read.current()));
+        drop((rx, sources));
         assert!(slot.dispatch(&second).is_err());
         assert!(slot.dispatch(&prepared).is_err());
         let mut receipt = connect_protocol::native_streams::SelectionObservation {

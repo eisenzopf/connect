@@ -11,6 +11,7 @@ impl control::PreparedControl {
         &self,
         store: &Store,
         proof: &PeerAuthorityGuard,
+        resumed: Option<&crate::RuntimeOffer>,
     ) -> Result<(
         NativeMediaRead,
         Vec<(Arc<NativeMediaOrigin>, NativeMediaRead)>,
@@ -22,7 +23,11 @@ impl control::PreparedControl {
         {
             return Err(Error::forbidden());
         }
-        self.check(store, proof)?;
+        let check = || match resumed {
+            Some(receipt) => self.check_resumed(store, proof, receipt),
+            None => self.check(store, proof),
+        };
+        check()?;
         let receiver = self.origin();
         let active = receiver.session_active().ok_or_else(Error::forbidden)?;
         let (origins, generation) =
@@ -48,7 +53,7 @@ impl control::PreparedControl {
                 Err(error) => return Err(error),
             }
         }
-        self.check(store, proof)?;
+        check()?;
         if !generation.current() || !target.current() {
             return Err(Error::new(
                 "authority-busy",
