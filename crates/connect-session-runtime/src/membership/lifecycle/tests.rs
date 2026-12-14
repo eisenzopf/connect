@@ -3,6 +3,7 @@ use crate::ids::TrackId;
 use crate::membership::tests::{a, cid, grant, orig, p, sid};
 
 mod cancellation;
+mod ending;
 use cancellation::cancel;
 
 fn c(x: &str) -> ConnectionId {
@@ -405,10 +406,10 @@ fn removing_the_last_live_participant_fences_now_and_ends_only_after_grace_and_j
     assert!(d.effects.iter().any(
         |e| matches!(e, Effect::FenceRoutes { senders, .. } if senders.contains(&c("alice-1")))
     ));
-    assert_eq!(
-        m.end(&mut s, &orig("e"), &a("alice"), Some(1), "bye"),
+    assert!(matches!(
+        m.begin_end(&mut s, &orig("e"), &a("alice"), Some(1), 0, "bye"),
         Err(Refusal::Ended)
-    );
+    ));
 }
 
 #[test]
@@ -461,8 +462,15 @@ fn cancel_after_acceptance_needs_end() {
         ),
         Err(Refusal::WrongState)
     );
-    let d = applied(m.end(&mut s, &orig("e"), &a("bob"), Some(1), "done"));
-    assert_eq!(removed_edges(&d.effects).len(), 2);
+    let EndDispatch::Join { ticket, effects } = m
+        .begin_end(&mut s, &orig("e"), &a("bob"), Some(1), 0, "done")
+        .unwrap()
+    else {
+        panic!("fresh end")
+    };
+    assert_eq!(removed_edges(&effects).len(), 2);
+    let d = applied(m.end_joined(&mut s, &ticket, true));
+    assert!(matches!(d.intent.unwrap().fact, Fact::SessionEnded { .. }));
     assert_eq!(s.edges().count(), 0);
     assert!(s.attachment(&c("alice-1")).is_some_and(|x| !x.sends));
     assert_eq!(s.permit_of(&p("alice")), None);

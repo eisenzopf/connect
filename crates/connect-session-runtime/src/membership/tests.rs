@@ -578,7 +578,15 @@ impl World {
             11 => m.accept(&mut l.routes, &o, &actor, expected),
             12 => m.reject(&mut l.routes, &o, &actor, expected, "busy"),
             13 => m.leave(&mut l.routes, &o, &actor, expected, &target),
-            14 if self.rng.chance(30) => m.end(&mut l.routes, &o, &actor, expected, "done"),
+            14 if self.rng.chance(30) => m
+                .begin_end(&mut l.routes, &o, &actor, expected, 0, "done")
+                .and_then(|dispatch| match dispatch {
+                    EndDispatch::Replay { revision } => Ok(Answer::Replay { revision }),
+                    EndDispatch::Join { ticket, effects } => {
+                        self.routes_fenced += fenced(&effects);
+                        m.end_joined(&mut l.routes, &ticket, true)
+                    }
+                }),
             15 => self
                 .conv
                 .participant_of(&actor.identity)

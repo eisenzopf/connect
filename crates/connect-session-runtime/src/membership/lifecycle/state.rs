@@ -86,6 +86,9 @@ impl SessionMembership {
             revision: self.revision,
             audience: match &fact {
                 Fact::Cancelled { invitations, .. } => invitations.audience(),
+                Fact::SessionEnded { recipients, .. } => {
+                    recipients.iter().map(|m| m.identity.clone()).collect()
+                }
                 _ => self.audience(extra),
             },
             fact,

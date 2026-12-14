@@ -25,7 +25,7 @@ pub struct InvitationSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvitationMember {
+pub struct SessionMember {
     pub participant: ParticipantId,
     pub identity: IdentityId,
     pub epoch: u64,
@@ -35,22 +35,22 @@ pub struct InvitationMember {
 /// leaves the original journal audience intact but consumes that invitation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancelledInvitations {
-    pub by: InvitationMember,
+    pub by: SessionMember,
     pub reason_code: u16,
     pub cancelled_at: i64,
-    recipients: Vec<(InvitationMember, Option<Arc<InvitationSource>>)>,
+    recipients: Vec<(SessionMember, Option<Arc<InvitationSource>>)>,
 }
 
 impl CancelledInvitations {
     /// Audience ceiling in participant order. The writer must still validate
     /// the current conversation epochs, including any released appearances.
-    pub fn members(&self) -> impl Iterator<Item = &InvitationMember> {
+    pub fn members(&self) -> impl Iterator<Item = &SessionMember> {
         self.recipients.iter().map(|(m, _)| m)
     }
 
     /// Only these exact targets may receive a correlated notification after
     /// confirmed commit and fresh recipient authorization.
-    pub fn pending(&self) -> impl Iterator<Item = (&InvitationMember, &InvitationSource)> {
+    pub fn pending(&self) -> impl Iterator<Item = (&SessionMember, &InvitationSource)> {
         self.recipients
             .iter()
             .filter_map(|(m, source)| source.as_deref().map(|source| (m, source)))
@@ -117,7 +117,7 @@ impl SessionMembership {
             if presence.state == PresenceState::Removed || presence.epoch <= self.closed_epoch(id) {
                 continue;
             }
-            let member = InvitationMember {
+            let member = SessionMember {
                 participant: id.clone(),
                 identity: presence.identity.clone(),
                 epoch: presence.epoch,
@@ -132,7 +132,7 @@ impl SessionMembership {
         }
         recipients.sort_unstable_by(|a, b| a.0.participant.cmp(&b.0.participant));
         let fact = CancelledInvitations {
-            by: InvitationMember {
+            by: SessionMember {
                 participant: request.by.clone(),
                 identity: actor.identity.clone(),
                 epoch: request.epoch,

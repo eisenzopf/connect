@@ -1,0 +1,224 @@
+//! Explicit Session termination. The first turn only fences access. A
+//! terminal journal intent requires the correlated join of this exact owner.
+use super::*;
+use connect_orchestration::typed::{
+    connection_selection::{Event, GuardValues},
+    presence::{grace, Engagement, GraceChange},
+};
+use std::sync::Weak;
+
+pub(super) enum Joining {
+    Grace(GraceTimer, Weak<crate::RouteView>),
+    Requested(Arc<Pending>),
+}
+
+pub(super) struct Pending {
+    owner: Weak<crate::RouteView>,
+    turn: EndTurn,
+    original: Original,
+    issuer: IdentityId,
+    by: Option<SessionMember>,
+    reason_code: u16,
+    reason: Box<str>,
+}
+
+/// Only the original dispatch supplies a join ticket. Dropping the
+/// request's waiter never turns a repeated request into another dispatch.
+pub struct EndJoin(Arc<Pending>);
+
+pub enum EndDispatch {
+    Replay {
+        revision: u64,
+    },
+    Join {
+        ticket: EndJoin,
+        effects: Vec<Effect>,
+    },
+}
+
+/// Session engagement, including the case where an accepted Session has
+/// not produced a physical flow yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndFrom {
+    Inviting,
+    Negotiating,
+    Active,
+    Grace,
+}
+
+/// Issued by the installed chart. The service also uses this check on an
+/// admitted command before asking the physical owner to release its routes.
+pub struct EndTurn(());
+
+impl crate::RuntimeModel {
+    pub fn session_end(
+        self,
+        from: EndFrom,
+        authorized: bool,
+        expected: Option<u64>,
+        revision: u64,
+    ) -> Result<EndTurn, Refusal> {
+        let engagement = match from {
+            EndFrom::Inviting => Engagement::Inviting,
+            EndFrom::Negotiating => Engagement::Negotiating,
+            EndFrom::Active => Engagement::Active,
+            EndFrom::Grace => Engagement::Grace,
+        };
+        let inputs = GuardValues {
+            fact_current_authority: authorized,
+            event_revision: expected,
+            fact_revision: Some(revision),
+            ..Default::default()
+        };
+        match grace(engagement, Event::SessionEnd, &inputs) {
+            Ok(GraceChange::FenceAndJoin) => Ok(EndTurn(())),
+            _ if !authorized => Err(Refusal::Forbidden),
+            _ if expected != Some(revision) => Err(Refusal::StaleRevision),
+            _ => Err(Refusal::WrongState),
+        }
+    }
+}
+
+impl EndTurn {
+    pub fn joined(&self, correlated: bool, applied: bool) -> Result<(), Refusal> {
+        let inputs = GuardValues {
+            event_custody_matches_fact_custody: correlated,
+            event_applied_witness: applied,
+            ..Default::default()
+        };
+        match grace(Engagement::Ending, Event::SessionJoined, &inputs) {
+            Ok(GraceChange::RecordEnd) => Ok(()),
+            _ => Err(Refusal::WrongState),
+        }
+    }
+}
+
+impl SessionMembership {
+    fn end_member(&self, participant: &ParticipantId) -> Option<SessionMember> {
+        let member = self.presence.get(participant)?;
+        if member.state == PresenceState::Removed || member.epoch <= self.closed_epoch(participant)
+        {
+            return None;
+        }
+        Some(SessionMember {
+            participant: participant.clone(),
+            identity: member.identity.clone(),
+            epoch: member.epoch,
+        })
+    }
+
+    pub(super) fn end_recipients(&self) -> Box<[SessionMember]> {
+        let mut recipients = self
+            .presence
+            .keys()
+            .filter_map(|id| self.end_member(id))
+            .collect::<Vec<_>>();
+        recipients.sort_unstable_by(|a, b| a.identity.cmp(&b.identity));
+        recipients.into_boxed_slice()
+    }
+
+    pub fn begin_end(
+        &mut self,
+        session: &mut Session,
+        original: &Original,
+        actor: &Actor,
+        expected: Option<u64>,
+        reason_code: u16,
+        reason: &str,
+    ) -> Result<EndDispatch, Refusal> {
+        if let Some(Joining::Requested(held)) = &self.joining {
+            if held.original.id == original.id && held.issuer == actor.identity {
+                return Err(if held.original == *original {
+                    Refusal::Unavailable
+                } else {
+                    Refusal::Conflict
+                });
+            }
+            return Err(Refusal::Ended);
+        }
+        if let Some(revision) = self.begin(original, expected, false)? {
+            if self
+                .end_issuer
+                .as_deref()
+                .is_none_or(|(id, owner)| *id != original.id || *owner != actor.identity)
+                || (self.actor(actor).is_none() && !actor.admin && !actor.manage_sessions)
+            {
+                return Err(Refusal::Forbidden);
+            }
+            return Ok(EndDispatch::Replay { revision });
+        }
+        if !valid_reason(reason) {
+            return Err(Refusal::InvalidRequest);
+        }
+        let member = self.actor(actor).and_then(|id| self.end_member(id));
+        let authorized = actor.admin
+            || actor.manage_sessions
+            || member.as_ref().is_some_and(|by| {
+                self.state_of(&by.participant) == Some(PresenceState::Accepted)
+                    || self.is_manager(actor)
+            });
+        let from = match self.phase {
+            Phase::Invited => EndFrom::Inviting,
+            Phase::Accepted if self.grace.is_some() => EndFrom::Grace,
+            Phase::Accepted if session.public_participants() == 0 => EndFrom::Negotiating,
+            Phase::Accepted => EndFrom::Active,
+            _ => return Err(Refusal::WrongState),
+        };
+        let turn = session
+            .model()
+            .session_end(from, authorized, expected, self.revision)?;
+        let pending = Arc::new(Pending {
+            owner: Arc::downgrade(&session.route_view()),
+            original: original.clone(),
+            issuer: actor.identity.clone(),
+            by: member,
+            reason_code,
+            reason: reason.into(),
+            turn,
+        });
+        self.joining = Some(Joining::Requested(pending.clone()));
+        self.grace = None;
+        let effects = session.end();
+        Ok(EndDispatch::Join {
+            ticket: EndJoin(pending),
+            effects,
+        })
+    }
+
+    /// An absent witness, a joined sibling or outstanding cut leaves the
+    /// owner fenced. Retry observation on the original ticket only.
+    pub fn end_joined(
+        &mut self,
+        session: &mut Session,
+        ticket: &EndJoin,
+        applied: bool,
+    ) -> Result<Answer, Refusal> {
+        let Some(Joining::Requested(pending)) = self.joining.as_ref() else {
+            return Err(Refusal::WrongState);
+        };
+        pending.turn.joined(
+            Arc::ptr_eq(pending, &ticket.0)
+                && pending.owner.ptr_eq(&Arc::downgrade(&session.route_view())),
+            applied && session.can_release(),
+        )?;
+        let pending = &ticket.0;
+        let recipients = self.end_recipients();
+        let (ending, effects, releases) = self.finish(session, EndKind::Ended, &pending.reason);
+        self.end_issuer = Some(Box::new((
+            pending.original.id.clone(),
+            pending.issuer.clone(),
+        )));
+        Ok(self.commit(
+            &pending.original,
+            None,
+            Fact::SessionEnded {
+                by: pending.by.clone(),
+                reason_code: pending.reason_code,
+                ending,
+                recipients,
+            },
+            effects,
+            releases,
+        ))
+    }
+}

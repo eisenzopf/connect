@@ -44,7 +44,7 @@ fn cancellation_keeps_the_original_audience_before_all_live_grants_are_released(
     );
     assert_eq!(
         invitations.by,
-        InvitationMember {
+        SessionMember {
             participant: p("alice"),
             identity: ident("alice"),
             epoch: 1

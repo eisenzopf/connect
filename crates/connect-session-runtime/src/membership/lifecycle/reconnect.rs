@@ -31,7 +31,7 @@ impl SessionMembership {
     }
 
     pub(super) fn lost_last(&mut self, session: &Session) {
-        if self.phase != Phase::Accepted || self.grace.is_some() {
+        if self.phase != Phase::Accepted || self.grace.is_some() || self.joining.is_some() {
             return;
         }
         let inputs = GuardValues {
@@ -119,7 +119,10 @@ impl SessionMembership {
         if grace(Engagement::Grace, Event::GraceExpiry, &inputs) != Ok(GraceChange::FenceAndJoin) {
             return Err(Refusal::WrongState);
         }
-        self.joining = self.grace.take();
+        self.joining = self
+            .grace
+            .take()
+            .map(|timer| Joining::Grace(timer, Arc::downgrade(&session.route_view())));
         Ok(session.end())
     }
 
@@ -133,17 +136,28 @@ impl SessionMembership {
     ) -> Result<Decision, Refusal> {
         let inputs = GuardValues {
             event_custody_matches_fact_custody: timer.session == self.session
-                && self.joining.as_ref() == Some(timer),
-            event_applied_witness: joined,
+                && matches!(&self.joining, Some(Joining::Grace(held,owner))
+                    if held == timer && owner.ptr_eq(&Arc::downgrade(&session.route_view()))),
+            event_applied_witness: joined && session.can_release(),
             ..Default::default()
         };
         if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
             return Err(Refusal::WrongState);
         }
+        let recipients = self.end_recipients();
         let (ending, effects, releases) =
             self.finish(session, EndKind::Ended, "reconnect-grace-expired");
         self.revision += 1;
-        let intent = self.intent(original, None, Fact::SessionEnded { by: None, ending });
+        let intent = self.intent(
+            original,
+            None,
+            Fact::SessionEnded {
+                by: None,
+                reason_code: 0,
+                recipients,
+                ending,
+            },
+        );
         Ok(Decision {
             revision: self.revision,
             intent: Some(intent),

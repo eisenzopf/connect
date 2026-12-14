@@ -45,39 +45,6 @@ impl SessionMembership {
         ))
     }
 
-    /// End the Session for everyone: a present participant or a manager.
-    /// Access stops in this turn; teardown confirmation is the adapters'.
-    pub fn end(
-        &mut self,
-        session: &mut Session,
-        original: &Original,
-        actor: &Actor,
-        expected: Option<u64>,
-        reason: &str,
-    ) -> Result<Answer, Refusal> {
-        if let Some(revision) = self.begin(original, expected, false)? {
-            return Ok(Answer::Replay { revision });
-        }
-        if !valid_reason(reason) {
-            return Err(Refusal::InvalidRequest);
-        }
-        let by = self
-            .actor(actor)
-            .filter(|p| self.state_of(p) == Some(PresenceState::Accepted))
-            .cloned();
-        if by.is_none() && !self.is_manager(actor) {
-            return Err(Refusal::Forbidden);
-        }
-        let (ending, effects, releases) = self.finish(session, EndKind::Ended, reason);
-        Ok(self.commit(
-            original,
-            None,
-            Fact::SessionEnded { by, ending },
-            effects,
-            releases,
-        ))
-    }
-
     /// A manager changes `target`'s Session role. Becoming an Observer
     /// fences the target's sending in this turn; becoming a sending role
     /// again re-opens the send gate of its active attachments in this turn.

@@ -5,6 +5,9 @@
 //! fences routes in the same synchronous turn that decides it.
 mod cancellation;
 mod changes;
+mod ending;
+use ending::Joining;
+pub use ending::{EndDispatch, EndFrom, EndJoin, EndTurn};
 mod invitations;
 mod media;
 mod reconnect;
@@ -16,9 +19,7 @@ use super::{
 };
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, SessionId};
 use crate::session::{Edge, Effect, MoveError, Permit, Session};
-pub use cancellation::{
-    CancelInvitation, CancelledInvitations, InvitationMember, InvitationSource,
-};
+pub use cancellation::{CancelInvitation, CancelledInvitations, InvitationSource, SessionMember};
 pub use reconnect::GraceTimer;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -118,7 +119,8 @@ pub struct SessionMembership {
     phase: Phase,
     grace: Option<GraceTimer>,
     grace_generation: u64,
-    joining: Option<GraceTimer>,
+    joining: Option<Joining>,
+    end_issuer: Option<Box<(OriginalId, IdentityId)>>,
     ending: Option<Ending>,
     /// Topology revision: advances on every accepted change.
     revision: u64,
@@ -145,6 +147,7 @@ impl SessionMembership {
             grace: None,
             grace_generation: 0,
             joining: None,
+            end_issuer: None,
             ending: None,
             revision: 0,
             presence: HashMap::new(),
