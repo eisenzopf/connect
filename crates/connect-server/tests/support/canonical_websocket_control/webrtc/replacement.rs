@@ -78,8 +78,21 @@ pub(super) async fn signed_original_status(target: &mut Peer, cid: &str, operati
     panic!("target original status reply exceeded bound");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and_cancels_target() {
+#[path = "replacement_owner.rs"]
+mod owner;
+
+struct Connected {
+    f: Fixture,
+    host: Arc<SignalingHost>,
+    cid: String,
+    initiator: String,
+    first: Peer,
+    second: Peer,
+    peers: Vec<Arc<RvoipPeerConnection>>,
+    senders: Vec<(CancellationToken, tokio::task::JoinHandle<u64>)>,
+}
+
+async fn connected() -> Connected {
     let algorithm = "EdDSA";
     let f = configured_end_scope(algorithm, 8, None, true).await;
     let host = SignalingHost::new(opus::config(), 3).unwrap();
@@ -171,6 +184,30 @@ async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and
         .await;
         completed(&f, credential, &format!("opus-select-{i}")).await;
     }
+    Connected {
+        f,
+        host,
+        cid,
+        initiator,
+        first,
+        second,
+        peers,
+        senders,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signed_webrtc_replacement_reserves_once_preserves_decoded_old_audio_and_cancels_target() {
+    let Connected {
+        f,
+        host,
+        cid,
+        initiator,
+        mut first,
+        mut second,
+        peers,
+        senders,
+    } = connected().await;
     let (stream_a, mut a) = opus::receiving(&peers[0], 0).await;
     let (stream_b, mut b) = opus::receiving(&peers[1], 1).await;
     opus::tone(&mut a, 880.0, false).await;

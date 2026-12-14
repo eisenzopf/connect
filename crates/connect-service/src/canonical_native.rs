@@ -319,11 +319,11 @@ impl Runtime {
             return Ok(());
         }
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-media-v1" && physical.binding.transport() != rvoip_core::Transport::WebSocket
+            == "connect-replacement-media-v1"
         {
-            let outcome = Box::pin(self.start_session_target(a, physical)).await;
-            let _ = tx.send(outcome);
-            return Ok(());
+            let original: OriginalWorker<'_, ()> =
+                Box::pin(self.session_target_worker(a, physical, tx));
+            return original.await;
         }
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
@@ -351,34 +351,9 @@ impl Runtime {
             return Ok(());
         }
         if physical.binding.transport() == rvoip_core::Transport::WebSocket {
-            if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-                == "connect-replacement-preparation-v1"
-            {
-                let outcome = self
-                    .allocate_native_replacement(a, physical, &credential)
-                    .await;
-                let _ = tx.send(outcome);
-                return Ok(());
-            }
-            if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-                == "connect-replacement-media-v1"
-            {
-                let original: OriginalWorker<'_, ()> =
-                    Box::pin(self.webrtc_replacement_worker(a, physical, credential, tx));
-                return original.await;
-            }
             let original: OriginalWorker<'_, ()> =
                 Box::pin(self.webrtc_worker(a, physical, credential, tx));
             return original.await;
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-media-v1"
-        {
-            let outcome = self
-                .start_native_replacement(a, physical, &credential)
-                .await;
-            let _ = tx.send(outcome);
-            return Ok(());
         }
         let native = match self.native_adapter(physical.binding.transport()) {
             Ok(native) => native,
