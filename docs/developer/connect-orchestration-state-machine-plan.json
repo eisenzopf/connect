@@ -11908,6 +11908,136 @@
             "local_evidence_sha256": {
               "root/verify-ded0d45b-unit.log": "0f25fe9936901765c0c1b1244f01cfff215da7a480affc033868c1f8e61f5013"
             }
+          },
+          {
+            "commit": "bc3f34af18c77abf74269701d5383e73d4a600fd",
+            "scope": "Service test compilation excluded",
+            "observed": "No product tests ran. A control fixture added an integer to an opaque journal cursor. The source correction at 4ec6fc7a awaits the service rerun.",
+            "local_evidence_sha256": {
+              "root/service-proof-bc3f34af.log": "6e4218c8fd318bca7472dc06ab29613fe4db3707aeb017acb1dbbffd4f6c6657"
+            }
+          },
+          {
+            "commit": "a2a86a4511a1ce087d7747ff1de602263eaa7b37",
+            "scope": "Successor observer attribution",
+            "observed": "198 targeted Store tests passed, four ignored, 1990 filtered. The observer token avoids retaining a live credential owner.",
+            "local_evidence_sha256": {
+              "root/verify-a2a86a45-unit.log": "09a2800aabf0fa20dc1da2f20b3d6f2ce245dd2cb4dfb6dd454ca416fe0dca99"
+            }
+          },
+          {
+            "commit": "98bff2a99232388e637d50fd0093f5fe837e24b1",
+            "scope": "Split peer authority modules",
+            "observed": "234 targeted Store checks passed, four ignored, 1954 filtered. Peer admission, checking and binding now have distinct modules.",
+            "local_evidence_sha256": {
+              "root/verify-98bff2a9-unit.log": "6c05d444a2a018c752e37872e989876a25f75cb662fa67719bbbd13d6038df08"
+            }
+          },
+          {
+            "commit": "97981cd8d467962f12b9722bd09dc947ea6a9b19",
+            "scope": "Reissued signing key and End replay",
+            "observed": "235 Store checks passed, four ignored, 1954 filtered. Live action requires the current physical peer. Renewed metadata permission still requires the original recipients.",
+            "local_evidence_sha256": {
+              "root/verify-97981cd8-unit.log": "6a67c39ce67bd7942fbdb2e97455b1b0429cb58e62c3b0629edffa40e1caed45"
+            }
+          },
+          {
+            "commit": "640a07773121975dfd15e06bcf139d372454e67d",
+            "scope": "Local SIP component inventory on agent checkout",
+            "observed": "131 service cases passed, 384 filtered. The isolated cases cover adapter behavior only. A real role promotion on a live telephone and positive media after a new grant remain open.",
+            "local_evidence_sha256": {
+              "proof/sip-dialog-640a0777.log": "b48a2ba18324479b9d18f487a5d39cb51bb2686a257c37e13ce39b3fa68dfb2e"
+            }
+          },
+          {
+            "commit": "a16f4efc3e6aa1b32b66449f6a010fb28407a3d9",
+            "scope": "Confirmed device control counterexample",
+            "observed": "Two new cases failed at the grant for subscription and End on the confirmed second generation. The first-generation audience could not authorize a new physical owner.",
+            "local_evidence_sha256": {
+              "root/verify-a16f4efc-unit.log": "c19e24c174eaef0d88d9a8072119a0fab97931175f7eea0571a30fa321423c10"
+            }
+          },
+          {
+            "commit": "f80cce9704039f41ae02f021d2971912b749cc6f",
+            "scope": "Rejected cached Store run",
+            "observed": "Exclude the entire initial run. Cargo reused a prior test binary from the shared target. This log does not establish a compilation from f80cce97. Isolated runs now refresh the source timestamps and require the expected compilation paths.",
+            "local_evidence_sha256": {
+              "root/verify-f80cce97-unit.log": "8a294570bbc227cedce1cf266bbed3e4ece98e87ada097791b440fd6479174ca"
+            }
+          },
+          {
+            "commit": "f80cce9704039f41ae02f021d2971912b749cc6f",
+            "scope": "Rebuilt successor dispatch checks",
+            "observed": "The verified source rebuild passed both successor checks, 2193 filtered. Three repeated executions passed both again. The agent separately exercised the matching Store sources at 37429ee5. Physical adapter retirement still needs the signed SDK.",
+            "local_evidence_sha256": {
+              "root/repeat-controls-f80cce97-1.log": "0971037a6aea14aa0e9a406e393ac973a3be21c46b65bb4b896ef90a9098a5cf",
+              "root/repeat-controls-f80cce97-2.log": "3cb948c3e000da72130896654aec47e14ebcfd0f8fc7973e6f05ce5433d6a40e",
+              "root/repeat-controls-f80cce97-3.log": "162bdae56a330643c63a2c417068bf8ff7e89e1faf427101340384585121ca89",
+              "root/repeat-controls-f80cce97-4.log": "2e380ab3be440a74bec0aefe8238c07e7bd30a338a0de3a42d6d753001dd40b2"
+            }
+          },
+          {
+            "commit": "faa3667178b6351f9428f0f2906b4e286edd8492",
+            "scope": "Standalone codec lookup test build",
+            "observed": "No tests ran. The test compared the registration slot to the inner peer origin. The follow-up changed lookup to return the peer value alone.",
+            "local_evidence_sha256": {
+              "root/origins-faa36671.log": "afff7d92ba26a3bc0e14b2d1a474228aef65d1980f0382069ce531ae5a7ae1f1"
+            }
+          },
+          {
+            "commit": "b3257fa754101ca0dd00deb85e0569bc9232092a",
+            "scope": "Isolated subscription lifetime index",
+            "observed": "Two isolated Rust tests passed. Dropping an old subscription cannot remove its replacement, including a registration for the same origin. No service behavior inferred.",
+            "local_evidence_sha256": {
+              "root/origins-b3257fa7.log": "f4f115e3af98e9846d0d50c6b08c7a99d02bba1bc8c434c8a5a027df78094960"
+            }
+          },
+          {
+            "commit": "ecda732d2210acf5e11ba649434521cefb3e042a",
+            "scope": "Final observer release notification",
+            "observed": "25 Store checks passed, one ignored, 2171 filtered. No notification on partial release. A late waiter sees pending custody and an old signal cannot close a newer generation.",
+            "local_evidence_sha256": {
+              "root/verify-ecda732d-unit.log": "cebbe6c02f3250aa5b055eba2c513789a19616670c3af1e2e323eca3e11ac725"
+            }
+          },
+          {
+            "commit": "ba7444abe864b5cb00052236dc5c3ce41bb2c687",
+            "scope": "Broader successor and lifetime checks",
+            "observed": "262 Store checks passed, five ignored, 1930 filtered, including both successor regressions. Across 42 runtime, orchestration, durable and media suites 674 checks passed and five were ignored. These counts do not include a public server run.",
+            "local_evidence_sha256": {
+              "root/verify-ba7444ab-unit.log": "21fe471a39aabdd20956b9a68faf6279eae9425d2db74a18201e4368dcd6743a",
+              "root/core-ba7444ab.log": "8a5ece2193b71598ccb6c87354394932cbc7c422fda634f86587e0d2b5ed23e6"
+            }
+          },
+          {
+            "commit": "0a3638cf9ae47112012703d5dae46e4bfbda3838",
+            "scope": "Cold publisher epoch counterexample",
+            "observed": "One targeted test failed, 2196 filtered. A changed digest produced a conflict before checking whether the original publisher's membership epoch still applied.",
+            "local_evidence_sha256": {
+              "root/verify-0a3638cf9-unit.log": "08ecf85a3b550757e995febfc6dd2d11bc09105e6c251bae75d7f9ff074e53e5"
+            }
+          },
+          {
+            "commit": "7fc0b8bac05c2ddd884cf1ed25061d73bdc0f073",
+            "scope": "Connection update durable authority",
+            "observed": "135 durable checks passed, four ignored. The control reuses the normalized issuer columns. Its authority cannot be substituted for subscribe, unsubscribe or End.",
+            "local_evidence_sha256": {
+              "root/core-7fc0b8bac.log": "8a9c83730806324a8f9054b889e61cdcb4fe0cc3ade124bbfa7de5fa1295e446"
+            }
+          },
+          {
+            "commit": "72d898d499f7b87410fd559a9b53406ae78af7b4",
+            "scope": "Signed scope and prior epoch verification",
+            "observed": "33 targeted Store cases passed, 2165 filtered. Cold access now checks current permission before comparing the digest. The quality setter requires a current target and exact revision. Store custody tests do not exercise actual report cadence.",
+            "local_evidence_sha256": {
+              "root/verify-72d898d4-unit.log": "e78043e7a3dcb8e269e486bc9fd98d582022ef7ab22b1a31350ef730a34bc230"
+            }
+          },
+          {
+            "commit": "6b03f11bdd7d4f7ec781e34c51919c4f1a1ad6d8",
+            "scope": "Signed Session quality and successor integration pending",
+            "observed": "A separate SDK test requires a live quality report, rejects another physical peer and checks that a replay preserves the newer cadence. Adapter execution, restart and combined cost results are pending.",
+            "local_evidence_sha256": {}
           }
         ],
         "open": [
