@@ -8,6 +8,8 @@ use crate::session_runtime::replace_submit::Named;
 pub(super) struct Index {
     originals: HashMap<OriginalId, Live>,
     by_record: HashMap<String, OriginalId>,
+    by_incumbent: HashMap<ConnectionId, std::collections::HashSet<OriginalId>>,
+    by_target: HashMap<(SlotRef, ConnectionId), std::collections::HashSet<OriginalId>>,
 }
 
 impl std::ops::Deref for Index {
@@ -24,7 +26,40 @@ impl Index {
 
     pub(super) fn insert(&mut self, original: OriginalId, entry: Live) {
         debug_assert!(!self.originals.contains_key(&original));
+        self.by_incumbent
+            .entry(entry.old.clone())
+            .or_default()
+            .insert(original.clone());
+        self.by_target
+            .entry((entry.slot, entry.new.clone()))
+            .or_default()
+            .insert(original.clone());
         self.originals.insert(original, entry);
+    }
+
+    pub(super) fn moving(
+        &self,
+        connection: &ConnectionId,
+    ) -> Vec<(OriginalId, SlotRef, ParticipantId)> {
+        self.by_incumbent
+            .get(connection)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| {
+                let entry = self.get(id)?;
+                (entry.finished.is_none() && entry.replayed.is_none())
+                    .then(|| (id.clone(), entry.slot, entry.participant.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn successors(&self, slot: SlotRef, connection: &ConnectionId) -> Vec<OriginalId> {
+        self.by_target
+            .get(&(slot, connection.clone()))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(super) fn accept(
@@ -70,7 +105,24 @@ impl Index {
     }
 
     pub(super) fn remove(&mut self, original: &OriginalId) {
-        if let Some(accepted) = self.originals.remove(original).and_then(|l| l.accepted) {
+        fn unlink<K: std::hash::Hash + Eq>(
+            map: &mut HashMap<K, std::collections::HashSet<OriginalId>>,
+            key: K,
+            id: &OriginalId,
+        ) {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(key) {
+                entry.get_mut().remove(id);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        let Some(entry) = self.originals.remove(original) else {
+            return;
+        };
+        unlink(&mut self.by_incumbent, entry.old, original);
+        unlink(&mut self.by_target, (entry.slot, entry.new), original);
+        if let Some(accepted) = entry.accepted {
             self.by_record.remove(&accepted.record_id);
         }
     }

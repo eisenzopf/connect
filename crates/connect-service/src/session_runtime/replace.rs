@@ -10,10 +10,10 @@
 //! Authorization is granted from owner state at admission. One fresh durable
 //! check runs at the switch, and only when the credential may have been
 //! revoked by another process ([`ReplaceGrant::revocable_elsewhere`]).
-#[path = "replace_index.rs"]
-mod index;
 #[path = "replace_adapter.rs"]
 pub(crate) mod adapter;
+#[path = "replace_index.rs"]
+mod index;
 #[path = "replace_peer.rs"]
 mod peer;
 use super::durable_sink::{
@@ -348,7 +348,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let Some(held) = held else {
             return ReplaceLive::assemble(OwnerSnapshot {
                 original: original.as_str().to_owned(),
-                leases: self.lease_snapshot(),
+                leases: self.lease_snapshot(original),
                 ..OwnerSnapshot::default()
             });
         };
@@ -363,7 +363,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         assemble(
             original,
             &held,
-            self.lease_snapshot(),
+            self.lease_snapshot(original),
             membership,
             scope,
             side,
@@ -372,11 +372,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
 
     fn lease_snapshot(
         &self,
+        original: &OriginalId,
     ) -> std::collections::BTreeMap<(connect_media::replace::LeaseKind, String), u64> {
         self.leases
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .snapshot()
+            .for_original(original.as_str())
     }
 
     /// The owner-held half of the context: the participant's current
@@ -1263,10 +1264,17 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 new: submit.new,
             },
             required: submit.required,
-            deadline: self.owner.now().saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
-                let remaining = plan.deadline.saturating_duration_since(tokio::time::Instant::now());
-                submit.within.min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
-            })),
+            deadline: self
+                .owner
+                .now()
+                .saturating_add(submit.scope.native.as_ref().map_or(submit.within, |plan| {
+                    let remaining = plan
+                        .deadline
+                        .saturating_duration_since(tokio::time::Instant::now());
+                    submit
+                        .within
+                        .min(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))
+                })),
             drain: None,
             durable: true,
             successor_may_receive: Default::default(),
@@ -1510,13 +1518,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             return;
         }
-        let moving: Vec<(OriginalId, SlotRef, ParticipantId)> = self
-            .carriers
-            .lock()
-            .iter()
-            .filter(|(_, l)| &l.old == connection && l.finished.is_none())
-            .map(|(o, l)| (o.clone(), l.slot, l.participant.clone()))
-            .collect();
+        let moving = self.carriers.lock().moving(connection);
         for (original, slot, participant) in moving {
             self.carriers.deliver(
                 slot,
@@ -1533,7 +1535,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn target_lost(&self, slot: SlotRef, connection: &ConnectionId) {
         // The target memory goes with it: a later readiness or start finds
         // no allocation, and the leases it held are no longer current.
-        self.carriers.forget_target(connection);
+        self.carriers.forget_target(slot, connection);
         let _ = self.owner.project_detach(slot, connection);
     }
 
@@ -1587,10 +1589,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             live.remove(original);
             drop(live);
             self.carriers
-                .targets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(original);
+                .release_targets(std::iter::once(original.clone()));
         }
     }
 }

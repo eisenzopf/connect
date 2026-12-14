@@ -340,13 +340,12 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     /// Drop the target memory of a replace whose successor is `connection`.
-    pub(super) fn forget_target(&self, connection: &ConnectionId) {
-        let originals: Vec<OriginalId> = self
-            .lock()
-            .iter()
-            .filter(|(_, l)| &l.new == connection)
-            .map(|(o, _)| o.clone())
-            .collect();
+    pub(super) fn forget_target(&self, slot: SlotRef, connection: &ConnectionId) {
+        let originals = self.lock().successors(slot, connection);
+        self.release_targets(originals);
+    }
+
+    pub(super) fn release_targets(&self, originals: impl IntoIterator<Item = OriginalId>) {
         let mut targets = self.targets();
         let mut leases = self.leases();
         for original in originals {
