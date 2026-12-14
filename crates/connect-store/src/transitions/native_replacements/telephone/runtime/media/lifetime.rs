@@ -565,6 +565,7 @@ impl Store {
         } else {
             None
         };
+        self.require_unclaimed_name(&tx, &s.connection_id)?;
         let inserted=tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,'ready',1,?8,?9,?10 FROM connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,p.runtime,recorded_at,observed["readiness"].to_string(),s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
         if inserted != 1 {
             return Err(conflict());

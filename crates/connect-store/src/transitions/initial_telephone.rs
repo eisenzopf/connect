@@ -465,6 +465,7 @@ impl Store {
             let record = format!("opr_{}", uuid::Uuid::new_v4());
             let connection = format!("conn_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
+            self.require_unclaimed_name(&tx, &connection)?;
             tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![connection,request.session_id,target,source.target.membership_epoch,source.target.identity_id,tenant,policy.endpoint_id]).map_err(|_|Error::storage())?;
             tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version) VALUES(?1,?2,?3,?4,?5,'connection.offer',?6,?7,?8,?9,'accepted',?10,?10,?11,1)",params![record,tenant,actor.identity_id,operation,hash,request.conversation_id,request.session_id,connection,json,crate::now(),expires]).map_err(|_|Error::storage())?;
             let source_json = serde_json::to_string(&source).map_err(|_| Error::storage())?;

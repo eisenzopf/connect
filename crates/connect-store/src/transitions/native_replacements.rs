@@ -534,6 +534,7 @@ impl Store {
                 return Err(conflict());
             }
         } else {
+            self.require_unclaimed_name(&tx, &request.candidate_connection_id)?;
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1) OR EXISTS(SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)",[&request.candidate_connection_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if used {
                 return Err(conflict());
