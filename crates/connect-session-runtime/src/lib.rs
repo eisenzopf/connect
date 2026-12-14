@@ -21,6 +21,7 @@ mod directory;
 pub mod handoff;
 mod host;
 mod ids;
+pub mod idle;
 pub mod membership;
 mod model;
 mod moves;

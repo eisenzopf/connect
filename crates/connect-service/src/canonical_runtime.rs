@@ -89,7 +89,7 @@ pub(crate) struct Runtime {
     pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
-        std::sync::OnceLock<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
+        crate::back_reference::Late<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
     pub(crate) codec_origins: Mutex<
         std::collections::BTreeMap<
             String,
@@ -381,7 +381,7 @@ impl Runtime {
             endpoints: store.endpoint_directory()?,
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
-            replacer: std::sync::OnceLock::new(),
+            replacer: Default::default(),
             native_session_observe_owner,
             #[cfg(feature = "test-support")]
             session_update_pilot: std::sync::OnceLock::new(),

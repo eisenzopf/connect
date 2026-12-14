@@ -370,6 +370,7 @@ impl TestStore {
             source_connection_id: source.to_owned(),
             retained_connection_id: "conn-retained".to_owned(),
             candidate_connection_id: Some("conn-target".to_owned()),
+            video: None,
         }
     }
 

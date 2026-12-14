@@ -1,0 +1,143 @@
+//! Wait on the actual physical endpoint, lifetime publication and Core
+//! selection. An unavailable projection keeps custody and retries with
+//! backoff. Only confirmed retirement or withdrawal ends the original.
+use super::*;
+use crate::canonical_media::PhysicalRetirement;
+use rvoip_uctp::v2::native::CanonicalNativeAdapter;
+use tokio_util::sync::CancellationToken;
+
+const RECOVERY: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct Retry(u32);
+
+impl Retry {
+    fn delay(&mut self, settled: bool, expires: Option<i64>, now: i64) -> Duration {
+        if !settled {
+            let delay = RETRY * (1 << self.0.min(4));
+            self.0 = self.0.saturating_add(1);
+            return delay;
+        }
+        self.0 = 0;
+        expires.map_or(RECOVERY, |at| {
+            let remaining = at.saturating_sub(now).max(1);
+            Duration::from_millis(remaining as u64).min(RECOVERY)
+        })
+    }
+}
+
+async fn wait_for<T: std::future::Future<Output = ()>>(signal: Option<T>) {
+    match signal {
+        Some(signal) => signal.await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Runtime {
+    pub(super) async fn follow_native_offer(
+        &self,
+        native: &CanonicalNativeAdapter,
+        id: &ConnectionId,
+        physical: &Physical,
+        cancel: Option<&CancellationToken>,
+        retirement: Option<&Arc<PhysicalRetirement>>,
+    ) {
+        let Some(retirement) = retirement else { return };
+        let mut reconciled = None;
+        let mut retry = Retry::default();
+        loop {
+            // Arm first. A credential swap keeps the physical token and
+            // replaces both the origin and its lifetime subscription.
+            let replaced = retirement.changed.notified();
+            tokio::pin!(replaced);
+            replaced.as_mut().enable();
+            let Ok(entry) = self.media.entry(id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&entry.physical_retirement, retirement) {
+                return;
+            }
+            let lifetime = entry.lifetime_changes();
+            let session = SessionId::from_string(entry.origin.session_id());
+            let selection = self.core.staged_media_selection_clock(&session).ok();
+            let mut changed = selection
+                .as_ref()
+                .map(|s| Box::pin(s.notifier().notified_owned()));
+            if let Some(future) = &mut changed {
+                future.as_mut().enable();
+            }
+            if self.stop.is_cancelled()
+                || cancel.is_some_and(CancellationToken::is_cancelled)
+                || physical.lifetime.is_cancelled()
+                || !native.is_connection_live(id)
+            {
+                return;
+            }
+            let current = match self.media.connection_lifetime_current(&entry.origin, None) {
+                Ok(false) => return,
+                Err(error) if error.code == "forbidden" => return,
+                Err(_) => false,
+                Ok(true) => true,
+            };
+            let expires = entry.principal.expires_at.map(|t| t.timestamp_millis());
+            // A sleeping task retains no old credential view or SQL reader.
+            drop(entry);
+            let settled = current
+                && self
+                    .reconcile_connection_role_generation(id, &mut reconciled)
+                    .await
+                && lifetime.is_some()
+                && changed.is_some();
+            let delay = retry.delay(settled, expires, chrono::Utc::now().timestamp_millis());
+            tokio::select! {
+                biased;
+                _=self.stop.cancelled()=>return,
+                _=physical.lifetime.cancelled()=>return,
+                _=wait_for(cancel.map(CancellationToken::cancelled))=>return,
+                _=&mut replaced=>{},
+                _=wait_for(lifetime)=>{},
+                _=wait_for(changed)=>{},
+                _=tokio::time::sleep(delay)=>{},
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pending_reconciliation_uses_short_retries_and_expiry_precedes_recovery() {
+        let mut retry = Retry::default();
+        assert_eq!(retry.delay(true, None, 0), RECOVERY);
+        assert_eq!(retry.delay(true, Some(900), 829), Duration::from_millis(71));
+        assert_eq!(retry.delay(false, None, 0), RETRY);
+        assert_eq!(retry.delay(false, None, 0), RETRY * 2);
+        for _ in 0..100 {
+            assert!(retry.delay(false, None, 0) <= RETRY * 16);
+        }
+        assert_eq!(retry.delay(true, Some(i64::MAX), 0), RECOVERY);
+        assert_eq!(retry.delay(false, None, 0), RETRY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn physical_refresh_and_selection_changes_during_reconciliation_are_not_lost() {
+        let physical = PhysicalRetirement::default();
+        let changed = physical.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let clock = rvoip_core::staged_streams::subscription_plan::SelectionChangeSignal::default();
+        let mut selected = Box::pin(clock.notifier().notified_owned());
+        selected.as_mut().enable();
+        let start = tokio::time::Instant::now();
+        physical.changed.notify_waiters();
+        clock.notify_waiters();
+        tokio::time::timeout(RETRY, changed).await.unwrap();
+        tokio::time::timeout(RETRY, wait_for(Some(selected)))
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+}

@@ -1,5 +1,6 @@
 //! Protected host composition for the canonical Core's telephone replacement adapter.
 //! Configuration and retained attempts own metadata; physical IO obtains a fresh read.
+pub(crate) mod account;
 mod admission;
 pub(crate) mod allocation;
 pub(crate) mod authority;
@@ -33,7 +34,7 @@ impl std::fmt::Debug for TelephoneReplacementRoute {
 }
 pub(crate) struct TelephoneRuntime {
     pub adapter: Arc<SipAdapter>,
-    pub routes: BTreeMap<String, Arc<TelephoneReplacementRoute>>,
+    pub routes: BTreeMap<String, Arc<account::Account>>,
 }
 impl Service {
     /// Install the supplied SIP adapter on the SAME canonical Core before intake.
@@ -80,12 +81,9 @@ impl Service {
                 .originate
                 .validate()
                 .map_err(|_| Error::new("invalid-request", "Invalid telephone originate policy"))?;
-            let actor = self.store.revalidate(&route.credential_id)?;
-            actor.require("sip_dial")?;
-            if configured
-                .insert(route.policy.route_reference.clone(), Arc::new(route))
-                .is_some()
-            {
+            let reference = route.policy.route_reference.clone();
+            let account = account::Account::install(&self.store, route)?;
+            if configured.insert(reference, account).is_some() {
                 return Err(Error::new(
                     "invalid-request",
                     "Duplicate telephone route reference",
@@ -117,18 +115,7 @@ impl Runtime {
         &self,
         reference: &str,
     ) -> Result<(Arc<SipAdapter>, Arc<TelephoneReplacementRoute>)> {
-        let installed = self.telephone.lock().map_err(|_| Error::storage())?;
-        let installed = installed.as_ref().ok_or_else(|| {
-            Error::new(
-                "unsupported-media-profile",
-                "Telephone replacement is not configured",
-            )
-        })?;
-        let route = installed
-            .routes
-            .get(reference)
-            .cloned()
-            .ok_or_else(Error::forbidden)?;
-        Ok((installed.adapter.clone(), route))
+        let (adapter, account) = self.telephone_account(reference)?;
+        Ok((adapter, account.route.clone()))
     }
 }

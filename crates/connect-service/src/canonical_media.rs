@@ -25,10 +25,13 @@ mod publication_fixture;
 pub(crate) mod reconciliation;
 pub(crate) mod replacement;
 pub(crate) mod owner_move;
+pub(crate) mod owner_telephone;
 mod owner_revocation;
 mod owner_allocation;
 mod owner_projection;
 mod owner_start;
+mod owner_webrtc;
+pub(crate) mod owner_video;
 mod owner_start_control;
 mod owner_continuation;
 mod owner_final_current;
@@ -1219,6 +1222,7 @@ impl Policy {
         drop(entries);
         self.remove_private_rtp_member(id);
         if let Some(connection) = removed {
+            connection.physical_retirement.changed.notify_waiters();
             self.project_detach(&connection);
         }
     }

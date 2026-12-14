@@ -1,4 +1,4 @@
-//! Resource class derived only from an actual Store-issued original intent.
+//! Resource class derived only from the original accepted setup.
 //! No JSON constructor, media authority, cut, readiness or publication proof.
 use super::*;
 use connect_protocol::webrtc_video_receive_reservation::Intent;
@@ -10,7 +10,8 @@ use rvoip_core::{
 use rvoip_webrtc::canonical::ReservedVideoProfile;
 
 pub struct ReservedReplacementVideo {
-    original: Arc<NativeReplacementPublicVideoReservation>,
+    intent: Intent,
+    record: String,
     profile: ReservedVideoProfile,
 }
 impl ReservedReplacementVideo {
@@ -22,7 +23,20 @@ impl ReservedReplacementVideo {
         if original.operation_record_id() != record {
             return Err(Error::forbidden());
         }
-        original.intent().validate()?;
+        Self::from_original(original.intent().clone(), record, offer)
+    }
+
+    pub(crate) fn from_session(
+        plan: &crate::canonical_media::owner_move::NativeMove,
+        record: &str,
+        offer: &serde_json::Value,
+    ) -> Result<Arc<Self>> {
+        let intent = plan.video_setup(record)?.ok_or_else(Error::forbidden)?;
+        Self::from_original(intent, record, offer)
+    }
+
+    fn from_original(intent: Intent, record: &str, offer: &serde_json::Value) -> Result<Arc<Self>> {
+        intent.validate()?;
         let streams = offer["streams_offered"]
             .as_array()
             .ok_or_else(Error::forbidden)?;
@@ -42,19 +56,23 @@ impl ReservedReplacementVideo {
             .ok_or_else(Error::forbidden)?;
         let profile = ReservedVideoProfile::new(
             StreamId::from_string(audio),
-            StreamId::from_string(&original.intent().preview_stream_id),
-            StreamId::from_string(&original.intent().public_stream_id),
+            StreamId::from_string(&intent.preview_stream_id),
+            StreamId::from_string(&intent.public_stream_id),
         )
         .map_err(|_| Error::forbidden())?;
-        let value = Arc::new(Self { original, profile });
+        let value = Arc::new(Self {
+            intent,
+            record: record.to_owned(),
+            profile,
+        });
         value.validate_offer(offer)?;
         Ok(value)
     }
     pub fn intent(&self) -> &Intent {
-        self.original.intent()
+        &self.intent
     }
     pub fn operation_record_id(&self) -> &str {
-        self.original.operation_record_id()
+        &self.record
     }
     pub fn profile(&self) -> &ReservedVideoProfile {
         &self.profile

@@ -183,6 +183,7 @@ async fn rig() -> Rig {
         },
         scope: ReplaceScope {
             native: None,
+            telephone: None,
             request: Some(TransitionRequest {
                 operation_id: operation.into(),
                 conversation_id: "cnv".into(),

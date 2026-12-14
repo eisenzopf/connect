@@ -27,6 +27,12 @@ pub struct OperationStateChange {
 pub enum StoreChange {
     /// A terminal record or its retention deadline may need attention.
     RecordWork,
+    /// Recheck the indicated original under the normal close authority.
+    IdleDeadline {
+        conversation: String,
+        second: i64,
+    },
+    RecoverIdleDeadlines,
     /// Identity, credential, signing key, device, delegation or enrollment.
     PeerAuthority,
     /// A Session lifecycle fact is waiting for delivery.
@@ -46,11 +52,18 @@ pub trait StoreChangeSignal: Send + Sync {
     /// Something was committed, whatever it was. A command that changed no row
     /// may announce itself too.
     fn committed(&self) {}
+    /// Only a policy worker currently waiting on blockers asks for these.
+    fn wants_conversation_changes(&self) -> bool {
+        false
+    }
+    fn conversation_changed(&self, _id: &str) {}
 }
 
 #[derive(Default)]
 pub(super) struct Pending {
     records: bool,
+    idle: Vec<(String, i64)>,
+    recover_idle: bool,
     lifecycle: bool,
     operations: Vec<OperationStateChange>,
     sessions: BTreeSet<String>,
@@ -69,6 +82,8 @@ impl Pending {
 
     pub(super) fn clear(&mut self) {
         self.records = false;
+        self.idle.clear();
+        self.recover_idle = false;
         self.lifecycle = false;
         self.operations.clear();
         self.sessions.clear();
@@ -76,6 +91,17 @@ impl Pending {
         self.session_authority = false;
     }
     pub(super) fn commit(&mut self, committed: &mut Vec<StoreChange>) {
+        if std::mem::take(&mut self.recover_idle) {
+            self.idle.clear();
+            push(committed, StoreChange::RecoverIdleDeadlines);
+        } else {
+            committed.extend(self.idle.drain(..).map(|(conversation, second)| {
+                StoreChange::IdleDeadline {
+                    conversation,
+                    second,
+                }
+            }));
+        }
         if std::mem::take(&mut self.records) {
             push(committed, StoreChange::RecordWork);
         }
@@ -108,6 +134,17 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 }
 
 impl State {
+    pub(crate) fn schedule_idle(&self, conversation: &str, second: i64) -> Result<()> {
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        let pending = &mut slot.pending_changes;
+        if pending.idle.len() < MAX_OPERATIONS {
+            pending.idle.push((conversation.to_owned(), second));
+        } else {
+            pending.recover_idle = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn register_store_changes(self: &Arc<Self>, db: &Connection) -> Result<()> {
         // These are rowid tables. This also catches record intents created
         // by a Session trigger. Do not issue SQL from SQLite's callback.
@@ -185,7 +222,7 @@ impl crate::Store {
             let row = crate::transitions::operation_notice(&c, record)?;
             StoreChange::Operation(row)
         };
-        owner.store_changed(&[change], false);
+        owner.store_changed(&[change], false, &[]);
         Ok(())
     }
 }

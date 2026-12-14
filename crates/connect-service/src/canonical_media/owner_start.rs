@@ -1,9 +1,14 @@
 //! Native target negotiation runs with one physical owner and a bounded,
 //! resource-only exchange. Fresh signed proof is required for activation.
-use super::{owner_move::NativeMove, owner_start_control::Invocation, *};
+mod dispatch;
+use super::{
+    owner_move::NativeMove,
+    owner_start_control::Invocation,
+    owner_webrtc::{Custody, Lifecycle},
+    *,
+};
 use crate::{
     canonical_native::Reply,
-    canonical_native_lifecycle::PreparedReplacementLifecycle,
     canonical_replacement::Activation,
     canonical_runtime::{Physical, Runtime},
     session_runtime::{
@@ -42,7 +47,7 @@ pub(super) struct Start {
 pub(super) struct Started {
     pub(super) start: Arc<Start>,
     pub(super) controller: Arc<StreamController>,
-    pub(super) lifecycle: PreparedReplacementLifecycle,
+    pub(super) lifecycle: Lifecycle,
     pub(super) accepted: Vec<String>,
     pub(super) observer: Option<Arc<data_writes::PendingObserver>>,
 }
@@ -106,6 +111,17 @@ impl Start {
                 "Replacement target has no accepted audio codec",
             )
         })?;
+        let allocated = root.allocated.get().ok_or_else(Error::forbidden)?;
+        if let Some(original) = &allocated.video {
+            original.validate_offer(&intent.offer)?;
+            original.validate_selected(plan.selected())?;
+        } else if intent
+            .offer
+            .get("webrtc_video_receive_reservation")
+            .is_some()
+        {
+            return Err(Error::forbidden());
+        }
         let start = Arc::new(Self {
             root: Arc::downgrade(root),
             record: pending.intent().operation_id.clone(),
@@ -123,7 +139,7 @@ impl Start {
         Ok(start)
     }
 
-    fn gate(&self) -> GatePlan {
+    fn gate(&self, root: &NativeMove) -> GatePlan {
         let streams = self
             .plan
             .selected()
@@ -144,13 +160,25 @@ impl Start {
             .collect();
         GatePlan {
             streams,
-            mapped: None,
-            counted_video_required: false,
+            mapped: Some(
+                root.video
+                    .as_ref()
+                    .map(|v| {
+                        v.private()
+                            .receivers
+                            .into_iter()
+                            .map(|r| r.replacement.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+            counted_video_required: root.endpoint.transport
+                != connect_protocol::provisioning::EndpointTransport::Webrtc,
             nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
         }
     }
 
-    async fn authorize(
+    pub(super) async fn authorize(
         self: &Arc<Self>,
         command: &Arc<AuthorizedEnvelope>,
         physical: &Arc<Physical>,
@@ -178,6 +206,7 @@ impl Start {
         command: Arc<AuthorizedEnvelope>,
         work: &StartWork,
         deadline: Instant,
+        rtc: Option<&mut Custody>,
     ) -> Result<Arc<Started>> {
         let gate = work.gate.as_ref().ok_or_else(Error::forbidden)?;
         let (source, target) = gate.generations();
@@ -205,6 +234,10 @@ impl Start {
                 )
                 .map_err(|_| Error::forbidden())?,
         );
+        if let Some(custody) = rtc {
+            return Box::pin(self.activate_webrtc(runtime, physical, a, work, deadline, custody))
+                .await;
+        }
         let native = runtime.native_adapter(physical.binding.transport())?;
         let id = self.pending.binding().connection();
         let view = &self.target.connection;
@@ -282,104 +315,8 @@ impl Start {
                 .iter()
                 .map(|s| s.as_str().to_owned())
                 .collect(),
-            lifecycle,
+            lifecycle: Lifecycle::Native(lifecycle),
             observer,
         }))
-    }
-}
-
-impl Runtime {
-    pub(crate) async fn start_session_target(
-        self: &Arc<Self>,
-        command: Arc<AuthorizedEnvelope>,
-        physical: Arc<Physical>,
-    ) -> Result<Reply> {
-        let intent = crate::canonical_native::intent(command.envelope())?;
-        let record = intent.offer["replacement_preparation"]["operation_record_id"]
-            .as_str()
-            .ok_or_else(Error::forbidden)?
-            .to_owned();
-        let replacer = self.replacer.get().ok_or_else(Error::forbidden)?;
-        let (key, original, slot, named) =
-            replacer.find_record(&record).ok_or_else(Error::forbidden)?;
-        let root = replacer.native_plan(&record).ok_or_else(Error::forbidden)?;
-        let allocated = root.allocated.get().ok_or_else(|| {
-            Error::new("not-ready", "Allocate the signed target before starting it")
-        })?;
-        allocated.current(&physical, &command)?;
-        if key.operation != intent.operation_id
-            || allocated.intent.connection_id != intent.connection_id
-            || allocated.intent.session_id != intent.session_id
-            || allocated.intent.conversation_id != intent.conversation_id
-            || allocated.webrtc.is_some()
-            || !self.native_connection_live(&root.candidate)
-        {
-            return Err(Error::forbidden());
-        }
-        let proof = command
-            .authority::<StoreInvocationAuthority>()
-            .and_then(|a| a.peer_guard())
-            .ok_or_else(Error::forbidden)?;
-        let expires = proof.expires_at();
-        let start = Start::new(self, &root, &command, &intent)?;
-        let arrival = root.arrival(self, &command, &physical, intent)?;
-        let refused = |r: connect_media::replace::target::Refusal| Error::new(r.code, r.message);
-        let work = replacer
-            .begin_target_start(slot, &arrival, start.gate())
-            .map_err(refused)?;
-        let answered = work.is_some();
-        if let Some(work) = work {
-            let remaining = work
-                .until
-                .min(expires)
-                .saturating_sub(chrono::Utc::now().timestamp())
-                .max(0) as u64;
-            let deadline = root
-                .deadline
-                .min(Instant::now() + Duration::from_secs(remaining));
-            let cancel = command.invocation_cancellation();
-            let outcome = tokio::select! { biased;
-                _ = root.cancel.cancelled() => Err(Error::forbidden()),
-                _ = cancel.cancelled() => Err(Error::forbidden()),
-                _ = physical.lifetime.cancelled() => Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(deadline) => Err(Error::new("expired", "Replacement start deadline elapsed")),
-                result = start.activate(self, &physical, command, &work, deadline) => result,
-            };
-            let current =
-                outcome.is_ok() && root.current().is_ok() && !physical.lifetime.is_cancelled();
-            let settle = replacer
-                .finish_target_start(work, current, current)
-                .map_err(refused);
-            let installed = outcome.and_then(|started| {
-                settle?;
-                root.started.set(started).map_err(|_| Error::forbidden())?;
-                root.begin_audio(self, &physical)
-            });
-            if let Err(error) = installed {
-                root.discard();
-                let _ = replacer
-                    .owner()
-                    .turn(slot, |s| ((), s.prepare_refused(&original)));
-                return Err(error);
-            }
-        } else if root.started.get().is_none() {
-            return Err(Error::new("not-ready", "Target activation is pending"));
-        }
-        root.current()?;
-        let view = replacer
-            .view(slot, &original)
-            .ok_or_else(Error::forbidden)?;
-        if view.record_id != record
-            || !replacer
-                .native_plan(&record)
-                .is_some_and(|p| Arc::ptr_eq(&p, &root))
-        {
-            return Err(Error::forbidden());
-        }
-        let status = replacer.status(slot, &original);
-        Ok(Reply {
-            record: replace_submit::live_record(&key.operation, &named, &view, &status),
-            answered,
-        })
     }
 }

@@ -202,7 +202,17 @@ pub(crate) fn create(
             "Durable event capacity exceeded",
         ));
     }
-    c.execute("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at) VALUES(?1,?2,?3,?4,?5,?6)",params![id,request.tenant_id,request.policy.as_str(),request.idle_close_secs,request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,crate::now()]).map_err(|_|Error::storage())?;
+    let opened_at = crate::now();
+    c.execute("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at) VALUES(?1,?2,?3,?4,?5,?6)",params![id,request.tenant_id,request.policy.as_str(),request.idle_close_secs,request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,opened_at]).map_err(|_|Error::storage())?;
+    if request.policy == ConversationPolicy::Ephemeral {
+        let idle = request
+            .idle_close_secs
+            .and_then(|n| i64::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        store
+            .authority_writer_boundary
+            .schedule_idle(id, opened_at.saturating_add(idle))?;
+    }
     for p in request.initial_participants {
         if !resources.contains(&p.identity_id) {
             return Err(Error::forbidden());
@@ -529,7 +539,8 @@ impl Store {
         }
         Ok(page)
     }
-    /// Trusted bounded local policy maintenance, never a body-selected actor.
+    /// Preserve legacy test selection as a parity check for the keyed path.
+    #[cfg(test)]
     pub fn expire_idle_conversations(&self, limit: u32) -> Result<u32> {
         self.require_runtime_owner()?;
         if limit == 0 || limit > 32 {
@@ -544,55 +555,17 @@ impl Store {
             let Some(cid) = selected else {
                 break;
             };
-            let guard = self.runtime_conversation_authority(|c| {
-                Ok(if eligible(c)?.as_deref() == Some(&cid) {
-                    vec![cid.clone()]
-                } else {
-                    vec![]
-                })
-            })?;
-            let mut c = self.connection_with_authority(&guard)?;
-            let tx = c
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())?;
-            self.require_runtime_owner()?;
-            if eligible(&tx)?.as_deref() != Some(&cid) {
-                continue;
+            if self.check_idle_conversation(&cid)? == IdleDecision::Closed {
+                closed += 1;
             }
-            let scopes =
-                crate::authority_admission::conversation_scopes(&tx, &cid, AuthorityMode::Write)?;
-            if !self.authority_covers(&guard, &scopes) {
-                continue;
-            }
-            crate::sessions::ensure_conversation_closable(&tx, &cid)?;
-            let mut recipients=tx.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-            let ids = recipients
-                .query_map([&cid], |r| r.get::<_, String>(0))
-                .map_err(|_| Error::storage())?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| Error::storage())?;
-            drop(recipients);
-            if !capacity(&tx, ids.len() as u64, 0, self)? {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Conversation policy journal capacity exceeded",
-                ));
-            }
-            tx.execute(
-                "UPDATE conversations SET closed=1,reason_code=0,reason='idle timeout' WHERE id=?1",
-                [&cid],
-            )
-            .map_err(|_| Error::storage())?;
-            for id in ids {
-                insert_event(&tx, &id, &cid, "conversation_closed", None)?;
-            }
-            self.require_runtime_owner()?;
-            tx.commit().map_err(|_| Error::storage())?;
-            closed += 1;
         }
         Ok(closed)
     }
 }
+
+mod idle;
+pub use idle::IdleDecision;
+#[cfg(test)]
 fn eligible(c: &Connection) -> Result<Option<String>> {
     c.query_row("SELECT v.id FROM conversations v WHERE v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL AND MAX(v.opened_at,COALESCE((SELECT MAX(accepted_at) FROM messages WHERE conversation_id=v.id),v.opened_at),COALESCE((SELECT MAX(updated_at) FROM sessions WHERE conversation_id=v.id),v.opened_at))<=?1-v.idle_close_secs AND NOT EXISTS(SELECT 1 FROM sessions WHERE conversation_id=v.id AND state NOT IN ('ended','rejected','cancelled','failed')) AND NOT EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed')) ORDER BY v.opened_at,v.id LIMIT 1",[crate::now()],|r|r.get(0)).optional().map_err(|_|Error::storage())
 }

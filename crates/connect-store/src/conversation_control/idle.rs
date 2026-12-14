@@ -1,0 +1,112 @@
+//! The runtime owns deadline scheduling. This keyed transition still
+//! closes the conversation and writes its authorized recipients atomically.
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleDecision {
+    Inactive,
+    Later(i64),
+    Blocked,
+    Closed,
+}
+
+/// A stale wake never selects anything by age alone. Only this original
+/// may be closed and the policy, activity and blockers are current at commit.
+const CHECK: &str = "SELECT
+    MAX(v.opened_at,
+        COALESCE((SELECT MAX(accepted_at) FROM messages WHERE conversation_id=v.id),v.opened_at),
+        COALESCE((SELECT MAX(updated_at) FROM sessions WHERE conversation_id=v.id),v.opened_at)
+    ) + v.idle_close_secs,
+    EXISTS(SELECT 1 FROM sessions WHERE conversation_id=v.id AND state NOT IN ('ended','rejected','cancelled','failed'))
+    OR EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden'))
+    OR EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden'))
+    OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))
+    FROM conversations v WHERE v.id=?1 AND v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL";
+
+fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
+    let read = c
+        .query_row(CHECK, [cid], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+        })
+        .optional()
+        .map_err(|_| Error::storage())?;
+    Ok(match read {
+        None => Some(IdleDecision::Inactive),
+        Some((at, _)) if at > crate::now() => Some(IdleDecision::Later(at)),
+        Some((_, true)) => Some(IdleDecision::Blocked),
+        Some(_) => None,
+    })
+}
+
+impl Store {
+    /// Startup and overflow only. The immutable primary key avoids offsets.
+    pub fn idle_deadlines_after(&self, after: i64) -> Result<Vec<(i64, String, i64)>> {
+        self.require_runtime_owner()?;
+        let db = self.connection()?;
+        let mut q = db
+            .prepare_cached(
+                "SELECT conversation_k,id,opened_at+idle_close_secs
+            FROM conversations WHERE conversation_k>?1 AND closed=0 AND policy='ephemeral'
+            AND idle_close_secs IS NOT NULL ORDER BY conversation_k LIMIT 256",
+            )
+            .map_err(|_| Error::storage())?;
+        let rows = q
+            .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|_| Error::storage())?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(|_| Error::storage())
+    }
+
+    /// Trusted timer input. Any delay or obstruction is returned to the owner.
+    pub fn check_idle_conversation(&self, cid: &str) -> Result<IdleDecision> {
+        self.require_runtime_owner()?;
+        if let Some(decision) = schedule(&*self.connection()?, cid)? {
+            return Ok(decision);
+        }
+        let guard = self.runtime_conversation_authority(|c| {
+            Ok(if schedule(c, cid)?.is_none() {
+                vec![cid.to_owned()]
+            } else {
+                vec![]
+            })
+        })?;
+        let mut c = self.connection_with_authority(&guard)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        self.require_runtime_owner()?;
+        if let Some(decision) = schedule(&tx, cid)? {
+            return Ok(decision);
+        }
+        let scopes =
+            crate::authority_admission::conversation_scopes(&tx, cid, AuthorityMode::Write)?;
+        if !self.authority_covers(&guard, &scopes) {
+            return Ok(IdleDecision::Later(crate::now().saturating_add(1)));
+        }
+        crate::sessions::ensure_conversation_closable(&tx, cid)?;
+        let mut recipients=tx.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;
+        let ids = recipients
+            .query_map([cid], |r| r.get::<_, String>(0))
+            .map_err(|_| Error::storage())?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| Error::storage())?;
+        drop(recipients);
+        if !capacity(&tx, ids.len() as u64, 0, self)? {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Conversation policy journal capacity exceeded",
+            ));
+        }
+        tx.execute(
+            "UPDATE conversations SET closed=1,reason_code=0,reason='idle timeout' WHERE id=?1",
+            [cid],
+        )
+        .map_err(|_| Error::storage())?;
+        for id in ids {
+            insert_event(&tx, &id, cid, "conversation_closed", None)?;
+        }
+        self.require_runtime_owner()?;
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(IdleDecision::Closed)
+    }
+}

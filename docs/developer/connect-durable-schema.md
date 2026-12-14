@@ -1,6 +1,6 @@
 # connect-durable v3 design and current storage layout
 
-The v3 writer uses a separate migration ledger inside the shared file. This checkout records durable migration 7 and Store schema 147. The file-format numbers are independent of the v3 startup configuration. Local component tests cover the binding described here. Gate 6 carrier capacity and independent acceptance remain open.
+The v3 writer uses a separate migration ledger inside the shared file. This checkout records durable migration 8 and Store schema 147. The file-format numbers are independent of the v3 startup configuration. Local component tests cover the binding described here. Gate 6 carrier capacity and independent acceptance remain open.
 
 See the [session runtime design](connect-session-runtime-proposal.md), [boundary exceptions](runtime-boundary-exceptions.md) and [recovery procedure](crash-recovery.md).
 
@@ -33,6 +33,7 @@ Schema 1 is correct but not designed for carrier write rates.
 - The first durable writer binds the private installation ID and ID secret to the database with a SHA-256 fingerprint. File-mode backup and restore preserve the protected `.durable-installation` file alongside the database. A missing or mismatched secret, absent migration history, incompatible v2 outbox, or missing retained period table stops recovery.
 - Durable schema 5 lacks the original membership epoch. [Installation integrity tests](../../crates/connect-durable/tests/installation_integrity.rs) require backup and startup to refuse such files containing replacements before migration. A current file with an unscoped open replacement cannot be closed using today's membership. Its operation remains open and its journal is unchanged. A v5 installation without replacements can apply migration 6.
 - [Migration 7](../../crates/connect-durable/migrations/007_published_replacements.sql) builds a partial index on the existing operation rows for completed replacements with a Session ID. It orders each journal conversation key and Session by expected revision. Migration from 6 preserves original subjects and results.
+- [Migration 8](../../crates/connect-durable/migrations/008_video_reservation.sql) adds a nullable setup field to the existing acceptance. Every earlier row has a null value. A read of an older receipt cannot create a reservation. The [recovery controls](../../crates/connect-durable/tests/video_reservation.rs) exercise migration from 7, interrupted re-admission, replay, changed mappings, malformed bytes and rollback.
 - Ephemeral mode leases the Store’s memory database to one writer at a time. Bootstrap and serving use the same activation keys. A new activation uses fresh keys. No durable sidecar, WAL or checkpoint worker is created in that mode.
 - During the transition, Store supplies `conversations.conversation_k` when a Session opens. Store schema 147 declares this integer primary key with `AUTOINCREMENT` to prevent reuse after a deletion. The public conversation ID stays unique. The durable writer’s own dense sequences follow the block and counter rules below.
 
@@ -76,6 +77,7 @@ Schema 1 is correct but not designed for carrier write rates.
 | `actor_participant_id`, `actor_epoch` | submitting participant and exact membership epoch |
 | `initiator_identity`, `retained_identity` | original Session subjects checked against current recipient scope |
 | `retained_connection_id`, `candidate_connection_id` | other original connections, with the source in `connection_id` |
+| `video_reservation` | Optional versioned BLOB containing the immutable WebRTC preview and public receiver mapping, reservation ID, nonce and signed bridge opt-in |
 
 - `UNIQUE(operation_id, owner_k)`, scoped by tenant, is the idempotency backstop. Duplicates are checked first in the in-memory owner window, so the index is reached only when the owner has no entry. The column order lets time-ordered IDs append across owners.
 - Partial index `durable_operations_open` on open states (accepted, committing, unknown). Start-up recovery reads only open rows.
@@ -122,6 +124,25 @@ Schema 1 is correct but not designed for carrier write rates.
 | Membership or invitation write | 2 (conditional revision UPDATE, then the record) |
 
 The four-statement `connection.replace` fixture in [durable budgets](../../crates/connect-durable/tests/budgets.rs) covers a bare accept, finish and a direct durable journal fact. Its scope excludes an external attempt and Store delivery.
+
+### Original WebRTC video reservation
+
+A replacement with a WebRTC video target uses the original accept INSERT to save the two previous logical stream IDs, preview A and public B, the reservation ID, nonce and pre-cut bridge choice. Both server IDs derive from the installation's ID codec, caller namespace, operation ID and command digest. This lets an interrupted attempt with the same original present exactly the same fields. The writer compares the stored source on every duplicate outside the live window. A changed field conflicts. Recovery does not allocate a physical receiver or grant decoder readiness.
+
+The [setup decoder](../../crates/connect-durable/src/video_reservation.rs) checks a one-byte version and a closed JSON body within 2,048 bytes total. Each identifier must meet the public protocol character set and 128-byte limit. SQLite never filters or sorts this setup. A null setup requires no allocation. SDP, transport bindings, per-packet counts and private decoder evidence remain outside the row.
+
+The [Mac component fixture](../../crates/connect-durable/tests/video_reservation.rs) stored 249 bytes of setup. VM steps include transaction control. The following counts come from that fixture and exclude the shared Store journal and packet IO.
+
+| Operation with one reservation | Data statements | Control statements | VM steps |
+| --- | ---: | ---: | ---: |
+| Accept | 1 | 2 | 85 |
+| Read one unfinished operation | 1 | 0 | 45 |
+| Close as Interrupted | 1 | 2 | 165 |
+| Re-admit the same original | 3 | 2 | 233 |
+| Finish with payload | 2 | 2 | 183 |
+| Replay the finished original after a window miss | 2 | 2 | 119 |
+
+For the existing unscoped budget fixtures, migration 8 raised accept from 83 to 84 VM steps and duplicate accept from 108 to 109. Finish stayed at 159, close-out at 166 and reconciliation at 163. Conditional terminal writes already know the operation key and advance the checked revision by one. Reads return the committing timestamp while open and the result payload once finished. The [published index fixture](../../crates/connect-durable/tests/published.rs) remained at 13 packed 4,096-byte pages for 1,024 scoped receipts. Its five-record purge used 12 data statements, six control statements and 763 VM steps. The 64-row purge used eight data statements, four control statements and 4,367 VM steps.
 
 ### Shared Store replacement path
 

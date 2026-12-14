@@ -353,6 +353,8 @@ struct RefreshAttempt {
 }
 struct Slot<T: SnapshotFacts> {
     id: u64,
+    // Allocated only when a control-plane custodian subscribes.
+    changed: std::sync::OnceLock<event_listener::Event>,
     handles: AtomicUsize,
     generation: AtomicU64,
     refresh_enabled: AtomicBool,
@@ -388,6 +390,10 @@ impl<T: SnapshotFacts> Drop for Handle<T> {
     }
 }
 impl<T: SnapshotFacts> Handle<T> {
+    pub(crate) fn changes(&self) -> event_listener::EventListener {
+        self.slot.changed.get_or_init(event_listener::Event::new).listen()
+    }
+
     /// Fresh admission linearizes before a later invalidation. The retained
     /// snapshot's resource fences prevent that writer committing until IO joins.
     pub(crate) fn admit(&self) -> Result<Lease<T>> {
@@ -482,6 +488,9 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             trace_snapshot::<T>(self.id, number, "withdraw", reason, scope, None);
         }
         if had_publication || refused.is_some() {
+            if let Some(changed) = self.changed.get() {
+                changed.notify(usize::MAX);
+            }
             if let Ok(mut attempt) = self.attempt.lock() {
                 attempt.sequence = None;
             }
@@ -493,6 +502,9 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // publications. Its next attempt must not inherit a cached sequence.
         if let Some(refused) = self.refusal.swap(None) {
             refused.active.store(false, Ordering::Release);
+            if let Some(changed) = self.changed.get() {
+                changed.notify(usize::MAX);
+            }
             if let Ok(mut attempt) = self.attempt.lock() {
                 attempt.sequence = None;
             }
@@ -640,6 +652,9 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                                 error,
                                 active: AtomicBool::new(true),
                             })));
+                            if let Some(changed) = self.changed.get() {
+                                changed.notify(usize::MAX);
+                            }
                         }
                     }
                 }
@@ -697,6 +712,9 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         self.publication.store(Some(next));
         self.generation.store(number, Ordering::Release);
         drop(state);
+        if let Some(changed) = self.changed.get() {
+            changed.notify(usize::MAX);
+        }
         let reason = if previous == 0 {
             "initial"
         } else {
@@ -952,6 +970,7 @@ impl Registry {
             .map_err(|_| Error::storage())?;
         let slot = Arc::new(Slot {
             id,
+            changed: std::sync::OnceLock::new(),
             handles: AtomicUsize::new(1),
             generation: AtomicU64::new(0),
             refresh_enabled: AtomicBool::new(true),

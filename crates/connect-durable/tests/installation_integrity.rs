@@ -84,6 +84,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
              ALTER TABLE durable_operations DROP COLUMN retained_identity;
              ALTER TABLE durable_operations DROP COLUMN retained_connection_id;
              ALTER TABLE durable_operations DROP COLUMN candidate_connection_id;
+             ALTER TABLE durable_operations DROP COLUMN video_reservation;
              DROP INDEX durable_operations_open;
              CREATE INDEX durable_operations_open ON durable_operations(state) WHERE state IN (1,2,6);
              PRAGMA wal_checkpoint(TRUNCATE)"
@@ -106,7 +107,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                7
+                8
             );
         }
     }

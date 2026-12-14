@@ -1,4 +1,5 @@
 //! One owned native exchange, real engine observations and isolated cleanup.
+mod custody;
 mod refusal;
 mod retirement;
 pub(crate) mod workers;
@@ -318,11 +319,11 @@ impl Runtime {
             return Ok(());
         }
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-media-v1" && physical.binding.transport() != rvoip_core::Transport::WebSocket
+            == "connect-replacement-media-v1"
         {
-            let outcome = Box::pin(self.start_session_target(a, physical)).await;
-            let _ = tx.send(outcome);
-            return Ok(());
+            let original: OriginalWorker<'_, ()> =
+                Box::pin(self.session_target_worker(a, physical, tx));
+            return original.await;
         }
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
@@ -350,34 +351,9 @@ impl Runtime {
             return Ok(());
         }
         if physical.binding.transport() == rvoip_core::Transport::WebSocket {
-            if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-                == "connect-replacement-preparation-v1"
-            {
-                let outcome = self
-                    .allocate_native_replacement(a, physical, &credential)
-                    .await;
-                let _ = tx.send(outcome);
-                return Ok(());
-            }
-            if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-                == "connect-replacement-media-v1"
-            {
-                let original: OriginalWorker<'_, ()> =
-                    Box::pin(self.webrtc_replacement_worker(a, physical, credential, tx));
-                return original.await;
-            }
             let original: OriginalWorker<'_, ()> =
                 Box::pin(self.webrtc_worker(a, physical, credential, tx));
             return original.await;
-        }
-        if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
-            == "connect-replacement-media-v1"
-        {
-            let outcome = self
-                .start_native_replacement(a, physical, &credential)
-                .await;
-            let _ = tx.send(outcome);
-            return Ok(());
         }
         let native = match self.native_adapter(physical.binding.transport()) {
             Ok(native) => native,
@@ -432,45 +408,8 @@ impl Runtime {
             .map(|entry| entry.physical_retirement.clone());
         let mut cleanup_cutoff = None;
         if succeeded {
-            let mut reconciled_role = None;
-            loop {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let stopped = self.stop.is_cancelled();
-                let cancelled = cancellation
-                    .as_ref()
-                    .is_some_and(|token| token.is_cancelled());
-                let physical_closed = physical.lifetime.is_cancelled();
-                let route_live = native.is_connection_live(&id);
-                if stopped || cancelled || physical_closed || !route_live {
-                    self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
-                    tracing::debug!(connection = %id, stopped, physical_closed, route_live,
-                        "Native custodian observed terminal lifetime");
-                    break;
-                }
-                let origin = self.media.origin(&id);
-                let Some(origin) = origin else {
-                    tracing::debug!(connection = %id, "Native custodian lost media origin");
-                    break;
-                };
-                match self.media.connection_lifetime_current(&origin, None) {
-                    Ok(true) => (),
-                    Ok(_) => {
-                        tracing::debug!(connection = %id, "Native custodian observed noncurrent source");
-                        break;
-                    }
-                    Err(e) if e.code == "forbidden" => {
-                        tracing::debug!(connection = %id, code = %e.code, reason = %e.message,
-                            "Native custodian observed refused source");
-                        break;
-                    }
-                    // Fresh packet grants still refuse unavailable state. An
-                    // unavailable policy read is not proof that the source
-                    // ended; retain custody until definite retirement or EOF.
-                    Err(_) => (),
-                }
-                self.reconcile_connection_role_generation(&id, &mut reconciled_role)
-                    .await;
-            }
+            self.follow_native_offer(&native,&id,&physical,cancellation.as_ref(),retirement_notice.as_ref()).await;
+            self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
         }
         // Actual end is scoped to this Core route. An unconfirmed drain keeps
         // custody/quota; no other Connection or the physical peer is closed.

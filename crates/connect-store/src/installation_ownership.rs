@@ -231,7 +231,12 @@ impl InstallationOwnership {
     }
     /// Every writable handle of this runtime shares this owner, so a change
     /// committed through any of them reaches every registered component.
-    pub(crate) fn store_changed(&self, changes: &[StoreChange], committed: bool) {
+    pub(crate) fn store_changed(
+        &self,
+        changes: &[StoreChange],
+        committed: bool,
+        proofs: &[Arc<crate::AuthorityGuardSet>],
+    ) {
         if changes.is_empty() && !committed {
             return;
         }
@@ -249,6 +254,11 @@ impl InstallationOwnership {
             }
             if committed {
                 signal.committed();
+                if signal.wants_conversation_changes() {
+                    for id in proofs.iter().flat_map(|proof| proof.conversation_ids()) {
+                        signal.conversation_changed(id);
+                    }
+                }
             }
         }
     }

@@ -606,7 +606,7 @@ impl Unit {
             }
         }
         if let Some(owner) = &owner {
-            owner.store_changed(&changes, committed);
+            owner.store_changed(&changes, committed, &proofs);
         }
         drop(phase);
         drop(proofs);

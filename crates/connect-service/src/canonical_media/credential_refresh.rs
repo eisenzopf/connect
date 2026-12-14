@@ -302,6 +302,10 @@ impl Policy {
                 next.clone(),
             );
         }
+        drop(entries);
+        for (old, _) in pairs {
+            old.physical_retirement.changed.notify_waiters();
+        }
         Ok(())
     }
 }

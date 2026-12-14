@@ -2,6 +2,8 @@
 //! to Core. Only the executor can promote a still-current preparation.
 #[path = "owner_candidate.rs"]
 mod candidate;
+#[path = "owner_admission.rs"]
+mod admission;
 use super::*;
 use crate::canonical_runtime::Runtime;
 use crate::session_runtime::replace_submit::Admission;
@@ -22,10 +24,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct NativeMove {
-    pub(super) runtime: Weak<Runtime>,
+    pub(super) runtime: crate::back_reference::BackRef<Runtime>,
     pub(super) retiring: AtomicBool,
     pub(super) retirement_handed_off: AtomicBool,
     pub(super) watch: super::owner_revocation::Watch,
+    pub(super) video: Option<super::owner_video::Video>,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -57,10 +60,11 @@ impl std::fmt::Debug for NativeMove {
 impl NativeMove {
     /// Resolve the caller, both media owners and the provisioned endpoint
     /// before the durable acceptance. The request cannot supply principals.
-    pub(crate) fn capture(
+    pub(crate) async fn capture(
         runtime: &Arc<Runtime>,
         credential: &crate::StoreCredentialBinding,
         controller: connect_store::RuntimeCredentialWitness,
+        membership: Option<Arc<connect_store::RuntimeControllerMembership>>,
         admission: &mut Admission,
     ) -> Result<()> {
         use connect_protocol::provisioning::EndpointTransport;
@@ -84,7 +88,10 @@ impl NativeMove {
         }
         if !matches!(
             endpoint.transport,
-            EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+            EndpointTransport::Quic
+                | EndpointTransport::Webtransport
+                | EndpointTransport::Webrtc
+                | EndpointTransport::Telephone
         ) {
             return Ok(());
         }
@@ -119,13 +126,25 @@ impl NativeMove {
             }
         }
         let original = submit.key.replacement_id().ok_or_else(Error::forbidden)?;
-        // Preserve the existing native preparation window across all waits.
-        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let telephone = super::owner_telephone::Destination::resolve(
+            runtime,
+            &endpoint,
+            &request.intent,
+            &authority.retained_identity,
+            membership,
+        )?;
+        // The installed route supplies its own policy deadline.
+        let window = telephone
+            .as_ref()
+            .map_or(30, |t| t.account.route.policy.timeout_seconds);
+        let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(window));
+        let expected_revision = request.expected_revision;
         let plan = Arc::new(Self {
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             retiring: AtomicBool::new(false),
             retirement_handed_off: AtomicBool::new(false),
             watch: Default::default(),
+            video: super::owner_video::Video::capture(runtime, submit, &endpoint.transport)?,
             source,
             retained,
             endpoint,
@@ -145,7 +164,7 @@ impl NativeMove {
             slot: admission.slot,
             original,
             operation: submit.key.operation.clone(),
-            expected_revision: request.expected_revision,
+            expected_revision,
             conversation_k: submit.conversation_k,
             candidate: ConnectionId::from_string(submit.new.as_str()),
             deadline,
@@ -155,8 +174,12 @@ impl NativeMove {
             started: OnceLock::new(),
             audio: OnceLock::new(),
         });
-        plan.current()?;
-        submit.scope.native = Some(plan);
+        plan.admit_current_pair().await?;
+        if let Some(destination) = telephone {
+            submit.scope.telephone = Some(destination.attach(plan)?);
+        } else {
+            submit.scope.native = Some(plan);
+        }
         Ok(())
     }
 

@@ -2,6 +2,7 @@
 //! activated transport and Core's exact sequence boundaries.
 use super::{owner_move::NativeMove, owner_turn::Publication, *};
 use connect_protocol::{
+    provisioning::EndpointTransport,
     replacement_activation::{
         NativeActivationAudience, NativeActivationBoundary, NativeSequenceCut, PROFILE,
     },
@@ -56,7 +57,6 @@ impl NativeMove {
             || boundary.target() != &actual.admitted
             || boundary.generation() != actual.generation
             || boundary.revision() != revision
-            || !matches!(boundary.scope(), ReplacementActivationScope::PublicNative)
             || started.controller.revision() != revision
         {
             return Err(Error::forbidden());
@@ -78,17 +78,12 @@ impl NativeMove {
                 }
             })
             .collect::<Vec<_>>();
-        let offered = start.target.offer["streams_offered"]
-            .as_array()
-            .ok_or_else(Error::forbidden)?;
-        let expected_audio: BTreeSet<_> = offered
-            .iter()
-            .filter(|s| s["kind"] == "audio" && s["direction"] != "sendonly")
-            .map(|s| s["id"].as_str().ok_or_else(Error::forbidden))
-            .collect::<Result<_>>()?;
-        if expected_audio != streams.iter().map(|cut| cut.stream_id.as_str()).collect() {
-            return Err(Error::forbidden());
-        }
+        let audience = audience(
+            &self.endpoint.transport,
+            &start.target.offer,
+            boundary.scope(),
+            streams,
+        )?;
         let proof = NativeActivationBoundary {
             profile: PROFILE.into(),
             operation_record_id: start.record.clone(),
@@ -97,7 +92,7 @@ impl NativeMove {
             target_connection_id: connection.connection_id.clone(),
             target_generation: actual.generation,
             stream_revision: revision,
-            audience: NativeActivationAudience::Public { streams },
+            audience,
         };
         proof.validate()?;
         let topology = self
@@ -123,5 +118,84 @@ impl NativeMove {
             "physical_readiness":readiness, "native_activation":proof,
         })
         .to_string())
+    }
+}
+
+// WebRTC owns its own packet sequence space. A non-native boundary must
+// never satisfy a native floor check, nor can a native cursor stand in for
+// a WebRTC decoder or packet observation.
+fn audience(
+    transport: &EndpointTransport,
+    offer: &serde_json::Value,
+    scope: &ReplacementActivationScope,
+    streams: Vec<NativeSequenceCut>,
+) -> Result<NativeActivationAudience> {
+    match (transport, offer["substrate"].as_str(), scope) {
+        (
+            EndpointTransport::Webrtc,
+            Some("websocket+webrtc"),
+            ReplacementActivationScope::UnsupportedAdapter,
+        ) if streams.is_empty() => {
+            return Ok(NativeActivationAudience::Unsupported {
+                reason: "non-native-adapter".into(),
+            });
+        }
+        (EndpointTransport::Quic, Some("quic"), ReplacementActivationScope::PublicNative)
+        | (
+            EndpointTransport::Webtransport,
+            Some("webtransport"),
+            ReplacementActivationScope::PublicNative,
+        ) => {}
+        _ => return Err(Error::forbidden()),
+    }
+    let expected_audio: BTreeSet<_> = offer["streams_offered"]
+        .as_array()
+        .ok_or_else(Error::forbidden)?
+        .iter()
+        .filter(|s| s["kind"] == "audio" && s["direction"] != "sendonly")
+        .map(|s| s["id"].as_str().ok_or_else(Error::forbidden))
+        .collect::<Result<_>>()?;
+    if expected_audio.is_empty()
+        || expected_audio != streams.iter().map(|cut| cut.stream_id.as_str()).collect()
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(NativeActivationAudience::Public { streams })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ReplacementActivationScope::{PublicNative, UnsupportedAdapter};
+    #[test]
+    fn a_web_rtc_result_has_no_native_cursor_and_cannot_stand_in_for_one() {
+        let rtc = json!({"substrate":"websocket+webrtc"});
+        let cursor = NativeSequenceCut {
+            stream_id: "ear".into(),
+            stream_local_id: 1,
+            stream_generation: 1,
+            physical_incarnation: format!("{:032x}", 1),
+            sequence_space: "native-outer-u32".into(),
+            public_sequence_floor: 1,
+            cursor_ordinal: 1,
+            submission_observed: false,
+        };
+        let target = &EndpointTransport::Webrtc;
+        assert!(
+            matches!(audience(target,&rtc,&UnsupportedAdapter,vec![]),Ok(NativeActivationAudience::Unsupported{reason}) if reason=="non-native-adapter")
+        );
+        assert!(audience(target, &rtc, &PublicNative, vec![cursor.clone()]).is_err());
+        assert!(audience(target, &rtc, &UnsupportedAdapter, vec![cursor.clone()]).is_err());
+        for (transport, substrate) in [
+            (EndpointTransport::Quic, "quic"),
+            (EndpointTransport::Webtransport, "webtransport"),
+        ] {
+            let offer = json!({"substrate":substrate,"streams_offered":[{"id":"ear","kind":"audio","direction":"sendrecv"}]});
+            assert!(audience(&transport, &offer, &PublicNative, vec![cursor.clone()]).is_ok());
+            assert!(audience(&transport, &offer, &PublicNative, vec![]).is_err());
+            assert!(audience(&transport, &offer, &UnsupportedAdapter, vec![]).is_err());
+            assert!(audience(&transport, &rtc, &UnsupportedAdapter, vec![]).is_err());
+            assert!(audience(target, &offer, &UnsupportedAdapter, vec![]).is_err());
+        }
     }
 }

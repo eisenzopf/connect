@@ -147,9 +147,16 @@ impl Service {
                 if !matches!(claim.action, OperationAction::Get { .. }) {
                     self.notify_changed();
                 }
+                let intent = if matches!(claim.action, OperationAction::Get { .. })
+                    && record.state != connect_protocol::transitions::OperationState::Accepted
+                {
+                    observation.video.as_deref().map(crate::canonical_media::owner_video::wire)
+                } else {
+                    None
+                };
                 return Ok(OperationObservation {
                     record,
-                    intent: None,
+                    intent,
                     phase: None,
                     bridge: None,
                 });

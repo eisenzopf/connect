@@ -63,6 +63,7 @@ fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> Ac
         source_connection_id: "conn-1".into(),
         retained_connection_id: "conn-2".into(),
         candidate_connection_id: None,
+        video: None,
     };
     accept_in(sink, operation, expires_at, "cnv", 7, "idn", scope)
 }
