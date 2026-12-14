@@ -1,8 +1,9 @@
 use super::*;
-type Projection<'a> = (
-    &'a crate::PeerOperationClaim,
-    &'a mut Option<crate::PublicVideoOperationSnapshot>,
-);
+struct Projection<'a> {
+    claim: &'a crate::PeerOperationClaim,
+    snapshot: &'a mut Option<crate::PublicVideoOperationSnapshot>,
+    recovered: &'a mut bool,
+}
 impl Store {
     /// HTTP resource assertions are checked under the same owned source set as
     /// signed operation recovery, without inventing a physical peer or key.
@@ -61,6 +62,19 @@ impl Store {
         claim: &crate::PeerOperationClaim,
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<crate::PublicVideoOperationSnapshot> {
+        self.observe_operation_get_with_recovery(credential, claim, peer)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    /// Report whether this Get committed a recovery transition. Comparing
+    /// the locked revisions avoids a second observation and a race with
+    /// another writer after commit.
+    pub fn observe_operation_get_with_recovery(
+        &self,
+        credential: &str,
+        claim: &crate::PeerOperationClaim,
+        peer: Option<&crate::PeerAuthorityGuard>,
+    ) -> Result<(crate::PublicVideoOperationSnapshot, bool)> {
         if !matches!(claim.action, OperationAction::Get { .. }) {
             return Err(invalid());
         }
@@ -71,14 +85,19 @@ impl Store {
         };
         let held = peer.map(Self::peer_scopes).or(owned.as_ref());
         let mut projected = None;
+        let mut recovered = false;
         self.execute_operation_action_inner(
             credential,
             claim.action.clone(),
             held,
             peer,
-            Some((claim, &mut projected)),
+            Some(Projection {
+                claim,
+                snapshot: &mut projected,
+                recovered: &mut recovered,
+            }),
         )?;
-        projected.ok_or_else(Error::storage)
+        Ok((projected.ok_or_else(Error::storage)?, recovered))
     }
 
     pub fn execute_operation_action(
@@ -161,12 +180,12 @@ impl Store {
         projection: Option<&mut Projection<'_>>,
     ) -> Result<OperationRecord> {
         let result = rows::view(c, actor, row)?;
-        if let Some((claim, projection)) = projection {
-            let sources = peer::operation_source_scopes(c, actor, claim, true)?;
+        if let Some(projection) = projection {
+            let sources = peer::operation_source_scopes(c, actor, projection.claim, true)?;
             if !self.authority_covers(authority, &sources) {
                 return Err(Error::forbidden());
             }
-            **projection = Some(native_replacements::project_operation_status(
+            *projection.snapshot = Some(native_replacements::project_operation_status(
                 c,
                 result.clone(),
             )?);
@@ -290,6 +309,7 @@ impl Store {
                     "Current authority is busy; retry the same logical operation",
                 ));
             }
+            let previous_revision = row.record.revision;
             if row.native_handoff {
                 if let Some(started) = native_handoffs::recovery_started(&tx, &row, self)? {
                     if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
@@ -301,6 +321,9 @@ impl Store {
             } else {
                 workers::recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
                 row = rows::by_record(&tx, &row.record.record_id)?;
+            }
+            if let Some(projection) = &mut projection {
+                *projection.recovered = row.record.revision != previous_revision;
             }
             let result = self.observed_operation(
                 &tx,

@@ -99,7 +99,9 @@ impl Service {
         // connect-durable record; other operations by their Store path.
         if let Some(caller) = &caller {
             if let Some(record) = self.replace_operation(caller, &claim.action).await? {
-                self.notify_changed();
+                if !matches!(claim.action, OperationAction::Get { .. }) {
+                    self.notify_changed();
+                }
                 return Ok(OperationObservation {
                     record,
                     intent: None,
@@ -115,20 +117,24 @@ impl Service {
                 .map(|authority| authority.peer_guard().ok_or_else(Error::forbidden))
                 .transpose()?;
             if matches!(&claim.action, OperationAction::Get { .. }) {
-                let observe = || store.observe_operation_get(&credential, &claim, peer);
+                let observe =
+                    || store.observe_operation_get_with_recovery(&credential, &claim, peer);
                 #[cfg(feature = "test-support")]
-                let snapshot = connect_store::native_handoff_pilot_for_test::scope(
+                let (snapshot, recovered) = connect_store::native_handoff_pilot_for_test::scope(
                     "signed_status_get",
                     observe,
                 )?;
                 #[cfg(not(feature = "test-support"))]
-                let snapshot = observe()?;
-                return Ok(OperationObservation {
-                    record: snapshot.operation,
-                    intent: snapshot.intent,
-                    phase: snapshot.phase,
-                    bridge: snapshot.bridge,
-                });
+                let (snapshot, recovered) = observe()?;
+                return Ok((
+                    OperationObservation {
+                        record: snapshot.operation,
+                        intent: snapshot.intent,
+                        phase: snapshot.phase,
+                        bridge: snapshot.bridge,
+                    },
+                    recovered,
+                ));
             }
             let record = match peer {
                 Some(peer) => {
@@ -136,27 +142,31 @@ impl Service {
                 }
                 None => store.execute_operation_action_claim(&credential, claim),
             }?;
-            Ok(OperationObservation {
-                record,
-                intent: None,
-                phase: None,
-                bridge: None,
-            })
+            Ok((
+                OperationObservation {
+                    record,
+                    intent: None,
+                    phase: None,
+                    bridge: None,
+                },
+                true,
+            ))
         })
         .await
         .map_err(|_| Error::storage())?;
-        if let Ok(observation) = &result {
-            // RT-8 shadow: the owner's receipt answers beside the Store's.
-            if let Some(owner) = self
-                .canonical_runtime
-                .get()
-                .and_then(|runtime| runtime.session_owner.get())
-            {
-                owner.shadow_status(&observation.record.operation_id, observation.record.state);
-            }
+        let (observation, changed) = result?;
+        // Keep the RT-8 comparison independent of delivery notifications.
+        if let Some(owner) = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.session_owner.get())
+        {
+            owner.shadow_status(&observation.record.operation_id, observation.record.state);
+        }
+        if changed {
             self.notify_changed();
         }
-        result
+        Ok(observation)
     }
 }
 
