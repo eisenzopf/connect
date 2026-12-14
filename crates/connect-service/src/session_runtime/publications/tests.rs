@@ -31,7 +31,7 @@ fn setup() -> (Arc<SessionRuntime>, SlotRef, Observation) {
         runtime: id,
         generation,
         identity: "owner".into(),
-        origin: Weak::new(),
+        origin: Origin::Native(Weak::new()),
         claimed_candidate: false,
         target: ConnectionState {
             connection_id: "public".into(),
@@ -87,4 +87,27 @@ async fn a_missing_physical_origin_cannot_be_replaced_by_a_matching_public_name(
     assert!(first[0].current_identity.is_none());
     owner.close(slot).unwrap();
     assert!(index.live(&owner, 12, "room", "session").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_route() {
+    let (owner, slot, mut cut) = setup();
+    cut.origin = Origin::Telephone(Weak::new());
+    let index = &owner.publications;
+    let snapshot = || index.live(&owner, 12, "room", "session");
+    assert!(index.stage(slot, 12, "room", "sip-cut", cut.clone()));
+    assert!(snapshot().is_err());
+    index.committed("session", "other");
+    index.committed("other", "sip-cut");
+    assert!(snapshot().is_err());
+    index.committed("session", "sip-cut");
+    let views = snapshot().unwrap().unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].target.connection_id, cut.target.connection_id);
+    assert_eq!(views[0].target.replaces, cut.target.replaces);
+    assert_eq!(views[0].target.stream_revision, cut.target.stream_revision);
+    assert!(!views[0].claimed_candidate);
+    assert!(views[0].current_identity.is_none());
+    owner.close(slot).unwrap();
+    assert!(snapshot().unwrap().is_none());
 }

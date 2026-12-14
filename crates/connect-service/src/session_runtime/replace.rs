@@ -19,7 +19,7 @@ mod retention;
 mod settlement;
 mod snapshot;
 mod telephone;
-pub(crate) use telephone::{RecordedDial, RecordedCut};
+pub(crate) use telephone::{RecordedCut, RecordedDial};
 
 use effects::effect_original;
 use settlement::finish_for;

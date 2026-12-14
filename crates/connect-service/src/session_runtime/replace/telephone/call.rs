@@ -2,6 +2,7 @@
 //! one accepted Session attachment until handoff or confirmed teardown.
 mod cut;
 mod preparation;
+mod worker;
 use super::super::*;
 use super::{Physical, Registration};
 use crate::canonical_media::owner_telephone::{dialog::Dialog, TelephoneMove};
@@ -280,6 +281,7 @@ impl Drop for Call {
             .get()
             .is_some_and(|handle| handle.is_committed())
         {
+            self.destination.retirement_failed();
             // A worker lost between physical publication and handoff
             // cannot certify installation, or leave its terminal ticket parked.
             self.owner

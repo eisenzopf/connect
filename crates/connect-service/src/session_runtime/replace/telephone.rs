@@ -6,7 +6,7 @@ mod handoff;
 #[cfg(test)]
 pub(crate) use handoff::Issued;
 mod registration;
-pub(crate) use call::{RecordedDial, RecordedCut};
+pub(crate) use call::{Call, RecordedCut, RecordedDial};
 mod settlement;
 pub(super) use begin::Request;
 pub(super) use registration::Registration;

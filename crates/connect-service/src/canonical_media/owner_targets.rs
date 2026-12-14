@@ -1,7 +1,7 @@
 //! Core compares the policy Arc for all members of a scene, including
 //! muted participants. Keep one policy and dispatch private media by the
 //! reserved runtime connection. A registry entry alone grants no authority.
-use super::{owner_start::Start, owner_telephone::audio::Audio, *};
+use super::{owner_start::Start, owner_telephone::line::Line, *};
 use rvoip_core::staged_streams::local_audio::LocalAudioPurpose;
 use std::hash::{BuildHasher, RandomState};
 
@@ -11,7 +11,7 @@ type Bucket = Published<BTreeMap<ConnectionId, Registration>>;
 #[derive(Clone)]
 enum Registration {
     Native(Weak<Start>),
-    Telephone(Weak<Audio>),
+    Telephone(Weak<Line>),
 }
 impl Registration {
     fn live(&self) -> bool {
@@ -29,7 +29,7 @@ impl Registration {
 }
 pub(super) enum Active {
     Native(Arc<Start>),
-    Telephone(Arc<Audio>),
+    Telephone(Arc<Line>),
 }
 impl Active {
     pub(super) fn routes(&self) -> &owner_program::Routes {
@@ -46,7 +46,11 @@ impl Active {
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         match self {
             Self::Native(n) => n.lease(scope, purpose, output),
-            Self::Telephone(t) => t.lease(scope, purpose, output),
+            Self::Telephone(t) => t
+                .private
+                .upgrade()
+                .ok_or(StreamControlError::NotReady)?
+                .lease(scope, purpose, output),
         }
     }
 }
@@ -130,19 +134,19 @@ impl Drop for Start {
         self.unregister();
     }
 }
-impl Audio {
+impl Line {
     pub(super) fn register(self: &Arc<Self>, policy: &Policy) -> ControlResult<()> {
         policy.register_owner_target(
-            self.pending.binding().connection(),
+            &self.connection,
             Registration::Telephone(Arc::downgrade(self)),
         )
     }
 }
-impl Drop for Audio {
+impl Drop for Line {
     fn drop(&mut self) {
         if let Some(policy) = self.policy.upgrade() {
             policy.staged_targets.remove(
-                self.pending.binding().connection(),
+                &self.connection,
                 |entry| matches!(entry,Registration::Telephone(w) if std::ptr::eq(w.as_ptr(),self)),
             );
         }

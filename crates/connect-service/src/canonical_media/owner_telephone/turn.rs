@@ -144,6 +144,9 @@ impl Ready {
                 leg.programme_staged().map_err(|_| Error::forbidden())?;
                 staged = true;
             }
+            // If metadata prevents entering the managed turn, keep this
+            // exact prepared token. Never reacquire a new external attempt.
+            let mut entering = Some(token);
             let (result, refused) = metadata_release::recording(|| {
                 audio
                     .context
@@ -166,7 +169,7 @@ impl Ready {
                         let authority =
                             held.current_role(&scope).map_err(|_| Error::forbidden())?;
                         Ok::<_, Error>(runtime.core.try_commit_prepared_managed_cut(
-                            token,
+                            entering.take().ok_or_else(Error::forbidden)?,
                             FinalControlGrant::Replacement {
                                 authority: &authority,
                                 attempt: binding,
@@ -179,10 +182,20 @@ impl Ready {
                     })
             });
             drop(bank);
-            let result = result.map_err(|failure| {
-                failure.finish();
-                Error::forbidden()
-            })??;
+            let result = match result {
+                Ok(entered) => entered?,
+                Err(failure) => {
+                    let retry = failure.is_busy();
+                    drop(pair);
+                    failure.finish();
+                    if !retry {
+                        return Err(Error::forbidden());
+                    }
+                    token = entering.take().ok_or_else(Error::forbidden)?;
+                    root.wait_release(&cancel, refused).await?;
+                    continue;
+                }
+            };
             let (outcome, post) = match result {
                 ManagedCutAttempt::StillUnpublished(same) => {
                     token = same.into_prepared();

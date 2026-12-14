@@ -78,7 +78,7 @@ enum Successor {
         physical: Weak<crate::canonical_runtime::Physical>,
         origin: Arc<NativeMediaOrigin>,
     },
-    Telephone(Weak<owner_telephone::audio::Audio>),
+    Telephone(Weak<owner_telephone::line::Line>),
 }
 impl Successor {
     fn current(&self) -> bool {
@@ -89,7 +89,7 @@ impl Successor {
                         .upgrade()
                         .is_some_and(|p| !p.lifetime.is_cancelled())
             }
-            Self::Telephone(audio) => audio.upgrade().is_some_and(|a| a.programme_current()),
+            Self::Telephone(audio) => audio.upgrade().is_some_and(|a| a.current()),
         }
     }
 }

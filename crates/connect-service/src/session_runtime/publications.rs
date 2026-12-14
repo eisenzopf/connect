@@ -2,7 +2,9 @@
 //! grants and the Session's attachment generations. Readers use the exact
 //! signed live source until terminal release, then the committed outcome.
 mod history;
+mod telephone;
 use super::{ConnectionId, Session, SessionRuntime, SlotRef};
+use crate::canonical_media::owner_telephone::line::Line;
 use connect_protocol::{events::ConnectionState, Error, Result};
 use connect_store::{NativeMediaOrigin, PeerConnectionProjection, RuntimePublication};
 use std::collections::{HashMap, HashSet};
@@ -11,13 +13,29 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) use history::install;
 
 #[derive(Clone)]
+enum Origin {
+    Native(Weak<NativeMediaOrigin>),
+    Telephone(Weak<Line>),
+}
+impl Origin {
+    fn current(&self) -> bool {
+        match self {
+            Self::Native(origin) => origin
+                .upgrade()
+                .is_some_and(|o| o.runtime_successor_current() == Some(true)),
+            Self::Telephone(line) => line.upgrade().is_some_and(|l| l.current()),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Observation {
     topology: u64,
     target: ConnectionState,
     runtime: ConnectionId,
     generation: u64,
     identity: Arc<str>,
-    origin: Weak<NativeMediaOrigin>,
+    origin: Origin,
     claimed_candidate: bool,
 }
 
@@ -101,6 +119,13 @@ impl Publications {
             return;
         };
         series.closed = true;
+        for cut in &series.cuts {
+            if let Origin::Telephone(line) = &cut.origin {
+                if let Some(line) = line.upgrade() {
+                    line.retire();
+                }
+            }
+        }
         series.cuts.clear();
         if series.pending.is_empty() {
             published.sessions.remove(&sid);
@@ -152,10 +177,7 @@ impl Publications {
                                     a.state,
                                     connect_session_runtime::AttachmentState::Active
                                 )
-                        }) && cut
-                            .origin
-                            .upgrade()
-                            .is_some_and(|o| o.runtime_successor_current() == Some(true));
+                        }) && cut.origin.current();
                         RuntimePublication {
                             topology_revision: cut.topology,
                             target: cut.target,
@@ -252,7 +274,7 @@ impl SessionRuntime {
                 runtime: bound.runtime,
                 generation: a.generation,
                 identity: bound.identity,
-                origin: Arc::downgrade(&origin),
+                origin: Origin::Native(Arc::downgrade(&origin)),
                 claimed_candidate: origin.runtime_claimed_candidate(),
             },
         )

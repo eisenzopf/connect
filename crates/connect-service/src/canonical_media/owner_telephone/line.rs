@@ -1,0 +1,143 @@
+//! The established route retains no original native media owner, private
+//! decoder, Session permit or active service. Route retirement is observed
+//! once, even when it races with the Session closing.
+use super::audio::Audio;
+use crate::canonical_media::{owner_program::Routes, owner_revocation::withdrawn, Policy};
+use crate::session_runtime::SessionRuntime;
+use connect_session_runtime::{ConnectionId as AttachmentId, SlotRef};
+use connect_store::{RuntimeControllerMembership, RuntimeCredentialWitness, VerifiedEndpoint};
+use rvoip_core::{adapter::EndReason, ids::ConnectionId};
+use rvoip_sip::SipDeviceReplacementContext;
+use std::sync::{Arc, OnceLock, Weak};
+use tokio_util::sync::CancellationToken;
+
+pub(crate) struct Line {
+    pub(in crate::canonical_media) policy: Weak<Policy>,
+    pub(in crate::canonical_media) routes: Arc<Routes>,
+    pub(in crate::canonical_media) private: Weak<Audio>,
+    pub(in crate::canonical_media) connection: ConnectionId,
+    pub(super) generation: u64,
+    pub(super) context: Arc<SipDeviceReplacementContext>,
+    pub(super) attachment: AttachmentId,
+    pub(super) slot: SlotRef,
+    pub(super) issued: u64,
+    pub(super) active: OnceLock<u64>,
+    pub(super) public: String,
+    pub(super) record: String,
+    pub(super) credential: RuntimeCredentialWitness,
+    pub(super) session: Weak<SessionRuntime>,
+    pub(super) stop: CancellationToken,
+    pub(super) endpoint: Arc<VerifiedEndpoint>,
+    pub(super) membership: Arc<RuntimeControllerMembership>,
+    pub(super) host: Weak<crate::canonical_runtime::Runtime>,
+}
+impl Line {
+    pub(crate) fn covers(
+        &self,
+        slot: SlotRef,
+        attachment: &AttachmentId,
+        active: u64,
+        target: &connect_protocol::events::ConnectionState,
+        record: &str,
+    ) -> bool {
+        self.slot == slot
+            && &self.attachment == attachment
+            && self.active.get() == Some(&active)
+            && self.public == target.connection_id
+            && self.generation == target.generation
+            && self.endpoint.id == target.endpoint_id
+            && self.endpoint.device == target.device_id
+            && self.record == record
+            && !record.is_empty()
+            && self.current()
+    }
+    pub(crate) fn current(&self) -> bool {
+        !self.stop.is_cancelled()
+            && self.membership.current()
+            && self.credential.current()
+            && !self.endpoint.withdrawn()
+            && self
+                .context
+                .route_attached(&self.connection, self.generation)
+    }
+    pub(super) fn adopt(
+        &self,
+        s: &connect_session_runtime::Session,
+        target: &connect_protocol::events::ConnectionState,
+    ) -> bool {
+        s.attachment(&self.attachment).is_some_and(|a| {
+            a.participant.as_str() == target.participant_id
+                && a.membership_epoch == target.membership_epoch
+                && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                && a.generation > self.issued
+                && self.active.set(a.generation).is_ok()
+        })
+    }
+    pub(super) fn active(&self) -> bool {
+        self.current()
+            && self.session.upgrade().is_some_and(|session| {
+                session.read(self.slot, |s| {
+                    s.attachment(&self.attachment).is_some_and(|a| {
+                        self.active.get() == Some(&a.generation)
+                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                    })
+                }) == Ok(true)
+            })
+    }
+    pub(crate) fn retire(&self) {
+        self.stop.cancel();
+    }
+    pub(super) async fn withdrawn(&self) {
+        tokio::select! {
+            _=self.stop.cancelled()=>{},
+            _=self.membership.invalidated()=>{},
+            _=self.endpoint.invalidated()=>{},
+            _=withdrawn(&self.credential)=>{},
+            _=self.context.route_retired(&self.connection,self.generation)=>{},
+        }
+    }
+    pub(crate) async fn watch(self: Arc<Self>) {
+        self.withdrawn().await;
+        Box::pin(self.end()).await;
+    }
+    pub(crate) async fn end(&self) {
+        self.retire();
+        if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
+            if owner
+                .project_disconnect(self.slot, &self.attachment, active)
+                .is_err()
+            {
+                // Publication can lose its route between Core's physical
+                // cut and insertion of its public projection.
+                let _ = owner.turn(self.slot, |s| {
+                    if s.attachment(&self.attachment)
+                        .is_none_or(|a| a.generation != active)
+                        || owner.public_of(&self.attachment).is_some()
+                    {
+                        return ((), Vec::new());
+                    }
+                    ((), s.detach(&self.attachment))
+                });
+            }
+        }
+        if let Some(host) = self.host.upgrade() {
+            // The admitted route now belongs to Core. Never end a different
+            // context, or use the old preparation generation to detach it.
+            let attached = || {
+                self.context
+                    .route_attached(&self.connection, self.generation)
+            };
+            if attached() {
+                let _ = host
+                    .core
+                    .end_connection(self.connection.clone(), EndReason::Normal)
+                    .await;
+                // An adapter acknowledgement cannot substitute for removal.
+                if attached() {
+                    host.retirement_failed
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+        }
+    }
+}
