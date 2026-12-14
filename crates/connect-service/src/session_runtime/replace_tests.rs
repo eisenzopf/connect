@@ -34,6 +34,7 @@ struct Sink {
     finish_calls: std::sync::atomic::AtomicU32,
     /// Begin records wait like finishes while held.
     hold_begins: AtomicBool,
+    hold_accept: AtomicBool,
 }
 impl Sink {
     fn wait_released(&self) {
@@ -58,6 +59,9 @@ impl DurableSink for Sink {
         self.memory.stored(key)
     }
     fn accept(&self, record: &AcceptRecord) -> Result<Accept, DurableError> {
+        if self.hold_accept.load(Ordering::Acquire) {
+            self.wait_released();
+        }
         self.memory.accept(record)
     }
     fn begin_external(
@@ -1452,6 +1456,7 @@ async fn an_observer_moved_to_a_phone_cannot_send_audio() {
         .submit(r.slot, &grant(), scoped("op-observer"))
         .unwrap();
     let original = o("op-observer");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
 
     let live = r.carriers.snapshot(Some(&original));
@@ -1549,6 +1554,7 @@ async fn a_participant_demoted_to_observer_mid_replace_cannot_send_audio_from_th
         .submit(r.slot, &grant(), scoped("op-demote"))
         .unwrap();
     let original = o("op-demote");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
     let before = r.carriers.snapshot(Some(&original)).context.unwrap();
     assert_eq!(before.role, "speaker");
@@ -1587,6 +1593,7 @@ async fn the_snapshot_carries_the_telephone_context_route_and_leases() {
         .submit(r.slot, &grant(), scoped("op-phone"))
         .unwrap();
     let original = o("op-phone");
+    r.replacer.accepted(r.slot, &original).await.unwrap();
     assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
     let route = LiveRoute {
         route_ref: "route-1".into(),
@@ -1697,6 +1704,7 @@ async fn a_phone_source_replace_carries_the_phone_attach_role() {
         let (grant, submit) = phone_submit(phone, participant, &operation);
         r.replacer.submit(r.slot, &grant, submit).unwrap();
         let original = o(&operation);
+        r.replacer.accepted(r.slot, &original).await.unwrap();
         assert!(r.carriers.bind_target(&original, telephone("dev-phone")));
         let live = r.carriers.snapshot(Some(&original));
         match audio {
@@ -1831,5 +1839,63 @@ async fn a_role_projection_cannot_roll_back_the_topology_or_change_conversation(
         Err(ReplaceRefusal::Conflict)
     );
     assert_eq!(r.sink.writes(), Writes::default());
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn telephone_context_needs_the_committed_handle_for_this_principal_and_operation() {
+    let r = rig();
+    let owner = r.replacer.owner();
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
+    let operation = "op-await-accept";
+    let submit = scoped(operation);
+    let key = submit.key.clone();
+    let original = o(operation);
+    r.sink.hold_accept.store(true, Ordering::Release);
+    r.sink.hold();
+    let result = r.replacer.submit(r.slot, &grant(), submit);
+    let bound = r.carriers.bind_target(&original, telephone("dev-phone"));
+    let before = r.carriers.snapshot(Some(&original));
+    r.sink.release();
+    result.unwrap();
+    assert!(bound);
+    assert!(before.origin.is_none() && before.context.is_none());
+
+    let accepted = r.replacer.accepted(r.slot, &original).await.unwrap();
+    let after = r.carriers.snapshot(Some(&original));
+    let origin = after.origin.unwrap();
+    assert_eq!(origin.request.operation_id, operation);
+    assert_ne!(origin.request.operation_id, original.as_str());
+    assert_eq!(origin.record_id, accepted.record_id);
+    assert_eq!(
+        after.context.unwrap().operation_record_id,
+        accepted.record_id
+    );
+    for foreign in [
+        crate::session_runtime::durable_sink::replacement_id(
+            KEYS.tenant,
+            KEYS.principal + 1,
+            operation,
+        )
+        .unwrap(),
+        OriginalId::new(operation).unwrap(),
+    ] {
+        let other = r.carriers.snapshot(Some(&foreign));
+        assert!(other.origin.is_none() && other.context.is_none());
+    }
+    let current = r.sink.memory.record(&key).unwrap().accepted;
+    let mut stale = current.clone();
+    stale.accepted_revision += 1;
+    let mut unrelated = current.clone();
+    unrelated.record_id.push_str("-other");
+    for wrong in [stale, unrelated] {
+        assert_eq!(
+            r.sink.memory.finish(&wrong, &Finish::Unknown, &[]),
+            Err(DurableError::NotOpen)
+        );
+    }
+    assert_eq!(r.sink.memory.record(&key).unwrap().accepted, current);
+    assert_eq!(r.sink.writes().finishes, 0);
     r.stop.cancel();
 }
