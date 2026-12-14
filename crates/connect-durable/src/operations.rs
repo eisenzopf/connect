@@ -271,6 +271,14 @@ impl Tx<'_> {
         source: Option<&OperationSource>,
     ) -> Result<Accept> {
         let reconcile = intent.command == Command::StreamReconcile;
+        if intent.command == Command::SessionEnd
+            && (source.is_none()
+                || intent.journal.is_none()
+                || intent.expires_at.is_none()
+                || intent.terminal_reserve.is_some())
+        {
+            return Err(Error::Invalid("unscoped Session end"));
+        }
         if reconcile
             && (source.is_none() || intent.expires_at.is_none() || intent.journal.is_none())
         {
@@ -400,7 +408,8 @@ impl Tx<'_> {
             || existing.digest != *intent.digest
             || existing.command != intent.command
             || existing.journal != intent.journal
-            || (reconcile && existing.session != intent.session)
+            || ((reconcile || intent.command == Command::SessionEnd)
+                && existing.session != intent.session)
             || existing.source.as_deref() != source
         {
             return Err(Error::Conflict(
@@ -481,9 +490,9 @@ impl Tx<'_> {
         let publication = state == OperationState::Succeeded
             && accepted
                 .control()
-                .is_some_and(crate::DeviceAcceptance::is_selection);
+                .is_some_and(crate::DeviceAcceptance::requires_publication);
         if publication && (accepted.device_signal.is_none() || payload.is_none()) {
-            return Err(Error::Conflict("missing selection device signal or result"));
+            return Err(Error::Conflict("missing control device signal or result"));
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let finished_at = now_ms();
@@ -507,7 +516,7 @@ impl Tx<'_> {
         self.store_outcome(accepted.op, payload)?;
         finished.outcome = payload.map(<[u8]>::to_vec);
         if publication {
-            self.pending_selection_publications += 1;
+            self.pending_control_publications += 1;
         }
         self.finished.push(finished.clone());
         Ok(finished)

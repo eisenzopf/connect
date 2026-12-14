@@ -35,7 +35,8 @@ fn record(
         .as_ref()
         .and_then(OperationSource::subscription)
         .is_some_and(|parent| parent >= op)
-        || (command == Command::StreamReconcile
+        || (command == Command::SessionEnd && r.get::<_, Option<i64>>(4)?.is_some())
+        || (matches!(command, Command::StreamReconcile | Command::SessionEnd)
             && (r.get::<_, Option<i64>>(6)?.is_none_or(|key| key <= 0)
                 || r.get::<_, Option<i64>>(5)?.is_none_or(|at| at <= 0)))
     {

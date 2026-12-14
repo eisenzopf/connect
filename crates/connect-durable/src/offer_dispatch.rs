@@ -69,10 +69,13 @@ impl Accepted {
 }
 
 impl DeviceAcceptance {
-    pub(crate) fn is_selection(&self) -> bool {
+    pub(crate) fn requires_publication(&self) -> bool {
         matches!(
             self.command,
-            Command::StreamSubscribe | Command::StreamUnsubscribe | Command::StreamReconcile
+            Command::StreamSubscribe
+                | Command::StreamUnsubscribe
+                | Command::StreamReconcile
+                | Command::SessionEnd
         )
     }
 
@@ -93,11 +96,7 @@ impl Original {
         source: Option<&OperationSource>,
     ) -> Option<Self> {
         let source = source?;
-        if input.command == Command::ConnectionOffer {
-            source.offer()?;
-        } else {
-            source.control(input.command)?;
-        }
+        source.device_subject(input.command)?;
         Some(Self(Arc::new(DeviceAcceptance {
             command: input.command,
             owner: input.owner,

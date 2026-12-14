@@ -1,0 +1,208 @@
+//! A whole Session is never the guest's similarly named Connection.
+//! Success must be bound to a committed effect and one writer.
+mod common;
+use common::*;
+use connect_durable::*;
+use std::sync::Arc;
+
+fn actor() -> OfferAuthority {
+    OfferAuthority {
+        actor_participant_id: "by".into(),
+        actor_epoch: 3,
+        initiator_identity: "guest".into(),
+    }
+}
+
+fn source() -> OperationSource {
+    OperationSource {
+        conversation_id: "conversation".into(),
+        session_id: "session".into(),
+        connection_id: None,
+        expected_revision: Some(0),
+        authority: Some(OperationAuthority::SessionEnd(actor())),
+    }
+}
+
+fn request(fx: Fixture) -> AcceptIntent<'static> {
+    AcceptIntent {
+        command: Command::SessionEnd,
+        terminal_reserve: None,
+        expires_at: Some(i64::MAX),
+        journal: Some(17),
+        ..intent(fx, b"clear")
+    }
+}
+
+fn device() -> EffectIntent<'static> {
+    EffectIntent {
+        provider: Provider::DeviceSignal,
+        provider_ref: None,
+    }
+}
+
+async fn begin(d: &Durable, fx: Fixture) -> (Arc<Accepted>, EffectKey) {
+    let done = d
+        .write(move |tx| {
+            let original = accepted(tx.accept_with_source(request(fx), Some(&source()))?);
+            tx.begin_effect_kept(&original, device())
+        })
+        .await
+        .unwrap();
+    assert_eq!(done.cost.data_statements(), 3);
+    (Arc::new(done.value.0), done.value.1)
+}
+
+#[tokio::test]
+async fn session_end_cannot_borrow_a_connection_or_an_unbound_revision() {
+    let d = open(&db("session-end-control"));
+    let fx = fixture(&d).await;
+    for n in 0..12 {
+        let mut req = request(fx);
+        let mut s = source();
+        match n {
+            0 => s.authority = Some(OperationAuthority::End(actor())),
+            1 => s.connection_id = Some("session".into()),
+            2 => s.authority = None,
+            3 => req.command = Command::ConnectionEnd,
+            4 => s.expected_revision = None,
+            5 => s.expected_revision = Some(9_007_199_254_740_992),
+            6 => req.journal = None,
+            7 => req.expires_at = None,
+            8 => req.terminal_reserve = Some(1),
+            9 => {
+                s.authority = Some(OperationAuthority::SessionEnd(OfferAuthority {
+                    actor_epoch: 0,
+                    ..actor()
+                }))
+            }
+            10 => req.command = Command::SessionCancel,
+            _ => {}
+        }
+        let result = d
+            .write(move |tx| tx.accept_with_source(req, (n != 11).then_some(&s)))
+            .await;
+        assert!(matches!(result, Err(Error::Invalid(_))), "case {n}");
+    }
+    let (handle, effect) = begin(&d, fx).await;
+    let original = &handle.control().unwrap().source;
+    assert_eq!(original.session_end(), Some(&actor()));
+    assert!(original.end().is_none() && original.control(Command::SessionEnd).is_none());
+    assert!(d.claim_offer(&handle, effect).is_err());
+    assert!(d.control_signal(&handle, effect).is_ok());
+}
+
+#[tokio::test]
+async fn exact_join_survives_rollback_and_restart_without_reissuing_a_dispatch() {
+    let file = db("session-end-replay");
+    let d = open(&file);
+    let fx = fixture(&d).await;
+    let (handle, effect) = begin(&d, fx).await;
+    let original = d.control_signal(&handle, effect).unwrap();
+    assert!(d.control_signal(&handle, effect).is_err());
+    for skip in [0, 1, 2] {
+        let keep = handle.clone();
+        let result = d
+            .write(move |tx| {
+                if skip != 0 {
+                    tx.settle_effect(
+                        effect,
+                        if skip == 1 {
+                            Settlement::Failed
+                        } else {
+                            Settlement::Confirmed
+                        },
+                        None,
+                    )?;
+                }
+                let row = tx.finish_kept(&keep, Outcome::Succeeded(Some(b"joined")))?;
+                if skip != 2 {
+                    tx.control_publication(&keep, &row)?;
+                }
+                Ok(row)
+            })
+            .await;
+        assert!(matches!(result, Err(Error::Conflict(_))), "case {skip}");
+    }
+    let (row, mut proof) = d
+        .write(move |tx| {
+            tx.settle_effect(effect, Settlement::Confirmed, None)?;
+            let row = tx.finish_kept(&handle, Outcome::Succeeded(Some(b"joined")))?;
+            let proof = tx.control_publication(&handle, &row)?;
+            Ok((row, proof))
+        })
+        .await
+        .unwrap()
+        .value;
+    proof.consume(&original, &row).unwrap();
+    assert!(proof.consume(&original, &row).is_err());
+    d.close();
+    let d = open(&file);
+    let mut other_session = request(fx);
+    other_session.session = Some(fx.new_session_key());
+    for (req, s) in [
+        (other_session, source()),
+        (
+            request(fx),
+            OperationSource {
+                expected_revision: Some(1),
+                ..source()
+            },
+        ),
+        (
+            request(fx),
+            OperationSource {
+                authority: Some(OperationAuthority::SessionEnd(OfferAuthority {
+                    actor_epoch: 4,
+                    ..actor()
+                })),
+                ..source()
+            },
+        ),
+    ] {
+        let r = d
+            .write(move |tx| tx.accept_with_source(req, Some(&s)))
+            .await;
+        assert!(matches!(r, Err(Error::Conflict(_))));
+    }
+    let replay = d
+        .write(move |tx| tx.accept_with_source(request(fx), Some(&source())))
+        .await
+        .unwrap();
+    assert!(matches!(replay.value, Accept::Replay(saved) if saved==row));
+    assert_eq!(replay.cost.data_statements(), 2);
+}
+
+#[tokio::test]
+async fn a_crash_after_begin_leaves_a_single_unknown_original() {
+    let file = db("session-end-unknown");
+    let d = open(&file);
+    let fx = fixture(&d).await;
+    let (handle, effect) = begin(&d, fx).await;
+    let op = handle.op();
+    let revision = handle.revision();
+    let epoch = d
+        .read(move |r| r.operation_by_key(op))
+        .await
+        .unwrap()
+        .value
+        .unwrap()
+        .owner_epoch;
+    d.close();
+    let d = open(&file);
+    assert!(d.control_signal(&handle, effect).is_err());
+    let unknown = d
+        .write(move |tx| {
+            tx.close_effect_unknown(effect, epoch)?;
+            tx.close_operation(op, OperationState::Committing, revision, Close::Unknown)
+        })
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(unknown.state, OperationState::Unknown);
+    assert_eq!(unknown.source.as_deref(), Some(&source()));
+    let retry = d
+        .write(move |tx| tx.accept_with_source(request(fx), Some(&source())))
+        .await
+        .unwrap();
+    assert!(matches!(retry.value,Accept::Replay(saved) if saved==unknown));
+}

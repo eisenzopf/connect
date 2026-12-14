@@ -145,10 +145,10 @@ impl Tx<'_> {
         }
         if operation
             .control()
-            .is_some_and(crate::DeviceAcceptance::is_selection)
+            .is_some_and(crate::DeviceAcceptance::requires_publication)
             && effect.provider != Provider::DeviceSignal
         {
-            return Err(Error::Invalid("selection requires a device signal"));
+            return Err(Error::Invalid("control requires a device signal"));
         }
         let key = self.keys.effect + 1;
         // The first INSERT is fenced by mark_committing in this same

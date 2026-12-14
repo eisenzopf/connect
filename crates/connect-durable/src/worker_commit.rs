@@ -104,7 +104,7 @@ impl State {
                     live: &mut self.live,
                     undo: Vec::new(),
                     finished: Vec::new(),
-                    pending_selection_publications: 0,
+                    pending_control_publications: 0,
                     appended: Vec::new(),
                     bytes: 0,
                     poisoned: None,
@@ -117,15 +117,15 @@ impl State {
                     issuance,
                     undo,
                     finished,
-                    pending_selection_publications,
+                    pending_control_publications,
                     appended,
                     bytes: job_bytes,
                     poisoned,
                     ..
                 } = tx;
                 let error = poisoned.or(ran.error).or_else(|| {
-                    (pending_selection_publications != 0)
-                        .then_some(Error::Conflict("missing selection publication"))
+                    (pending_control_publications != 0)
+                        .then_some(Error::Conflict("missing control publication"))
                 });
                 // SQLite may have rolled the whole transaction back itself
                 // (I/O error, disk full): nothing of this group survives.
