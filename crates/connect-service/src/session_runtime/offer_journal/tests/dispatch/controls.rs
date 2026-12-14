@@ -5,6 +5,7 @@ use durable::OperationAuthority;
 
 fn end(world: &TestStore) -> Admission {
     let mut request = setup(world);
+    request.parent = Some(end_binding(&request));
     request.operation = "end-1".into();
     request.source.authority = Some(OperationAuthority::End(
         request.source.offer().unwrap().clone(),
