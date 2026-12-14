@@ -16,6 +16,7 @@ pub struct RuntimeOffer {
     pub participant: String,
     pub epoch: u64,
     pub accepted_revision: u64,
+    pub audience: Option<Arc<OfferAudience>>,
 }
 
 impl RuntimeOffer {
@@ -76,6 +77,7 @@ impl RuntimeOffer {
 
     fn check(
         &self,
+        store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
@@ -87,6 +89,17 @@ impl RuntimeOffer {
             || meta.durable_keys != Some(self.durable_keys)
         {
             return Err(Error::forbidden());
+        }
+        if let Some(audience) = &self.audience {
+            actor.require("connection.offer")?;
+            let installation = store.require_runtime_owner()?;
+            if !audience.installed(&installation, self) {
+                return Err(Error::forbidden());
+            }
+            let generation = installation
+                .memberships
+                .offer(actor, self, audience.recipients())?;
+            return Ok(Some(generation));
         }
         let reference = Acceptance {
             conversation: &self.conversation,
@@ -106,7 +119,7 @@ impl RuntimeOffer {
 
     pub(super) fn peer(
         &self,
-        _store: &Store,
+        store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
@@ -114,7 +127,7 @@ impl RuntimeOffer {
         let PeerCommand::Operation(claim) = &request.command else {
             return Err(Error::forbidden());
         };
-        let generation = self.check(c, meta, claim)?;
+        let generation = self.check(store, c, meta, claim)?;
         Ok((self.scopes(claim)?, meta.actor.expires_at, generation))
     }
 }
@@ -137,7 +150,7 @@ impl Store {
                 offer: true,
                 resources: offer.scopes(claim)?,
             },
-            |c, meta| offer.check(c, meta, claim),
+            |c, meta| offer.check(self, c, meta, claim),
         )
     }
 

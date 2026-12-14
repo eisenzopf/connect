@@ -28,6 +28,7 @@ pub(crate) struct Open {
     writer: std::sync::Weak<durable::Durable>,
     handle: Arc<durable::Accepted>,
     request: Arc<Admission>,
+    committed: Arc<std::sync::OnceLock<durable::OperationRecord>>,
 }
 
 #[derive(Clone)]
@@ -38,6 +39,7 @@ pub(crate) struct Admission {
     digest: [u8; 32],
     source: durable::OperationSource,
     subjects: Vec<String>,
+    audience: Option<Arc<connect_store::OfferAudience>>,
     conversation: i64,
     until: i64,
 }
@@ -229,6 +231,7 @@ impl Admission {
                         writer: issuing_writer,
                         handle: Arc::new(handle),
                         request: Arc::new(self),
+                        committed: Arc::default(),
                     }),
                     durable::Accept::Replay(existing) => Reservation::Replay(existing),
                 };

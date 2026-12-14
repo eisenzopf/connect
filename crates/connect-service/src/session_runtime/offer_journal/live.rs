@@ -29,7 +29,8 @@ impl Default for Operations {
 }
 
 pub(super) struct Active {
-    op: super::durable::OpKey,
+    committed: Arc<std::sync::OnceLock<super::durable::OperationRecord>>,
+    released: std::sync::atomic::AtomicBool,
     scope: RuntimeOffer,
     state: Mutex<OperationRecord>,
     stop: CancellationToken,
@@ -37,6 +38,9 @@ pub(super) struct Active {
 impl Active {
     pub(super) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
         let mut current = self.state.lock().map_err(|_| Error::storage())?;
+        if self.released.load(std::sync::atomic::Ordering::Acquire) && !current.state.terminal() {
+            return Err(Error::forbidden());
+        }
         let cancel = matches!(claim.action, OperationAction::Cancel { .. })
             && matches!(
                 current.state,
@@ -63,6 +67,14 @@ pub(crate) struct Registered {
 
 impl Drop for Registered {
     fn drop(&mut self) {
+        // Serialize release with cancellation. An observation captured before
+        // release cannot signal an absent or reused worker.
+        {
+            let _state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner
+                .released
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         let mut lane = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         if lane
             .get(&self.key)
@@ -91,7 +103,7 @@ impl Registered {
     }
 
     pub(crate) fn publish(&self, committed: super::durable::OperationRecord) -> Result<()> {
-        if committed.op != self.inner.op {
+        if self.inner.committed.get() != Some(&committed) {
             return Err(Error::forbidden());
         }
         let observation =
@@ -167,6 +179,7 @@ impl Operations {
             participant: actor.actor_participant_id.clone(),
             epoch: actor.actor_epoch,
             accepted_revision: open.handle.revision(),
+            audience: request.audience.clone(),
         };
         let state = OperationRecord {
             operation_id: key.operation.clone(),
@@ -190,7 +203,8 @@ impl Operations {
             events_omitted: 0,
         };
         let active = Arc::new(Active {
-            op: open.op(),
+            committed: open.committed.clone(),
+            released: false.into(),
             scope,
             state: Mutex::new(state),
             stop,

@@ -134,6 +134,7 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
 #[test]
 fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_recipients() {
     let f = Fixture::new();
+    f.store.load_runtime_memberships().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     f.store.record_identity_durable_keys(&guest, 2, 7).unwrap();
     let request = f.native_request_for(1, 600, "guest");
@@ -155,6 +156,7 @@ fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_re
     assert_eq!(accepted.view().session.actor.identity_id, guest);
     assert_ne!(accepted.view().session.initiator_identity, guest);
     assert_eq!(accepted.expires_at(), proof.expires_at());
+    live_scope(&f, &accepted);
     let expected = accepted.digest().unwrap();
     f.store
         .accept_native_offer_with_peer(&f.keys[1], &proof)
@@ -184,6 +186,7 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
         participant: f.pids[0].clone(),
         epoch,
         accepted_revision: 1,
+        audience: None,
     };
     let mut request = crate::PeerOperationClaim {
         action: OperationAction::Get {
@@ -212,6 +215,15 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
         .unwrap();
     assert_eq!(held.offer_record(), Some("record-7"));
     assert_eq!(held.replacement_record(), None);
+    assert!(f
+        .store
+        .require_peer_operation(
+            &f.store.connection().unwrap(),
+            &held,
+            &f.keys[0],
+            &request.action
+        )
+        .is_err());
     drop(held);
     assert!(http(&f.keys[1], &request, &offer).is_err());
     offer.accepted_revision += 1;
@@ -242,4 +254,55 @@ fn verify_dispatch(f: &Fixture, epoch: u64) {
         reason: None,
     };
     assert!(http(&f.admin, &request, &offer).is_err());
+}
+
+/// No durable accept row exists yet in this fixture. Only the sealed
+/// preparation may supply the audience of an active worker.
+fn live_scope(f: &Fixture, prepared: &crate::PreparedOffer) {
+    use connect_protocol::transitions::OperationAction;
+    let metadata = f.store.credential_metadata(&f.keys[1]).unwrap();
+    let view = prepared.view();
+    let mut scope = crate::RuntimeOffer {
+        owner: metadata.actor.identity_id.clone(),
+        tenant: metadata.tenant_id.clone(),
+        durable_keys: prepared.keys().unwrap(),
+        operation: prepared.intent().operation_id.clone(),
+        record: "record-guest".into(),
+        conversation: f.cid.clone(),
+        session: "session".into(),
+        source: view.connection.connection_id.clone(),
+        participant: view.connection.participant_id.clone(),
+        epoch: view.connection.membership_epoch,
+        accepted_revision: 1,
+        audience: Some(prepared.audience().unwrap()),
+    };
+    let claim = crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: scope.operation.clone(),
+        },
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+    };
+    let read = |original: &crate::RuntimeOffer| {
+        f.store.admit_runtime_offer_operation(
+            &f.keys[1],
+            metadata.actor.expires_at,
+            &claim,
+            original,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+    };
+    assert!(read(&scope).unwrap().current());
+    scope.epoch += 1;
+    assert!(read(&scope).is_err());
+    scope.epoch -= 1;
+    scope.source.push_str("-other");
+    assert!(read(&scope).is_err());
+    scope.source = view.connection.connection_id.clone();
+    scope.audience = None;
+    assert!(
+        read(&scope).is_err(),
+        "missing history cannot recover an offer"
+    );
 }

@@ -48,6 +48,7 @@ impl Admission {
                 )),
             },
             subjects: prepared.recipients().to_vec(),
+            audience: Some(prepared.audience()?),
             conversation: session.conversation_k,
             until: until.checked_mul(1000).ok_or_else(Error::forbidden)?,
         })

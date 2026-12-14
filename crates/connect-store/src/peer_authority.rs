@@ -71,7 +71,7 @@ pub use connection_media::{
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};
 mod read_receipts;
-pub use connection_projection::{PeerConnectionProjection, PreparedOffer};
+pub use connection_projection::{OfferAudience, PeerConnectionProjection, PreparedOffer};
 mod session_projection;
 pub(crate) use read_receipts::scopes as read_receipt_scopes;
 pub use session_projection::PeerSessionProjection;
@@ -761,7 +761,10 @@ impl Store {
         let PeerCommand::Operation(claim) = &proof.request.command else {
             return Err(Error::forbidden());
         };
-        if proof.replacement_record.is_some() || &claim.action != action {
+        if proof.replacement_record.is_some()
+            || proof.offer_record.is_some()
+            || &claim.action != action
+        {
             return Err(Error::forbidden());
         }
         let (_, _, scopes, _) = checked(self, c, &proof.request)?;
@@ -779,6 +782,7 @@ impl Store {
     ) -> Result<()> {
         self.require_peer_source(c, proof, credential)?;
         if proof.replacement_record.is_some()
+            || proof.offer_record.is_some()
             || proof.membership.is_some()
             || !matches!(&proof.request.command, PeerCommand::Transition(bound) if bound == command)
         {
