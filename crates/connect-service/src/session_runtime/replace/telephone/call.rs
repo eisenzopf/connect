@@ -150,9 +150,9 @@ impl Call {
             self.stop.clone(),
         )?;
         self.begin(&live, Stage::Allocation)?;
-        let dialog = self.dialog.insert(control.allocate(&mut live)?);
+        let dialog = self.dialog.insert(control.allocate()?);
         self.leg
-            .allocated(true, Some(&dialog.reference))
+            .allocated(true, Some(&dialog.reference()?))
             .map_err(|_| Error::forbidden())?;
         let mut index = self.owner.carriers.lock();
         let entry = index
@@ -180,7 +180,7 @@ impl Call {
         let mut live = self.current()?;
         let dialog = self.dialog.as_ref().ok_or_else(Error::forbidden)?;
         live.preparation = Some(dialog.held.prepared.clone());
-        live.telephone_replacement = Some(dialog.replacement.clone());
+        live.telephone_replacement = Some(dialog.replacement()?);
         self.begin(&live, Stage::Submission)?;
         let writes = self.leg.take_durable();
         let [write] = writes.as_slice() else {
@@ -204,28 +204,32 @@ impl Call {
             stamp: &self.stamp,
             call_id: &call_id,
         };
-        let activation = dialog.start(&live, &self.preparation, receipt);
-        tokio::pin!(activation);
-        let observed = tokio::select! {
-            biased;
-            _ = self.stop.cancelled() => None,
-            _ = self.destination.pair.cancel.cancelled() => None,
-            _ = dialog.invalidated() => {
-                let _ = self.owner.owner.turn(self.stamp.slot, |s| {
-                    ((), s.revoke_preparation(&self.stamp.original))
-                });
-                None
-            },
-            answer = &mut activation => Some(answer),
+        let withdraw = async {
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => {}
+                _ = self.destination.pair.cancel.cancelled() => {}
+                _ = dialog.invalidated() => {
+                    let _ = self.owner.owner.turn(self.stamp.slot, |s| {
+                        ((), s.revoke_preparation(&self.stamp.original))
+                    });
+                }
+            }
         };
-        let Some(answer) = observed else {
-            // Do not detach the original start. Its late completion cannot
-            // run any subsequent step or authorize a different candidate.
-            let (gone, _) = tokio::join!(dialog.teardown(), &mut activation);
-            self.ended = Some(gone);
-            return Err(Error::forbidden());
+        let refs = match super::activation::submit(
+            dialog.start(&live, &self.preparation, receipt),
+            withdraw,
+            dialog.teardown(),
+        )
+        .await
+        {
+            Ok(submitted) => submitted?,
+            Err(gone) => {
+                self.ended = Some(gone);
+                return Err(Error::forbidden());
+            }
         };
-        let refs = answer?;
+        self.current()?;
         self.leg.submitted(&refs).map_err(|_| Error::forbidden())?;
         Ok(())
     }

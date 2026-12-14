@@ -13,7 +13,7 @@ use rvoip_core::{
         ReplacementPhase,
     },
     participant_transitions::ParticipantReplacementMutation,
-    staged_streams::MediaOwner,
+    staged_streams::{MediaActivation, MediaOwner},
     stream_lifecycle::Medium,
 };
 use std::sync::Arc;

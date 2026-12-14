@@ -18,14 +18,12 @@ use tokio::sync::mpsc::Receiver;
 pub(crate) struct Dialog {
     pub(crate) context: Arc<SipDeviceReplacementContext>,
     pub(crate) signals: Receiver<SipDeviceReplacementSignal>,
-    pub(crate) reference: ExternalReference,
-    pub(crate) replacement: Arc<TelephoneReplacement>,
     pub(crate) held: Invocation,
     writer: Arc<Invite>,
 }
 
 impl Invocation {
-    pub(crate) fn allocate(mut self, live: &mut ReplaceLive) -> Result<Dialog> {
+    pub(crate) fn allocate(mut self) -> Result<Dialog> {
         let leg = &self.permit.leg;
         let runtime = self.permit.current()?;
         let handle = leg.pair.prepared.get().ok_or_else(Error::forbidden)?;
@@ -54,37 +52,9 @@ impl Invocation {
         if actual != leg.pair.candidate {
             return Err(Error::forbidden());
         }
-        let reference = context
-            .prepared_call_reference()
-            .map_err(|_| Error::forbidden())?;
-        let reference = ExternalReference {
-            kind: reference.kind().into(),
-            value: reference.expose_secret().into(),
-        };
-        let mut member = self.prepared.source_session.actor.clone();
-        member.role = self.prepared.context.role.clone();
-        let replacement = Arc::new(TelephoneReplacement {
-            source: self.prepared.clone(),
-            route_actor: RouteActor {
-                credential_id: leg.route.credential_id.clone(),
-                identity_id: leg.route.identity_id.clone(),
-                scopes: leg.route.credential_scopes.clone(),
-                expires_at: leg.route.expires_at,
-            },
-            target_member: member,
-            destination: Some(self.target.endpoint.address().into()),
-            call_id: reference.value.clone(),
-            candidate: Some(actual.as_str().into()),
-            generation: Some(handle.prepared_binding().generation()),
-            audio_codecs: accepted(&self.prepared),
-            expires_at: self.prepared.expires_at,
-        });
-        live.telephone_replacement = Some(replacement.clone());
         Ok(Dialog {
-            replacement,
             context,
             signals,
-            reference,
             held: self,
             writer,
         })
@@ -92,6 +62,47 @@ impl Invocation {
 }
 
 impl Dialog {
+    /// Keep the dormant allocation even if the adapter cannot prove its
+    /// Call-ID. Such a call must be released and may never be submitted.
+    pub(crate) fn reference(&self) -> Result<ExternalReference> {
+        let reference = self
+            .context
+            .prepared_call_reference()
+            .map_err(|_| Error::forbidden())?;
+        Ok(ExternalReference {
+            kind: reference.kind().into(),
+            value: reference.expose_secret().into(),
+        })
+    }
+
+    pub(crate) fn replacement(&self) -> Result<Arc<TelephoneReplacement>> {
+        let leg = &self.held.permit.leg;
+        let handle = leg.pair.prepared.get().ok_or_else(Error::forbidden)?;
+        let reference = self.reference()?;
+        if reference.kind != "sip.call-id" || reference.value.is_empty() {
+            return Err(Error::forbidden());
+        }
+        let prepared = &self.held.prepared;
+        let mut member = prepared.source_session.actor.clone();
+        member.role = prepared.context.role.clone();
+        Ok(Arc::new(TelephoneReplacement {
+            source: prepared.clone(),
+            route_actor: RouteActor {
+                credential_id: leg.route.credential_id.clone(),
+                identity_id: leg.route.identity_id.clone(),
+                scopes: leg.route.credential_scopes.clone(),
+                expires_at: leg.route.expires_at,
+            },
+            target_member: member,
+            destination: Some(self.held.target.endpoint.address().into()),
+            call_id: reference.value,
+            candidate: Some(leg.pair.candidate.as_str().into()),
+            generation: Some(handle.prepared_binding().generation()),
+            audio_codecs: accepted(prepared),
+            expires_at: prepared.expires_at,
+        }))
+    }
+
     pub(crate) async fn invalidated(&self) {
         self.held.permit.invalidated().await;
     }
@@ -103,7 +114,8 @@ impl Dialog {
         receipt: crate::session_runtime::replace::RecordedDial<'_>,
     ) -> Result<Vec<ExternalReference>> {
         let leg = &self.held.permit.leg;
-        let call_id = self.reference.value.as_str();
+        let reference = self.reference()?;
+        let call_id = reference.value.as_str();
         if !receipt.matches(
             leg,
             self.held.permit.generation,
@@ -123,7 +135,7 @@ impl Dialog {
         let bound = c4::allocated_target(live, lease, &original, chrono::Utc::now().timestamp())
             .map_err(|_| Error::forbidden())?;
         if bound.destination != self.held.target.endpoint.address()
-            || self.reference.kind != "sip.call-id"
+            || reference.kind != "sip.call-id"
             || live.telephone_replacement.as_ref().is_none_or(|r| {
                 r.call_id != call_id
                     || r.candidate.as_deref() != Some(leg.pair.candidate.as_str())
@@ -154,7 +166,7 @@ impl Dialog {
     }
 
     /// Wait for the adapter's exact cleanup result, not merely absence of
-    /// a public route (a dormant or ringing offer is not publicly live).
+    /// a public route. Cancellation can hide the route before cleanup ends.
     pub(crate) async fn teardown(&self) -> bool {
         let leg = &self.held.permit.leg;
         let id = &leg.pair.candidate;
