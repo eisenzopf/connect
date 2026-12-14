@@ -34,6 +34,8 @@ use packets::{audio_only, drain, receive, revision, send, stream};
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_future_cancel.rs"]
 mod cancellation;
+#[path = "behaviour/session_catalog_sdk.rs"]
+mod catalog_sdk;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_future_reply.rs"]
 mod resource_reply;
