@@ -10,7 +10,7 @@
 #[path = "replace_recovery_journal.rs"]
 mod closeouts;
 use super::durable_binding::JournalWriter;
-use super::durable_sink::replacement_id;
+use super::durable_sink::{offer_id, replacement_id};
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
@@ -42,7 +42,10 @@ pub(crate) struct Teardown {
 /// took one, under the capacity scope of the row's own tenant key (no
 /// lookup: the replace path scopes capacity by `tenant_k`).
 fn reservation(record: &durable::OperationRecord) -> Option<Reservation> {
-    if record.command != durable::Command::ConnectionReplace {
+    if !matches!(
+        record.command,
+        durable::Command::ConnectionReplace | durable::Command::ConnectionOffer
+    ) {
         return None;
     }
     Some(Reservation {
@@ -102,22 +105,31 @@ async fn recover_with_cost(
                 let reads = tx.reads();
                 (reads.unfinished_operations()?, reads.unfinished_effects()?)
             };
-            // The writer is shared. Recover only this command's operations
+            // The writer is shared. Recover only bound Session commands
             // and effects. Retain stable keys and input order, with one
             // index per collection instead of a scan for every decision.
             let mut by_op = HashMap::with_capacity(operations.len());
             let mut inputs = Vec::with_capacity(operations.len());
-            for record in operations
-                .iter()
-                .filter(|op| op.command == durable::Command::ConnectionReplace)
-            {
-                super::durable_binding::replacement_source(record)?;
+            for record in &operations {
+                let key = match record.command {
+                    durable::Command::ConnectionReplace => {
+                        super::durable_binding::replacement_source(record)?;
+                        replacement_id
+                    }
+                    durable::Command::ConnectionOffer if record.source.is_some() => {
+                        super::offer_journal::source(record)?;
+                        offer_id
+                    }
+                    _ => continue,
+                };
                 by_op.insert(record.op.get(), record);
                 let original = std::str::from_utf8(&record.operation_id)
                     .ok()
-                    .and_then(|id| replacement_id(record.tenant().get(), record.owner.get(), id));
+                    .and_then(|id| key(record.tenant().get(), record.owner.get(), id));
                 let (Some(phase), Some(original)) = (phase(record), original) else {
-                    return Err(durable::Error::Invalid("invalid unfinished replacement"));
+                    return Err(durable::Error::Invalid(
+                        "invalid unfinished Session operation",
+                    ));
                 };
                 inputs.push(recovery::OperationRecord {
                     record: record.op.get().to_string().into(),

@@ -617,6 +617,7 @@ pub(crate) mod durable_binding;
 pub(crate) mod durable_keys;
 pub(crate) mod durable_open;
 pub(crate) mod durable_sink;
+pub(crate) mod offer_journal;
 pub(crate) mod replace;
 mod replace_access;
 pub(crate) mod replace_finish;
