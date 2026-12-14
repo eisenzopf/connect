@@ -393,3 +393,5 @@ fn a_generated_public_name_never_implies_an_explicit_candidate_claim() {
         assert_eq!(next.runtime_claimed_candidate(), claimed);
     }
 }
+
+mod candidate;

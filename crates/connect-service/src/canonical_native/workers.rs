@@ -1,6 +1,8 @@
 //! Local ordinary-offer custody. Completion means the worker's cleanup returned.
 //! Closing a lane prevents later starts while an exact candidate is retired.
+mod pending;
 use connect_protocol::{Error, Result};
+pub(crate) use pending::Pending;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -18,6 +20,7 @@ struct State {
 struct Lane {
     cancellation: CancellationToken,
     active: BTreeSet<u64>,
+    provisional: Option<pending::Provisional<Pending>>,
     closed: bool,
     failed: bool,
     changed: Arc<Notify>,
@@ -84,6 +87,7 @@ impl Workers {
             .or_insert_with(|| Lane {
                 cancellation: stop.child_token(),
                 active: Default::default(),
+                provisional: None,
                 closed: false,
                 failed: false,
                 changed: Arc::new(Notify::new()),
@@ -117,6 +121,7 @@ impl Workers {
                 .or_insert_with(|| Lane {
                     cancellation: stop.child_token(),
                     active: Default::default(),
+                    provisional: None,
                     closed: true,
                     failed: false,
                     changed: Arc::new(Notify::new()),
@@ -125,6 +130,16 @@ impl Workers {
             lane.cancellation.cancel();
             lane.changed.clone()
         };
+        self.join(connection, changed, stop, deadline).await
+    }
+
+    async fn join(
+        &self,
+        connection: &str,
+        changed: Arc<Notify>,
+        stop: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Retirement> {
         loop {
             // Register the notification before observing the last worker, so a
             // completion between that observation and await cannot be lost.

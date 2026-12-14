@@ -30,17 +30,9 @@ pub(crate) fn controller(
 ) -> Result<Option<RuntimeController>> {
     let submit = &admission.submit;
     let request = submit.scope.request.as_ref().ok_or_else(Error::forbidden)?;
-    let TransitionIntent::Replace {
-        endpoint_id: Some(id),
-        ..
-    } = &request.intent
-    else {
-        return Ok(None);
-    };
-    let target = runtime
-        .endpoints
-        .verified(id)
-        .ok_or_else(Error::forbidden)?;
+    let destination = runtime.replacement_destination(&request.intent)?;
+    let target = destination.endpoint;
+    let candidate = destination.provisional.map(|pending| pending.offer.clone());
     if !matches!(
         target.transport,
         EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
@@ -67,6 +59,7 @@ pub(crate) fn controller(
                 .ok_or_else(Error::forbidden)?,
         )?,
         target,
+        candidate,
         tenant: submit.key.tenant.clone(),
         durable_keys: (submit.key.keys.tenant, submit.key.keys.principal),
         initiator: scope.initiator_identity.clone(),
@@ -214,7 +207,12 @@ pub(super) async fn capture(
         (Some(pair), Some(plan))
             if Arc::ptr_eq(&pair.source, &plan.source.origin)
                 && Arc::ptr_eq(&pair.retained, &plan.retained.origin)
-                && Arc::ptr_eq(&pair.target, &plan.endpoint) => {}
+                && Arc::ptr_eq(&pair.target, &plan.endpoint)
+                && match (&pair.candidate, &plan.provisional) {
+                    (None, None) => true,
+                    (Some(expected), Some(actual)) => Arc::ptr_eq(expected, &actual.offer),
+                    _ => false,
+                } => {}
         (None, None) => {}
         _ => return Err(Error::forbidden()),
     }

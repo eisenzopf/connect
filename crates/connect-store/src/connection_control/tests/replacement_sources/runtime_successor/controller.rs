@@ -26,6 +26,7 @@ fn the_next_signed_command_uses_the_installed_successor_and_current_session_with
         .unwrap();
     drop(proof);
     let mut pair = RuntimeController {
+        candidate: None,
         source: source.clone(),
         retained: scene.retained.clone(),
         target: store
