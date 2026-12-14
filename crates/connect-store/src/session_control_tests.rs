@@ -19,6 +19,9 @@ mod end_scope;
 mod invitation_delivery;
 #[path = "session_control_tests/invitation_origins.rs"]
 mod invitation_origins;
+#[cfg(feature = "test-support")]
+#[path = "session_control_tests/invitation_reply.rs"]
+mod invitation_reply;
 #[path = "session_control_tests/invitation_wake.rs"]
 mod invitation_wake;
 #[cfg(feature = "test-support")]

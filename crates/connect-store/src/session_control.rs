@@ -24,6 +24,7 @@ fn member(
 }
 pub(crate) mod ending;
 mod invite;
+pub(crate) mod reply;
 pub(crate) use invite::Invitation;
 fn owner(c: &Connection, cid: &str, sid: &str) -> Result<String> {
     crate::audience::source_owner(c, cid, ContentKind::Session, sid)?.ok_or_else(Error::forbidden)
@@ -83,8 +84,11 @@ pub(crate) fn admit(
     normalized.normalize()?;
     actor.require(r.action.required_scope())?;
     let saved = crate::operations::receipts::receipt(c, &actor.identity_id, &r.operation_id)?;
-    if saved.is_none() && matches!(r.action, Action::End { .. }) {
+    if saved.is_none() {
         if let Some(scope) = store.live_session_end(actor, r)? {
+            return Ok((scope.targets, None));
+        }
+        if let Some(scope) = store.live_invitation_reply(actor, r)? {
             return Ok((scope.targets, None));
         }
     }
@@ -222,35 +226,44 @@ pub(crate) fn view(c: &Connection, cid: &str, sid: &str) -> Result<SessionView> 
 pub(crate) mod projected;
 pub(crate) use projected::{projection, SessionProjection};
 
-fn set_caps(c: &Connection, r: &Request, pid: &str, epoch: u64, value: &Value) -> Result<()> {
-    c.execute("INSERT INTO session_presence_capabilities VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=excluded.capabilities_json",params![r.session_id,pid,epoch,crate::provisioning::canonical_json(value)?]).map_err(|_|Error::storage())?;
+fn set_caps(c: &Connection, sid: &str, pid: &str, epoch: u64, value: &Value) -> Result<()> {
+    c.execute("INSERT INTO session_presence_capabilities VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=excluded.capabilities_json",params![sid,pid,epoch,crate::provisioning::canonical_json(value)?]).map_err(|_|Error::storage())?;
     Ok(())
 }
 fn retire_presence(c: &Connection, r: &Request, pid: &str, epoch: u64) -> Result<()> {
     c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state!='removed'",params![r.session_id,pid,epoch]).map_err(|_|Error::storage())?;
+    retire_connections(c, &r.session_id, pid, epoch)
+}
+fn retire_connections(c: &Connection, sid: &str, pid: &str, epoch: u64) -> Result<()> {
     // Generation fencing is immediate; physical retirement is a coordinator duty.
-    c.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','retiring')",params![r.session_id,pid,epoch]).map_err(|_|Error::storage())?;
+    c.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','retiring')",params![sid,pid,epoch]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(crate) fn terminal(c: &Connection, r: &Request, state: &str, reason: &str) -> Result<()> {
+    let code = match &r.action {
+        Action::End { reason_code, .. }
+        | Action::Cancel { reason_code, .. }
+        | Action::Reject { reason_code, .. } => Some(*reason_code),
+        _ => None,
+    };
+    write_terminal(c, &r.session_id, state, reason, code)
+}
+
+fn write_terminal(
+    c: &Connection,
+    sid: &str,
+    state: &str,
+    reason: &str,
+    code: Option<u64>,
+) -> Result<()> {
     c.execute(
         "UPDATE sessions SET state=?2,ended_reason=?3,terminal_reason_code=?4 WHERE id=?1",
-        params![
-            r.session_id,
-            state,
-            reason,
-            match &r.action {
-                Action::End { reason_code, .. }
-                | Action::Cancel { reason_code, .. }
-                | Action::Reject { reason_code, .. } => Some(*reason_code),
-                _ => None,
-            }
-        ],
+        params![sid, state, reason, code],
     )
     .map_err(|_| Error::storage())?;
-    c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state NOT IN ('left','removed')",[&r.session_id]).map_err(|_|Error::storage())?;
-    c.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND state NOT IN ('retired','failed','retiring')",[&r.session_id]).map_err(|_|Error::storage())?;
-    c.execute("UPDATE session_bindings SET state='ended',updated_at=?2 WHERE session_id=?1 AND state='ready'",params![r.session_id,crate::now()]).map_err(|_|Error::storage())?;
+    c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state NOT IN ('left','removed')",[sid]).map_err(|_|Error::storage())?;
+    c.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND state NOT IN ('retired','failed','retiring')",[sid]).map_err(|_|Error::storage())?;
+    c.execute("UPDATE session_bindings SET state='ended',updated_at=?2 WHERE session_id=?1 AND state='ready'",params![sid,crate::now()]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(crate) fn apply(
@@ -276,9 +289,40 @@ pub(crate) fn apply(
         terminal(c, r, "ended", r.action.reason().1)?;
         return complete(c, actor, r, store, false);
     }
+    if let Some(scope) = store.live_invitation_reply(actor, r)? {
+        check_revision(r, &scope.view.session)?;
+        reply::Response::command(r)?.apply(
+            c,
+            actor,
+            &scope.view.session,
+            &scope.participant,
+            scope.epoch,
+            scope.generation.current() && !scope.invitation.is_empty(),
+        )?;
+        return complete(c, actor, r, store, false);
+    }
     resources(c, store, actor, r)?;
     let own = own(c, actor, r)?;
     apply_checked(c, actor, r, store, own, None, publication)
+}
+
+fn check_revision(r: &Request, old: &SessionView) -> Result<()> {
+    if matches!(
+        old.state.as_str(),
+        "ended" | "rejected" | "cancelled" | "failed"
+    ) {
+        return Err(conflict());
+    }
+    let optional =
+        matches!(r.action, Action::Reject { .. } | Action::Cancel { .. }) && old.state == "invited";
+    if (!optional && r.expected_revision.is_none())
+        || r.expected_revision
+            .is_some_and(|v| v != old.topology_revision)
+        || old.topology_revision >= 9_007_199_254_740_991
+    {
+        return Err(conflict());
+    }
+    Ok(())
 }
 
 fn apply_checked(
@@ -295,21 +339,7 @@ fn apply_checked(
         && matches!(r.action, Action::Invite { .. });
     let old = if new { None } else { Some(current?) };
     if let Some(old) = &old {
-        if matches!(
-            old.state.as_str(),
-            "ended" | "rejected" | "cancelled" | "failed"
-        ) {
-            return Err(conflict());
-        }
-        let optional = matches!(r.action, Action::Reject { .. } | Action::Cancel { .. })
-            && old.state == "invited";
-        if (!optional && r.expected_revision.is_none())
-            || r.expected_revision
-                .is_some_and(|v| v != old.topology_revision)
-            || old.topology_revision >= 9_007_199_254_740_991
-        {
-            return Err(conflict());
-        }
+        check_revision(r, old)?;
     } else if r.expected_revision.is_some() {
         return Err(conflict());
     }
@@ -317,37 +347,16 @@ fn apply_checked(
         Action::Invite { .. } => {
             *publication = invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?;
         }
-        Action::Accept { capabilities } => {
-            if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
-                != Some("invited")
-            {
-                return Err(conflict());
-            }
-            let view = old.as_ref().ok_or_else(unsupported)?;
-            if !supports(offered(view)?, capabilities, &view.media) {
-                return Err(unsupported());
-            }
-            c.execute("UPDATE session_participants SET state='present' WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![r.session_id,own.participant_id,own.membership_epoch]).map_err(|_|Error::storage())?;
-            set_caps(
+        Action::Accept { .. } | Action::Reject { .. } => {
+            let invited = appearance(c, r, &own.participant_id, own.membership_epoch)?;
+            reply::Response::command(r)?.apply(
                 c,
-                r,
+                actor,
+                old.as_ref().ok_or_else(unsupported)?,
                 &own.participant_id,
                 own.membership_epoch,
-                capabilities,
+                invited.as_deref() == Some("invited"),
             )?;
-            c.execute("UPDATE sessions SET state=CASE WHEN state='invited' THEN 'accepted' ELSE state END WHERE id=?1",[&r.session_id]).map_err(|_|Error::storage())?;
-        }
-        Action::Reject { reason, .. } => {
-            if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
-                != Some("invited")
-            {
-                return Err(conflict());
-            }
-            retire_presence(c, r, &own.participant_id, own.membership_epoch)?;
-            let remaining:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 WHERE sp.session_id=?1 AND sp.state IN ('invited','joining','present') AND p.identity_id<>(SELECT owner_id FROM audience_resources WHERE kind='session' AND id=?1))",[&r.session_id],|row|row.get(0)).map_err(|_|Error::storage())?;
-            if !remaining {
-                terminal(c, r, "rejected", reason)?;
-            }
         }
         Action::Cancel { reason, .. } => {
             // Cancellation belongs to the unaccepted invitation. Once any

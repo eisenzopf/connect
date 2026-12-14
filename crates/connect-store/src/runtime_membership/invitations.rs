@@ -4,6 +4,7 @@ use super::*;
 use crate::session_invitations::publication::Publication;
 mod issue;
 mod metadata;
+mod reply;
 
 pub(crate) struct Signal {
     session: Arc<str>,

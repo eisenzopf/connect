@@ -164,7 +164,7 @@ pub(super) fn apply(
         )?;
         set_caps(
             c,
-            r,
+            &r.session_id,
             &own.participant_id,
             own.membership_epoch,
             capabilities,

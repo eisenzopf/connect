@@ -203,40 +203,33 @@ impl Store {
         if current.topology_revision >= 9_007_199_254_740_991 {
             return Err(Error::new("conflict", "Session revision exhausted"));
         }
-        let action = match &claim.decision {
+        use crate::session_control::reply::Response;
+        let response = match &claim.decision {
             SessionInvitationDecision::Accept { capabilities, .. } => {
-                let offer = current
-                    .capabilities_offer
-                    .as_ref()
-                    .ok_or_else(Error::forbidden)?;
-                if !crate::session_control::supports(offer, capabilities, &current.media) {
-                    return Err(Error::new(
-                        "unsupported-feature",
-                        "Session media profile is unavailable",
-                    ));
+                if current.capabilities_offer.is_none() {
+                    return Err(Error::forbidden());
                 }
-                tx.execute("UPDATE session_participants SET state='present' WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='invited'",params![sid,claim.source.participant,claim.source.epoch]).map_err(|_|Error::storage())?;
-                tx.execute("INSERT INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json) VALUES(?1,?2,?3,?4) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=excluded.capabilities_json",params![sid,claim.source.participant,claim.source.epoch,crate::provisioning::canonical_json(capabilities)?]).map_err(|_|Error::storage())?;
-                tx.execute("UPDATE sessions SET state=CASE WHEN state='invited' THEN 'accepted' ELSE state END WHERE id=?1",[sid]).map_err(|_|Error::storage())?;
-                "accept"
+                Response::Accept(capabilities)
             }
             SessionInvitationDecision::Reject {
                 reason_code,
                 reason,
                 ..
-            } => {
-                tx.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='invited'",params![sid,claim.source.participant,claim.source.epoch]).map_err(|_|Error::storage())?;
-                tx.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state NOT IN ('retired','failed','retiring')",params![sid,claim.source.participant,claim.source.epoch]).map_err(|_|Error::storage())?;
-                let remains:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 WHERE sp.session_id=?1 AND sp.state IN ('invited','joining','present') AND p.identity_id<>(SELECT owner_id FROM audience_resources WHERE kind='session' AND id=?1))",[sid],|r|r.get(0)).map_err(|_|Error::storage())?;
-                if !remains {
-                    tx.execute("UPDATE sessions SET state='rejected',ended_reason=?2,terminal_reason_code=?3 WHERE id=?1",params![sid,reason,reason_code]).map_err(|_|Error::storage())?;
-                    tx.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state NOT IN ('left','removed')",[sid]).map_err(|_|Error::storage())?;
-                    tx.execute("UPDATE connections SET state='retiring',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE session_id=?1 AND state NOT IN ('retired','failed','retiring')",[sid]).map_err(|_|Error::storage())?;
-                    tx.execute("UPDATE session_bindings SET state='ended',updated_at=?2 WHERE session_id=?1 AND state='ready'",params![sid,crate::now()]).map_err(|_|Error::storage())?;
-                }
-                "reject"
-            }
+            } => Response::Reject {
+                code: *reason_code,
+                reason,
+            },
         };
+        let action = response.apply(
+            &tx,
+            &actor,
+            current,
+            &claim.source.participant,
+            claim.source.epoch,
+            metadata.invitation_id == claim.source.source
+                && metadata.target_participant_id == claim.source.participant
+                && metadata.target_membership_epoch == claim.source.epoch,
+        )?;
         let resolved_at = crate::now();
         tx.execute(
             "UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1",
