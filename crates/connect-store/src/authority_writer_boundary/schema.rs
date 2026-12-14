@@ -1145,6 +1145,7 @@ pub(crate) fn validate_or_upgrade(
     if !owner.current() {
         return Err(Error::forbidden());
     }
+    let _schema = crate::authority_facts::Change::schema(owner);
     let tx =
         rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;

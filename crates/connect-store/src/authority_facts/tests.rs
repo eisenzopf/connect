@@ -719,3 +719,57 @@ fn a_schema_check_runs_again_only_after_the_schema_changes() {
     let failed = super::schema_checked(&c, "failing", || false);
     assert!(!failed && !super::schema_checked(&c, "failing", || false));
 }
+
+/// Use an isolated process so a deliberate unidentified write in the final
+/// counter-test cannot disturb another test's statement or VM budget.
+#[test]
+fn opening_another_database_preserves_facts_and_unidentified_writes_still_invalidate() {
+    const CHILD: &str = "CONNECT_TEST_ISOLATED_FACT_INVALIDATION";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(
+            module_path!(),
+            "::opening_another_database_preserves_facts_and_unidentified_writes_still_invalidate"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+        return;
+    }
+    let first = Fixture::new();
+    let read = || first.revoked(&first.store.connection().unwrap());
+    assert_eq!(read(), (false, true));
+    assert_eq!(read(), (false, false));
+    let epoch = unowned_writes();
+    let other = Fixture::new();
+    let admin = Store::open_administration(other.store.path(), Default::default()).unwrap();
+    assert_eq!(
+        admin.installation_id().unwrap(),
+        other.store.installation_id().unwrap()
+    );
+    let _ = other.store.create_identity("other-only").unwrap();
+    assert_eq!(
+        unowned_writes(),
+        epoch,
+        "an unrelated handle invalidated all installations"
+    );
+    assert_eq!(read(), (false, false));
+
+    let held = first.writer();
+    first.set_revoked(&first.store.connection_with_authority(&held).unwrap(), true);
+    assert_eq!(read(), (true, true));
+    drop(held);
+    assert_eq!(read(), (true, false));
+    drop(Change::begin(None, Kind::State));
+    assert_eq!(unowned_writes(), epoch + 2);
+    assert_eq!(read(), (true, true));
+}

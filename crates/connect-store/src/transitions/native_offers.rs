@@ -60,14 +60,38 @@ impl NativeOfferMediaBinding {
         // The pending worker may finish only within its original deadline. Once
         // a real completion is committed, media follows current source authority
         // rather than extending or reusing the old negotiation lease.
-        let state: Option<String> = crate::authority_facts::row(c, "SELECT /*rows of operation ?1*/ /*completed replacements only*/ o.state FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers mapping ON mapping.connection_id=o.connection_id WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3 AND mapping.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5 AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.cancel_requested=0 AND o.expires_at=?8 AND ((o.state='preparing' AND e.state='submitting' AND o.lease_owner=?5 AND o.worker_runtime=?6 AND o.lease_expires_at=?8 AND ?9<?8) OR (o.state='completed' AND e.state='confirmed'))", params![self.record,self.connection,self.generation,self.core_connection,self.attempt,self.runtime,self.effect,self.expires_at,crate::now()], |r|r.get(0))?;
-        match state.as_deref() {
-            Some("preparing") => Ok(Some(self.expires_at)),
-            Some("completed") => Ok(None),
-            _ => Err(Error::forbidden()),
-        }
+        // Only the original lease and state are row facts. Recheck the
+        // current time after every read, including a remembered row.
+        let state: Option<String> = crate::authority_facts::row(
+            c,
+            "SELECT /*rows of operation ?1*/ /*completed replacements only*/ o.state
+             FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id
+             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+             JOIN connection_offers mapping ON mapping.connection_id=o.connection_id
+             WHERE o.record_id=?1 AND o.connection_id=?2 AND n.generation=?3
+             AND mapping.runtime_connection_id=?4 AND n.effect_started=1 AND n.attempt_id=?5
+             AND n.attempt_runtime=?6 AND n.effect_id=?7 AND o.cancel_requested=0 AND o.expires_at=?8
+             AND ((o.state='preparing' AND e.state='submitting' AND o.lease_owner=?5
+               AND o.worker_runtime=?6 AND o.lease_expires_at=?8)
+               OR (o.state='completed' AND e.state='confirmed'))",
+            params![
+                self.record, self.connection, self.generation, self.core_connection,
+                self.attempt, self.runtime, self.effect, self.expires_at
+            ],
+            |row| row.get(0),
+        )?;
+        offer_lease(state.as_deref(), self.expires_at, crate::now())
     }
 }
+
+fn offer_lease(state: Option<&str>, expires_at: i64, now: i64) -> Result<Option<i64>> {
+    match state {
+        Some("preparing") if now < expires_at => Ok(Some(expires_at)),
+        Some("completed") => Ok(None),
+        _ => Err(Error::forbidden()),
+    }
+}
+
 impl NativeOfferLease {
     pub(crate) fn source_expires_at(&self) -> i64 {
         self.source_expires_at
@@ -554,5 +578,22 @@ impl Store {
         covered(self, proof, &row)?;
         self.require_peer_source(&c, proof, credential)?;
         Ok(row.record)
+    }
+}
+
+#[test]
+fn preparing_lease_expires_even_without_a_row_change() {
+    assert_eq!(
+        offer_lease(Some("preparing"), 60, 59).expect("live lease"),
+        Some(60)
+    );
+    for now in [60, 61] {
+        assert!(offer_lease(Some("preparing"), 60, now).is_err());
+        assert!(offer_lease(None, 60, now).is_err());
+        assert!(offer_lease(Some("failed"), 60, now).is_err());
+        assert_eq!(
+            offer_lease(Some("completed"), 60, now).expect("established"),
+            None
+        );
     }
 }
