@@ -11,7 +11,8 @@ fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
     if !matches!(
         intent.command,
         Command::End | Command::Subscribe | Command::Unsubscribe
-    ) {
+    ) && intent.quality_interval_ms().is_none()
+    {
         return Err(Error::forbidden());
     }
     intent.validate()?;
@@ -29,6 +30,11 @@ fn digest(wire: &Intent) -> Result<[u8; 32]> {
 impl RuntimeOffer {
     pub fn require_control(&self, wire: &Intent) -> Result<()> {
         let original = match (self.command, wire.command) {
+            (RuntimeConnectionCommand::Update(hash), Command::Update)
+                if wire.quality_interval_ms().is_some() =>
+            {
+                hash
+            }
             (RuntimeConnectionCommand::End(hash), Command::End)
             | (RuntimeConnectionCommand::Subscribe(hash), Command::Subscribe)
             | (RuntimeConnectionCommand::Unsubscribe(hash), Command::Unsubscribe) => hash,
@@ -179,6 +185,9 @@ impl Store {
         let digest = digest(wire)?;
         let command = match wire.command {
             Command::End => RuntimeConnectionCommand::End(digest),
+            Command::Update if wire.quality_interval_ms().is_some() => {
+                RuntimeConnectionCommand::Update(digest)
+            }
             Command::Subscribe => RuntimeConnectionCommand::Subscribe(digest),
             Command::Unsubscribe => RuntimeConnectionCommand::Unsubscribe(digest),
             _ => return Err(Error::forbidden()),

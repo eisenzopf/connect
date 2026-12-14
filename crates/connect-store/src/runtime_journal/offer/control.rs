@@ -51,6 +51,7 @@ impl Acceptance<'_> {
         }
         let command = match receipt.command {
             Kind::End(hash) if hash == seal => Kind::End(raw),
+            Kind::Update(hash) if hash == seal => Kind::Update(raw),
             Kind::Subscribe(hash) if hash == seal => Kind::Subscribe(raw),
             Kind::Unsubscribe(hash) if hash == seal => Kind::Unsubscribe(raw),
             _ => return Ok(false),
