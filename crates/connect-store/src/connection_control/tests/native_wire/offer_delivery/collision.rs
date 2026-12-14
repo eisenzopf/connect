@@ -116,6 +116,11 @@ async fn the_ledger_cannot_reserve_a_session_name_even_if_the_publication_has_no
         }
         let mut request = f.request(0, "delivery");
         request.intent.operation_id = format!("different-legacy-{ready}");
+        let mut request = connect_protocol::connection_control::PrepareRequest::new(
+            request.intent,
+            request.endpoint_id,
+        );
+        request.normalize().unwrap();
         let conflicting = f.apply(0, request);
         assert_eq!(
             f.count("connections"),
