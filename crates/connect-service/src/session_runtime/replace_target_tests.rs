@@ -115,18 +115,19 @@ async fn rig() -> Rig {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner.clone(), carriers.clone());
+    let key = SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    };
     let slot = owner
-        .open(SessionKey {
-            tenant: TenantId::new("tnt").unwrap(),
-            session: SessionId::new("ses").unwrap(),
-        })
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1)
         .unwrap();
+    assert_eq!(
+        owner.project_attach(key, c("bob"), p("bob"), 1).unwrap(),
+        slot
+    );
     owner
         .turn(slot, |s| {
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
-            s.attach(c("bob"), p("bob")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
                 s.subscribe(Edge {
                     source: c(a),

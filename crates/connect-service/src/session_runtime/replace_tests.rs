@@ -197,21 +197,24 @@ fn rig_with(journal: Budget, receipts: Budget) -> Rig {
     let stop = CancellationToken::new();
     let owner = SessionRuntime::start(4, 64, carriers.clone(), stop.clone());
     let replacer = Replacer::new(owner, carriers.clone());
+    let key = SessionKey {
+        tenant: TenantId::new("tnt").unwrap(),
+        session: SessionId::new("ses").unwrap(),
+    };
     let slot = replacer
         .owner()
-        .open(SessionKey {
-            tenant: TenantId::new("tnt").unwrap(),
-            session: SessionId::new("ses").unwrap(),
-        })
+        .project_attach(key.clone(), c("laptop"), p("alice"), 1)
         .unwrap();
+    assert_eq!(
+        replacer
+            .owner()
+            .project_attach(key, c("bob"), p("bob"), 1)
+            .unwrap(),
+        slot
+    );
     replacer
         .owner()
         .turn(slot, |s| {
-            // The Session gate admits only permitted participants.
-            s.project_permit(&p("alice"), 1).unwrap();
-            s.project_permit(&p("bob"), 1).unwrap();
-            s.attach(c("laptop"), p("alice")).unwrap();
-            s.attach(c("bob"), p("bob")).unwrap();
             for (a, b) in [("laptop", "bob"), ("bob", "laptop")] {
                 s.subscribe(Edge {
                     source: c(a),
@@ -957,7 +960,12 @@ async fn the_snapshot_membership_is_the_owners_and_a_claimed_one_is_refused() {
     r.replacer
         .owner()
         .turn(r.slot, |s| {
-            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+            let grant = connect_session_runtime::Permit {
+                epoch: 2,
+                may_send: true,
+                may_receive: true,
+            };
+            ((), s.permit_for_test(&p("alice"), Some(grant)))
         })
         .unwrap();
     let moved = r.carriers.snapshot(Some(&o("op-member")));
@@ -1251,7 +1259,12 @@ async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
     // follows the owner, not admission's epoch.
     owner
         .turn(r.slot, |s| {
-            (s.project_permit(&p("alice"), 2).unwrap(), Vec::new())
+            let grant = connect_session_runtime::Permit {
+                epoch: 2,
+                may_send: true,
+                may_receive: true,
+            };
+            ((), s.permit_for_test(&p("alice"), Some(grant)))
         })
         .unwrap();
     let rejoined = r.carriers.snapshot(Some(&original));
