@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 
+from .replacement_cost import COST, cost_sample
+
 INVENTORY = Path(__file__).resolve().parents[1] / "fixtures/replacement-switch.json"
 NATIVE = "canonical_native_connections::consultation::groups::replacement::"
 VIDEO = "sdk_handles::replacement_video_recovery::"
@@ -18,7 +20,7 @@ MUTANT_PREFIX = {
     "gate6_canonical_webtransport": "replace_inspection::",
     "gate6_replacement_video": VIDEO,
 }
-PUBLIC = ("behaviour_connection_replace", "behaviour_replace_mac", "behaviour_telephone", "behaviour_sip")
+PUBLIC = ("behaviour_connection_replace", "runtime_replace_cost", "behaviour_replace_mac", "behaviour_telephone", "behaviour_sip")
 MEASURE = "sip_phone::one_call_statements_and_release"
 NAME = r"[a-zA-Z0-9_]+(?:::[a-zA-Z0-9_]+)*"
 
@@ -94,6 +96,10 @@ def check_results(text, cases, available, exit_code):
                rf"{filtered} filtered out; finished in [0-9]+(?:\.[0-9]+)?s")
     if len(summaries) != 1 or not re.fullmatch(pattern, summaries[0]):
         raise ValueError("wrong or ambiguous libtest result summary")
+    if COST in expected:
+        if expected != {COST} or available != expected:
+            raise ValueError("replacement cost requires its own binary")
+        return cost_sample(text)
     if MEASURE in expected:
         matches = re.findall(r"^MEASURE .*", text, re.MULTILINE)
         sample = (r"MEASURE path=runtime store_statements_setup=[0-9]+ store_dml_setup=[0-9]+ "

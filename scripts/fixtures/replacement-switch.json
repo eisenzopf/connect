@@ -8,11 +8,15 @@
     "connection_replace::replace_retry_with_same_operation_id_returns_original_and_moves_once",
     "connection_replace::replace_target_revoked_before_readiness_never_completes_and_call_continues",
     "connection_replace::replace_without_permission_is_refused_and_call_is_untouched",
+    "connection_replace::replacement_candidate::a_pending_candidate_is_retired_once_then_activated_under_its_public_id",
     "connection_replace::retired::replace_cancel_after_original_retired_changes_nothing",
     "connection_replace::retired::replace_restart_after_original_retired_is_not_unknown_and_old_stays_retired",
     "connection_replace::retired::replace_retained_party_leaving_after_cut_keeps_move_and_old_device_retired",
     "connection_replace::strict_replace_allocation_is_accepted_as_soon_as_status_says_preparing",
     "connection_replace::strict_replace_cancel_replies_only_requested_and_finishes_cancelled"
+  ],
+  "runtime_replace_cost": [
+    "signed_device_move_counts_store_and_durable_statements_through_terminal_reply"
   ],
   "behaviour_replace_mac": [
     "replace_native::replace_native_success_switches_device_without_a_gap_beyond_the_bound",
