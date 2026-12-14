@@ -29,6 +29,26 @@ fn changed() -> Error {
     )
 }
 
+/// A positively empty set withdraws the selection. A missing observation
+/// keeps this enrollment pending. The physical lifetime remains independent.
+fn complete<T>(entries: impl Iterator<Item = Option<T>>) -> Result<Vec<T>> {
+    entries.collect::<Option<Vec<T>>>().ok_or_else(changed)
+}
+
+#[test]
+fn partial_pair_is_not_a_withdrawal_and_empty_selection_is() {
+    let mut installed = vec![2, 4];
+    for attempt in [[None, Some(4)], [Some(2), None], [None, None]] {
+        let result = complete(attempt.into_iter()).map(|routes| installed = routes);
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert_eq!(installed, [2, 4]);
+    }
+    installed = complete([Some(4)].into_iter()).unwrap();
+    assert_eq!(installed, [4]);
+    installed = complete(std::iter::empty()).unwrap();
+    assert!(installed.is_empty());
+}
+
 impl Selection {
     pub(super) fn begin(
         runtime: &Runtime,
@@ -84,32 +104,22 @@ impl Selection {
     /// Check the physical leases after the complete registration pass. The
     /// publisher can sort after a receiver. No registry lock crosses the turn.
     pub(super) fn finish(self, still_selected: impl Fn() -> bool) -> Result<()> {
-        let mut retry = false;
-        let installed: Vec<_> = self
-            .selected
-            .into_iter()
-            .filter_map(|edge| {
-                let observed =
-                    InstalledPair::observe(self.slot, &edge.source, &edge.receiver, edge.ports);
-                retry |= observed.is_none();
-                observed
-            })
-            .collect();
+        let installed = complete(self.selected.into_iter().map(|edge| {
+            InstalledPair::observe(self.slot, &edge.source, &edge.receiver, edge.ports)
+        }))?;
         self.owner
             .turn(self.slot, |s| {
                 if s.topology_revision() != self.topology || !still_selected() {
                     return (Err(changed()), Vec::new());
                 }
-                let selected = installed
-                    .iter()
-                    .filter_map(|pair| {
-                        let route = pair.project();
-                        retry |= route.is_none();
-                        route
-                    })
-                    .collect();
+                // This second check belongs inside the Session turn. Even
+                // one lost projection means we cannot infer an unsubscribe.
+                let selected = match complete(installed.iter().map(InstalledPair::project)) {
+                    Ok(selected) => selected,
+                    Err(error) => return (Err(error), Vec::new()),
+                };
                 match s.project_selected(&self.anchor, self.generation, selected) {
-                    Ok(effects) => (if retry { Err(changed()) } else { Ok(()) }, effects),
+                    Ok(effects) => (Ok(()), effects),
                     Err(_) => (Err(changed()), Vec::new()),
                 }
             })
