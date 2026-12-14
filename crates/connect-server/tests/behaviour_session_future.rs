@@ -33,7 +33,9 @@ mod packets;
 use packets::{audio_only, drain, receive, revision, send, stream};
 #[path = "behaviour/session_future_room.rs"]
 mod room;
-use room::{offer, one};
+use room::one;
+#[path = "behaviour/session_future_stale.rs"]
+mod stale;
 
 const CAMERA: &str = "later-camera";
 
@@ -118,37 +120,7 @@ async fn materialize(
 async fn signed_participant_selection_follows_a_later_camera_and_honors_removal() {
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
     let (publisher, sending, subscriber, receiving) = room::open(&f).await;
-    let source = offer(
-        &sending,
-        "audio-source",
-        one(stream(
-            "voice",
-            Medium::Audio,
-            Direction::Sendonly,
-            "g.711-mu",
-        )),
-    )
-    .await;
-    let target = offer(
-        &receiving,
-        "monitor",
-        NonEmpty {
-            first: stream(
-                "monitor-audio",
-                Medium::Audio,
-                Direction::Recvonly,
-                "g.711-mu",
-            ),
-            rest: vec![stream(
-                "monitor-video",
-                Medium::Video,
-                Direction::Recvonly,
-                "vp8",
-            )],
-        },
-    )
-    .await;
-    let participant = source.refresh(options()).await.unwrap();
+    let (source, target, participant) = room::peers(&sending, &receiving).await;
     let selector = || {
         one(StreamSelector::Participant {
             participant_id: participant.participant_id.clone(),
@@ -198,20 +170,7 @@ async fn signed_participant_selection_follows_a_later_camera_and_honors_removal(
 
     // The SDK must authorize the server's actual new offer using the original
     // record. There is no second subscription between publication and playback.
-    let camera = offer(
-        &sending,
-        "camera-source",
-        one(stream(CAMERA, Medium::Video, Direction::Sendonly, "vp8")),
-    )
-    .await;
-    let published = camera.refresh(options()).await.unwrap();
-    assert_eq!(published.participant_id, participant.participant_id);
-    assert_eq!(published.membership_epoch, participant.membership_epoch);
-    assert_ne!(published.id, participant.id);
-    eprintln!(
-        "new matching camera {:?} at epoch {}",
-        published.id, published.membership_epoch
-    );
+    let camera = room::publish(&sending, &participant).await;
     let receipt = materialize(&subscriber, &target, &original.snapshot).await;
     let camera_tx = camera.stream_by_id(CAMERA.parse().unwrap());
     let camera_rx = target.stream_by_id(CAMERA.parse().unwrap());
