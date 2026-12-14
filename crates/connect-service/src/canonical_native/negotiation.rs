@@ -385,11 +385,15 @@ impl Runtime {
             *stage = "session-readiness";
             self.native_preflight(&a, deadline, || evidence.observe())
                 .await?;
-            offer.ready(&evidence)?;
+            offer.ready(self, &evidence.controller, &evidence.expected)?;
         }
         *stage = "ready-commit";
         let record = match lease {
-            Attempt::Session(operation) => operation.ready(self, &evidence).await?,
+            Attempt::Session(operation) => {
+                operation
+                    .ready(self, &evidence.expected, &evidence.bindings)
+                    .await?
+            }
             Attempt::Private(lease) => loop {
                 match self.media.store.complete_native_offer_with_peer(
                     credential,

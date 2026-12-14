@@ -11,7 +11,7 @@ use rvoip_core::stream_lifecycle::{NegotiatedStream, ReadyMediaBinding, StreamDi
 
 /// Anchor the monotonic limit before sampling the wall clock. Rounding
 /// the current second down gives a lease up to one extra second of authority.
-pub(super) fn deadline(
+pub(crate) fn deadline(
     until: i64,
     started: Instant,
     now: chrono::DateTime<chrono::Utc>,
@@ -24,7 +24,7 @@ pub(super) fn deadline(
     started.checked_add(remaining).ok_or_else(Error::forbidden)
 }
 
-pub(super) struct Transport {
+pub(crate) struct Transport {
     slot: SlotRef,
     negotiation: Negotiation,
 }
@@ -68,7 +68,7 @@ fn negotiated(binding: &ReadyMediaBinding) -> Result<model::NegotiatedStream> {
 }
 
 impl Transport {
-    pub(super) fn start(
+    pub(crate) fn start(
         runtime: &Runtime,
         entry: &Arc<Connection>,
         lease: &Attempt,
@@ -166,7 +166,7 @@ impl Transport {
         Ok(Some(Self { slot, negotiation }))
     }
 
-    pub(super) fn answered(&self, runtime: &Runtime, bindings: &[ReadyMediaBinding]) -> Result<()> {
+    pub(crate) fn answered(&self, runtime: &Runtime, bindings: &[ReadyMediaBinding]) -> Result<()> {
         let answer = model::Answer {
             streams: bindings.iter().map(negotiated).collect::<Result<_>>()?,
         };
@@ -181,20 +181,24 @@ impl Transport {
             .map_err(denied)
     }
 
-    pub(super) fn ready(&self, evidence: &Ready) -> Result<()> {
+    pub(crate) fn ready(
+        &self,
+        runtime: &Runtime,
+        controller: &StreamController,
+        expected: &NativeReadyObservation,
+    ) -> Result<()> {
         // Sample the actual active controller separately from the answer.
         // The original activation proof and writer recheck the same revisions.
-        let bindings = evidence.controller.active_bindings();
+        let bindings = controller.active_bindings();
         let report = model::ReadyReport {
             streams: bindings.iter().map(negotiated).collect::<Result<_>>()?,
-            stream_revision: evidence.controller.revision(),
-            participant_revision: evidence.expected.participant_revision,
+            stream_revision: controller.revision(),
+            participant_revision: expected.participant_revision,
         };
-        if evidence.expected.stream_revision != report.stream_revision {
+        if expected.stream_revision != report.stream_revision {
             return Err(Error::forbidden());
         }
-        let done = evidence
-            .runtime
+        let done = runtime
             .session_owner
             .get()
             .ok_or_else(Error::forbidden)?
@@ -208,9 +212,9 @@ impl Transport {
                 readiness: Some(ready),
                 fact,
                 ..
-            } if fact.generation == evidence.expected.generation
-                && ready.stream_revision == evidence.expected.stream_revision
-                && ready.participant_revision == evidence.expected.participant_revision =>
+            } if fact.generation == expected.generation
+                && ready.stream_revision == expected.stream_revision
+                && ready.participant_revision == expected.participant_revision =>
             {
                 Ok(())
             }
@@ -218,7 +222,7 @@ impl Transport {
         }
     }
 
-    pub(super) fn released(self, runtime: &Runtime) -> Result<Option<model::ConnectionFact>> {
+    pub(crate) fn released(self, runtime: &Runtime) -> Result<Option<model::ConnectionFact>> {
         let sessions = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         // The exact original ticket survives attachment removal. Never
         // synthesize a retirement from the current owner of its public ID.

@@ -1,6 +1,6 @@
 //! A signaling worker can identify its original preparation. The journal
 //! lease and all rights to commit or retire it stay with the service.
-use super::{Error, NativeMediaOrigin, NativeOfferLease, Result, WebRtcPhysicalBinding};
+use super::{Error, NativeMediaOrigin, OfferAttempt, Result, WebRtcPhysicalBinding};
 use std::sync::{Arc, Weak};
 
 pub struct OfferWitness {
@@ -14,17 +14,31 @@ impl OfferWitness {
     pub(super) fn issue(
         origin: &Arc<NativeMediaOrigin>,
         binding: &Arc<WebRtcPhysicalBinding>,
-        lease: &NativeOfferLease,
+        lease: &OfferAttempt,
     ) -> Result<Self> {
-        if !origin.matches_original_offer(lease) {
+        if !lease.matches_origin(origin) {
             return Err(Error::forbidden());
         }
-        Ok(Self {
+        Ok(Self::seal(
+            origin,
+            binding,
+            lease.operation_id(),
+            lease.expires_at(),
+        ))
+    }
+
+    fn seal(
+        origin: &Arc<NativeMediaOrigin>,
+        binding: &Arc<WebRtcPhysicalBinding>,
+        operation: &str,
+        expires_at: i64,
+    ) -> Self {
+        Self {
             origin: Arc::downgrade(origin),
             binding: Arc::downgrade(binding),
-            operation: lease.operation_id().into(),
-            expires_at: lease.expires_at(),
-        })
+            operation: operation.into(),
+            expires_at,
+        }
     }
 
     /// Fixtures use the same issued lease and physical reservation checks.
@@ -32,9 +46,17 @@ impl OfferWitness {
     pub fn for_test(
         origin: &Arc<NativeMediaOrigin>,
         binding: &Arc<WebRtcPhysicalBinding>,
-        lease: &NativeOfferLease,
+        lease: &connect_store::NativeOfferLease,
     ) -> Result<Self> {
-        Self::issue(origin, binding, lease)
+        if !origin.matches_original_offer(lease) {
+            return Err(Error::forbidden());
+        }
+        Ok(Self::seal(
+            origin,
+            binding,
+            lease.operation_id(),
+            lease.expires_at(),
+        ))
     }
 
     pub fn matches(
