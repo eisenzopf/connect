@@ -21,6 +21,7 @@ impl Service {
                 Some(connect_protocol::REQUIRED_SCOPE),
             )
             .await?;
+        let mut operation_guard = None;
         let execute = async {
             if self
                 .assurance_policy
@@ -43,7 +44,14 @@ impl Service {
                 return Err(Error::forbidden());
             }
             CanonicalHandler::new(self.clone())
-                .execute_command(&request, credential, None, None, Some(&binding))
+                .execute_command(
+                    &request,
+                    credential,
+                    None,
+                    None,
+                    Some(&binding),
+                    &mut operation_guard,
+                )
                 .await
         };
         let mut frames = match execute.await {
@@ -109,6 +117,12 @@ impl Service {
                     envelopes: vec![error.original().clone()],
                 },
             ));
+        }
+        if operation_guard
+            .as_ref()
+            .is_some_and(|guard| !guard.current())
+        {
+            return Err(Error::forbidden());
         }
         Ok((status, response))
     }
