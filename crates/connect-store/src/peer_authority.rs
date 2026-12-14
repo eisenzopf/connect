@@ -71,7 +71,7 @@ pub use connection_media::{
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};
 mod read_receipts;
-pub use connection_projection::PeerConnectionProjection;
+pub use connection_projection::{PeerConnectionProjection, PreparedOffer};
 mod session_projection;
 pub(crate) use read_receipts::scopes as read_receipt_scopes;
 pub use session_projection::PeerSessionProjection;
@@ -715,6 +715,16 @@ impl Store {
         proof: &PeerAuthorityGuard,
         credential: &str,
     ) -> Result<()> {
+        self.require_peer_binding(c, proof, credential).map(|_| ())
+    }
+    /// Use the credential that was rechecked under this proof. A caller
+    /// cannot change a write address by editing its public metadata view.
+    fn require_peer_binding(
+        &self,
+        c: &Connection,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+    ) -> Result<CredentialMetadata> {
         let owner = self.require_runtime_owner()?;
         if !Arc::ptr_eq(&owner, &proof._owner)
             || !proof.current()
@@ -730,11 +740,11 @@ impl Store {
             algorithm: request.algorithm.clone(),
             command: PeerCommand::Binding,
         };
-        let (_, _, scopes, _) = checked(self, c, &binding)?;
+        let (metadata, _, scopes, _) = checked(self, c, &binding)?;
         if !self.authority_covers(&proof._scopes, &scopes) {
             return Err(Error::forbidden());
         }
-        Ok(())
+        Ok(metadata)
     }
     pub(crate) fn require_peer_operation(
         &self,

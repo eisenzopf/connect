@@ -126,3 +126,39 @@ fn linked_offer_uses_original_actor_incarnation_and_complete_recipient_grant() {
         ));
     }
 }
+
+#[test]
+fn guest_offer_uses_the_signed_guests_own_preparation_keys_and_frozen_session_recipients() {
+    let f = Fixture::new();
+    let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    f.store.record_identity_durable_keys(&guest, 2, 7).unwrap();
+    let request = f.native_request_for(1, 600, "guest");
+    let mut proof = f.admit(&request);
+    let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+        panic!()
+    };
+    f.store
+        .prepare_connection_with_peer(&f.keys[1], intent.clone(), f.endpoints[1].clone(), &proof)
+        .unwrap();
+    assert!(f.store.project_offer_with_peer(&f.keys[0], &proof).is_err());
+    proof.metadata.durable_keys = Some((8, 9));
+    let accepted = f.store.project_offer_with_peer(&f.keys[1], &proof).unwrap();
+    assert_eq!(accepted.keys(), Some((2, 7)));
+    assert_eq!(accepted.intent(), intent);
+    assert_eq!(accepted.recipients().len(), 4);
+    assert!(accepted.recipients().windows(2).all(|p| p[0] < p[1]));
+    assert!(accepted.recipients().contains(&guest));
+    assert_eq!(accepted.view().session.actor.identity_id, guest);
+    assert_ne!(accepted.view().session.initiator_identity, guest);
+    assert_eq!(accepted.expires_at(), proof.expires_at());
+    let expected = accepted.digest().unwrap();
+    f.store
+        .accept_native_offer_with_peer(&f.keys[1], &proof)
+        .unwrap();
+    let (lease, _) = f
+        .store
+        .begin_native_offer_with_peer(&f.keys[1], &proof)
+        .unwrap()
+        .unwrap();
+    assert_eq!(lease.acceptance().unwrap().0, expected);
+}
