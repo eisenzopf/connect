@@ -47,6 +47,7 @@ fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
 
 mod epochs;
 mod issuer;
+mod publication;
 use issuer::original;
 
 #[tokio::test]
