@@ -104,6 +104,8 @@ pub(crate) struct Connection {
     /// The Session owner's published routes (RT-6 step 5). Media checks
     /// read it without the owner; an attachment it does not know is unfenced.
     pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
+    /// The exact live attachment installed by this physical activation.
+    owner_attachment: std::sync::OnceLock<(connect_session_runtime::SlotRef, u64)>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -1020,6 +1022,7 @@ impl Policy {
             binding: Published::new(None),
             preparation: Published::new(None),
             owner_view: Default::default(),
+            owner_attachment: Default::default(),
         });
         connection
             .prepare_snapshot_route(&self.store, None)
@@ -1070,6 +1073,11 @@ impl Policy {
                     tracing::warn!(target: "connect_service::session_runtime",
                         "Session authorization projection unavailable");
                 }
+                if let Ok(Some(generation)) =
+                    owner.read(slot, |s| s.attachment(&id).map(|a| a.generation))
+                {
+                    let _ = connection.owner_attachment.set((slot, generation));
+                }
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
@@ -1082,6 +1090,35 @@ impl Policy {
                 tracing::debug!(target: "connect_service::session_runtime", ?error,
                     "Attachment projection refused");
             }
+        }
+    }
+    /// Called after the sealed public observation commits, never for a
+    /// private preparation. A late callback cannot join a replacement slot.
+    pub(crate) fn project_public_flow(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let origin = &connection.origin;
+        let (Some(&(slot, generation)), Ok(id), Ok(participant)) = (
+            connection.owner_attachment.get(),
+            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+            connect_session_runtime::ParticipantId::new(origin.participant_id()),
+        ) else {
+            return;
+        };
+        if !matches!(
+            owner.turn(slot, |s| {
+                let result = if s.conversation() == Some(origin.conversation_id()) {
+                    s.public_flow(&id, &participant, origin.membership_epoch(), generation)
+                        .is_ok()
+                } else {
+                    false
+                };
+                (result, vec![])
+            }),
+            Ok(true)
+        ) {
+            tracing::debug!(target:"connect_service::session_runtime","Stale public readiness projection refused");
         }
     }
     fn project_detach(&self, connection: &Connection) {

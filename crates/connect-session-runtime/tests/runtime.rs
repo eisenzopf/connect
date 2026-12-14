@@ -1100,3 +1100,38 @@ fn a_definite_no_cut_restores_the_original_timer_even_if_it_elapsed_while_pendin
         Some(MovePhase::Expired)
     );
 }
+
+#[test]
+fn an_issued_cut_holds_only_an_existing_appearance_until_settlement_or_expiry() {
+    for (observed, outcome, time) in [
+        (true, CutOutcome::Published, 50),
+        (true, CutOutcome::Unpublished, 51),
+        (true, CutOutcome::Uncertain, 1000),
+        (false, CutOutcome::Published, 50),
+    ] {
+        let mut s = two_party();
+        let old = c("laptop");
+        let participant = p("alice");
+        if observed {
+            let g = s.attachment(&old).unwrap().generation;
+            assert!(s.public_flow(&old, &participant, 1, g).unwrap());
+        }
+        prepared(&mut s, replace("public", None));
+        let plan = s.begin_cut(&o("public"), 10).unwrap();
+        s.detach(&old);
+        assert_eq!(s.public_devices(&participant), 0);
+        assert_eq!(s.has_public_appearance(&participant), observed);
+        let mut stale = plan.attempt.clone();
+        stale.sequence += 1;
+        assert_eq!(
+            s.complete_cut(&stale, CutOutcome::Unpublished, 1010),
+            Err(MoveError::StaleAttempt)
+        );
+        assert_eq!(s.has_public_appearance(&participant), observed);
+        s.complete_cut(&plan.attempt, outcome, time).unwrap();
+        let follows = observed && outcome == CutOutcome::Published;
+        assert_eq!(s.has_public_appearance(&participant), follows);
+        assert_eq!(s.public_devices(&participant), usize::from(follows));
+        assert_eq!(s.public_participants(), usize::from(follows));
+    }
+}

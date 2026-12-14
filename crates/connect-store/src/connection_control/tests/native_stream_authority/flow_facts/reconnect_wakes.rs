@@ -54,6 +54,15 @@ fn expired_grace_waits_only_for_a_current_negotiation_and_restart_cannot_reuse_i
     assert!(
         matches!(f.store.reconnect_turn(sid).unwrap(),Reconnect::At{millis,claim:true} if millis>chrono::Utc::now().timestamp_millis())
     );
+    // Another fresh offer cannot use the old negotiation's authority.
+    let c = f.store.connection().unwrap();
+    assert_eq!(
+        crate::session_reconnect::permit_offer(&c, &f.store, sid)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    drop(c);
     f.store.runtime_epoch = "controlled-new-runtime".into();
     assert!(f
         .store

@@ -267,6 +267,12 @@ impl Policy {
                     "storage-unavailable" | "authority-busy" => DispatchError::StorageUnavailable,
                     _ => DispatchError::Authority,
                 }})?;
+            if view.private_consultation.is_none()
+                && !view.handoff_preparation
+                && !view.publication_suspended
+            {
+                runtime.media.project_public_flow(&self.entry);
+            }
         }
         let owner = self
             .entry

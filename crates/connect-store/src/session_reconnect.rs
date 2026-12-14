@@ -2,6 +2,7 @@
 //! drives the boundary; only current permitted native negotiations extend it.
 use crate::cached_sql::CachedSql as _;
 use crate::Store;
+mod chart;
 mod wake;
 use connect_protocol::{
     connection_control::OfferIntent,
@@ -103,9 +104,10 @@ pub(crate) fn permit_offer(c: &Connection, store: &Store, sid: &str) -> Result<(
         .optional()
         .map_err(|_| Error::storage())?
         .flatten();
-    if deadline.is_some_and(|d| d <= chrono::Utc::now().timestamp_millis())
+    // Existing operation replays are resolved by their original before this
+    // fresh-admission gate. A pending negotiation cannot admit another one.
+    if deadline.is_some_and(|d| !chart::in_time(chrono::Utc::now().timestamp_millis(), d))
         && !connected_now(c, store, sid)?
-        && !permitted_negotiation(c, store, sid)?
     {
         return Err(Error::new(
             "conflict",
@@ -174,6 +176,10 @@ impl Store {
         })
     }
     pub fn reconcile_session_reconnect(&self, cid: &str, sid: &str) -> Result<bool> {
+        self.reconcile_loss(cid, sid, None)
+    }
+
+    fn reconcile_loss(&self, cid: &str, sid: &str, from_wake: Option<Option<i64>>) -> Result<bool> {
         self.require_runtime_owner()?;
         // Do not queue an authority writer while an initial media admission
         // still owns its read interval. Only eligible observed readiness needs
@@ -231,7 +237,11 @@ impl Store {
                     |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
-            if deadline <= now && !permitted_negotiation(&tx, self, sid)? {
+            let pending = permitted_negotiation(&tx, self, sid)?;
+            // A direct reconciliation discovers its own timer in this
+            // transaction. A scheduled turn must still name the loss it saw.
+            let candidate = from_wake.unwrap_or(Some(deadline));
+            if chart::expiry(sid, &view.id, candidate, deadline, now, pending)? {
                 // No caller correlation is inherited by this server observation.
                 let context: bool = tx
                     .query_row_cached("SELECT EXISTS(SELECT 1 FROM journal_context)", [], |r| {

@@ -671,6 +671,7 @@ impl super::Policy {
             binding: super::Published::new(Some(binding)),
             preparation: Default::default(),
             owner_view: Default::default(),
+            owner_attachment: Default::default(),
         });
         entry
             .prepare_snapshot_route(&self.store, None)

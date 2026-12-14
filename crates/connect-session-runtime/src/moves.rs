@@ -250,6 +250,9 @@ pub(crate) struct Move {
     /// A followed Store publication may have projected its revision before
     /// the physical acknowledgement reaches this Session.
     pub(crate) projected_cut: bool,
+    /// A previously public incumbent detached while this exact attempt was
+    /// being published. It can preserve appearance only to the original deadline.
+    pub(crate) public_claim: Option<u64>,
     /// Withdrawals that arrived while the cut was in flight. They are applied
     /// in the same turn that learns the publication outcome.
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,
