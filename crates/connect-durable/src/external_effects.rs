@@ -116,6 +116,7 @@ impl Tx<'_> {
             op: operation.op,
             revision: operation.revision,
             epoch: operation.epoch,
+            writer: operation.writer,
             operation_id: operation.operation_id.clone(),
             committing: operation.committing,
             accepted_at: operation.accepted_at,
@@ -132,7 +133,7 @@ impl Tx<'_> {
         effect: EffectIntent<'_>,
     ) -> Result<EffectKey> {
         check::optional_id(effect.provider_ref, "provider_ref")?;
-        if operation.epoch != self.epoch {
+        if operation.epoch != self.epoch || operation.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
         let key = self.keys.effect + 1;

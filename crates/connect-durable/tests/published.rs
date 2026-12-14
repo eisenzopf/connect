@@ -19,6 +19,7 @@ async fn publish(d: &Durable, fx: Fixture, key: i64, sid: &str, rev: u64, succes
                 connection_id: Some("old".into()),
                 expected_revision: Some(rev),
                 authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                    transport: Some(ReplacementTransport::Native),
                     actor_participant_id: "author".into(),
                     actor_epoch: 1,
                     initiator_identity: "owner".into(),
@@ -76,7 +77,7 @@ async fn publication_history_is_bounded_ordered_and_specific_to_the_journal_key_
     // A v6 installation already has the full original source and result.
     reader
         .execute_batch(
-            "DROP INDEX durable_operations_published; ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version>=7;",
+            "DROP INDEX durable_operations_published; ALTER TABLE durable_operations DROP COLUMN replacement_transport; ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version>=7;",
         )
         .expect("v6");
     assert!(

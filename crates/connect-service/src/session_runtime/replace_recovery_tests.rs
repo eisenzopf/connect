@@ -56,6 +56,7 @@ fn now_ms() -> u64 {
 fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
     // The row-only fixture has no Store journal or membership database.
     let scope = durable::ReplacementAuthority {
+        transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "participant-idn".into(),
         actor_epoch: 1,
         initiator_identity: "idn".into(),

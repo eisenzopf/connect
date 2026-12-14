@@ -12,6 +12,8 @@ use connect_protocol::{
     Operation, Outcome,
 };
 use serde_json::json;
+#[path = "history/adapter_tests.rs"]
+mod adapters;
 
 fn session(world: &TestStore, peer: &str) -> String {
     let Outcome::Session(s) = world
@@ -161,6 +163,7 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
     assert_eq!(revision(&world), before + 1);
     let row = test_stored(&d, &runtime, "move");
     let cid = world.conversation.clone();
+    adapters::verify(&row, &a.record_id, &cid, &sid, &body);
     assert!(decode(&row, "foreign", &cid, &sid).is_err());
     assert!(decode(&row, &a.record_id, &cid, "other").is_err());
     for (field, value) in [

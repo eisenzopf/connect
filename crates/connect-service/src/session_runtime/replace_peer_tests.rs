@@ -7,6 +7,7 @@ async fn operation_scope_survives_eviction_but_target_admission_ends_on_cancel()
     let mut request = scoped("bound");
     request.named.connection_id = Some("conn-laptop".into());
     request.authority = Some(ReplacementAuthority {
+        transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "alice".into(),
         actor_epoch: 1,
         initiator_identity: "idn-alice".into(),
@@ -98,6 +99,7 @@ fn with_command(
     request.digest = digest(&command).unwrap();
     request.named = Named::of(&command);
     request.authority = Some(ReplacementAuthority {
+        transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "alice".into(),
         actor_epoch: 1,
         initiator_identity: "idn-alice".into(),

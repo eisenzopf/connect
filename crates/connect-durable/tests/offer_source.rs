@@ -109,6 +109,7 @@ async fn partial_or_mistyped_offer_subjects_are_never_an_authorization() {
     let sql = Connection::open(&path).unwrap();
     for (damage, restore) in [
         ("command=2", "command=1"),
+        ("replacement_transport=2", "replacement_transport=NULL"),
         ("retained_identity='other'", "retained_identity=NULL"),
         (
             "candidate_connection_id='target'",

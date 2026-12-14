@@ -1,0 +1,129 @@
+//! The historical result can only describe the adapter selected before
+//! admission. It never supplies a live media grant or a private nonce.
+use super::*;
+use connect_protocol::{webrtc_public_video_bridge as bridge, webrtc_public_video_phase as video};
+use durable::ReplacementTransport::{Native, Telephone, Webrtc};
+use serde_json::Value;
+
+pub(super) fn verify(
+    row: &durable::OperationRecord,
+    record: &str,
+    cid: &str,
+    sid: &str,
+    body: &Value,
+) {
+    let mut changed = row.clone();
+    let mut proof = body.clone();
+    proof["native_activation"]["audience"] =
+        json!({"scope":"unsupported","reason":"non-native-adapter"});
+    let read = |row: &durable::OperationRecord, body: &Value| {
+        let mut sample = row.clone();
+        sample.outcome = Some(serde_json::to_vec(body).unwrap());
+        decode(&sample, record, cid, sid)
+    };
+    assert!(
+        read(row, &proof).is_err(),
+        "a native cut must carry real cursors"
+    );
+    scope(&mut changed).transport = None;
+    assert!(
+        read(&changed, &proof).is_err(),
+        "old rows cannot assume a non-native adapter"
+    );
+    scope(&mut changed).transport = Some(Telephone);
+    assert!(
+        read(&changed, &proof).is_err(),
+        "no telephone candidate reuse"
+    );
+    scope(&mut changed).candidate_connection_id = None;
+    for transport in [Telephone, Webrtc] {
+        scope(&mut changed).transport = Some(transport);
+        let history = read(&changed, &proof).unwrap();
+        assert!(history.current_identity.is_none());
+        assert_eq!(history.target.stream_revision, Some(4));
+        assert!(
+            read(&changed, body).is_err(),
+            "native cursor on a non-native replacement"
+        );
+    }
+    scope(&mut changed).video = Some(Arc::new(durable::VideoReservation {
+        reservation_id: "reservation".into(),
+        nonce: "nonce".into(),
+        previous_publication: "camera".into(),
+        previous_receiver: "ear".into(),
+        preview_stream_id: "preview".into(),
+        public_stream_id: "public".into(),
+        precut_bridge: false,
+    }));
+    assert!(read(&changed, &proof).is_err(), "no active B observation");
+    let physical = "1".repeat(32);
+    let binding = json!({"stream_id":"public","preview_stream_id":"preview","mid":"2",
+        "stream_generation":1,"physical_writer_incarnation":physical,"connection_generation":1,
+        "primary_ssrc":809,"payload_type":96,"clock_rate_hz":90000,"codec":"vp8"});
+    let release = json!({
+        "profile":connect_protocol::replacement_receiver_video_release::PROFILE,
+        "operation_record_id":record,"operation_id":"move","reservation_id":"reservation",
+        "source_connection_id":"old","target_connection_id":"conn-target","target_generation":2,
+        "stream_id":"public","stream_generation":1,"connection_generation":1,"source_cut_id":"cut",
+        "original_frame":{"realm":"2".repeat(32),"last_old_ordinal":"77","ordinal":"80"},
+        "floor":{"carrier":"webrtc-rtp","physical_writer_incarnation":physical,"primary_ssrc":809,
+            "first_public_rtp_timestamp":159300}
+    });
+    proof["webrtc_public_video_phase"] = json!({
+        "profile":video::PROFILE,"phase":"activated","operation_record_id":record,"operation_id":"move",
+        "target_connection_id":"conn-target","target_generation":2,"reservation_id":"reservation",
+        "binding":binding,"source_cut_id":"cut","receiver_video_release":release,
+        "public_readiness":{"nonce":"post-cut","decoder_startup":video::DECODER_STARTUP}
+    });
+    assert!(read(&changed, &proof).is_ok(), "original public B");
+    for (path, wrong) in [
+        ("/binding/primary_ssrc", json!(810)),
+        ("/source_cut_id", json!("other")),
+        (
+            "/receiver_video_release/source_connection_id",
+            json!("other"),
+        ),
+        (
+            "/receiver_video_release/operation_record_id",
+            json!("other"),
+        ),
+        (
+            "/receiver_video_release/original_frame/ordinal",
+            json!("77"),
+        ),
+        ("/receiver_video_release/stream_id", json!("preview")),
+    ] {
+        let mut altered = proof.clone();
+        *altered["webrtc_public_video_phase"]
+            .pointer_mut(path)
+            .unwrap() = wrong;
+        assert!(read(&changed, &altered).is_err(), "{path}");
+    }
+    Arc::make_mut(scope(&mut changed).video.as_mut().unwrap()).precut_bridge = true;
+    assert!(read(&changed, &proof).is_err());
+    proof["webrtc_public_video_bridge"] = json!({
+        "opt_in":{"profile":bridge::PROFILE,"carrier":"webrtc-rtp","presentation":"exclusive-public",
+            "feed":"public-programme-private-decode"},
+        "feeding":{"profile":bridge::PROFILE,"phase":"feeding","reservation_id":"reservation",
+            "operation_record_id":record,"operation_id":"move","target_connection_id":"conn-target",
+            "target_generation":2,"binding":binding,
+            "bridge_readiness":{"nonce":"precut","expires_at":1234,"decoder_startup":bridge::DECODER_STARTUP}},
+        "decoded_ready":{"profile":bridge::READY_PROFILE,"operation_record_id":record,
+            "bridge_readiness":{"reservation_id":"reservation","nonce":"precut","binding":binding,
+            "decoded_rtp_timestamp":97200,"decoded_frames":1,"decoder_startup":bridge::DECODER_STARTUP}}
+    });
+    assert!(read(&changed, &proof).is_ok(), "verified A and B history");
+    proof["webrtc_public_video_bridge"]["decoded_ready"]["bridge_readiness"]["nonce"] =
+        json!("foreign");
+    assert!(read(&changed, &proof).is_err());
+    scope(&mut changed).transport = Some(Native);
+    assert!(read(&changed, &proof).is_err());
+}
+
+fn scope(row: &mut durable::OperationRecord) -> &mut durable::ReplacementAuthority {
+    let source = Arc::make_mut(row.source.as_mut().unwrap());
+    let Some(durable::OperationAuthority::Replacement(a)) = source.authority.as_mut() else {
+        panic!()
+    };
+    a
+}

@@ -74,7 +74,7 @@ impl NativeMove {
             endpoint,
             provisional,
         } = runtime.replacement_destination(&request.intent)?;
-        let authority = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
+        let authority = submit.authority.as_mut().ok_or_else(Error::forbidden)?;
         let actor = &credential.actor;
         if endpoint.tenant != credential.tenant_id
             || endpoint.identity != actor.identity_id
@@ -86,15 +86,13 @@ impl NativeMove {
         {
             return Err(Error::forbidden());
         }
-        if !matches!(
-            endpoint.transport,
-            EndpointTransport::Quic
-                | EndpointTransport::Webtransport
-                | EndpointTransport::Webrtc
-                | EndpointTransport::Telephone
-        ) {
-            return Ok(());
-        }
+        use connect_durable::ReplacementTransport;
+        authority.transport = Some(match endpoint.transport {
+            EndpointTransport::Quic | EndpointTransport::Webtransport => ReplacementTransport::Native,
+            EndpointTransport::Webrtc => ReplacementTransport::Webrtc,
+            EndpointTransport::Telephone => ReplacementTransport::Telephone,
+            _ => return Err(Error::forbidden()),
+        });
         let get = |id: &connect_session_runtime::ConnectionId| {
             runtime
                 .media

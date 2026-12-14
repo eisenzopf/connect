@@ -110,6 +110,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
         connection_id: Some("conn".into()),
         expected_revision: Some(25),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            transport: Some(ReplacementTransport::Native),
             actor_participant_id: "part-owner".into(),
             actor_epoch: 5,
             initiator_identity: "initiator".into(),
@@ -312,6 +313,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
         connection_id: Some("source".into()),
         expected_revision: Some(7),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            transport: Some(ReplacementTransport::Native),
             actor_participant_id: "participant".into(),
             actor_epoch: 4,
             initiator_identity: "initiator".into(),
@@ -430,7 +432,7 @@ fn recovery_reads_the_ordered_open_index_without_a_temporary_sort() {
     let c = Connection::open(&path).expect("open index fixture");
     let mut plan = c.prepare(
         "EXPLAIN QUERY PLAN SELECT * FROM durable_operations o INDEXED BY durable_operations_open
-         WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k",
+         WHERE o.state=6 OR o.state<=2 ORDER BY o.op_k",
     ).expect("explain recovery query");
     let details = plan
         .query_map([], |row| row.get::<_, String>(3))

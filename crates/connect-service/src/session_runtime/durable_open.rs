@@ -363,6 +363,7 @@ impl TestStore {
             .find(|p| p.identity_id != self.owner)
             .unwrap();
         durable::ReplacementAuthority {
+            transport: Some(connect_durable::ReplacementTransport::Native),
             actor_participant_id: actor.participant_id.clone(),
             actor_epoch: actor.membership_epoch,
             initiator_identity: self.owner.clone(),

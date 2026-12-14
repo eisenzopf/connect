@@ -165,6 +165,10 @@ pub(crate) struct Keys {
     pub principal: i64,
     pub invitation: i64,
     pub op: i64,
+    /// The purge ledger may name a key above the last physical row.
+    pub operation_tail_removed: bool,
+    /// Private handles may cross thread boundaries, never writer instances.
+    pub writer: u64,
     pub effect: i64,
     pub seq: i64,
     /// Highest reserved block per [`KeyKind`] (index `code - 1`).

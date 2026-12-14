@@ -120,7 +120,7 @@ pub use call_records::{AnsweredCall, CallAnswered, CallRecord};
 pub use check::MAX_KEY_BYTES;
 pub use codes::{
     Capacity, CapacityKind, Command, Direction, EffectState, EndReason, EventKind, FailureCode,
-    InvitationState, KeyKind, OperationState, Provider, ResourceKind, Role, SourceKind, CAPACITY,
+    InvitationState, KeyKind, OperationState, Provider, ReplacementTransport, ResourceKind, Role, SourceKind, CAPACITY,
 };
 pub use external_effects::{idempotency_key, EffectIntent, EffectRecord, Settlement};
 pub use ids::IdCodec;

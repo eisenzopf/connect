@@ -77,107 +77,15 @@ pub(crate) fn has_replacements(connection: &Connection) -> Result<bool> {
         .map_err(storage)
 }
 
-// Terminal writes already know the state, code and time. Return only
-// the values the caller does not have, including the immutable subjects.
-const CORE: &str = "tenant_k,command,digest,session_k,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,accepted_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,video_reservation";
-const KEY: &str = "owner_k,operation_id";
-const STATUS: &str = "state,code,finished_at";
+#[path = "operation_rows.rs"]
+mod rows;
+use rows::{
+    keyed_outcome, next_revision, terminal_record, with_outcome, ADMISSION, CORE, KEY, STATUS,
+};
+
 // A terminal row's update time is its finish. An open row has no
 // result. Fetch only the one value relevant to the current state.
 const OUTCOME: &str = "CASE WHEN finished_at IS NOT NULL THEN (SELECT outcome FROM durable_operation_outcomes x WHERE x.op_k=o.op_k) ELSE committing_at END";
-
-fn record(
-    r: &Row<'_>,
-    key: (i64, Vec<u8>),
-    at: (OpKey, u64),
-    state: OperationState,
-    code: Option<FailureCode>,
-    finished_at: Option<i64>,
-    committing_at: Option<i64>,
-) -> rusqlite::Result<OperationRecord> {
-    let accepted_at: i64 = r.get(7)?;
-    let command = r.get(1)?;
-    let (op, revision) = at;
-    let accepted_revision: u64 = r.get(13)?;
-    if !(1..=revision).contains(&accepted_revision) || Status::from_stored(state, code).is_err() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let updated_at = finished_at
-        .or(committing_at)
-        .unwrap_or(accepted_at)
-        .max(accepted_at);
-    Ok(OperationRecord {
-        op,
-        owner: PrincipalKey {
-            key: key.0,
-            tenant: r.get(0)?,
-        },
-        operation_id: key.1,
-        command,
-        digest: r.get(2)?,
-        session: r.get::<_, Option<i64>>(3)?.map(SessionKey),
-        revision,
-        owner_epoch: r.get(4)?,
-        terminal_reserve: r.get(5)?,
-        expires_at: r.get(6)?,
-        accepted_at,
-        journal: r.get(8)?,
-        source: OperationSource::from_row(r, command)?.map(std::sync::Arc::new),
-        accepted_revision,
-        state,
-        code,
-        finished_at,
-        updated_at,
-        outcome: None,
-    })
-}
-
-fn terminal_record(
-    row: &Row<'_>,
-    op: OpKey,
-    prior: u64,
-    state: OperationState,
-    code: Option<FailureCode>,
-    finished_at: i64,
-) -> rusqlite::Result<OperationRecord> {
-    // The conditional update pins both the operation and its previous
-    // revision. Return neither redundant column in the terminal write.
-    if prior >= i64::MAX as u64 {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    record(
-        row,
-        (row.get(21)?, row.get(22)?),
-        (op, prior + 1),
-        state,
-        code,
-        Some(finished_at),
-        None,
-    )
-}
-
-fn with_outcome(r: &Row<'_>, key: (i64, Vec<u8>)) -> rusqlite::Result<OperationRecord> {
-    let finished_at: Option<i64> = r.get(25)?;
-    let (committing_at, outcome) = match finished_at {
-        None => (r.get(26)?, None),
-        Some(_) => (None, r.get(26)?),
-    };
-    let mut found = record(
-        r,
-        key,
-        (OpKey(r.get(21)?), r.get(22)?),
-        r.get(23)?,
-        r.get(24)?,
-        finished_at,
-        committing_at,
-    )?;
-    found.outcome = outcome;
-    Ok(found)
-}
-
-fn keyed_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
-    with_outcome(r, (r.get(27)?, r.get(28)?))
-}
 
 /// Visit the completed replacement receipts for one authorized Session
 /// in an existing snapshot transaction. Only the operation writer knows
@@ -196,7 +104,7 @@ pub fn visit_published_replacements_in(
     }
     let mut statement = c
         .prepare_cached(&format!(
-            "SELECT {CORE},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o
+            "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o
          INDEXED BY durable_operations_published
          WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2
          ORDER BY expected_revision"
@@ -230,7 +138,7 @@ pub fn visit_published_replacements_in(
 // equality here and avoids two redundant NULL branches on every replay.
 fn read(c: &Connection, owner: i64, operation_id: &[u8]) -> Result<Option<OperationRecord>> {
     c.prepare_cached(&format!(
-        "SELECT {CORE},op_k,revision,{STATUS},{OUTCOME} FROM durable_operations o WHERE o.owner_k IS ?1 AND o.operation_id IS ?2"
+        "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME} FROM durable_operations o WHERE o.owner_k IS ?1 AND o.operation_id IS ?2"
     ))
     .map_err(storage)?
     .query_row(params![owner, operation_id], |row|with_outcome(row,(owner,operation_id.to_vec())))
@@ -240,7 +148,7 @@ fn read(c: &Connection, owner: i64, operation_id: &[u8]) -> Result<Option<Operat
 
 pub(crate) fn read_by_key(c: &Connection, op: i64) -> Result<Option<OperationRecord>> {
     c.prepare_cached(&format!(
-        "SELECT {CORE},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o WHERE o.op_k=?1"
+        "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o WHERE o.op_k=?1"
     ))
     .map_err(storage)?
     .query_row([op], keyed_outcome)
@@ -249,6 +157,11 @@ pub(crate) fn read_by_key(c: &Connection, op: i64) -> Result<Option<OperationRec
 }
 
 pub(crate) fn seed(c: &Connection, keys: &mut Keys, tally: &mut Tally) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITER: AtomicU64 = AtomicU64::new(1);
+    keys.writer = WRITER
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| Error::Storage)?;
     let max: i64 = c
         .query_row("SELECT max(op_k) FROM durable_operations", [], |r| {
             r.get::<_, Option<i64>>(0)
@@ -265,6 +178,7 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys, tally: &mut Tally) -> Result
         .map_err(storage)?;
     let (high, purged) = ledger.unwrap_or((0, 0));
     keys.op = max.max(high);
+    keys.operation_tail_removed = high > max;
     tally.purged_total = purged;
     Ok(())
 }
@@ -280,6 +194,20 @@ fn check_reserve(command: Command, reserve: Option<u16>) -> Result<()> {
         )),
         (_, None) => Ok(()),
     }
+}
+
+macro_rules! append {
+    ($column:literal,$value:literal) => {
+        concat!(
+            "INSERT INTO durable_operations(tenant_k,owner_k,operation_id,command,digest,session_k,",
+            "state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,",
+            "conversation_id,session_id,connection_id,expected_revision,actor_participant_id,actor_epoch,",
+            "initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,",
+            "video_reservation,replacement_transport",$column,") ",
+            "VALUES(?1,?2,?3,?4,?5,?6,1,1,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23",
+            $value, ") ON CONFLICT(operation_id,owner_k) DO NOTHING"
+        )
+    };
 }
 
 impl Tx<'_> {
@@ -323,6 +251,12 @@ impl Tx<'_> {
             .unwrap_or_default();
         let subjects = source.and_then(OperationSource::subjects);
         let authority = source.and_then(OperationSource::replacement);
+        let transport = authority
+            .map(|a| {
+                a.transport
+                    .ok_or(Error::Invalid("missing replacement transport"))
+            })
+            .transpose()?;
         let video = authority
             .and_then(|a| a.video.as_deref())
             .map(crate::VideoReservation::encode)
@@ -346,38 +280,53 @@ impl Tx<'_> {
             return Err(Error::Invalid("journal conversation key"));
         }
         let now = now_ms();
-        let op = self.keys.op + 1;
+        let op = self.keys.op.checked_add(1).ok_or(Error::Storage)?;
+        // Ordinary appends let SQLite fill its integer primary key and
+        // verify it below. If a purge removed the tail, pin the next key
+        // explicitly until that gap has been crossed by a committed insert.
+        let explicit = self.keys.operation_tail_removed;
+        let values = params![
+            intent.owner.tenant,
+            intent.owner.key,
+            intent.operation_id,
+            intent.command,
+            &intent.digest[..],
+            intent.session.map(|s| s.0),
+            self.epoch,
+            intent.terminal_reserve,
+            intent.expires_at,
+            now,
+            intent.journal,
+            source.map(|s| s.conversation_id.as_str()),
+            source.map(|s| s.session_id.as_str()),
+            source.and_then(|s| s.connection_id.as_deref()),
+            source.and_then(|s| s.expected_revision),
+            subjects.map(|s| s.0),
+            subjects.map(|s| s.1),
+            subjects.map(|s| s.2),
+            authority.map(|a| a.retained_identity.as_str()),
+            authority.map(|a| a.retained_connection_id.as_str()),
+            authority.and_then(|a| a.candidate_connection_id.as_deref()),
+            video.as_deref(),
+            transport,
+            op,
+        ];
+        let (sql, args) = if explicit {
+            (append!(",op_k", ",?24"), values)
+        } else {
+            (append!("", ""), &values[..values.len() - 1])
+        };
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,actor_participant_id,actor_epoch,initiator_identity,retained_identity,retained_connection_id,candidate_connection_id,video_reservation) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached(sql)
             .map_err(storage)?
-            .execute(params![
-                op,
-                intent.owner.tenant,
-                intent.owner.key,
-                intent.operation_id,
-                intent.command,
-                &intent.digest[..],
-                intent.session.map(|s| s.0),
-                self.epoch,
-                intent.terminal_reserve,
-                intent.expires_at,
-                now,
-                intent.journal,
-                source.map(|s| s.conversation_id.as_str()),
-                source.map(|s| s.session_id.as_str()),
-                source.and_then(|s| s.connection_id.as_deref()),
-                source.and_then(|s| s.expected_revision),
-                subjects.map(|s|s.0),
-                subjects.map(|s|s.1),
-                subjects.map(|s|s.2),
-                authority.map(|a| a.retained_identity.as_str()),
-                authority.map(|a| a.retained_connection_id.as_str()),
-                authority.and_then(|a| a.candidate_connection_id.as_deref()),
-                video.as_deref(),
-            ])
+            .execute(args)
             .map_err(storage)?;
         if inserted == 1 {
+            if self.sql.last_insert_rowid() != op {
+                return self.poison(Error::Storage);
+            }
+            self.keys.operation_tail_removed = false;
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
             self.bytes += 80 + intent.operation_id.len() + source_bytes;
@@ -385,6 +334,7 @@ impl Tx<'_> {
                 op,
                 revision: 1,
                 epoch: self.epoch,
+                writer: self.keys.writer,
                 operation_id: intent.operation_id.to_vec(),
                 committing: false,
                 accepted_at: now,
@@ -420,6 +370,7 @@ impl Tx<'_> {
             op: existing.op.0,
             revision,
             epoch: self.epoch,
+            writer: self.keys.writer,
             operation_id: existing.operation_id,
             committing: false,
             accepted_at: now,
@@ -452,22 +403,27 @@ impl Tx<'_> {
         if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));
         }
-        if accepted.epoch != self.epoch {
+        if accepted.epoch != self.epoch || accepted.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
         }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let finished_at = now_ms();
-        let mut finished = self
+        let result = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 RETURNING {CORE},{KEY}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=?6 WHERE op_k=?1 AND revision=?2 RETURNING {CORE},{KEY}"))
             .map_err(storage)?
             .query_row(
-                params![accepted.op, check::to_i64(accepted.revision, "revision")?, state, code, finished_at],
-                |row| terminal_record(row,accepted.op(),accepted.revision,state,code,finished_at),
+                params![accepted.op, check::to_i64(accepted.revision, "revision")?, state, code, finished_at, next_revision(accepted.revision)?],
+                |row| terminal_record(row,Some(accepted),accepted.op(),accepted.revision,state,code,finished_at),
             )
-            .optional()
-            .map_err(storage)?
-            .ok_or(Error::Conflict("operation attempt is no longer open"))?;
+            .optional();
+        let mut finished = match result {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(Error::Conflict("operation attempt is no longer open")),
+            // A malformed row or a leaked rolled-back handle can fail
+            // after the conditional UPDATE. No caller may commit that job.
+            Err(error) => return self.poison(storage(error)),
+        };
         self.bytes += 24;
         self.store_outcome(accepted.op, payload)?;
         finished.outcome = payload.map(<[u8]>::to_vec);
@@ -495,13 +451,16 @@ impl Tx<'_> {
             _ => return Err(Error::Invalid("close-out does not apply to that state")),
         };
         let finished_at = now_ms();
+        // from is a closed Rust enum checked above; these are the only
+        // two valid predecessor codes. Reuse SQLite's typed state constants.
+        let predecessor = from.code();
         let closed = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?4,code=?5,finished_at=?6,revision=revision+1 WHERE op_k=?1 AND state=?2 AND revision=?3 RETURNING {CORE},{KEY}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=?6 WHERE op_k=?1 AND state={predecessor} AND revision=?2 RETURNING {CORE},{KEY},{ADMISSION}"))
             .map_err(storage)?
             .query_row(
-                params![op.0, from, check::to_i64(from_revision, "revision")?, state, code, finished_at],
-                |row| terminal_record(row,op,from_revision,state,code,finished_at),
+                params![op.0, check::to_i64(from_revision, "revision")?, state, code, finished_at, next_revision(from_revision)?],
+                |row| terminal_record(row,None,op,from_revision,state,code,finished_at),
             )
             .optional()
             .map_err(storage)?
@@ -524,11 +483,11 @@ impl Tx<'_> {
         let finished_at = now_ms();
         let mut settled = self
             .sql
-            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=revision+1 WHERE op_k=?1 AND revision=?2 AND state=6 RETURNING {CORE},{KEY}"))
+            .prepare_cached(&format!("UPDATE durable_operations SET state=?3,code=?4,finished_at=?5,revision=?6 WHERE op_k=?1 AND revision=?2 AND state=6 RETURNING {CORE},{KEY},{ADMISSION}"))
             .map_err(storage)?
             .query_row(
-                params![op.0, check::to_i64(from_revision, "revision")?, state, code, finished_at],
-                |row| terminal_record(row,op,from_revision,state,code,finished_at),
+                params![op.0, check::to_i64(from_revision, "revision")?, state, code, finished_at, next_revision(from_revision)?],
+                |row| terminal_record(row,None,op,from_revision,state,code,finished_at),
             )
             .optional()
             .map_err(storage)?
@@ -549,7 +508,7 @@ pub(crate) const COMMITTING: &str = "EXISTS (SELECT 1 FROM durable_operations WH
 /// attempt. Keeps this table's SQL in this module. The handle follows the
 /// revision it wrote.
 pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Result<()> {
-    if accepted.epoch != tx.epoch {
+    if accepted.epoch != tx.epoch || accepted.writer != tx.keys.writer {
         return Err(Error::Conflict("operation attempt is no longer open"));
     }
     let changed = tx
@@ -599,6 +558,9 @@ pub(crate) fn purge_batch(
         .map_err(storage)?
         .execute(params![low, high])
         .map_err(storage)?;
+    // If this batch could have removed the last key, the next append
+    // supplies it explicitly. No read is needed to distinguish a hole.
+    tx.keys.operation_tail_removed |= high >= tx.keys.op;
     let total = tx.tally.purged_total + removed;
     tx.sql
         .prepare_cached("INSERT INTO durable_operation_purges(ledger,high_op_k,purged_total,purged_at) VALUES(1,?1,?2,?3) ON CONFLICT(ledger) DO UPDATE SET high_op_k=excluded.high_op_k,purged_total=excluded.purged_total,purged_at=excluded.purged_at")
@@ -727,7 +689,7 @@ impl Reads<'_> {
     /// owner epoch included. Reads only the partial index.
     pub fn unfinished_operations(&self) -> Result<Vec<OperationRecord>> {
         self.sql
-            .prepare_cached(&format!("SELECT {CORE},op_k,revision,{STATUS},CASE WHEN finished_at IS NULL THEN committing_at END,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state<=2 OR o.state=6 ORDER BY o.op_k"))
+            .prepare_cached(&format!("SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},CASE WHEN finished_at IS NULL THEN committing_at END,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state=6 OR o.state<=2 ORDER BY o.op_k"))
             .map_err(storage)?
             .query_map([], keyed_outcome)
             .map_err(storage)?

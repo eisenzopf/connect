@@ -202,6 +202,15 @@ impl Command {
 }
 
 codes! {
+    /// Original server-selected delivery class. Never a live media grant.
+    ReplacementTransport {
+        Native = 1,
+        Webrtc = 2,
+        Telephone = 3,
+    }
+}
+
+codes! {
     OperationState {
         Accepted = 1,
         /// An external attempt is about to be, or was, sent.

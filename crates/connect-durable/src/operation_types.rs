@@ -35,6 +35,7 @@ pub struct Accepted {
     pub(crate) op: i64,
     pub(crate) revision: u64,
     pub(crate) epoch: i64,
+    pub(crate) writer: u64,
     pub(crate) operation_id: Vec<u8>,
     pub(crate) committing: bool,
     pub(crate) accepted_at: i64,

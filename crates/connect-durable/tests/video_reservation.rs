@@ -18,6 +18,7 @@ fn source(d: &Durable, fx: Fixture) -> OperationSource {
         connection_id: Some("old".into()),
         expected_revision: Some(25),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            transport: Some(ReplacementTransport::Webrtc),
             actor_participant_id: "participant".into(),
             actor_epoch: 1,
             initiator_identity: "original".into(),
@@ -164,6 +165,22 @@ async fn a_malformed_setup_cannot_be_written_or_silently_lost_on_recovery() {
         .expect("one valid row");
     d.close();
     let raw = Connection::open(&path).expect("damage fixture");
+    for wrong in [0, 1, 3, 99] {
+        raw.execute(
+            "UPDATE durable_operations SET replacement_transport=?1",
+            [wrong],
+        )
+        .unwrap();
+        let reopened = open(&path);
+        assert!(reopened.read(|r| r.unfinished_operations()).await.is_err());
+        assert!(reopened
+            .read(move |r| r.operation(fx.owner, OP))
+            .await
+            .is_err());
+        reopened.close();
+    }
+    raw.execute("UPDATE durable_operations SET replacement_transport=2", [])
+        .unwrap();
     for bytes in [
         vec![2, b'{', b'}'],
         vec![1, b'{', b'}'],
@@ -218,7 +235,7 @@ async fn migration_from_seven_preserves_the_original_without_inventing_a_reserva
         .expect("no video");
     d.close();
     let raw = Connection::open(&path).expect("build v7");
-    raw.execute_batch("ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version=8;").expect("v7");
+    raw.execute_batch("ALTER TABLE durable_operations DROP COLUMN replacement_transport; ALTER TABLE durable_operations DROP COLUMN video_reservation; DELETE FROM durable_schema WHERE version>=8;").expect("v7");
     drop(raw);
     let d = open(&path);
     let record = d
@@ -227,6 +244,10 @@ async fn migration_from_seven_preserves_the_original_without_inventing_a_reserva
         .expect("status")
         .value
         .expect("record retained");
+    let Some(OperationAuthority::Replacement(old)) = prior.authority.as_mut() else {
+        panic!("prior authority")
+    };
+    old.transport = None;
     assert_eq!(record.source.as_deref(), Some(&prior));
     let unexpected = source(&d, fx);
     assert!(matches!(
@@ -234,4 +255,59 @@ async fn migration_from_seven_preserves_the_original_without_inventing_a_reserva
             .await,
         Err(Error::Conflict(_))
     ));
+}
+
+#[tokio::test]
+async fn transport_is_frozen_by_the_first_accept_and_never_inferred_from_setup() {
+    use ReplacementTransport::*;
+    let path = db("transport");
+    let d = open(&path);
+    let fx = fixture(&d).await;
+    for wrong in [None, Some(Native), Some(Telephone)] {
+        let mut changed = source(&d, fx);
+        let Some(OperationAuthority::Replacement(a)) = changed.authority.as_mut() else {
+            panic!()
+        };
+        a.transport = wrong;
+        assert!(matches!(
+            d.write(move |tx| tx.accept_with_source(intent(fx, OP), Some(&changed)))
+                .await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert_eq!(count(&path, "durable_operations"), 0);
+    let mut original = source(&d, fx);
+    let Some(OperationAuthority::Replacement(a)) = original.authority.as_mut() else {
+        panic!()
+    };
+    a.video = None;
+    let first = original.clone();
+    let accepted = d
+        .write(move |tx| tx.accept_with_source(intent(fx, OP), Some(&first)))
+        .await
+        .unwrap();
+    assert_eq!(accepted.cost.data_statements(), 1);
+    d.close();
+    let again = open(&path);
+    for transport in [Native, Telephone] {
+        let mut changed = original.clone();
+        let Some(OperationAuthority::Replacement(a)) = changed.authority.as_mut() else {
+            panic!()
+        };
+        a.transport = Some(transport);
+        assert!(matches!(
+            again
+                .write(move |tx| tx.accept_with_source(intent(fx, OP), Some(&changed)))
+                .await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    let record = again
+        .read(move |r| r.operation(fx.owner, OP))
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(record.source.as_deref(), Some(&original));
+    println!("WebRTC without VP8 accept={:?}", accepted.cost);
 }
