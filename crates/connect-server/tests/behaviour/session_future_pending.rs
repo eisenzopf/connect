@@ -52,15 +52,15 @@ async fn a_core_visible_camera_must_publish_before_one_automatic_offer() {
         .unwrap();
     let publish = room::publish(&sending, &participant);
     tokio::pin!(publish);
-    let admitted = tokio::select! {
+    tokio::select! {
         _ = &mut publish => panic!("camera passed the held publication"),
-        result = tokio::time::timeout(Duration::from_secs(6), gate.admitted()) => {
+        result = tokio::time::timeout(Duration::from_secs(6), gate.observed()) => {
             result.expect("the Core plan names this exact camera before publication")
         }
     };
     let pending = children(&f, &target);
     let hint = target.native_reconciliation().unwrap();
-    gate.release();
+    let admitted = gate.release();
     eprintln!("pre-publication reservation={admitted}, operations/effects={pending:?}");
     assert!(!admitted);
     assert_eq!(pending, (0, 0));

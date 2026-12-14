@@ -182,10 +182,18 @@ impl Policy {
             )?;
             let source = grant.source.subscription()?;
             let ticket = if source.session_owned() {
-                let reserved = self.reserve(&runtime, grant.clone(), stop).await;
                 #[cfg(feature = "test-support")]
-                publisher_probe::observed(&runtime, &grant, reserved.is_ok());
-                Some(reserved?)
+                let probe = publisher_probe::observing(&runtime, &grant);
+                #[cfg(feature = "test-support")]
+                if let Some(probe) = &probe {
+                    probe.entering();
+                }
+                let reserved = self.reserve(&runtime, grant.clone(), stop).await?;
+                #[cfg(feature = "test-support")]
+                if let Some(probe) = probe {
+                    probe.reserved();
+                }
+                Some(reserved)
             } else {
                 None
             };

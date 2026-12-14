@@ -4,7 +4,7 @@ use super::{Arc, CancellationToken, Grant, Runtime, Weak};
 use connect_protocol::{Error, Result};
 use connect_store::NativeMediaOrigin;
 use rvoip_core::staged_streams::direct_subscriptions::DirectSubscriptionChange;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub(crate) type Slot = OnceLock<Weak<State>>;
 
@@ -15,7 +15,7 @@ pub(crate) struct State {
     offer: String,
     receiver: String,
     physical: OnceLock<String>,
-    admitted: OnceLock<bool>,
+    admission_attempted: Mutex<bool>,
     observed: CancellationToken,
     holding: CancellationToken,
     release: CancellationToken,
@@ -47,36 +47,43 @@ impl State {
     }
 }
 
-pub(super) fn observed(host: &Runtime, grant: &Grant, admitted: bool) {
-    let Some(watch) = host.publisher_probe.get().and_then(Weak::upgrade) else {
-        return;
-    };
-    let Some(id) = watch.physical.get() else {
-        return;
-    };
-    let Some(plan) = &grant.plan else { return };
-    if grant.connection.origin.session_id() == watch.session
+pub(super) fn observing(host: &Runtime, grant: &Grant) -> Option<Arc<State>> {
+    let watch = host.publisher_probe.get()?.upgrade()?;
+    let id = watch.physical.get()?;
+    let plan = grant.plan.as_ref()?;
+    (grant.connection.origin.session_id() == watch.session
         && grant.connection.origin.connection_id() == watch.receiver
         && plan.changes_resources()
         && matches!(&plan.selection().routing().direct,
             Some(DirectSubscriptionChange::Subscribe(routes))
-            if routes.iter().any(|r| r.source.connection.as_str() == id))
-        && watch.admitted.set(admitted).is_ok()
-    {
-        watch.observed.cancel();
+            if routes.iter().any(|r| r.source.connection.as_str() == id)))
+    .then_some(watch)
+}
+
+impl State {
+    pub(super) fn entering(&self) {
+        let mut entered = self.admission_attempted.lock().unwrap();
+        if !self.release.is_cancelled() {
+            *entered = true;
+        }
+    }
+
+    pub(super) fn reserved(&self) {
+        self.observed.cancel();
     }
 }
 
 pub struct PendingPublisherProbe(Arc<State>);
 impl PendingPublisherProbe {
-    pub async fn admitted(&self) -> bool {
+    pub async fn observed(&self) {
         self.0.holding.cancelled().await;
         self.0.observed.cancelled().await;
-        *self.0.admitted.get().expect("observed a decision")
     }
 
-    pub fn release(&self) {
+    pub fn release(&self) -> bool {
+        let entered = self.0.admission_attempted.lock().unwrap();
         self.0.release.cancel();
+        *entered
     }
 }
 impl Drop for PendingPublisherProbe {
