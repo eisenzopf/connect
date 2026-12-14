@@ -397,6 +397,28 @@ fn published_move_invalidates_an_earlier_roster_revision_and_preserves_the_next_
 }
 
 #[test]
+#[cfg(feature = "store-projection")]
+fn an_invitation_and_a_roster_owned_cut_each_advance_once() {
+    let (mut owner, mut s, plan) = moving_call();
+    assert_eq!(
+        s.follow_store_cut(&plan.attempt),
+        Err(crate::MoveError::NotPermitted)
+    );
+    let added = applied(owner.invite(
+        &mut s,
+        &orig("during"),
+        &a("alice"),
+        Some(1),
+        vec![grant("new", 1)],
+    ));
+    assert_eq!(added.revision, 2);
+    assert!(s.owns_cut(&plan));
+    s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 11)
+        .unwrap();
+    assert_eq!((owner.revision(), s.topology_revision()), (3, 3));
+}
+
+#[test]
 fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
     let (mut m, mut s, _) = moving_call();
     let d = m.revoke(&mut s, &revocation("bob", 1)).unwrap();
