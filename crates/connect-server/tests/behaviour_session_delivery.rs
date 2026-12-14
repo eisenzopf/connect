@@ -38,6 +38,10 @@ use connection_offer_support::*;
 #[cfg(feature = "test-support")]
 #[path = "behaviour/session_delivery_ack.rs"]
 mod acknowledgement;
+#[path = "behaviour/session_start_barrier.rs"]
+mod activation;
+#[path = "behaviour/session_start_counter.rs"]
+mod activation_counter;
 #[path = "support/canonical_native_connections/capability_quic/peer.rs"]
 mod peer;
 #[path = "behaviour/session_control_probes.rs"]
@@ -122,7 +126,13 @@ impl Delivery {
             )
             .await
             .unwrap();
-        assert_eq!(initial.state, OperationState::Completed);
+        assert_eq!(
+            initial.state,
+            OperationState::Completed,
+            "initial catalog failed with problem {:?} and record {:?}",
+            initial.problem.as_ref().and_then(|p| p["code"].as_str()),
+            initial.record_id.as_ref().map(|r| r.as_str())
+        );
         let length = recipient.prefix().await;
         assert!(
             length > 2 * WINDOW as usize,
@@ -186,6 +196,30 @@ impl Delivery {
         assert!(wire.get("in_reply_to").is_none() && wire.get("operation_id").is_none());
     }
 
+    async fn check_active_delivery(&mut self) {
+        let cursor = activation::position(&self.room).await;
+        self.media
+            .check(&mut self.room, probes::Audio::Live, None)
+            .await;
+        let request = self.recipient.send_keepalive().await;
+        let mut barrier = activation::Barrier::new(&self.room.cid, SLOW, request);
+        tokio::time::timeout(Duration::from_secs(6), async {
+            for _ in 0..128 {
+                let frame = self.recipient.frame(None).await;
+                if barrier
+                    .observe(frame.original())
+                    .expect("activation or ACK only")
+                {
+                    return;
+                }
+            }
+            panic!("missing activation or keepalive ACK");
+        })
+        .await
+        .expect("activation deadline");
+        barrier.confirm(&self.room, cursor).await;
+    }
+
     async fn finish(self) {
         drop(self.recipient);
         self.room.host.close();
@@ -212,8 +246,7 @@ async fn committed_withdrawal_preserves_the_in_flight_signed_frame_and_replaces_
     let replay = d.advertise("catalog-queued", &queued).await;
     assert_eq!(superseded.record_id, replay.record_id);
     assert_eq!(superseded.result, replay.result);
-    d.media.check(&mut d.room, probes::Audio::Live, None).await;
-    d.recipient.barrier().await;
+    d.check_active_delivery().await;
     d.finish().await;
 }
 
