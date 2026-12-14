@@ -172,21 +172,45 @@ fn witness_expires_and_cannot_survive_installation_retirement() {
 
 #[test]
 fn released_witness_loses_each_exact_session_generation_before_writer_release() {
-    for (name,sql) in [
-        ("role","UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2"),
-        ("departure","UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2"),
-        ("audience","DELETE FROM resource_audiences WHERE kind='session' AND id=?1 AND participant_id=?2"),
-        ("epoch","UPDATE participants SET membership_epoch=membership_epoch+1 WHERE participant_id=?2 AND ?1 IS NOT NULL"),
-        ("revocation","UPDATE participants SET active=0 WHERE participant_id=?2 AND ?1 IS NOT NULL")
-    ] {
-        let (f,original,request,_)=target_setup();
-        let live = witness(&f,&original,&request);
-        membership::change(&f,&original, |c|{
-            assert_eq!(c.execute(sql,params![original.session,original.participant]).unwrap(),1);
-            assert!(!live.current(),"{name}");
+    let changes = [
+        ("role", "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2"),
+        ("departure", "UPDATE session_participants SET state='left' WHERE session_id=?1 AND participant_id=?2"),
+        ("audience", "DELETE FROM resource_audiences WHERE kind='session' AND id=?1 AND participant_id=?2"),
+        ("revocation", "UPDATE participants SET active=0 WHERE conversation_id=?1 AND participant_id=?2"),
+    ];
+    for (name, sql) in changes {
+        let (f, original, request, _) = target_setup();
+        let live = witness(&f, &original, &request);
+        membership::change(&f, &original, |c| {
+            let scope = if name == "revocation" {
+                &original.conversation
+            } else {
+                &original.session
+            };
+            assert_eq!(
+                c.execute(sql, params![scope, original.participant])
+                    .unwrap(),
+                1
+            );
+            assert!(!live.current(), "{name}");
         });
-        assert!(!live.current(),"{name}");
-        assert_eq!(f.store.admit_runtime_peer(&request,&wait(),&original).is_ok(),name=="role","{name}");
+        assert!(!live.current(), "{name}");
+        let admitted = || {
+            f.store
+                .admit_runtime_peer(&request, &wait(), &original)
+                .is_ok()
+        };
+        assert_eq!(admitted(), name == "role", "{name}");
+        if name == "revocation" {
+            membership::change(&f, &original, |c| {
+                let rejoin="UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1";
+                assert_eq!(c.execute(rejoin, [&original.participant]).unwrap(), 1);
+            });
+            assert!(
+                !live.current() && !admitted(),
+                "rejoining must not revive the previous epoch"
+            );
+        }
     }
 }
 
