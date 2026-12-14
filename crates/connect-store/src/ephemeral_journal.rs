@@ -8,6 +8,13 @@ use std::sync::{
     Arc,
 };
 
+/// The handoff point is sampled before any Session worker is admitted.
+/// A prior installation can have history but cannot retain physical custody.
+pub(crate) struct SessionWriter {
+    pub(crate) durable: std::sync::Weak<connect_durable::Durable>,
+    pub(crate) previous: i64,
+}
+
 pub(crate) struct Claim {
     uri: Arc<str>,
     active: Arc<AtomicBool>,
@@ -80,8 +87,17 @@ impl Store {
         if !writer.journals_to(database) {
             return Err(Error::forbidden());
         }
-        let bound = owner.session_writer.get_or_init(|| Arc::downgrade(writer));
-        if !bound.ptr_eq(&Arc::downgrade(writer)) {
+        let bound = match owner.session_writer.get() {
+            Some(bound) => bound,
+            None => {
+                let previous = crate::events::high_watermark(&*self.connection()?)?;
+                owner.session_writer.get_or_init(|| SessionWriter {
+                    durable: Arc::downgrade(writer),
+                    previous,
+                })
+            }
+        };
+        if !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
             return Err(Error::forbidden());
         }
         Ok(())

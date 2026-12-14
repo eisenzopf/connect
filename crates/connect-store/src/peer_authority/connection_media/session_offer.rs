@@ -216,7 +216,7 @@ fn require_signal(
         ._owner
         .session_writer
         .get()
-        .and_then(Weak::upgrade)
+        .and_then(|bound| bound.durable.upgrade())
         .is_some_and(|w| signal.issued_by(&w));
     if !matched
         || !signal.open()

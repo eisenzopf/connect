@@ -66,6 +66,7 @@ fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
 }
 
 mod epochs;
+mod history;
 mod issuer;
 mod publication;
 use issuer::original;
@@ -179,6 +180,19 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .await
         .unwrap();
     drop(guard);
+    for key in &f.keys {
+        let observed = observed(&f, key);
+        assert_eq!(observed.len(), 1, "{observed:?}");
+        assert_eq!(observed[0].state, "retired");
+        assert_eq!(
+            (
+                observed[0].generation,
+                observed[0].revision,
+                observed[0].stream_revision
+            ),
+            (2, 2, None)
+        );
+    }
     for (i, (key, cursor)) in f.keys.iter().zip(cursors.iter()).enumerate() {
         let page = events(&f, key, cursor);
         assert_eq!(page.len(), 2, "{page:?}");
@@ -206,6 +220,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         }
     }
     for key in [only_host, only_guest, restricted] {
+        assert!(observed(&f, &key).is_empty());
         assert!(events(&f, &key, &cursors[2]).is_empty());
     }
     let c = f.store.connection().unwrap();

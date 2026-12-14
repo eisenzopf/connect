@@ -41,3 +41,8 @@ CREATE INDEX IF NOT EXISTS idle_open_sessions
 CREATE INDEX IF NOT EXISTS idle_open_operations
     ON operations(conversation_id)
     WHERE ledger_version=1 AND state NOT IN ('completed','cancelled','failed');
+
+-- Recipient- and conversation-bounded resync after physical release or restart.
+CREATE INDEX IF NOT EXISTS journal_session_observations
+    ON journal(conversation_id,recipient,recipient_epoch,sequence)
+    WHERE kind IN ('connection_ready','connection_retired') AND operation_record_id IS NULL;

@@ -85,7 +85,7 @@ fn authorize(c: &Connection, actor: &Actor, cid: &str, permission: &str) -> Resu
     actor.require(permission)?;
     Ok(audience::member(c, &actor.identity_id, cid, true)?.membership_epoch)
 }
-fn high_watermark(c: &Connection) -> Result<i64> {
+pub(crate) fn high_watermark(c: &Connection) -> Result<i64> {
     c.query_row(
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='journal'),0)",
         [],

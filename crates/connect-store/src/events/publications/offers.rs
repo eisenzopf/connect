@@ -1,6 +1,7 @@
 //! Public Session observations. Only a live, confirmed physical owner
 //! may publish readiness. Read the roster after every cached base capture.
 use super::*;
+mod history;
 
 pub(super) fn merge(
     store: &Store,
@@ -11,16 +12,17 @@ pub(super) fn merge(
     mut bytes: usize,
 ) -> Result<HashSet<String>> {
     let mut changed = HashSet::new();
-    if !actor.permits("session_get")
-        || !store
-            .runtime_ownership
-            .permit(&store.path)?
-            .is_some_and(|owner| owner.session_writer.get().is_some())
-    {
+    if !actor.permits("session_get") {
         return Ok(changed);
     }
+    let Some(owner) = store.runtime_ownership.permit(&store.path)? else {
+        return Ok(changed);
+    };
+    let Some(bound) = owner.session_writer.get() else {
+        return Ok(changed);
+    };
     let member = audience::member(c, &actor.identity_id, cid, true)?;
-    let mut additions = BTreeMap::new();
+    let mut additions = history::retired(c, actor, &member, bound.previous, items, &mut bytes)?;
     for item in items.iter() {
         let SnapshotItem::Session(session) = item else {
             continue;
