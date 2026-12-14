@@ -41,7 +41,11 @@ impl<T: Clone> Published<T> {
     }
 
     fn guard<'a>(&'a self, value: MutexGuard<'a, T>) -> Write<'a, T> {
-        Write { owner: self, value }
+        Write {
+            owner: self,
+            value,
+            borrowed_mutably: false,
+        }
     }
 
     pub(super) fn lock(&self) -> LockResult<Write<'_, T>> {
@@ -67,6 +71,9 @@ impl<T: Clone> Published<T> {
 pub(super) struct Write<'a, T: Clone> {
     owner: &'a Published<T>,
     value: MutexGuard<'a, T>,
+    // Taking the same writer lock for an identity check must not clone
+    // the registry. Any mutable borrow still publishes on guard release.
+    borrowed_mutably: bool,
 }
 impl<T: Clone> Deref for Write<'_, T> {
     type Target = T;
@@ -76,6 +83,7 @@ impl<T: Clone> Deref for Write<'_, T> {
 }
 impl<T: Clone> DerefMut for Write<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        self.borrowed_mutably = true;
         &mut self.value
     }
 }
@@ -83,7 +91,7 @@ impl<T: Clone> Drop for Write<'_, T> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.owner.poisoned.store(true, Ordering::Release);
-        } else if !self.owner.poisoned.load(Ordering::Acquire) {
+        } else if self.borrowed_mutably && !self.owner.poisoned.load(Ordering::Acquire) {
             self.owner.value.store(Arc::new(self.value.clone()));
         }
     }
@@ -132,3 +140,6 @@ mod tests {
         assert!(registry.lock().is_err());
     }
 }
+
+#[cfg(test)]
+mod guards;
