@@ -118,6 +118,18 @@ fn a_record_for_another_command_owner_or_operation_cannot_be_projected_as_a_repl
     wrong.command = durable::Command::ConnectionOffer;
     assert!(project(&wrong).is_err());
     let mut wrong = record.clone();
+    let source = std::sync::Arc::make_mut(wrong.source.as_mut().unwrap());
+    let actual = source.replacement().unwrap();
+    source.authority = Some(durable::OperationAuthority::Offer(durable::OfferAuthority {
+        actor_participant_id: actual.actor_participant_id.clone(),
+        actor_epoch: actual.actor_epoch,
+        initiator_identity: actual.initiator_identity.clone(),
+    }));
+    assert!(project(&wrong).is_err());
+    let mut missing = record.clone();
+    std::sync::Arc::make_mut(missing.source.as_mut().unwrap()).authority = None;
+    assert!(project(&missing).is_err());
+    let mut wrong = record.clone();
     wrong.operation_id = b"another".to_vec();
     assert!(project(&wrong).is_err());
     let mut wrong = record.clone();

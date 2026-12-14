@@ -639,3 +639,6 @@ mod payload;
 
 #[path = "durable_admission_tests.rs"]
 mod admission;
+
+#[path = "durable_begin_tests.rs"]
+pub(super) mod rolled_back_begin;
