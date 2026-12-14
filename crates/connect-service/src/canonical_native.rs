@@ -434,6 +434,10 @@ impl Runtime {
             // When its exact SIP successor is playing, keep its participant's
             // joined appearance until the known movement projects or terminates.
             if !self.stop.is_cancelled() && !native.is_connection_live(&id) {
+                if let Some(original) = &retirement_notice {
+                    original.before_detach(&self.stop).await;
+                    self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+                }
                 if let Some(projection) = self.media.pending_telephone_projection_for(&lease) {
                     retirement::await_projection_or_stop(&projection, &self.stop).await;
                     self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;

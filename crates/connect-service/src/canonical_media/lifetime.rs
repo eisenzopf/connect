@@ -1,5 +1,6 @@
 //! Presence lifetime for existing custodians, independent of packet permission.
 use super::*;
+mod projection;
 fn busy() -> connect_protocol::Error {
     connect_protocol::Error::new("authority-busy", "Original lifetime snapshot is refreshing")
 }
@@ -22,6 +23,7 @@ fn observe_selected_entry<T, R>(
 /// Store facts still decide whether the exact unsubmitted intent can be refused.
 #[derive(Default)]
 pub(crate) struct PhysicalRetirement {
+    projection: projection::Projection,
     /// Same physical endpoint, including a credential successor.
     pub(crate) changed: tokio::sync::Notify,
     physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
@@ -29,6 +31,14 @@ pub(crate) struct PhysicalRetirement {
 }
 
 impl PhysicalRetirement {
+    pub(super) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
+        self.projection.reserve()
+    }
+
+    pub(crate) async fn before_detach(&self, stop: &tokio_util::sync::CancellationToken) {
+        self.projection.retire(stop).await;
+    }
+
     pub(crate) fn bind(&self, lifetime: &tokio_util::sync::CancellationToken) {
         self.physical.get_or_init(|| lifetime.clone());
     }
