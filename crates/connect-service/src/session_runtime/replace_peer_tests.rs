@@ -14,6 +14,7 @@ async fn operation_scope_survives_eviction_but_target_admission_ends_on_cancel()
         source_connection_id: "conn-laptop".into(),
         retained_connection_id: "conn-bob".into(),
         candidate_connection_id: None,
+        video: None,
     });
     let key = request.key.clone();
     let original = o("bound");
@@ -104,6 +105,7 @@ fn with_command(
         source_connection_id: "conn-laptop".into(),
         retained_connection_id: "conn-bob".into(),
         candidate_connection_id: None,
+        video: None,
     });
     (request, command)
 }

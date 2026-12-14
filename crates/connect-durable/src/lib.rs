@@ -91,9 +91,9 @@
 
 mod check;
 mod meter;
+mod schema;
 #[cfg(feature = "test-support")]
 pub mod statement_probe;
-mod schema;
 mod transition;
 pub use transition::TransitionJournal;
 
@@ -106,7 +106,9 @@ pub mod journal;
 pub mod keys;
 pub mod membership;
 mod operation_source;
+mod video_reservation;
 pub use operation_source::{OperationSource, ReplacementAuthority};
+pub use video_reservation::VideoReservation;
 pub mod operations;
 pub mod provisioning;
 pub mod worker;

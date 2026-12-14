@@ -264,6 +264,7 @@ pub(crate) fn admission(
                 source_connection_id: source.to_owned(),
                 retained_connection_id: retained_connid.clone(),
                 candidate_connection_id: candidate_connid.clone(),
+                video: None,
             }),
             session: command.session_id.clone(),
             participant,

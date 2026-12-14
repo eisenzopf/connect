@@ -117,6 +117,7 @@ async fn a_restarted_status_and_replay_retain_the_source_and_actual_times() {
             source_connection_id: "conn".into(),
             retained_connection_id: "other".into(),
             candidate_connection_id: Some("candidate".into()),
+            video: None,
         }),
     };
     let intended = source.clone();
@@ -318,6 +319,7 @@ async fn immutable_authority_is_bounded_and_corrupt_membership_is_never_a_missin
             source_connection_id: "source".into(),
             retained_connection_id: "peer".into(),
             candidate_connection_id: None,
+            video: None,
         }),
     };
     for variant in 0..5 {

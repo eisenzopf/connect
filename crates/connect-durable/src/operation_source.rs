@@ -21,6 +21,7 @@ pub struct ReplacementAuthority {
     pub source_connection_id: String,
     pub retained_connection_id: String,
     pub candidate_connection_id: Option<String>,
+    pub video: Option<std::sync::Arc<crate::VideoReservation>>,
 }
 
 impl ReplacementAuthority {
@@ -40,6 +41,9 @@ impl ReplacementAuthority {
             self.candidate_connection_id.as_deref(),
             "candidate_connection_id",
         )?;
+        if let Some(reservation) = &self.video {
+            reservation.validate()?;
+        }
         if source != Some(self.source_connection_id.as_str())
             || self.source_connection_id == self.retained_connection_id
             || self.candidate_connection_id.as_ref().is_some_and(|id| {
@@ -79,30 +83,31 @@ impl OperationSource {
     /// The source uses the original connection column. A partial scope
     /// must fail the read, never become an unrestricted None.
     pub(crate) fn from_row(r: &Row<'_>, command: Command) -> rusqlite::Result<Option<Self>> {
-        let Some(conversation_id) = r.get::<_, Option<String>>(11)? else {
-            for col in [12, 13, 14, 16, 17, 18, 19, 20, 21] {
+        let Some(conversation_id) = r.get::<_, Option<String>>(9)? else {
+            for col in [10, 11, 12, 14, 15, 16, 17, 18, 19, 20] {
                 if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
             }
             return Ok(None);
         };
-        let connection_id = r.get::<_, Option<String>>(13)?;
-        let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(16)? {
+        let connection_id = r.get::<_, Option<String>>(11)?;
+        let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(14)? {
             if command != Command::ConnectionReplace {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             Some(ReplacementAuthority {
                 actor_participant_id,
-                actor_epoch: r.get(17)?,
-                initiator_identity: r.get(18)?,
-                retained_identity: r.get(19)?,
+                actor_epoch: r.get(15)?,
+                initiator_identity: r.get(16)?,
+                retained_identity: r.get(17)?,
                 source_connection_id: connection_id.clone().ok_or(rusqlite::Error::InvalidQuery)?,
-                retained_connection_id: r.get(20)?,
-                candidate_connection_id: r.get(21)?,
+                retained_connection_id: r.get(18)?,
+                candidate_connection_id: r.get(19)?,
+                video: crate::VideoReservation::read(r, 20)?,
             })
         } else {
-            for col in 17..=21 {
+            for col in 15..=20 {
                 if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
@@ -111,9 +116,9 @@ impl OperationSource {
         };
         let source = Self {
             conversation_id,
-            session_id: r.get(12)?,
+            session_id: r.get(10)?,
             connection_id,
-            expected_revision: r.get(14)?,
+            expected_revision: r.get(12)?,
             authority,
         };
         source

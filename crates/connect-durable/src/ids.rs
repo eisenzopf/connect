@@ -48,6 +48,31 @@ impl IdCodec {
         Ok(Self { mac })
     }
 
+    /// Server setup IDs for one immutable WebRTC replacement. The same
+    /// interrupted original must reproduce its stored reservation when it
+    /// returns to admission. Neither ID confers authority or decoder proof.
+    pub fn video_identifiers(
+        &self,
+        owner: crate::PrincipalKey,
+        operation: &[u8],
+        digest: &[u8; 32],
+    ) -> Result<(String, String)> {
+        crate::check::key_bytes(operation, "operation_id")?;
+        if owner.tenant < 1 || owner.key < 1 {
+            return Err(Error::Invalid("video reservation owner"));
+        }
+        let mut mac = self.mac.clone();
+        mac.update(b"connect:webrtc:receive-reservation:v1\0");
+        mac.update(&owner.tenant.to_be_bytes());
+        mac.update(&owner.key.to_be_bytes());
+        mac.update(digest);
+        mac.update(operation);
+        let material: [u8; 32] = mac.finalize().into_bytes().into();
+        let id = u128::from_be_bytes(material[..16].try_into().map_err(|_| Error::Storage)?);
+        let nonce = u128::from_be_bytes(material[16..].try_into().map_err(|_| Error::Storage)?);
+        Ok((format!("pvr_{id:032x}"), format!("pvn_{nonce:032x}")))
+    }
+
     fn round(&self, tweak: u8, round: u8, half: u32) -> u32 {
         let mut mac = self.mac.clone();
         mac.update(&[tweak, round]);
