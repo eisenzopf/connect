@@ -33,6 +33,13 @@ pub(crate) struct Settlement {
 }
 
 impl Settlement {
+    pub(super) fn wake(&self) -> Option<Effect> {
+        if self.writing_begin() || self.physical.is_none() || self.writing.is_some() {
+            return None;
+        }
+        self.waiting.as_ref().map(|wait| wait.effect.clone())
+    }
+
     pub(crate) fn permits_finish(&self, finish: &Finish) -> bool {
         self.writing.as_ref() == Some(finish)
     }
@@ -96,6 +103,9 @@ impl Live {
                 call.physical = Some(Physical::Gone);
             }
         }
+        if call.writing_begin() {
+            return Err(DurableOutcome::Deferred);
+        }
         let physical = call.physical.ok_or(DurableOutcome::Deferred)?;
         let finish = &call.waiting.as_ref().ok_or(DurableOutcome::Refused)?.finish;
         let decided = match (physical, finish) {
@@ -129,19 +139,23 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             };
             if call.running.as_ref() != Some(stamp)
                 || call.physical.is_some()
-                || call.writing_begin()
+                || (call.writing_begin() && proof != Physical::Uncertain)
             {
                 return false;
             }
             call.physical = Some(proof);
-            call.waiting.as_ref().map(|wait| wait.effect.clone())
+            call.wake()
         };
+        self.resume_telephone(stamp, effect);
+        true
+    }
+
+    pub(super) fn resume_telephone(&self, stamp: &Registration, effect: Option<Effect>) {
         if let (Some(effect), Some(owner)) = (effect, self.owner()) {
             // The original ticket remains in Waiting. This queue delivery
             // merely wakes the writer and never reads or creates a record.
             use connect_session_runtime::Dispatch;
             owner.lanes.store(stamp.slot, effect);
         }
-        true
     }
 }

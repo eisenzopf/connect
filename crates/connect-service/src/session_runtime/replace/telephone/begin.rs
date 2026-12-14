@@ -99,30 +99,61 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             .enqueue(super::super::effects::Write::Telephone(Box::new(job)));
         // Even cancellation joins an outstanding write. Teardown cannot
         // overtake a pending begin on the independent terminal lane.
-        let written = rx.await.unwrap_or(false);
-        let mut live = self.carriers.lock();
-        let entry = live.get_mut(&stamp.original)?;
-        if !stamp.matches(entry) {
-            return None;
-        }
-        let call = entry.telephone.as_mut()?;
-        if call.running.as_ref() != Some(stamp) || call.attempts.pending.as_ref() != Some(&begun) {
-            return None;
+        let acknowledged = match rx.await {
+            Ok(confirmed) => confirmed,
+            // A crashed blocking worker or dropped queue cannot authorize a send.
+            Err(_) => self.carriers.begin_returned(stamp, &begun, false),
+        };
+        Some((begun, acknowledged))
+    }
+}
+
+impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
+    /// The writer owns the pending step. A dropped call cannot strand a
+    /// settlement by losing the reply before it retires its ticket.
+    fn begin_returned(&self, stamp: &Registration, begun: &Begun, written: bool) -> bool {
+        let current = written
+            && self.owner().is_some_and(|owner| {
+                owner.read(stamp.slot, |s| {
+                    stamp.issued(s).is_some()
+                        && match begun {
+                            Begun::Dial { .. } => {
+                                matches!(s.phase(&stamp.original), Some(MovePhase::Preparing))
+                            }
+                            Begun::Cut { attempt, .. } => {
+                                s.issued_cut(&stamp.original) == Some(attempt)
+                            }
+                        }
+                }) == Ok(true)
+            });
+        let mut live = self.lock();
+        let Some(entry) = live
+            .get_mut(&stamp.original)
+            .filter(|entry| stamp.matches(entry))
+        else {
+            return false;
+        };
+        let Some(call) = entry.telephone.as_mut() else {
+            return false;
+        };
+        if call.running.as_ref() != Some(stamp) || call.attempts.pending.as_ref() != Some(begun) {
+            return false;
         }
         call.attempts.pending = None;
-        let dispatched = written && call.can_record(stamp, &begun) && !entry.cancel_requested;
-        match &begun {
+        let dispatched = current && call.can_record(stamp, begun) && !entry.cancel_requested;
+        match begun {
             Begun::Dial { .. } => {
                 call.attempts.dial = Some(begun.clone());
                 call.attempts.confirmed = dispatched;
             }
             Begun::Cut { .. } => call.attempts.cut = Some(begun.clone()),
         }
-        Some((begun, dispatched))
+        let wake = call.wake();
+        drop(live);
+        self.resume_telephone(stamp, wake);
+        dispatched
     }
-}
 
-impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     pub(in crate::session_runtime::replace) fn record_telephone(&self, job: Request) {
         let Request {
             stamp,
@@ -153,7 +184,8 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             self.sink.begin_external(&stamp.accepted, &attempt).ok()
         })()
         .is_some();
-        let _ = receipt.send(written);
+        let confirmed = self.begin_returned(&stamp, &begun, written);
+        let _ = receipt.send(confirmed);
     }
 }
 
