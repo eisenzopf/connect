@@ -4034,6 +4034,12 @@
       "path": "patches/rvoip/connect-skip-unchanged-reconciliation.patch",
       "sha256": "9586c076f3f2a3a09590a3a1151591861df74ef21dbd19bf8756fe351c326046",
       "source": "Skip Session reconciliation only for an unchanged committed selector with no routing or resource change and no outstanding operation. Preserve exact routing-only commits, held observations, future publishers and the signed offer protocol."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-session-end-wait.patch",
+      "sha256": "10f7ec2828e89cf272b6aec288ffc7c01123a75b7bc738cc509612bb9b1b07c2",
+      "source": "Release the signed Session end grant while its exact physical owner joins. Restore application reply permission only with fresh original-command authority under the same peer deadline."
     }
   ]
 }
