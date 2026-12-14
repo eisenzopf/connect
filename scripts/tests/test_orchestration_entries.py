@@ -64,3 +64,50 @@ pub const REGISTRY: &[(&str, bool, bool)] = &[("message.send", true, false),];
 '''
         with self.assertRaisesRegex(ValueError, "serializer/kind dispatch"):
             CHECK["discover_envelopes"](source)
+
+
+class NegotiatedEntryCoverage(unittest.TestCase):
+    def setUp(self):
+        root = CHECK["ROOT"]
+        docs = root / "docs/developer/orchestration-readiness"
+        self.bindings = CHECK["load"](docs / "contract-bindings.json")
+        self.review = CHECK["load"](docs / "installed-negotiated-envelopes.json")
+        self.source = root / ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2"
+        self.model = CHECK["load"](root / "orchestration/connect.yaml")
+
+    def check(self):
+        return CHECK["check_installed_profiles"](
+            self.source, self.review, self.bindings, self.model)
+
+    def test_exactly_three_reviewed_negotiated_profiles(self):
+        self.assertEqual(self.check(), {"handoff.published", "handoff.received", "handoff.presented"})
+
+    def test_receipt_does_not_prove_presentation(self):
+        self.review["installed"]["handoff.received"]["event"] = "move.presented"
+        with self.assertRaisesRegex(ValueError, "wrong normalized event"):
+            self.check()
+
+    def test_notice_is_an_output_of_the_cut(self):
+        self.review["installed"]["handoff.published"]["direction"] = "target to server"
+        with self.assertRaisesRegex(ValueError, "wrong negotiated direction"):
+            self.check()
+
+    def test_retry_notice_requires_its_own_binding(self):
+        self.review["installed"]["handoff.published"]["rows"].remove("ORCH-NOTIFY/repeat-notice")
+        with self.assertRaisesRegex(ValueError, "unreviewed .*repeat-notice"):
+            self.check()
+
+    def test_settlement_cannot_stand_in_for_a_notice(self):
+        self.review["installed"]["handoff.published"]["effect"] = "journal.settleOriginalCut"
+        with self.assertRaisesRegex(ValueError, "missing output effect"):
+            self.check()
+
+    def test_adapter_cannot_swap_handlers(self):
+        self.review["installed"]["handoff.presented"]["adapter"] = "accept"
+        with self.assertRaisesRegex(ValueError, "missing negotiated adapter"):
+            self.check()
+
+    def test_source_change_requires_review(self):
+        self.review["sources"]["auth_peer/exchange.rs"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "negotiated adapter changed"):
+            self.check()
