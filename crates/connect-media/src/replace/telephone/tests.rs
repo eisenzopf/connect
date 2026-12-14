@@ -160,7 +160,7 @@ fn replacement(source: Arc<Preparation>) -> TelephoneReplacement {
         destination: Some(DEST.into()),
         call_id: "c1".into(),
         candidate: Some("phone".into()),
-        generation: Some(1),
+        generation: Some(2),
         audio_codecs: BTreeSet::from(["pcmu".to_owned()]),
         expires_at: NOW + 60,
     }
@@ -413,6 +413,7 @@ fn an_allocated_target_resolves_from_its_own_source_preparation() {
 
 fn scope() -> ControlScope {
     ControlScope {
+        now: NOW,
         stopping: false,
         cancelled: false,
         committed: false,
@@ -618,8 +619,18 @@ fn dial_recorded(leg: &mut Leg) {
 /// The CutBegun record committed: the cut may be sent.
 fn cut_recorded(leg: &mut Leg) {
     leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
+    acknowledge_cut(leg)
+}
+
+fn acknowledge_cut(leg: &mut Leg) {
     assert_eq!(
-        leg.recorded(&Begun::Cut { revision: 4 }, true),
+        leg.recorded(
+            &Begun::Cut {
+                attempt: cut_attempt("op-1"),
+                revision: 4
+            },
+            true
+        ),
         Ok((Dispatch::Cut, None))
     );
 }
@@ -905,13 +916,13 @@ fn only_a_dialed_call_whose_later_step_failed_is_torn_down_once() {
 
 fn movement() -> Movement {
     Movement {
-        operation_id: "op".into(),
+        operation_id: "rec-1".into(),
         session_id: "sess".into(),
         participant_id: "p-alice".into(),
         membership_epoch: 7,
-        source: "native-1".into(),
-        candidate: "sip-1".into(),
-        retained: "native-bob".into(),
+        source: "src-rt".into(),
+        candidate: "phone".into(),
+        retained: "ret-rt".into(),
         endpoint_id: "ep-1".into(),
         device_id: "dev-1".into(),
         generation: 2,
@@ -923,6 +934,7 @@ fn movement() -> Movement {
 
 fn published(role: CutRole) -> CutObservation {
     CutObservation::Published {
+        attempt: cut_attempt("op-1"),
         core_committed: true,
         role,
         movement: movement(),
@@ -957,7 +969,10 @@ fn a_published_cut_is_recorded_with_its_programme_then_prepared() {
                 revision: 4,
                 call_id: "c1".into()
             },
-            Durable::BeginCut { revision: 4 },
+            Durable::BeginCut {
+                attempt: cut_attempt("op-1"),
+                revision: 4
+            },
             Durable::Finish(Finish::Committed {
                 movement: Box::new(m),
                 stream_revision: 5
@@ -977,8 +992,11 @@ fn a_published_cut_is_recorded_with_its_programme_then_prepared() {
 #[test]
 fn an_unproven_cut_is_uncertain() {
     let bad: Vec<CutObservation> = vec![
-        CutObservation::Unknown,
+        CutObservation::Unknown {
+            attempt: cut_attempt("op-1"),
+        },
         CutObservation::Published {
+            attempt: cut_attempt("op-1"),
             core_committed: false,
             role: CutRole::Observer,
             movement: movement(),
@@ -986,6 +1004,7 @@ fn an_unproven_cut_is_uncertain() {
         },
         published(CutRole::Other),
         CutObservation::Published {
+            attempt: cut_attempt("op-1"),
             core_committed: true,
             role: CutRole::Observer,
             movement: movement(),
@@ -1009,7 +1028,10 @@ fn an_unproven_cut_is_uncertain() {
                     revision: 4,
                     call_id: "c1".into()
                 },
-                Durable::BeginCut { revision: 4 },
+                Durable::BeginCut {
+                    attempt: cut_attempt("op-1"),
+                    revision: 4
+                },
                 Durable::Finish(Finish::Unknown)
             ]
         );
@@ -1047,7 +1069,11 @@ fn only_a_confirmed_current_cut_is_established() {
     assert_eq!(leg.after_cut(false, true), AfterCut::Retire);
     assert_eq!(leg.after_cut(true, false), AfterCut::Retire);
     let mut uncertain = committing();
-    uncertain.cut(CutObservation::Unknown).unwrap();
+    uncertain
+        .cut(CutObservation::Unknown {
+            attempt: cut_attempt("op-1"),
+        })
+        .unwrap();
     assert_eq!(uncertain.after_cut(true, true), AfterCut::Retire);
 }
 
@@ -1180,10 +1206,15 @@ fn a_committed_replace_writes_only_the_dial_begin_the_cut_begin_and_the_finish()
         assert_eq!(leg.take_durable(), vec![], "{stage:?} wrote durably");
     }
     leg.begin(&live(), &gate(), Stage::Commit).unwrap();
+    assert!(
+        leg.take_durable().is_empty(),
+        "the attempt must be known before writing"
+    );
+    leg.bind_cut(&live(), &cut_attempt("op-1")).unwrap();
     durable.drain(&mut leg);
     assert!(durable.cut_begun && durable.finish.is_none());
     assert!(!leg.finished());
-    cut_recorded(&mut leg);
+    acknowledge_cut(&mut leg);
     leg.programme_staged().unwrap();
     durable.drain(&mut leg);
     leg.cut(published(CutRole::Observer)).unwrap();
@@ -1191,7 +1222,7 @@ fn a_committed_replace_writes_only_the_dial_begin_the_cut_begin_and_the_finish()
     assert!(matches!(durable.finish, Some(Finish::Committed { .. })));
     // Publication and cleanup after the finish stay in memory.
     leg.publication_completed(true).unwrap();
-    leg.connection_absent(("sip-1", 2), ("sip-1", 2), false)
+    leg.connection_absent(("phone", 2), ("phone", 2), false)
         .unwrap();
     durable.drain(&mut leg);
     assert!(leg.finished());
@@ -1280,7 +1311,10 @@ fn an_unknown_cut_writes_the_cut_begin_then_finishes_unknown() {
     let mut durable = FakeDurable::default();
     let mut leg = committing();
     durable.drain(&mut leg);
-    leg.cut(CutObservation::Unknown).unwrap();
+    leg.cut(CutObservation::Unknown {
+        attempt: cut_attempt("op-1"),
+    })
+    .unwrap();
     durable.drain(&mut leg);
     assert!(durable.cut_begun);
     assert_eq!(durable.finish, Some(Finish::Unknown));
@@ -1378,7 +1412,10 @@ fn the_fake_refuses_a_second_dial_begin() {
 #[should_panic(expected = "not one of the durable writes")]
 fn the_fake_refuses_a_cut_begin_without_a_dial() {
     let mut durable = FakeDurable::default();
-    durable.write(Durable::BeginCut { revision: 1 });
+    durable.write(Durable::BeginCut {
+        attempt: cut_attempt("op-1"),
+        revision: 1,
+    });
 }
 
 #[test]
@@ -1789,6 +1826,7 @@ fn endings() -> [(&'static str, End, Finish); 3] {
 fn ringing() -> Leg {
     let mut leg = leg_until(Stage::Submission);
     leg.begin(&live(), &gate(), Stage::Submission).unwrap();
+    dial_recorded(&mut leg);
     leg
 }
 
@@ -2053,11 +2091,14 @@ fn durable_records_become_the_builders_durable_effects() {
         }
     );
     assert!(dial.is_durable());
-    let cut = effect(Durable::BeginCut { revision: 5 });
+    let cut = effect(Durable::BeginCut {
+        attempt: cut_attempt("op-1"),
+        revision: 5,
+    });
     assert_eq!(
         cut,
         MediaEffect::CutBegun {
-            original: "op-1".into(),
+            attempt: cut_attempt("op-1"),
             revision: 5
         }
     );
@@ -2105,8 +2146,8 @@ fn durable_records_become_the_builders_durable_effects() {
     };
     let v: serde_json::Value = serde_json::from_str(&result_json).unwrap();
     assert_eq!(v["stream_revision"], 5);
-    assert_eq!(v["operation_id"], "op");
-    assert_eq!(v["candidate"], "sip-1");
+    assert_eq!(v["operation_id"], "rec-1");
+    assert_eq!(v["candidate"], "phone");
     assert_eq!(v["membership_epoch"], 7);
     assert_eq!(v["confirmation"]["kind"], "media_only");
     let mut m = movement();
@@ -2129,3 +2170,4 @@ fn a_live_deadline_refusal_stays_expired() {
 }
 
 mod acknowledgement;
+mod receipts;

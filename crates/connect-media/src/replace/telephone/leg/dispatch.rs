@@ -34,7 +34,7 @@ impl Leg {
                     *s = Status::Uncertain;
                 }
                 self.ending = Some(ending);
-                self.abandoned = true;
+
                 if !self.finished {
                     self.finish(ending.finish());
                 }

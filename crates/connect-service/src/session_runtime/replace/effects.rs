@@ -88,21 +88,28 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 revision: _,
                 call_id,
             } => (
-                original,
+                original.as_str(),
                 ExternalAttempt {
                     id: format!("{original}:dial:{call_id}"),
                     provider: "sip-invite",
                     idempotency_key: call_id.clone(),
                 },
             ),
-            MediaEffect::CutBegun { original, revision } => (
-                original,
-                ExternalAttempt {
-                    id: format!("{original}:cut:{revision}"),
-                    provider: "telephone-cut",
-                    idempotency_key: format!("{original}:{revision}"),
-                },
-            ),
+            MediaEffect::CutBegun { attempt, revision } => {
+                let original = attempt.original.as_str();
+                let token = format!(
+                    "{revision}:{}:{}",
+                    attempt.route_generation, attempt.sequence
+                );
+                (
+                    original,
+                    ExternalAttempt {
+                        id: format!("{original}:cut:{token}"),
+                        provider: "telephone-cut",
+                        idempotency_key: format!("{original}:{token}"),
+                    },
+                )
+            }
             MediaEffect::Finished { original, outcome } => {
                 let original = OriginalId::new(original).map_err(|_| DurableError::NotOpen)?;
                 let finish = match outcome {
@@ -214,7 +221,7 @@ pub(super) fn effect_original(effect: &MediaEffect) -> &str {
         | M::PacketObserversRetained { original, .. }
         | M::Progress { original, .. }
         | M::DialBegun { original, .. }
-        | M::CutBegun { original, .. }
         | M::Finished { original, .. } => original,
+        M::CutBegun { attempt, .. } => attempt.original.as_str(),
     }
 }

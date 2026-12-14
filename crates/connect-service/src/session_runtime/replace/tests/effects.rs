@@ -1,5 +1,13 @@
 use super::*;
 
+fn cut_attempt(operation: &str) -> connect_session_runtime::CutAttempt {
+    connect_session_runtime::CutAttempt {
+        original: o(operation),
+        route_generation: 2,
+        sequence: 3,
+    }
+}
+
 /// E2: only the accept, the begun external attempts and the finish reach
 /// the durable writer; preparation phase effects stay in owner memory.
 #[tokio::test]
@@ -61,11 +69,20 @@ async fn only_accept_effect_begins_and_finish_reach_the_durable_writer() {
     r.carriers.report(
         r.slot,
         vec![MediaEffect::CutBegun {
-            original: original(),
+            attempt: cut_attempt("op-tel"),
             revision: 4,
         }],
     );
     eventually("cut begin recorded", || r.sink.writes().externals == 2).await;
+    assert!(r
+        .sink
+        .memory
+        .record(&key)
+        .unwrap()
+        .attempts
+        .iter()
+        .any(|a| a.provider == "telephone-cut"
+            && a.idempotency_key == format!("{}:4:2:3", original())));
     assert_eq!(
         r.sink.writes(),
         Writes {
@@ -119,7 +136,7 @@ async fn durable_media_effects_never_block_the_media_call() {
             call_id: "call-lane".into(),
         },
         MediaEffect::CutBegun {
-            original: original(),
+            attempt: cut_attempt("op-lane"),
             revision: 2,
         },
         MediaEffect::Finished {
@@ -149,7 +166,10 @@ async fn durable_media_effects_never_block_the_media_call() {
                 revision: 1,
                 call_id: "call-lane".into()
             },
-            Begun::Cut { revision: 2 }
+            Begun::Cut {
+                attempt: cut_attempt("op-lane"),
+                revision: 2
+            }
         ],
         "each step sent after its own record, in order"
     );
@@ -171,7 +191,7 @@ async fn durable_effects_from_a_thread_outside_the_runtime_go_to_the_lane() {
     r.sink.hold();
     *r.media.emit.lock().unwrap() = vec![
         MediaEffect::CutBegun {
-            original: o("op-thread").as_str().into(),
+            attempt: cut_attempt("op-thread"),
             revision: 1,
         },
         MediaEffect::Finished {
@@ -243,7 +263,7 @@ async fn a_failed_cut_begin_applies_no_cut() {
     let r = accepted_rig("op-cutfail").await;
     r.sink.memory.fail_next(DurableError::Unknown);
     *r.media.emit.lock().unwrap() = vec![MediaEffect::CutBegun {
-        original: o("op-cutfail").as_str().into(),
+        attempt: cut_attempt("op-cutfail"),
         revision: 7,
     }];
     Carriers::media(&*r.carriers, r.slot, prepare_effect("op-cutfail"));
@@ -253,7 +273,13 @@ async fn a_failed_cut_begin_applies_no_cut() {
     .await;
     assert_eq!(
         *r.media.begins.lock().unwrap(),
-        vec![(Begun::Cut { revision: 7 }, false)]
+        vec![(
+            Begun::Cut {
+                attempt: cut_attempt("op-cutfail"),
+                revision: 7
+            },
+            false
+        )]
     );
     assert!(r.media.sent.lock().unwrap().is_empty(), "no cut");
     r.stop.cancel();

@@ -182,6 +182,7 @@ pub enum Durable {
     },
     /// begin_effect for the physical cut, at this owner revision.
     BeginCut {
+        attempt: CutAttempt,
         revision: u64,
     },
     Finish(Finish),
@@ -198,8 +199,8 @@ impl Durable {
                 revision: *revision,
                 call_id: call_id.clone(),
             },
-            Durable::BeginCut { revision } => MediaEffect::CutBegun {
-                original,
+            Durable::BeginCut { attempt, revision } => MediaEffect::CutBegun {
+                attempt: attempt.clone(),
                 revision: *revision,
             },
             Durable::Finish(finish) => MediaEffect::Finished {
@@ -405,8 +406,9 @@ pub enum CutRole {
 pub enum CutObservation {
     /// The commit outcome is unknown (Core said uncertain, or the receiver
     /// revisions could not be read).
-    Unknown,
+    Unknown { attempt: CutAttempt },
     Published {
+        attempt: CutAttempt,
         /// Core's own irreversible commit bit for this original handle.
         core_committed: bool,
         role: CutRole,
@@ -429,6 +431,7 @@ pub enum AfterCut {
 /// replacement; it holds no store value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leg {
+    binding: Option<leg::Binding>,
     steps: BTreeMap<Stage, Status>,
     call_id: Option<String>,
     abandoned: bool,
@@ -499,6 +502,9 @@ pub fn recover(found: &Recovered) -> Recovery {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CutRecord {
     attempt: Option<CutAttempt>,
+    gate: Option<Gate>,
+    target: Option<(String, u64)>,
+    observed_publication: bool,
     staged: bool,
     published: bool,
     settled: bool,
