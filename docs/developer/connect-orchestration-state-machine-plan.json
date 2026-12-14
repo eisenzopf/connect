@@ -11450,12 +11450,157 @@
               "root/verify-b5f441ae-unit.log": "a90ea6a5ac194d193022a467260045bffdb112b6409a5e4678d373f8dad6e942",
               "root/verify-7706dc72-unit.log": "cf7c448ebb19226e8c16eff99f5851607d9aaecacf0161608f5782227c7f1177"
             }
+          },
+          {
+            "commit": "177a19a0c04f38456207d85f378b4a6bb27b1c9e",
+            "scope": "Guest identity provisioning, signed owner and in-flight offer receipt",
+            "observed": "241 targeted Service checks passed, 297 filtered. Normal provisioning includes durable keys. This verifies preparation, projection and cancellation components. It does not establish an ordinary offer command switch.",
+            "local_evidence_sha256": {
+              "root/service-proof-177a19a0.log": "9c09baddcda1dd5131565a77dc08302c217de45257b4d148beafe9c7c9b0d082"
+            }
+          },
+          {
+            "commit": "18c0f5038c6a205f04fd1251f835c8ce06105d92",
+            "scope": "Original commit receipt and SQL meter interference",
+            "observed": "Initial combined execution reported one failure after the new worker test overlapped the process-wide SQL meter. Kept the failure and moved that writer experiment to a separate test process.",
+            "local_evidence_sha256": {
+              "root/core-18c0f503.log": "49f3dfecb77999923315553a6970996d206accb20eae110bfba2753ca94d0230"
+            }
+          },
+          {
+            "commit": "fb84bb28c37476aa8f5a24ed4a23dfd594c6e675",
+            "scope": "Isolated post-commit wake loss",
+            "observed": "116 durable checks passed, four ignored. The isolated writer retained the committed answer with no second accept after a lost notification.",
+            "local_evidence_sha256": {
+              "root/core-fb84bb28.log": "52a9e57f23eca68e62bbdd5b233fa4bd93bf1d85a6a3d93ff3dd703037e56d51"
+            }
+          },
+          {
+            "commit": "f593750ab95dfc2eb7eec7774c1ee4cddf4e9a7a",
+            "scope": "Two selected audiovisual cases",
+            "observed": "Two passed, 141 filtered. Later runs on adjacent revisions were intermittent. No repeatability or cell acceptance follows.",
+            "local_evidence_sha256": {
+              "root/av-f593750a.log": "49cf260fc2ffc78543f80adca54c8a4d28967adcab7246c3983ccd49a6d1ea9d"
+            }
+          },
+          {
+            "commit": "ca79b135f170239229d1da862a09cfa0d75c9999",
+            "scope": "Diagnostic builds of signed audio on this base",
+            "observed": "Private diagnostic patches recorded an authority error during preroll after original generation withdrawal. Three origin probes passed 2/5, 1/5 and 1/5. Three guard probes passed 1/4, 0/4 and 1/4. Incomplete route projection and physical release remain under investigation.",
+            "local_evidence_sha256": {
+              "root/origin-ca79b135.diff": "f23ed54a04fc9597f3409540d4bced078127a5dbaec861b9b364a5da3d54dec5",
+              "root/origin-ca79b135-1.log": "b9b9c952ad24174cf538fede496284ec3c4243ce14b55fc2d8dda782af1c7652",
+              "root/origin-ca79b135-2.log": "06987f0b41ef71941cc67cc56bee43728a899fbf73095b0776296d72ca3c576a",
+              "root/origin-ca79b135-3.log": "cf030da2955eba0915599d06a94847d5746509149a75e7ec7135c5c1fa10f7ec",
+              "root/guard-ca79b135.diff": "29cce047e780a178fd98cdda5e94f9bea5975872a813fa4a8a9faaae7fa5dc07",
+              "root/guard-ca79b135-1.log": "faf41e4cff5cfe63f10f91885c607335056686820237ecc695a162a23b0ae6ad",
+              "root/guard-ca79b135-2.log": "4d44d202d5fa8dab50caf11a75c999df46b5714614b31d6af45a434767a6a1ce",
+              "root/guard-ca79b135-3.log": "faaa191fac4cfd22d20d92120851ade809be0beeba536ce356320881c11369bf"
+            }
+          },
+          {
+            "commit": "ab93ebe952204dfa281223e32f074a7d10e29f0c",
+            "scope": "Pending replay and cancellation fixture",
+            "observed": "12 public offer cases passed and one failed. The host credential used by the cancellation fixture lacked the required permission.",
+            "local_evidence_sha256": {
+              "journal/offer/ab93ebe9.log": "1deda82db5cf0b7a9a2e3fbda259a5b4bdaa3e52de18382222d85c92393f0143"
+            }
+          },
+          {
+            "commit": "c74339224f1c607e2710367aafb598c1fed02813",
+            "scope": "Current cancellation permission",
+            "observed": "13 public offer cases passed with the corrected fixture on the author branch.",
+            "local_evidence_sha256": {
+              "journal/offer/c7433922.log": "18d5a735681eb77441c5e522e56b477ef4b5dfe84962e47eb30c209541a8c2b4"
+            }
+          },
+          {
+            "commit": "a115f52c38cef2f7880a90a021b674665dd41a7d",
+            "scope": "Independent signed SDK and server retry, cancellation and restart",
+            "observed": "13 passed with zero ignored or filtered. Includes the F1 retry and F3 restart behaviors in this bounded test. The exact pending attempt retains command order, verified signature and cancellation. These tests still use the Store offer writer.",
+            "local_evidence_sha256": {
+              "root/offers-a115f52c.log": "32208754527c369a0bb05053e25d9bce6dbeca7c408b21a6b1dfedbf49209dba",
+              "root/prep-bundled-a115f52c.log": "e3b7767a2615b8e148ad1edc26cd905e19964a4f2c04b4274cd590c4e9f5bb72"
+            }
+          },
+          {
+            "commit": "dfc9d8a3d684a72322866703264f44541407f4a1",
+            "scope": "Offer status grant counter-test",
+            "observed": "84 passed, one failed, four ignored, 2064 filtered. The collaboration key had operation.get without the right to cancel.",
+            "local_evidence_sha256": {
+              "root/verify-dfc9d8a3-unit.log": "e062eb385cc3f1410367ffe926c8bc70bc150ecb8a5b3b020192ae9441a6e469"
+            }
+          },
+          {
+            "commit": "06f83c7132e56fd9886dd18c371311b6c38fc84b",
+            "scope": "Separate status and cancel permissions",
+            "observed": "85 passed, four ignored, 2064 filtered. A narrower same-member grant cannot cancel. The operator can cancel.",
+            "local_evidence_sha256": {
+              "root/verify-06f83c71-unit.log": "78db8da1dafa95ebf711d9b53d3867104c254325425c8b191c0bbe20f1988182"
+            }
+          },
+          {
+            "commit": "679c99fcc81ad3748b6a396f5e79518b622e41c8",
+            "scope": "Original audience and live offer dispatch",
+            "observed": "85 targeted Store checks passed, four ignored, 2064 filtered. 248 targeted Service checks passed, 296 filtered. Covers live and cold status and the two command entry points. Activation and release remain open.",
+            "local_evidence_sha256": {
+              "root/verify-679c99fc-unit.log": "2b639da0b9fe2a434ab64252e301cfd21c55237be75f1757ddc071fdff2ac93c",
+              "root/service-proof-679c99fc.log": "7799256f45ff500d3b63dcb291428786019d89b555b40dc52964387695b96637"
+            }
+          },
+          {
+            "commit": "fe39b503d3b66376546b2a7a4189288781f5a435",
+            "scope": "Consolidated replacement worker build",
+            "observed": "Offline Service and Server library check completed with warnings after removing duplicated allocation and media workers. No behavior claim from compilation.",
+            "local_evidence_sha256": {
+              "root/current-check-fe39b503.log": "f568a595143c4b0df6e443280d6b0a8e23ad66ac2387c92cbc7d67b02c776689"
+            }
+          },
+          {
+            "commit": "24bc572af8cd11d6654a46dbbe68250aead819f6",
+            "scope": "First combined membership and endpoint test build",
+            "observed": "Compilation stopped on a non-cloneable credential view and two borrow errors in counter-tests. No executed test result.",
+            "local_evidence_sha256": {
+              "root/verify-24bc572a-unit.log": "bbd12655b3b41c6d43f6dda124e907ee8f0452333d585d12599d0b971c0bb38b"
+            }
+          },
+          {
+            "commit": "39a8b72fb78089619333042ed0e49310a79e4b74",
+            "scope": "First combined membership and endpoint execution",
+            "observed": "128 passed, two failed, four ignored, 2023 filtered. Tests assumed trigger ordering and supplied a Session state revision instead of a topology revision to Leave.",
+            "local_evidence_sha256": {
+              "root/verify-39a8b72f-unit.log": "d3011337926ceab6cac45d0b2cbc50610fc55507216e12045e81ba96671949ff"
+            }
+          },
+          {
+            "commit": "e7f3691cba847fe0da674844d13c39a0eead66fd",
+            "scope": "Signed plan under occupied Store custody",
+            "observed": "132 passed, four ignored, 2023 filtered. Rejected changed actor, recipient scope, epoch, endpoint conflict and another proof. Covered leave, capability removal, additive update, replacement and rollback. The ordinary plan produces no connection or lifetime rows. An expired reconnect boundary still uses its current Store exception. Original signature and admission checks still have SQL.",
+            "local_evidence_sha256": {
+              "root/verify-e7f3691c-unit.log": "57a99dd8e3af94c5247259cf47e58faef80197e2fd5759a01fb1d1176fccb30d"
+            }
+          },
+          {
+            "commit": "cdad8abce8feaf48f51954b21c423c771fd5aa00",
+            "scope": "Independent focused projection rerun",
+            "observed": "10 Store checks passed, 2149 filtered on the reviewer branch including the signed Session plan and capability refresh. No command acceptance.",
+            "local_evidence_sha256": {
+              "journal/endpoint/cdad8abc.log": "a72111645d7c4e83cea0493ce7fd2414c4406c72cf6e82f9f75decd05acf3f25"
+            }
+          },
+          {
+            "commit": "739d219d3b29c51b07b62194729e4be3db68307e",
+            "scope": "Normalized transport, rollback and post-commit dispatch",
+            "observed": "123 durable checks passed in 21 test suites, four ignored. Includes migration 009, transport attribution, rollback with identical operation names and keys, foreign writer refusal and one dispatch from the committed device signal. Additional command integration and independent review remain open.",
+            "local_evidence_sha256": {
+              "root/core-739d219d.log": "0e1ffb736133b8d42fb50ad844d44506e95c9c2a66135fcc7df560aa06d4d782"
+            }
           }
         ],
         "open": [
-          "Resolve F1 without resubmitting physical work. Rerun public offers including restart, guest provisioning and credential turnover on the composed server.",
-          "Verify actual journal worker uncertainty and durable scope across shutdown. Move ordinary offer acceptance, current operation reads, cancellation and terminal publication together. Delete obsolete writers, tables and tests at the verified command switch.",
-          "Trace physical private decoder, cancellation, candidate and release failures. Require repeatable decoded continuity and fewer than 100 statements through cleanup, with zero Store DML. Continue the remaining command families, event-driven execution, code reduction and scale evidence under the existing hold."
+          "Wire the signed offer plan, group commit, one external attempt, Ready result, current-authorized operation reads, cancellation, receiver fanout, physical retirement and restart into the same production path. Remove superseded writes only with equivalent behavior evidence.",
+          "Diagnose intermittent audio and WebRTC continuity, private decoder and release failures. Remeasure the entire signed move through cleanup against fewer than 100 statements and zero Store DML.",
+          "Proceed through remaining commands and event-driven scheduling with independent controls, schema removal and new scale evidence. G6-058 hold and original check mappings remain in effect."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

@@ -607,12 +607,12 @@ pub fn audible(payload: &[u8]) -> bool {
     payload.iter().any(|v| *v != 0xff && *v != 0x7f)
 }
 /// Read one RTP datagram's PCMU payload, if it is audio.
-fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>)> {
+fn pcmu_payload(bytes: &[u8]) -> Option<(u16, Vec<u8>, u32)> {
     match observe_native_media_datagram(bytes).ok()? {
         ObservedNativeMediaDatagram::Rtp(packet) => {
             let stream = packet.stream_local_id;
             let p = packet.rtp.into_packet();
-            (p.header.payload_type == 0).then(|| (stream, p.payload.to_vec()))
+            (p.header.payload_type == 0).then(|| (stream, p.payload.to_vec(), p.header.timestamp))
         }
         _ => None,
     }
@@ -1072,7 +1072,7 @@ impl Target {
                 _ = tick.tick() => { self.speak(payload_type).unwrap(); }
                 received = self.client.receive_native_media_datagram() => {
                     let bytes = received.unwrap();
-                    if let Some((stream, payload)) = pcmu_payload(&bytes) {
+                    if let Some((stream, payload, _)) = pcmu_payload(&bytes) {
                         if stream == audio_handle && payload.len() == 160 {
                             let pcm = payload.iter().map(|b| mu_law(*b)).collect::<Vec<i16>>();
                             samples += std::hint::black_box(pcm).len() as u64;
@@ -1128,11 +1128,16 @@ pub struct MediaWatch {
     pub first: Option<Instant>,
     pub last: Option<Instant>,
 }
-pub async fn watch_audio(
+#[path = "replace_timing.rs"]
+mod replace_timing;
+
+async fn watch_audio(
     speaker: &mut Party,
     listener: &mut Party,
     stop: Arc<AtomicBool>,
+    window: Option<(Instant, &std::sync::OnceLock<Instant>)>,
 ) -> MediaWatch {
+    let mut exchange = replace_timing::Audio::default();
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut watch = MediaWatch {
@@ -1152,11 +1157,16 @@ pub async fn watch_audio(
                     watch.max_send_gap = watch.max_send_gap.max(now - last);
                 }
                 last_send = Some(now);
-                if speaker.speak().is_ok() { watch.sent += 1; }
+                if speaker.speak().is_ok() {
+                    watch.sent += 1;
+                    if window.is_some_and(|(_, end)| end.get().is_none()) {
+                        exchange.sent += 1;
+                    }
+                }
             }
             received = listener.client.receive_native_media_datagram() => {
                 let Ok(bytes) = received else { break };
-                if let Some((_, payload)) = pcmu_payload(&bytes) {
+                if let Some((_, payload, rtp)) = pcmu_payload(&bytes) {
                     if audible(&payload) {
                         let now = Instant::now();
                         if let Some(last) = watch.last {
@@ -1165,9 +1175,17 @@ pub async fn watch_audio(
                         watch.first.get_or_insert(now);
                         watch.last = Some(now);
                         watch.heard += 1;
+                        if window.is_some_and(|(_, end)| end.get().is_none()) {
+                            exchange.observe(now, rtp, &payload);
+                        }
                     }
                 }
             }
+        }
+    }
+    if let Some((start, completed)) = window {
+        if let Some(end) = completed.get() {
+            exchange.report(start, *end);
         }
     }
     watch
@@ -1181,7 +1199,13 @@ pub async fn while_talking<T>(
     work: impl std::future::Future<Output = T>,
 ) -> (T, MediaWatch) {
     let stop = Arc::new(AtomicBool::new(false));
-    let watching = watch_audio(speaker, listener, stop.clone());
+    let completed = std::sync::OnceLock::new();
+    let watching = watch_audio(
+        speaker,
+        listener,
+        stop.clone(),
+        Some((Instant::now(), &completed)),
+    );
     tokio::pin!(watching);
     tokio::pin!(work);
     let mut output = None;
@@ -1190,6 +1214,7 @@ pub async fn while_talking<T>(
     let watch = loop {
         tokio::select! {
             done = &mut work, if output.is_none() => {
+                completed.set(Instant::now()).unwrap();
                 output = Some(done);
                 // Keep listening a little after the work to catch a late gap,
                 // without ever pausing the watcher.
@@ -1217,7 +1242,7 @@ pub async fn hears(speaker: &mut Party, listener: &mut Party) -> bool {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         flag.store(true, Ordering::Release);
     };
-    let (watch, _) = tokio::join!(watch_audio(speaker, listener, stop), stopper);
+    let (watch, _) = tokio::join!(watch_audio(speaker, listener, stop, None), stopper);
     watch.heard >= 5
 }
 

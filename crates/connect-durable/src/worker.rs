@@ -120,6 +120,7 @@ struct Published {
 pub struct Tx<'c> {
     /// Allocated only for jobs that issue operation handles.
     pub(crate) issuance: Option<Arc<AtomicBool>>,
+    pub(crate) offer_changes: Vec<crate::offer_dispatch::Change>,
     pub(crate) sql: &'c Connection,
     pub(crate) transition: Option<&'c TransitionJournal>,
     pub(crate) installation: &'c [u8; 16],
@@ -219,6 +220,7 @@ type JournalWaiter = (
 );
 
 pub(crate) struct State {
+    signals: crate::offer_dispatch::Signals,
     pub(crate) connection: Connection,
     transition: Option<TransitionJournal>,
     installation: [u8; 16],
@@ -243,6 +245,7 @@ pub(crate) struct State {
 
 /// The durable store: a handle to the worker. Share it behind an `Arc`.
 pub struct Durable {
+    pub(crate) journal_database: Option<std::path::PathBuf>,
     pub(crate) writer: u64,
     epoch: u64,
     installation: [u8; 16],
