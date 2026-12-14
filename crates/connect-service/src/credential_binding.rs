@@ -8,6 +8,7 @@ use std::{any::Any, sync::Arc};
 /// Validated binding facts, not an owned current-authority grant by themselves.
 #[derive(Clone)]
 pub struct StoreCredentialBinding {
+    pub(crate) controller: Option<connect_store::RuntimeCredentialWitness>,
     pub(crate) credential_id: String,
     pub(crate) issued_at: i64,
     pub(crate) tenant_id: String,
@@ -61,6 +62,7 @@ impl StoreCredentialBinding {
         }
         Self::check_principal(meta, p)?;
         Ok(Self {
+            controller: None,
             credential_id: id.into(),
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),
@@ -222,3 +224,4 @@ mod replace_grant_tests {
 
 #[cfg(test)]
 mod tests;
+mod witness;

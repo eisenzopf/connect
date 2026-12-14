@@ -150,6 +150,9 @@ impl State {
             return true;
         };
         if let Some(owner) = &slot.owner {
+            if owner.credential_generations.invalidate(&changes).is_err() {
+                return true;
+            }
             if owner
                 .memberships
                 .suspend(&changes, &mut slot.membership_changes)

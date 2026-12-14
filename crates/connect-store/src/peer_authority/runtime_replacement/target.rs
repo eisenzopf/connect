@@ -1,7 +1,7 @@
 //! A signed target may act only for the live operation and its bound Device.
 //! Physical peer, tracks and decoder evidence remain media owner checks.
 use super::*;
-use connect_protocol::{connection_control::OfferIntent, provisioning::EndpointTransport};
+use connect_protocol::provisioning::EndpointTransport;
 
 pub struct RuntimeTarget {
     pub endpoint: String,
@@ -23,10 +23,13 @@ impl RuntimeTarget {
         store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
-        device: &PeerDeviceClaim,
+        req: &PeerAuthorityRequest,
         original: &RuntimeReplacement,
-        intent: &OfferIntent,
+        sources: &mut credential_witness::Sources,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
+        let PeerCommand::NativeConnectionOffer(intent) = &req.command else {
+            return Err(Error::forbidden());
+        };
         let marker = &intent.offer["replacement_preparation"];
         connect_protocol::replacement_readiness::validate_marker(marker)?;
         let candidate = original
@@ -48,7 +51,7 @@ impl RuntimeTarget {
                 .as_ref()
                 .is_some_and(|p| p != &original.participant)
             || intent.endpoint_transport()? != self.transport
-            || device.id != self.device
+            || req.device.id != self.device
         {
             return Err(Error::forbidden());
         }
@@ -58,6 +61,7 @@ impl RuntimeTarget {
             .ok_or_else(Error::forbidden)?;
         let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
         controller.actor.require("connection.replace")?;
+        sources.include(&controller);
         original.original(store, c, &controller)?;
         if !membership.current() {
             return Err(Error::forbidden());
