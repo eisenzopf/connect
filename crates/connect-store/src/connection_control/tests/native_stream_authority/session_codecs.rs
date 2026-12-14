@@ -277,6 +277,7 @@ fn session_codec_storage_failure_rolls_back_policy_targets_and_native_effect_tog
     let (f, _, manager) = fixture();
     let before = f.store.session_view(&f.keys[0], &f.cid, "session").unwrap();
     let request = command(&f, "atomic-policy");
+    let work = f.store.native_work_cursor().unwrap();
     f.store.connection().unwrap().execute_batch("CREATE TRIGGER reject_codec_target BEFORE INSERT ON session_codec_targets BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(f
         .store
@@ -291,6 +292,7 @@ fn session_codec_storage_failure_rolls_back_policy_targets_and_native_effect_tog
         f.store.session_view(&f.keys[0], &f.cid, "session").unwrap(),
         before
     );
+    assert!(!work.pending(), "rolled-back batch woke the worker");
     assert_eq!(f.count("session_codec_batches"), 0);
     assert_eq!(f.count("session_codec_targets"), 0);
     assert_eq!(f.count("operation_effects"), 1);
@@ -690,4 +692,37 @@ fn subscription_video_withdrawal_changes_only_current_acceptance_under_exact_wri
     assert_eq!(c.query_row("SELECT e.capabilities_json FROM endpoints e JOIN connections n ON n.endpoint_id=e.id WHERE n.id=?1", [origin.connection_id()], |r| r.get::<_,String>(0)).unwrap(), endpoint);
     assert_eq!(c.query_row("SELECT json_object('state',state,'generation',generation,'revision',revision,'runtime',observed_runtime_id,'readiness',readiness_json,'membership_epoch',membership_epoch) FROM connections WHERE id=?1", [origin.connection_id()], |r| r.get::<_,String>(0)).unwrap(), connection);
     drop(c);
+}
+
+#[test]
+fn a_full_notification_pool_cannot_hide_committed_legacy_codec_work() {
+    struct Ignore;
+    impl crate::StoreChangeSignal for Ignore {
+        fn changed(&self, _: &crate::StoreChange) {}
+    }
+
+    let (f, _origin, manager) = fixture();
+    let discard: Arc<dyn crate::StoreChangeSignal> = Arc::new(Ignore);
+    for _ in 0..64 {
+        if f.store.register_store_changes(&discard).is_err() {
+            break;
+        }
+    }
+    assert_eq!(
+        f.store.register_store_changes(&discard).unwrap_err().code,
+        "capacity-exceeded"
+    );
+    let mut work = f.store.native_work_cursor().unwrap();
+    work.begin_scan();
+    assert!(!f.store.native_media_work_pending().unwrap());
+    let (op, _, _) = queue(&f, &manager, "lost-codec-hint");
+    assert!(work.pending());
+    work.begin_scan();
+    assert!(f.store.native_media_work_pending().unwrap());
+    f.store.execute(&manager, &op).unwrap();
+    assert!(!work.pending(), "historical replay cannot enqueue work");
+    // A newly started coordinator must still take its initial scan.
+    let restarted = f.store.native_work_cursor().unwrap();
+    assert!(!restarted.pending());
+    assert!(f.store.native_media_work_pending().unwrap());
 }

@@ -41,7 +41,8 @@ mod media_authorization;
 #[cfg(feature = "test-support")]
 pub mod native_handoff_pilot_for_test;
 pub use installation_ownership::{
-    InstallationOwnership, OfflineInstallation, ProviderWorkerOwnership, RuntimeRetirementSignal,
+    InstallationOwnership, NativeWorkCursor, OfflineInstallation, ProviderWorkerOwnership,
+    RuntimeRetirementSignal,
 };
 pub use media_authorization::OwnedWatcher as MediaAuthorizationWatcher;
 mod media_end;

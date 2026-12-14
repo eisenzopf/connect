@@ -9,8 +9,8 @@ const PENDING: &str = "SELECT
     OR EXISTS(SELECT 1 FROM session_codec_targets WHERE state IN ('queued','preparing','unknown'))";
 
 impl Store {
-    /// A missed notification is bounded by the same one-second lease
-    /// clock. An open but uncertain original may over-wake.
+    /// Confirm whether a scan must keep the recovery clock running.
+    /// An open but uncertain original may still require another pass.
     pub fn native_media_work_pending(&self) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         let connection = self.try_connection()?;

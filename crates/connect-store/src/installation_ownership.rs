@@ -15,6 +15,9 @@ use std::{
     },
 };
 
+mod native_work;
+pub use native_work::NativeWorkCursor;
+
 type Fingerprint = (u64, u64, u32);
 /// Negative lifetime hint only. Implementations must not block or reenter Store.
 pub trait RuntimeRetirementSignal: Send + Sync {
@@ -84,6 +87,7 @@ pub struct InstallationOwnership {
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
+    native_work: Arc<native_work::Source>,
     facts: crate::authority_facts::Facts,
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
@@ -180,6 +184,7 @@ impl InstallationOwnership {
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
             change_signals: Mutex::new(vec![]),
+            native_work: Default::default(),
             facts: Default::default(),
             memberships: Default::default(),
             session_offers:Default::default(),
@@ -243,6 +248,12 @@ impl InstallationOwnership {
     ) {
         if changes.is_empty() && !committed {
             return;
+        }
+        // Pending::native_streams is one sticky bit, independent of all
+        // bounded lists. Advance after SQL settlement and before best-effort
+        // delivery to weak subscribers, including when their pool is full.
+        if changes.contains(&StoreChange::NativeStreamWork) {
+            self.native_work.committed();
         }
         let live: Vec<_> = match self.change_signals.lock() {
             Ok(signals) => signals.iter().filter_map(Weak::upgrade).collect(),
