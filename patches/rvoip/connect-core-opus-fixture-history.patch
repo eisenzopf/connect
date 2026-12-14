@@ -1,0 +1,13 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+index c409a79f6c0c22bd4ed776e38b34ea019678b30e..7be2883f124836c2ffed3bb25ed8bd6bad9ddb87 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -281,7 +281,7 @@ mod tests {
+             format,
+             payload_type: 109,
+             mix_rate: 48000,
+-            history: Mutex::new(History {
++            history: crate::staged_streams::metadata_release::ReleaseMutex::new(History {
+                 last: None,
+                 first_received: None,
+                 deadline: None,

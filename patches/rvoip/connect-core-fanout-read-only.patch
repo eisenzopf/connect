@@ -1,0 +1,133 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 6ba05b2e90bf01eb84418ae8b169a98fa641b256..7d052829bf9168f8710c60642b2e3ba63664240c 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -11,6 +11,8 @@
+ //! (CARVE_PLAN §3) land in subsequent steps.
+ 
+ pub mod dtmf_routing;
++#[cfg(test)]
++mod fanout_lookup_tests;
+ pub mod participant_control;
+ pub mod peer_native;
+ pub mod peer_sessions;
+@@ -7230,8 +7232,10 @@ impl Orchestrator {
+         publisher: &ConnectionId,
+         strm_id: &StreamId,
+     ) -> Vec<ConnectionId> {
+-        let table = self.subscriptions.for_session(sid);
+-        table.subscribers_for(publisher, strm_id)
++        self.subscriptions
++            .existing(sid)
++            .map(|table| table.subscribers_for(publisher, strm_id))
++            .unwrap_or_default()
+     }
+ 
+     /// Drop every subscription, publisher row, and subscriber-side media
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/fanout_lookup_tests.rs b/crates/foundation/rvoip-core/src/orchestrator/fanout_lookup_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..571cae46236151cb3db621c808ded25a59230c23
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/orchestrator/fanout_lookup_tests.rs
+@@ -0,0 +1,52 @@
++use super::*;
++
++#[tokio::test]
++async fn missing_and_retired_fanout_never_create_session_tables() {
++    let core = Orchestrator::new(crate::config::Config::default());
++    let publisher = ConnectionId::new();
++    let listener = ConnectionId::new();
++    let stream = StreamId::new();
++    let sid = SessionId::new();
++    let sibling = SessionId::new();
++    let frame = crate::stream::MediaFrame {
++        source_clock: None,
++        stream_id: stream.clone(),
++        kind: StreamKind::Audio,
++        payload: bytes::Bytes::from_static(b"late"),
++        timestamp_rtp: 0,
++        captured_at: Utc::now(),
++        payload_type: None,
++    };
++    for _ in 0..2048 {
++        let unknown = SessionId::new();
++        let missing = core.subscribers_for(&unknown, &publisher, &stream);
++        assert_eq!(missing.capacity(), 0);
++        assert!(core.subscriptions.existing(&unknown).is_none());
++    }
++    for session in [&sid, &sibling] {
++        core.try_add_direct_subscriptions(
++            session,
++            &listener,
++            &[(publisher.clone(), stream.clone())],
++        )
++        .unwrap();
++    }
++    assert_eq!(core.active_direct_listener_count(), 1);
++    assert_eq!(
++        core.subscribers_for(&sid, &publisher, &stream),
++        vec![listener.clone()]
++    );
++    core.drop_session_subscriptions(&sid);
++    assert!(core.subscriptions.existing(&sid).is_none());
++    assert_eq!(core.fanout_frame(&sid, &publisher, &stream, frame).await, 0);
++    assert!(!core.remove_subscription(&sid, &listener, &publisher, &stream));
++    core.drop_publisher_stream_subscriptions(&sid, &publisher, &stream);
++    assert!(core.subscriptions.existing(&sid).is_none());
++    assert_eq!(core.active_direct_listener_count(), 1);
++    assert_eq!(
++        core.subscribers_for(&sibling, &publisher, &stream),
++        vec![listener.clone()]
++    );
++    assert!(core.remove_subscription(&sibling, &listener, &publisher, &stream));
++    assert_eq!(core.active_direct_listener_count(), 0);
++}
+diff --git a/crates/foundation/rvoip-core/src/subscriptions.rs b/crates/foundation/rvoip-core/src/subscriptions.rs
+index 26774c92137a7377af868a3b092b097ac924b810..9e22c827b63316e0cba0b8b8add44647026a70c5 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions.rs
+@@ -205,6 +205,12 @@ impl SubscriptionRegistry {
+             .clone()
+     }
+ 
++    /// Lookup only. A late frame or cleanup must never create or restore
++    /// an empty Session table.
++    pub(crate) fn existing(&self, sid: &SessionId) -> Option<Arc<SessionSubscriptions>> {
++        self.sessions.get(sid).map(|table| table.value().clone())
++    }
++
+     /// Atomically admit every validated route in one subscribe request.
+     ///
+     /// Capacity is process-wide for this registry, not handler-local, so raw
+@@ -259,7 +265,10 @@ impl SubscriptionRegistry {
+             .direct
+             .lock()
+             .expect("direct subscription lock poisoned");
+-        let removed = self.for_session(sid).remove(publisher, stream, subscriber);
++        let Some(table) = self.existing(sid) else {
++            return false;
++        };
++        let removed = table.remove(publisher, stream, subscriber);
+         if let Some(routes) = direct.listeners.get_mut(subscriber) {
+             routes.remove(&DirectSubscriptionRoute {
+                 sid: sid.clone(),
+@@ -293,6 +302,9 @@ impl SubscriptionRegistry {
+             .direct
+             .lock()
+             .expect("direct subscription lock poisoned");
++        let Some(table) = self.existing(sid) else {
++            return;
++        };
+         direct.listeners.retain(|_, routes| {
+             routes.remove(&DirectSubscriptionRoute {
+                 sid: sid.clone(),
+@@ -301,8 +313,7 @@ impl SubscriptionRegistry {
+             });
+             !routes.is_empty()
+         });
+-        self.for_session(sid)
+-            .drop_publisher_stream(publisher, stream);
++        table.drop_publisher_stream(publisher, stream);
+     }
+ 
+     /// Remove the entire table for a Session. Called on session.ended.

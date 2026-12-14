@@ -1,0 +1,892 @@
+diff --git a/crates/foundation/rvoip-core/src/subscriptions.rs b/crates/foundation/rvoip-core/src/subscriptions.rs
+index 7a0c7d4d5fa5a040400a8624a678aecefc9d7386..be4e86adf64f3a1165b5ea08b0d95f60258c4658 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions.rs
+@@ -35,21 +35,16 @@ pub use routes::SessionSubscriptions;
+ pub struct SubscriptionRegistry {
+     sessions: DashMap<SessionId, Arc<SessionSubscriptions>>,
+     max_direct_subscribers: usize,
+-    direct: Mutex<DirectSubscriptionState>,
+-}
+-
+-#[derive(Clone, Eq, Hash, PartialEq)]
+-struct DirectSubscriptionRoute {
+-    sid: SessionId,
+-    publisher: ConnectionId,
+-    stream: StreamId,
++    members: Arc<Mutex<Members>>,
+ }
+ 
++/// Shared by the registry and its public per-Session tables. A table retained
++/// past Session teardown is closed and cannot repopulate either index.
+ #[derive(Default)]
+-struct DirectSubscriptionState {
+-    /// One row per physical direct subscriber Connection. Multiple stream
+-    /// routes on that Connection consume exactly one worker permit.
+-    listeners: HashMap<ConnectionId, HashSet<DirectSubscriptionRoute>>,
++struct Members {
++    sessions: HashMap<ConnectionId, HashSet<SessionId>>,
++    /// Count *routes* per charged listener. Capacity counts map keys.
++    direct: HashMap<ConnectionId, usize>,
+ }
+ 
+ /// Atomic direct-listener admission failure.
+@@ -87,7 +82,7 @@ impl SubscriptionRegistry {
+         Self {
+             sessions: DashMap::new(),
+             max_direct_subscribers,
+-            direct: Mutex::new(DirectSubscriptionState::default()),
++            members: Arc::default(),
+         }
+     }
+ 
+@@ -100,7 +95,12 @@ impl SubscriptionRegistry {
+     pub fn for_session(&self, sid: &SessionId) -> Arc<SessionSubscriptions> {
+         self.sessions
+             .entry(sid.clone())
+-            .or_insert_with(|| Arc::new(SessionSubscriptions::new()))
++            .or_insert_with(|| {
++                Arc::new(SessionSubscriptions::tracked(
++                    sid.clone(),
++                    self.members.clone(),
++                ))
++            })
+             .clone()
+     }
+ 
+@@ -128,31 +128,20 @@ impl SubscriptionRegistry {
+         if self.max_direct_subscribers == 0 {
+             return Err(DirectSubscriptionAdmissionError::Disabled);
+         }
+-        let mut direct = self
+-            .direct
++        let mut members = self
++            .members
+             .lock()
+-            .expect("direct subscription lock poisoned");
+-        if !direct.listeners.contains_key(subscriber)
+-            && direct.listeners.len() >= self.max_direct_subscribers
++            .expect("subscription membership poisoned");
++        if !members.direct.contains_key(subscriber)
++            && members.direct.len() >= self.max_direct_subscribers
+         {
+             return Err(DirectSubscriptionAdmissionError::CapacityExhausted);
+         }
+-
+-        let table = self.for_session(sid);
+-        let subscriber_routes = direct.listeners.entry(subscriber.clone()).or_default();
+-        for (publisher, stream) in routes {
+-            table.add(publisher.clone(), stream.clone(), subscriber.clone());
+-            subscriber_routes.insert(DirectSubscriptionRoute {
+-                sid: sid.clone(),
+-                publisher: publisher.clone(),
+-                stream: stream.clone(),
+-            });
+-        }
++        self.for_session(sid)
++            .add_direct(subscriber, routes, &mut members);
+         Ok(())
+     }
+ 
+-    /// Remove one direct route and release the worker permit only when this
+-    /// was the subscriber's final route.
+     pub fn remove_direct(
+         &self,
+         sid: &SessionId,
+@@ -160,108 +149,63 @@ impl SubscriptionRegistry {
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) -> bool {
+-        let mut released = Vec::new();
+-        let mut direct = self
+-            .direct
+-            .lock()
+-            .expect("direct subscription lock poisoned");
+-        let Some(table) = self.existing(sid) else {
+-            return false;
+-        };
+-        let removed = table.detach(publisher, stream, subscriber, &mut released);
+-        if let Some(routes) = direct.listeners.get_mut(subscriber) {
+-            routes.remove(&DirectSubscriptionRoute {
+-                sid: sid.clone(),
+-                publisher: publisher.clone(),
+-                stream: stream.clone(),
+-            });
+-            if routes.is_empty() {
+-                direct.listeners.remove(subscriber);
+-            }
+-        }
+-        removed
++        self.existing(sid)
++            .is_some_and(|table| table.remove(publisher, stream, subscriber))
+     }
+ 
+     pub fn active_direct_listener_count(&self) -> usize {
+-        self.direct
++        self.members
+             .lock()
+-            .expect("direct subscription lock poisoned")
+-            .listeners
++            .expect("subscription membership poisoned")
++            .direct
+             .len()
+     }
+ 
+-    /// Remove one exact publisher Stream and release each listener whose final
+-    /// direct route disappeared with it.
++    /// Withdraw one Stream without visiting unrelated listeners.
+     pub fn drop_publisher_stream(
+         &self,
+         sid: &SessionId,
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) {
+-        let mut released = Vec::new();
+-        let mut direct = self
+-            .direct
+-            .lock()
+-            .expect("direct subscription lock poisoned");
+-        let Some(table) = self.existing(sid) else {
+-            return;
+-        };
+-        direct.listeners.retain(|_, routes| {
+-            routes.remove(&DirectSubscriptionRoute {
+-                sid: sid.clone(),
+-                publisher: publisher.clone(),
+-                stream: stream.clone(),
+-            });
+-            !routes.is_empty()
+-        });
+-        table.withdraw(publisher, stream, &mut released);
++        if let Some(table) = self.existing(sid) {
++            table.drop_publisher_stream(publisher, stream);
++        }
+     }
+ 
+-    /// Remove the entire table for a Session. Called on session.ended.
++    /// The collected adapter leases outlive the membership lock.
+     pub fn drop_session(&self, sid: &SessionId) {
+         let mut released = Vec::new();
+-        let mut direct = self
+-            .direct
++        let mut members = self
++            .members
+             .lock()
+-            .expect("direct subscription lock poisoned");
+-        direct.listeners.retain(|_, routes| {
+-            routes.retain(|route| &route.sid != sid);
+-            !routes.is_empty()
+-        });
++            .expect("subscription membership poisoned");
+         if let Some((_, table)) = self.sessions.remove(sid) {
+-            table.close(&mut released);
++            table.close(&mut members, &mut released);
+         }
+     }
+ 
+-    /// Drop every reference to `connid` across every Session's table.
+-    /// Called by `crate::Orchestrator::forget_connection`.
+-    pub fn drop_connection(&self, connid: &ConnectionId) {
++    /// Only Sessions where this Connection publishes or listens can be affected.
++    pub fn drop_connection(&self, id: &ConnectionId) {
+         let mut released = Vec::new();
+-        let mut direct = self
+-            .direct
++        let mut members = self
++            .members
+             .lock()
+-            .expect("direct subscription lock poisoned");
+-        direct.listeners.remove(connid);
+-        direct.listeners.retain(|_, routes| {
+-            routes.retain(|route| &route.publisher != connid);
+-            !routes.is_empty()
+-        });
+-        // Snapshot session ids so we don't hold the outer DashMap lock
+-        // while mutating individual SessionSubscriptions.
+-        let sids: Vec<SessionId> = self.sessions.iter().map(|e| e.key().clone()).collect();
+-        for sid in sids {
+-            if let Some(table_ref) = self.sessions.get(&sid) {
+-                let table = Arc::clone(table_ref.value());
+-                drop(table_ref);
+-                table.disconnect(connid, &mut released);
+-                // Do not remove the outer row here: a concurrent `for_session`
+-                // can add to this same table after the empty check and before
+-                // removal. Session teardown owns outer-row GC.
++            .expect("subscription membership poisoned");
++        let Some(sessions) = members.sessions.remove(id) else {
++            return;
++        };
++        for sid in sessions {
++            if let Some(table) = self.existing(&sid) {
++                table.disconnect(id, &mut members, &mut released);
+             }
+         }
+     }
+ }
+ 
++#[cfg(test)]
++mod membership_tests;
++
+ #[cfg(test)]
+ mod publisher_registry_tests {
+     use super::*;
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs b/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b294769ddc548d38b458ad9ceef687b3971992f0
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/membership_tests.rs
+@@ -0,0 +1,219 @@
++use super::*;
++use std::{sync::mpsc, time::Duration};
++
++#[test]
++fn stale_table_and_duplicate_routes_cannot_change_replacement_permits() {
++    let registry = SubscriptionRegistry::with_direct_listener_limit(1);
++    let sid = SessionId::new();
++    let sibling = SessionId::new();
++    let publisher = ConnectionId::new();
++    let listener = ConnectionId::new();
++    let stream = StreamId::new();
++    let route = (publisher.clone(), stream.clone());
++    let twice = [route.clone(), route];
++    let stale = registry.for_session(&sid);
++    stale.add(publisher.clone(), stream.clone(), listener.clone());
++    for session in [&sid, &sibling] {
++        registry.try_add_direct(session, &listener, &twice).unwrap();
++        registry.try_add_direct(session, &listener, &twice).unwrap();
++    }
++    assert_eq!(registry.members.lock().unwrap().direct[&listener], 2);
++    registry.drop_session(&sid);
++    assert!(stale.is_empty());
++    registry.try_add_direct(&sid, &listener, &twice).unwrap();
++    let replacement = registry.for_session(&sid);
++    stale.add(publisher.clone(), stream.clone(), listener.clone());
++    stale.drop_connection(&listener);
++    assert!(!stale.remove(&publisher, &stream, &listener));
++    assert!(stale.is_empty());
++    assert_eq!(
++        replacement.subscribers_for(&publisher, &stream),
++        vec![listener.clone()]
++    );
++    assert!(replacement.remove(&publisher, &stream, &listener));
++    let rejected = SessionId::new();
++    assert_eq!(
++        registry.try_add_direct(&rejected, &ConnectionId::new(), &twice),
++        Err(DirectSubscriptionAdmissionError::CapacityExhausted)
++    );
++    assert!(registry.existing(&rejected).is_none());
++    registry.drop_publisher_stream(&sibling, &publisher, &stream);
++    assert_eq!(registry.active_direct_listener_count(), 0);
++    assert!(registry.members.lock().unwrap().sessions.is_empty());
++    registry.try_add_direct(&sid, &publisher, &twice).unwrap();
++    registry.drop_connection(&publisher);
++    assert_eq!(registry.active_direct_listener_count(), 0);
++    assert!(registry.members.lock().unwrap().sessions.is_empty());
++}
++
++#[test]
++fn cleanup_of_both_roles_never_visits_a_locked_unrelated_session_shard() {
++    let registry = Arc::new(SubscriptionRegistry::with_direct_listener_limit(8193));
++    let active = SessionId::new();
++    let guarded = (0..1024)
++        .map(|_| SessionId::new())
++        .find(|sid| {
++            registry.sessions.determine_map(sid) != registry.sessions.determine_map(&active)
++        })
++        .unwrap();
++    let stream = StreamId::new();
++    let other = ConnectionId::new();
++    let unrelated = [(other.clone(), stream.clone())];
++    for _ in 0..8192 {
++        registry
++            .try_add_direct(&guarded, &ConnectionId::new(), &unrelated)
++            .unwrap();
++    }
++    let target = ConnectionId::new();
++    let publisher = ConnectionId::new();
++    let listener = ConnectionId::new();
++    registry
++        .try_add_direct(&active, &target, &[(publisher.clone(), stream.clone())])
++        .unwrap();
++    let table = registry.for_session(&active);
++    table.add(target.clone(), stream.clone(), listener.clone());
++    table.add(publisher.clone(), stream.clone(), listener.clone());
++    let held = registry.sessions.get_mut(&guarded).unwrap();
++    let (done, wait) = mpsc::channel();
++    let worker = {
++        let registry = registry.clone();
++        std::thread::spawn(move || {
++            registry.drop_connection(&target);
++            done.send(()).unwrap();
++        })
++    };
++    let completed = wait.recv_timeout(Duration::from_secs(3));
++    drop(held);
++    worker.join().unwrap();
++    completed.expect("cleanup touched an unrelated Session shard");
++    assert_eq!(
++        table.rows(),
++        vec![(publisher, stream.clone(), vec![listener])]
++    );
++    assert_eq!(registry.active_direct_listener_count(), 8192);
++    assert_eq!(
++        registry
++            .for_session(&guarded)
++            .subscribers_for(&other, &stream)
++            .len(),
++        8192
++    );
++    registry.drop_session(&active);
++    registry.drop_session(&guarded);
++    assert_eq!(registry.active_direct_listener_count(), 0);
++    assert!(registry.members.lock().unwrap().sessions.is_empty());
++}
++
++type Key = (SessionId, ConnectionId, StreamId, ConnectionId);
++
++fn assert_matches(registry: &SubscriptionRegistry, expected: &HashMap<Key, bool>) {
++    let mut rows = HashSet::new();
++    let mut memberships: HashMap<ConnectionId, HashSet<SessionId>> = HashMap::new();
++    let mut charges: HashMap<ConnectionId, usize> = HashMap::new();
++    for table in registry.sessions.iter() {
++        for (publisher, stream, listeners) in table.value().rows() {
++            assert!(!listeners.is_empty());
++            for listener in listeners {
++                assert!(rows.insert((
++                    table.key().clone(),
++                    publisher.clone(),
++                    stream.clone(),
++                    listener
++                )));
++            }
++        }
++    }
++    assert_eq!(rows, expected.keys().cloned().collect());
++    for ((sid, publisher, _, listener), direct) in expected {
++        for actor in [publisher, listener] {
++            memberships
++                .entry(actor.clone())
++                .or_default()
++                .insert(sid.clone());
++        }
++        if *direct {
++            *charges.entry(listener.clone()).or_default() += 1;
++        }
++    }
++    let actual = registry.members.lock().unwrap();
++    assert_eq!(actual.sessions, memberships);
++    assert_eq!(actual.direct, charges);
++}
++
++#[test]
++fn mixed_public_table_and_registry_edits_match_a_flat_route_model() {
++    let registry = SubscriptionRegistry::with_direct_listener_limit(3);
++    let sessions = [SessionId::new(), SessionId::new(), SessionId::new()];
++    let actors: Vec<_> = (0..7).map(|_| ConnectionId::new()).collect();
++    let streams = [StreamId::new(), StreamId::new()];
++    let mut expected = HashMap::<Key, bool>::new();
++    let mut seed = 0x72ab84cd_u64;
++    let mut pick = |n: usize| {
++        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
++        (seed >> 32) as usize % n
++    };
++    for _ in 0..2048 {
++        let sid = &sessions[pick(sessions.len())];
++        let publisher = &actors[pick(actors.len())];
++        let listener = &actors[pick(actors.len())];
++        let stream = &streams[pick(streams.len())];
++        let key = (
++            sid.clone(),
++            publisher.clone(),
++            stream.clone(),
++            listener.clone(),
++        );
++        match pick(16) {
++            0..=5 => {
++                let charged: HashSet<_> = expected
++                    .iter()
++                    .filter_map(|((_, _, _, id), direct)| direct.then_some(id))
++                    .collect();
++                let admit = charged.contains(listener) || charged.len() < 3;
++                let result =
++                    registry.try_add_direct(sid, listener, &[(publisher.clone(), stream.clone())]);
++                assert_eq!(result.is_ok(), admit);
++                if admit {
++                    expected.insert(key, true);
++                }
++            }
++            6..=8 => {
++                registry
++                    .for_session(sid)
++                    .add(publisher.clone(), stream.clone(), listener.clone());
++                expected.entry(key).or_insert(false);
++            }
++            9 => {
++                assert_eq!(
++                    registry.remove_direct(sid, listener, publisher, stream),
++                    expected.remove(&key).is_some()
++                );
++            }
++            10 => {
++                assert_eq!(
++                    registry
++                        .for_session(sid)
++                        .remove(publisher, stream, listener),
++                    expected.remove(&key).is_some()
++                );
++            }
++            11 => {
++                registry.for_session(sid).drop_connection(listener);
++                expected.retain(|(s, p, _, l), _| s != sid || (p != listener && l != listener));
++            }
++            12 => {
++                registry.drop_connection(publisher);
++                expected.retain(|(_, p, _, l), _| p != publisher && l != publisher);
++            }
++            13 | 14 => {
++                registry.drop_publisher_stream(sid, publisher, stream);
++                expected.retain(|(s, p, k, _), _| s != sid || p != publisher || k != stream);
++            }
++            _ => {
++                registry.drop_session(sid);
++                expected.retain(|(s, _, _, _), _| s != sid);
++            }
++        }
++        assert_matches(&registry, &expected);
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/routes.rs b/crates/foundation/rvoip-core/src/subscriptions/routes.rs
+index 9272fba03212d9a0da68ebf46d0b1c4bccab18a3..4e187ba92750fba306e0b38730a4867ff94b8e96 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions/routes.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions/routes.rs
+@@ -1,21 +1,30 @@
+-//! Per-Session routing. A short read snapshots the exact subscriber
+-//! registrations. The table is never held through allocation or delivery.
++//! Per-Session fanout. Only control mutations need the shared membership
++//! lock. Media delivery snapshots exact slots under a local read guard.
+ use super::{
+     delivery::{Delivery, Released},
+     *,
+ };
+ use std::sync::RwLock;
+ 
+-type Listeners = HashMap<ConnectionId, Arc<Delivery>>;
++struct Slot {
++    delivery: Arc<Delivery>,
++    direct: bool,
++}
++
++type Listeners = HashMap<ConnectionId, Slot>;
++
+ #[derive(Default)]
+ struct Table {
+     closed: bool,
+     publishers: HashMap<ConnectionId, HashMap<StreamId, Listeners>>,
++    incoming: HashMap<ConnectionId, HashSet<(ConnectionId, StreamId)>>,
+ }
+ 
+-/// One Session's direct subscriptions, grouped by publisher and Stream.
++/// One Session's subscriptions. Standalone tables have no registry ID.
+ #[derive(Default)]
+ pub struct SessionSubscriptions {
++    sid: Option<SessionId>,
++    members: Arc<Mutex<Members>>,
+     table: RwLock<Table>,
+ }
+ 
+@@ -24,48 +33,64 @@ impl SessionSubscriptions {
+         Self::default()
+     }
+ 
+-    /// A duplicate subscribe preserves any active stream and its original slot.
+-    pub fn add(&self, publisher: ConnectionId, stream: StreamId, subscriber: ConnectionId) {
+-        let mut table = self.table.write().expect("subscription table poisoned");
+-        if !table.closed {
+-            table
+-                .publishers
+-                .entry(publisher)
+-                .or_default()
+-                .entry(stream)
+-                .or_default()
+-                .entry(subscriber)
+-                .or_insert_with_key(|id| Arc::new(Delivery::new(id.clone())));
++    pub(super) fn tracked(sid: SessionId, members: Arc<Mutex<Members>>) -> Self {
++        Self {
++            sid: Some(sid),
++            members,
++            table: RwLock::default(),
+         }
+     }
+ 
+-    pub fn remove(
++    fn edit<R>(&self, change: impl FnOnce(&mut Table, &mut Changes<'_>) -> R) -> R {
++        let mut released = Vec::new();
++        let mut members = self
++            .members
++            .lock()
++            .expect("subscription membership poisoned");
++        self.apply(&mut members, &mut released, change)
++    }
++
++    fn apply<R>(
++        &self,
++        members: &mut Members,
++        released: &mut Released,
++        change: impl FnOnce(&mut Table, &mut Changes<'_>) -> R,
++    ) -> R {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        change(
++            &mut table,
++            &mut Changes {
++                sid: self.sid.as_ref(),
++                members,
++                released,
++            },
++        )
++    }
++
++    pub fn add(&self, publisher: ConnectionId, stream: StreamId, subscriber: ConnectionId) {
++        self.edit(|table, changes| table.add(&publisher, &stream, &subscriber, false, changes));
++    }
++
++    pub(super) fn add_direct(
+         &self,
+-        publisher: &ConnectionId,
+-        stream: &StreamId,
+         subscriber: &ConnectionId,
+-    ) -> bool {
+-        self.detach(publisher, stream, subscriber, &mut Vec::new())
++        routes: &[(ConnectionId, StreamId)],
++        members: &mut Members,
++    ) {
++        self.apply(members, &mut Vec::new(), |table, changes| {
++            for (publisher, stream) in routes {
++                table.add(publisher, stream, subscriber, true, changes);
++            }
++        });
+     }
+ 
+-    pub(super) fn detach(
++    pub fn remove(
+         &self,
+         publisher: &ConnectionId,
+         stream: &StreamId,
+         subscriber: &ConnectionId,
+-        released: &mut Released,
+     ) -> bool {
+-        let mut table = self.table.write().expect("subscription table poisoned");
+-        let Some(route) = table
+-            .publishers
+-            .get_mut(publisher)
+-            .and_then(|streams| streams.get_mut(stream))
+-            .and_then(|listeners| listeners.remove(subscriber))
+-        else {
+-            return false;
+-        };
+-        route.close(released);
+-        true
++        self.edit(|table, changes| table.detach(publisher, stream, subscriber, changes))
+     }
+ 
+     pub fn subscribers_for(
+@@ -73,11 +98,12 @@ impl SessionSubscriptions {
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) -> Vec<ConnectionId> {
+-        let table = self.table.read().expect("subscription table poisoned");
+-        table
++        self.table
++            .read()
++            .expect("subscription table poisoned")
+             .publishers
+             .get(publisher)
+-            .and_then(|streams| streams.get(stream))
++            .and_then(|s| s.get(stream))
+             .map(|listeners| listeners.keys().cloned().collect())
+             .unwrap_or_default()
+     }
+@@ -87,36 +113,37 @@ impl SessionSubscriptions {
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) -> Vec<Arc<Delivery>> {
+-        let table = self.table.read().expect("subscription table poisoned");
+-        table
++        self.table
++            .read()
++            .expect("subscription table poisoned")
+             .publishers
+             .get(publisher)
+-            .and_then(|streams| streams.get(stream))
+-            .map(|listeners| listeners.values().cloned().collect())
++            .and_then(|s| s.get(stream))
++            .map(|listeners| {
++                listeners
++                    .values()
++                    .map(|slot| slot.delivery.clone())
++                    .collect()
++            })
+             .unwrap_or_default()
+     }
+ 
+     pub fn drop_connection(&self, id: &ConnectionId) {
+-        self.disconnect(id, &mut Vec::new());
++        self.edit(|table, changes| table.disconnect(id, changes));
+     }
+ 
+-    pub(super) fn disconnect(&self, id: &ConnectionId, released: &mut Released) {
+-        let mut table = self.table.write().expect("subscription table poisoned");
+-        if let Some(streams) = table.publishers.remove(id) {
+-            for route in streams.into_values().flat_map(Listeners::into_values) {
+-                route.close(released);
+-            }
+-        }
+-        for streams in table.publishers.values_mut() {
+-            for listeners in streams.values_mut() {
+-                if let Some(route) = listeners.remove(id) {
+-                    route.close(released);
+-                }
+-            }
+-        }
++    pub(super) fn disconnect(
++        &self,
++        id: &ConnectionId,
++        members: &mut Members,
++        released: &mut Released,
++    ) {
++        self.apply(members, released, |table, changes| {
++            table.disconnect(id, changes)
++        });
+     }
+ 
+-    /// Snapshot for diagnostics, not used during media delivery.
++    /// Snapshot for diagnostics only.
+     pub fn rows(&self) -> Vec<(ConnectionId, StreamId, Vec<ConnectionId>)> {
+         let table = self.table.read().expect("subscription table poisoned");
+         let mut rows = Vec::new();
+@@ -141,36 +168,23 @@ impl SessionSubscriptions {
+     }
+ 
+     pub fn drop_publisher_stream(&self, publisher: &ConnectionId, stream: &StreamId) {
+-        self.withdraw(publisher, stream, &mut Vec::new());
+-    }
+-
+-    pub(super) fn withdraw(
+-        &self,
+-        publisher: &ConnectionId,
+-        stream: &StreamId,
+-        released: &mut Released,
+-    ) {
+-        let mut table = self.table.write().expect("subscription table poisoned");
+-        let Some(streams) = table.publishers.get_mut(publisher) else {
+-            return;
+-        };
+-        if let Some(routes) = streams.remove(stream) {
+-            for route in routes.into_values() {
+-                route.close(released);
+-            }
+-        }
+-        if streams.is_empty() {
+-            table.publishers.remove(publisher);
+-        }
++        self.edit(|table, changes| table.withdraw(publisher, stream, changes));
+     }
+ 
+-    pub(super) fn close(&self, released: &mut Released) {
+-        let mut table = self.table.write().expect("subscription table poisoned");
+-        table.closed = true;
+-        for (_, streams) in table.publishers.drain() {
+-            for route in streams.into_values().flat_map(Listeners::into_values) {
+-                route.close(released);
++    pub(super) fn close(&self, members: &mut Members, released: &mut Released) {
++        self.apply(members, released, |table, changes| {
++            table.closed = true;
++            table.incoming.clear();
++            for (publisher, streams) in table.publishers.drain() {
++                changes.forget(&publisher);
++                for (listener, slot) in streams.into_values().flat_map(Listeners::into_iter) {
++                    changes.forget(&listener);
++                    changes.release(listener, slot);
++                }
+             }
+-        }
++        });
+     }
+ }
++
++mod changes;
++use changes::Changes;
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/routes/changes.rs b/crates/foundation/rvoip-core/src/subscriptions/routes/changes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..25b73fbc808fcffa0fbc4987066b14c14120a0b6
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/routes/changes.rs
+@@ -0,0 +1,169 @@
++//! The shared membership lock precedes the Session write lock. No adapter
++//! work runs under either lock, even when the caller retained a direct table.
++use super::*;
++
++pub(super) struct Changes<'a> {
++    pub(super) sid: Option<&'a SessionId>,
++    pub(super) members: &'a mut Members,
++    pub(super) released: &'a mut Released,
++}
++
++impl Changes<'_> {
++    fn remember(&mut self, id: &ConnectionId) {
++        if let Some(sid) = self.sid {
++            self.members
++                .sessions
++                .entry(id.clone())
++                .or_default()
++                .insert(sid.clone());
++        }
++    }
++
++    pub(super) fn forget(&mut self, id: &ConnectionId) {
++        let Some(sid) = self.sid else {
++            return;
++        };
++        if let Some(sessions) = self.members.sessions.get_mut(id) {
++            sessions.remove(sid);
++            if sessions.is_empty() {
++                self.members.sessions.remove(id);
++            }
++        }
++    }
++
++    pub(super) fn release(&mut self, listener: ConnectionId, slot: Slot) {
++        if slot.direct {
++            let count = self
++                .members
++                .direct
++                .get_mut(&listener)
++                .expect("direct route has a permit");
++            *count -= 1;
++            if *count == 0 {
++                self.members.direct.remove(&listener);
++            }
++        }
++        slot.delivery.close(self.released);
++    }
++}
++
++impl Table {
++    pub(super) fn add(
++        &mut self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        listener: &ConnectionId,
++        direct: bool,
++        changes: &mut Changes<'_>,
++    ) {
++        if self.closed {
++            return;
++        }
++        let slot = self
++            .publishers
++            .entry(publisher.clone())
++            .or_default()
++            .entry(stream.clone())
++            .or_default()
++            .entry(listener.clone())
++            .or_insert_with(|| {
++                self.incoming
++                    .entry(listener.clone())
++                    .or_default()
++                    .insert((publisher.clone(), stream.clone()));
++                changes.remember(publisher);
++                changes.remember(listener);
++                Slot {
++                    delivery: Arc::new(Delivery::new(listener.clone())),
++                    direct: false,
++                }
++            });
++        if direct && !slot.direct {
++            slot.direct = true;
++            *changes.members.direct.entry(listener.clone()).or_default() += 1;
++        }
++    }
++
++    fn retired(
++        &mut self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        listener: ConnectionId,
++        slot: Slot,
++        changes: &mut Changes<'_>,
++    ) {
++        if let Some(routes) = self.incoming.get_mut(&listener) {
++            routes.remove(&(publisher.clone(), stream.clone()));
++            if routes.is_empty() {
++                self.incoming.remove(&listener);
++            }
++        }
++        for id in [publisher, &listener] {
++            if !self.publishers.contains_key(id) && !self.incoming.contains_key(id) {
++                changes.forget(id);
++            }
++        }
++        changes.release(listener, slot);
++    }
++
++    pub(super) fn detach(
++        &mut self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        listener: &ConnectionId,
++        changes: &mut Changes<'_>,
++    ) -> bool {
++        let Some(streams) = self.publishers.get_mut(publisher) else {
++            return false;
++        };
++        let Some(listeners) = streams.get_mut(stream) else {
++            return false;
++        };
++        let Some((listener, slot)) = listeners.remove_entry(listener) else {
++            return false;
++        };
++        if listeners.is_empty() {
++            streams.remove(stream);
++        }
++        if streams.is_empty() {
++            self.publishers.remove(publisher);
++        }
++        self.retired(publisher, stream, listener, slot, changes);
++        true
++    }
++
++    pub(super) fn disconnect(&mut self, id: &ConnectionId, changes: &mut Changes<'_>) {
++        if let Some(streams) = self.publishers.remove(id) {
++            for (stream, listeners) in streams {
++                for (listener, slot) in listeners {
++                    self.retired(id, &stream, listener, slot, changes);
++                }
++            }
++        }
++        if let Some(routes) = self.incoming.remove(id) {
++            for (publisher, stream) in routes {
++                self.detach(&publisher, &stream, id, changes);
++            }
++        }
++    }
++
++    pub(super) fn withdraw(
++        &mut self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        changes: &mut Changes<'_>,
++    ) {
++        let Some(streams) = self.publishers.get_mut(publisher) else {
++            return;
++        };
++        let Some(listeners) = streams.remove(stream) else {
++            return;
++        };
++        if streams.is_empty() {
++            self.publishers.remove(publisher);
++        }
++        for (listener, slot) in listeners {
++            self.retired(publisher, stream, listener, slot, changes);
++        }
++    }
++}

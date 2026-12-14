@@ -1,0 +1,855 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 7d052829bf9168f8710c60642b2e3ba63664240c..f67809400c30738d89668ecbe1196e3801a71cc7 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -1770,24 +1770,6 @@ pub struct Orchestrator {
+     /// `stream.subscribe` requests. Lazily initialized via
+     /// [`publisher_registry`].
+     publisher_registry: std::sync::OnceLock<Arc<crate::subscriptions::PublisherRegistry>>,
+-    /// Per-(sid, subscriber, publisher, publisher_strm_id) →
+-    /// subscriber-side MediaStream allocated lazily by
+-    /// [`Self::fanout_frame`] (plan §12 MP3c / G4). The MediaStream is
+-    /// obtained via [`crate::adapter::ConnectionAdapter::allocate_subscriber_stream`]
+-    /// the first time a frame is fanned out on that subscription;
+-    /// subsequent fanouts reuse the same stream so the subscriber sees
+-    /// each publisher's media on a stable `stream_local_id`.
+-    ///
+-    /// For adapters that return `NotImplemented` (SIP, WebRTC, anything
+-    /// not UCTP-family) the map stays unused and `fanout_frame` falls
+-    /// back to the legacy pick-by-kind path so single-publisher rooms
+-    /// keep working everywhere.
+-    subscriber_streams: Arc<
+-        DashMap<
+-            (SessionId, ConnectionId, ConnectionId, StreamId),
+-            Arc<dyn crate::stream::MediaStream>,
+-        >,
+-    >,
+     /// Per-Conversation live state (P1). Lookup key is the
+     /// `ConversationId` returned by [`open_conversation`]. Each value is
+     /// individually `RwLock`ed so lifecycle ops on different
+@@ -2211,7 +2193,6 @@ impl Orchestrator {
+                 ),
+             ),
+             publisher_registry: std::sync::OnceLock::new(),
+-            subscriber_streams: Arc::new(DashMap::new()),
+             conversations: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             peer_sessions: Arc::new(Mutex::new(Default::default())),
+@@ -2298,7 +2279,6 @@ impl Orchestrator {
+                 ),
+             ),
+             publisher_registry: std::sync::OnceLock::new(),
+-            subscriber_streams: Arc::new(DashMap::new()),
+             conversations: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             sessions: Arc::new(crate::staged_streams::metadata_release::SignalMap::new()),
+             peer_sessions: Arc::new(Mutex::new(Default::default())),
+@@ -7204,10 +7184,6 @@ impl Orchestrator {
+     ) {
+         self.subscriptions
+             .drop_publisher_stream(sid, publisher, stream);
+-        self.subscriber_streams
+-            .retain(|(session, _, route_publisher, route_stream), _| {
+-                session != sid || route_publisher != publisher || route_stream != stream
+-            });
+     }
+ 
+     /// Remove a single subscription. Idempotent — removing a
+@@ -7250,8 +7226,6 @@ impl Orchestrator {
+             registry.drop_publisher(conn);
+         }
+         self.subscriptions.drop_connection(conn);
+-        self.subscriber_streams
+-            .retain(|(_, subscriber, publisher, _), _| subscriber != conn && publisher != conn);
+     }
+ 
+     /// Drop the entire subscription table for a Session. Called on
+@@ -7265,9 +7239,6 @@ impl Orchestrator {
+             reg.drop_session(sid);
+         }
+         self.subscriptions.drop_session(sid);
+-        // MP3c: drop all per-subscription MediaStreams owned by this
+-        // Session.
+-        self.subscriber_streams.retain(|(s, _, _, _), _| s != sid);
+     }
+ 
+     /// Fan a publisher's `MediaFrame` out to every subscriber of
+@@ -7306,23 +7277,24 @@ impl Orchestrator {
+         strm_id: &StreamId,
+         frame: crate::stream::MediaFrame,
+     ) -> usize {
+-        let subscribers = self.subscribers_for(sid, publisher, strm_id);
++        use crate::subscriptions::delivery::State;
++        let Some(table) = self.subscriptions.existing(sid) else {
++            return 0;
++        };
++        let subscribers = table.deliveries(publisher, strm_id);
+         let mut delivered = 0;
+-        for subscriber_connid in subscribers {
+-            let Ok(adapter) = self.adapter_for(&subscriber_connid) else {
++        for route in subscribers {
++            let subscriber_connid = &route.listener;
++            let Ok(adapter) = self.adapter_for(subscriber_connid) else {
+                 continue;
+             };
+-            let key = (
+-                sid.clone(),
+-                subscriber_connid.clone(),
+-                publisher.clone(),
+-                strm_id.clone(),
+-            );
+-            // (1) Cached per-subscription stream — MP3c path.
+-            let target_opt: Option<Arc<dyn crate::stream::MediaStream>> = self
+-                .subscriber_streams
+-                .get(&key)
+-                .map(|entry| Arc::clone(entry.value()));
++            // The original route owns its cache, even across concurrent
++            // allocations. A later subscription never inherits this slot.
++            let target_opt = match route.current() {
++                State::Closed => continue,
++                State::Cached(stream) => Some(stream),
++                State::Vacant => None,
++            };
+             let target = if let Some(s) = target_opt {
+                 Some(s)
+             } else {
+@@ -7340,11 +7312,7 @@ impl Orchestrator {
+                     .allocate_subscriber_stream(subscriber_connid.clone(), frame.kind, codec)
+                     .await
+                 {
+-                    Ok(stream) => {
+-                        self.subscriber_streams
+-                            .insert(key.clone(), Arc::clone(&stream));
+-                        Some(stream)
+-                    }
++                    Ok(stream) => route.install(stream),
+                     Err(RvoipError::NotImplemented(_)) => {
+                         // (3) Legacy fallback — pick first MediaStream
+                         // by kind. Single-publisher rooms / non-UCTP
+@@ -7385,7 +7353,10 @@ impl Orchestrator {
+                     tx.max_capacity() - tx.capacity(),
+                 );
+             }
+-            match tx.try_send(frame.clone()) {
++            let Some(sent) = route.send(&stream, &tx, &frame) else {
++                continue;
++            };
++            match sent {
+                 Ok(()) => {
+                     delivered += 1;
+                     if frame.kind == crate::stream::StreamKind::Video {
+@@ -7420,7 +7391,6 @@ impl Orchestrator {
+                         "reason" => "subscriber-closed"
+                     )
+                     .increment(1);
+-                    self.subscriber_streams.remove(&key);
+                 }
+             }
+         }
+diff --git a/crates/foundation/rvoip-core/src/subscriptions.rs b/crates/foundation/rvoip-core/src/subscriptions.rs
+index 9e22c827b63316e0cba0b8b8add44647026a70c5..372336af34f401de08a1715f02382d09382d18ed 100644
+--- a/crates/foundation/rvoip-core/src/subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/subscriptions.rs
+@@ -19,117 +19,13 @@ use std::fmt;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+-use dashmap::{DashMap, DashSet};
++use dashmap::DashMap;
+ 
+ use crate::ids::{ConnectionId, SessionId, StreamId};
+ 
+-/// Subscription routing table for one Session.
+-///
+-/// Key: `(publisher Connection, Stream)`. Value: set of subscriber
+-/// Connections. A subscriber receives every media datagram the
+-/// publisher emits on that Stream.
+-#[derive(Default)]
+-pub struct SessionSubscriptions {
+-    inner: DashMap<(ConnectionId, StreamId), Arc<DashSet<ConnectionId>>>,
+-}
+-
+-impl SessionSubscriptions {
+-    pub fn new() -> Self {
+-        Self::default()
+-    }
+-
+-    /// Add `subscriber` to the set for `(publisher, strm_id)`.
+-    /// Idempotent — adding the same subscriber twice is a no-op.
+-    pub fn add(&self, publisher: ConnectionId, strm_id: StreamId, subscriber: ConnectionId) {
+-        let entry = self
+-            .inner
+-            .entry((publisher, strm_id))
+-            .or_insert_with(|| Arc::new(DashSet::new()))
+-            .clone();
+-        entry.insert(subscriber);
+-    }
+-
+-    /// Remove `subscriber` from the set for `(publisher, strm_id)`.
+-    /// Idempotent. Returns `true` if the subscriber was actually
+-    /// present.
+-    pub fn remove(
+-        &self,
+-        publisher: &ConnectionId,
+-        strm_id: &StreamId,
+-        subscriber: &ConnectionId,
+-    ) -> bool {
+-        let key = (publisher.clone(), strm_id.clone());
+-        let removed = if let Some(entry) = self.inner.get(&key) {
+-            entry.remove(subscriber).is_some()
+-        } else {
+-            false
+-        };
+-        // Keep empty rows until Session teardown. A check-then-remove here
+-        // can delete a subscriber concurrently inserted into the same Arc.
+-        // Stream/session caps bound these rows for the Session lifetime.
+-        removed
+-    }
+-
+-    /// Look up subscribers for `(publisher, strm_id)`. Returns a
+-    /// snapshot — callers that fan out datagrams iterate this without
+-    /// holding the table lock.
+-    pub fn subscribers_for(
+-        &self,
+-        publisher: &ConnectionId,
+-        strm_id: &StreamId,
+-    ) -> Vec<ConnectionId> {
+-        match self.inner.get(&(publisher.clone(), strm_id.clone())) {
+-            Some(set) => set.iter().map(|e| e.clone()).collect(),
+-            None => Vec::new(),
+-        }
+-    }
+-
+-    /// Drop every subscription that names `connid` — either as
+-    /// publisher (the Stream went away) or as subscriber (the
+-    /// subscriber's Connection ended). Called from
+-    /// `crate::Orchestrator::forget_connection` so cleanup happens
+-    /// eagerly without requiring callers to track teardown order.
+-    pub fn drop_connection(&self, connid: &ConnectionId) {
+-        // Walk every (publisher, strm_id) entry. If the publisher is
+-        // this connid, remove the whole entry. Otherwise remove this
+-        // connid from the subscriber set.
+-        let keys: Vec<(ConnectionId, StreamId)> =
+-            self.inner.iter().map(|e| e.key().clone()).collect();
+-        for key in keys {
+-            if key.0 == *connid {
+-                self.inner.remove(&key);
+-                continue;
+-            }
+-            if let Some(set) = self.inner.get(&key) {
+-                set.remove(connid);
+-            }
+-            // Empty subscriber rows are reclaimed by `drop_session`; removing
+-            // them here races a concurrent subscription to the same row.
+-        }
+-    }
+-
+-    /// Snapshot of every (publisher, strm_id, subscribers) row. Used
+-    /// by tests and operator diagnostics. Not for the fanout hot path.
+-    pub fn rows(&self) -> Vec<(ConnectionId, StreamId, Vec<ConnectionId>)> {
+-        self.inner
+-            .iter()
+-            .map(|e| {
+-                let (pub_id, strm) = e.key().clone();
+-                let subs = e.value().iter().map(|s| s.clone()).collect();
+-                (pub_id, strm, subs)
+-            })
+-            .collect()
+-    }
+-
+-    pub fn is_empty(&self) -> bool {
+-        self.inner.is_empty()
+-    }
+-
+-    /// Drop one exact publisher Stream row and every subscriber it names.
+-    pub fn drop_publisher_stream(&self, publisher: &ConnectionId, stream: &StreamId) {
+-        self.inner.remove(&(publisher.clone(), stream.clone()));
+-    }
+-}
++pub(crate) mod delivery;
++mod routes;
++pub use routes::SessionSubscriptions;
+ 
+ /// Workspace-level subscription registry — one [`SessionSubscriptions`]
+ /// per active `SessionId`. Lives on the [`crate::Orchestrator`].
+@@ -261,6 +157,7 @@ impl SubscriptionRegistry {
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) -> bool {
++        let mut released = Vec::new();
+         let mut direct = self
+             .direct
+             .lock()
+@@ -268,7 +165,7 @@ impl SubscriptionRegistry {
+         let Some(table) = self.existing(sid) else {
+             return false;
+         };
+-        let removed = table.remove(publisher, stream, subscriber);
++        let removed = table.detach(publisher, stream, subscriber, &mut released);
+         if let Some(routes) = direct.listeners.get_mut(subscriber) {
+             routes.remove(&DirectSubscriptionRoute {
+                 sid: sid.clone(),
+@@ -298,6 +195,7 @@ impl SubscriptionRegistry {
+         publisher: &ConnectionId,
+         stream: &StreamId,
+     ) {
++        let mut released = Vec::new();
+         let mut direct = self
+             .direct
+             .lock()
+@@ -313,11 +211,12 @@ impl SubscriptionRegistry {
+             });
+             !routes.is_empty()
+         });
+-        table.drop_publisher_stream(publisher, stream);
++        table.withdraw(publisher, stream, &mut released);
+     }
+ 
+     /// Remove the entire table for a Session. Called on session.ended.
+     pub fn drop_session(&self, sid: &SessionId) {
++        let mut released = Vec::new();
+         let mut direct = self
+             .direct
+             .lock()
+@@ -326,12 +225,15 @@ impl SubscriptionRegistry {
+             routes.retain(|route| &route.sid != sid);
+             !routes.is_empty()
+         });
+-        self.sessions.remove(sid);
++        if let Some((_, table)) = self.sessions.remove(sid) {
++            table.close(&mut released);
++        }
+     }
+ 
+     /// Drop every reference to `connid` across every Session's table.
+     /// Called by `crate::Orchestrator::forget_connection`.
+     pub fn drop_connection(&self, connid: &ConnectionId) {
++        let mut released = Vec::new();
+         let mut direct = self
+             .direct
+             .lock()
+@@ -348,7 +250,7 @@ impl SubscriptionRegistry {
+             if let Some(table_ref) = self.sessions.get(&sid) {
+                 let table = Arc::clone(table_ref.value());
+                 drop(table_ref);
+-                table.drop_connection(connid);
++                table.disconnect(connid, &mut released);
+                 // Do not remove the outer row here: a concurrent `for_session`
+                 // can add to this same table after the empty check and before
+                 // removal. Session teardown owns outer-row GC.
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/delivery.rs b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d7b93944a9278a4eb4c6f6e34b961a6e941a445
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/delivery.rs
+@@ -0,0 +1,76 @@
++//! One physical subscription. A retained frame may finish an adapter
++//! allocation after unsubscribe, disconnect, or public ID reuse. It may
++//! only cache and enqueue on the same still-open registration.
++use super::*;
++use crate::stream::{MediaFrame, MediaStream};
++use tokio::sync::mpsc::{error::TrySendError, Sender};
++
++type Stream = Arc<dyn MediaStream>;
++
++// Drop the actual stream handles after table and listener locks are gone.
++pub(super) type Released = Vec<Stream>;
++
++#[derive(Clone)]
++pub(crate) enum State {
++    Vacant,
++    Cached(Stream),
++    Closed,
++}
++
++pub(crate) struct Delivery {
++    pub(crate) listener: ConnectionId,
++    state: Mutex<State>,
++}
++impl Delivery {
++    pub(super) fn new(listener: ConnectionId) -> Self {
++        Self {
++            listener,
++            state: Mutex::new(State::Vacant),
++        }
++    }
++
++    pub(crate) fn current(&self) -> State {
++        self.state.lock().expect("subscription poisoned").clone()
++    }
++
++    pub(crate) fn install(&self, stream: Stream) -> Option<Stream> {
++        let mut state = self.state.lock().expect("subscription poisoned");
++        match &*state {
++            State::Closed => None,
++            State::Cached(original) => Some(original.clone()),
++            State::Vacant => {
++                *state = State::Cached(stream.clone());
++                Some(stream)
++            }
++        }
++    }
++
++    // The exact slot fences the nonblocking queue write. Adapter methods
++    // and all awaits are outside this guard. A late Closed response cannot
++    // clear a different stream, even on the same physical subscription.
++    pub(crate) fn send(
++        &self,
++        stream: &Stream,
++        tx: &Sender<MediaFrame>,
++        frame: &MediaFrame,
++    ) -> Option<Result<(), TrySendError<MediaFrame>>> {
++        let mut state = self.state.lock().expect("subscription poisoned");
++        match &*state {
++            State::Closed => return None,
++            State::Cached(original) if !Arc::ptr_eq(original, stream) => return None,
++            _ => {}
++        }
++        let sent = tx.try_send(frame.clone());
++        if matches!(sent, Err(TrySendError::Closed(_))) {
++            *state = State::Vacant;
++        }
++        Some(sent)
++    }
++
++    pub(super) fn close(&self, released: &mut Released) {
++        let mut state = self.state.lock().expect("subscription poisoned");
++        if let State::Cached(stream) = std::mem::replace(&mut *state, State::Closed) {
++            released.push(stream);
++        }
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/subscriptions/routes.rs b/crates/foundation/rvoip-core/src/subscriptions/routes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9272fba03212d9a0da68ebf46d0b1c4bccab18a3
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/subscriptions/routes.rs
+@@ -0,0 +1,176 @@
++//! Per-Session routing. A short read snapshots the exact subscriber
++//! registrations. The table is never held through allocation or delivery.
++use super::{
++    delivery::{Delivery, Released},
++    *,
++};
++use std::sync::RwLock;
++
++type Listeners = HashMap<ConnectionId, Arc<Delivery>>;
++#[derive(Default)]
++struct Table {
++    closed: bool,
++    publishers: HashMap<ConnectionId, HashMap<StreamId, Listeners>>,
++}
++
++/// One Session's direct subscriptions, grouped by publisher and Stream.
++#[derive(Default)]
++pub struct SessionSubscriptions {
++    table: RwLock<Table>,
++}
++
++impl SessionSubscriptions {
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// A duplicate subscribe preserves any active stream and its original slot.
++    pub fn add(&self, publisher: ConnectionId, stream: StreamId, subscriber: ConnectionId) {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        if !table.closed {
++            table
++                .publishers
++                .entry(publisher)
++                .or_default()
++                .entry(stream)
++                .or_default()
++                .entry(subscriber)
++                .or_insert_with_key(|id| Arc::new(Delivery::new(id.clone())));
++        }
++    }
++
++    pub fn remove(
++        &self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        subscriber: &ConnectionId,
++    ) -> bool {
++        self.detach(publisher, stream, subscriber, &mut Vec::new())
++    }
++
++    pub(super) fn detach(
++        &self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        subscriber: &ConnectionId,
++        released: &mut Released,
++    ) -> bool {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        let Some(route) = table
++            .publishers
++            .get_mut(publisher)
++            .and_then(|streams| streams.get_mut(stream))
++            .and_then(|listeners| listeners.remove(subscriber))
++        else {
++            return false;
++        };
++        route.close(released);
++        true
++    }
++
++    pub fn subscribers_for(
++        &self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++    ) -> Vec<ConnectionId> {
++        let table = self.table.read().expect("subscription table poisoned");
++        table
++            .publishers
++            .get(publisher)
++            .and_then(|streams| streams.get(stream))
++            .map(|listeners| listeners.keys().cloned().collect())
++            .unwrap_or_default()
++    }
++
++    pub(crate) fn deliveries(
++        &self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++    ) -> Vec<Arc<Delivery>> {
++        let table = self.table.read().expect("subscription table poisoned");
++        table
++            .publishers
++            .get(publisher)
++            .and_then(|streams| streams.get(stream))
++            .map(|listeners| listeners.values().cloned().collect())
++            .unwrap_or_default()
++    }
++
++    pub fn drop_connection(&self, id: &ConnectionId) {
++        self.disconnect(id, &mut Vec::new());
++    }
++
++    pub(super) fn disconnect(&self, id: &ConnectionId, released: &mut Released) {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        if let Some(streams) = table.publishers.remove(id) {
++            for route in streams.into_values().flat_map(Listeners::into_values) {
++                route.close(released);
++            }
++        }
++        for streams in table.publishers.values_mut() {
++            for listeners in streams.values_mut() {
++                if let Some(route) = listeners.remove(id) {
++                    route.close(released);
++                }
++            }
++        }
++    }
++
++    /// Snapshot for diagnostics, not used during media delivery.
++    pub fn rows(&self) -> Vec<(ConnectionId, StreamId, Vec<ConnectionId>)> {
++        let table = self.table.read().expect("subscription table poisoned");
++        let mut rows = Vec::new();
++        for (publisher, streams) in &table.publishers {
++            for (stream, listeners) in streams {
++                rows.push((
++                    publisher.clone(),
++                    stream.clone(),
++                    listeners.keys().cloned().collect(),
++                ));
++            }
++        }
++        rows
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.table
++            .read()
++            .expect("subscription table poisoned")
++            .publishers
++            .is_empty()
++    }
++
++    pub fn drop_publisher_stream(&self, publisher: &ConnectionId, stream: &StreamId) {
++        self.withdraw(publisher, stream, &mut Vec::new());
++    }
++
++    pub(super) fn withdraw(
++        &self,
++        publisher: &ConnectionId,
++        stream: &StreamId,
++        released: &mut Released,
++    ) {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        let Some(streams) = table.publishers.get_mut(publisher) else {
++            return;
++        };
++        if let Some(routes) = streams.remove(stream) {
++            for route in routes.into_values() {
++                route.close(released);
++            }
++        }
++        if streams.is_empty() {
++            table.publishers.remove(publisher);
++        }
++    }
++
++    pub(super) fn close(&self, released: &mut Released) {
++        let mut table = self.table.write().expect("subscription table poisoned");
++        table.closed = true;
++        for (_, streams) in table.publishers.drain() {
++            for route in streams.into_values().flat_map(Listeners::into_values) {
++                route.close(released);
++            }
++        }
++    }
++}
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame.rs b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+index f3e8691f2f76dc4481bc2566fd4c0f31855cb201..56d7ac8028f4d4c432425ff494986c029a61546a 100644
+--- a/crates/foundation/rvoip-core/tests/fanout_frame.rs
++++ b/crates/foundation/rvoip-core/tests/fanout_frame.rs
+@@ -26,6 +26,9 @@ use std::sync::Mutex as StdMutex;
+ use std::time::Duration;
+ use tokio::sync::mpsc;
+ 
++#[path = "fanout_frame/retirement.rs"]
++mod retirement;
++
+ // ---------------------------------------------------------------- StubMediaStream
+ 
+ struct StubMediaStream {
+@@ -86,6 +89,7 @@ impl MediaStream for StubMediaStream {
+ // ---------------------------------------------------------------- StubAdapter
+ 
+ struct StubAdapter {
++    plans: retirement::Allocations,
+     streams: Arc<dashmap::DashMap<ConnectionId, Vec<Arc<dyn MediaStream>>>>,
+     inbound: StdMutex<Option<mpsc::Receiver<AdapterEvent>>>,
+ }
+@@ -94,6 +98,7 @@ impl StubAdapter {
+     fn new() -> (Arc<Self>, mpsc::Sender<AdapterEvent>) {
+         let (tx, rx) = mpsc::channel(64);
+         let adapter = Arc::new(Self {
++            plans: Default::default(),
+             streams: Arc::new(dashmap::DashMap::new()),
+             inbound: StdMutex::new(Some(rx)),
+         });
+@@ -134,7 +139,21 @@ impl ConnectionAdapter for StubAdapter {
+     async fn transfer(&self, _: ConnectionId, _: TransferTarget) -> Result<()> {
+         Ok(())
+     }
++    async fn allocate_subscriber_stream(
++        &self,
++        listener: ConnectionId,
++        _: StreamKind,
++        _: CodecInfo,
++    ) -> Result<Arc<dyn MediaStream>> {
++        self.plans
++            .take(&listener, false)
++            .await
++            .ok_or(RvoipError::NotImplemented("no planned stream"))
++    }
+     async fn streams(&self, conn: ConnectionId) -> Result<Vec<Arc<dyn MediaStream>>> {
++        if let Some(stream) = self.plans.take(&conn, true).await {
++            return Ok(vec![stream]);
++        }
+         Ok(self
+             .streams
+             .get(&conn)
+diff --git a/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e73585c95481e85f5a629ca1e5d72832488ec4d
+--- /dev/null
++++ b/crates/foundation/rvoip-core/tests/fanout_frame/retirement.rs
+@@ -0,0 +1,195 @@
++use super::*;
++use std::collections::HashMap;
++use tokio::{sync::oneshot, time::timeout};
++
++const LIMIT: Duration = Duration::from_secs(3);
++struct Step {
++    stream: Arc<dyn MediaStream>,
++    fallback: bool,
++    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
++}
++
++#[derive(Default)]
++pub(super) struct Allocations(StdMutex<HashMap<ConnectionId, Step>>);
++
++impl Allocations {
++    fn plan(
++        &self,
++        listener: &ConnectionId,
++        fallback: bool,
++        gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
++    ) -> mpsc::Receiver<MediaFrame> {
++        let (stream, rx) = StubMediaStream::new(StreamKind::Audio);
++        let previous = self.0.lock().unwrap().insert(
++            listener.clone(),
++            Step {
++                stream,
++                fallback,
++                gate,
++            },
++        );
++        assert!(previous.is_none());
++        rx
++    }
++
++    pub(super) async fn take(
++        &self,
++        listener: &ConnectionId,
++        fallback: bool,
++    ) -> Option<Arc<dyn MediaStream>> {
++        let step = {
++            let mut plans = self.0.lock().unwrap();
++            if plans.get(listener)?.fallback != fallback {
++                return None;
++            }
++            plans.remove(listener)?
++        };
++        if let Some((entered, resume)) = step.gate {
++            entered.send(()).unwrap();
++            timeout(LIMIT, resume).await.unwrap().unwrap();
++        }
++        Some(step.stream)
++    }
++}
++
++async fn listener(core: &Orchestrator, events: &mpsc::Sender<AdapterEvent>) -> ConnectionId {
++    let id = ConnectionId::new();
++    events
++        .send(AdapterEvent::InboundConnection {
++            connection: fake_inbound(id.clone()),
++        })
++        .await
++        .unwrap();
++    timeout(LIMIT, async {
++        while core.connection_transport(&id).is_err() {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await
++    .unwrap();
++    id
++}
++
++#[derive(Clone, Copy)]
++enum Retire {
++    Subscription,
++    Session,
++    Stream,
++    Listener,
++    Publisher,
++}
++
++#[tokio::test]
++async fn late_allocations_and_fallback_cannot_send_or_repopulate_a_reused_route() {
++    for removal in [
++        Retire::Subscription,
++        Retire::Session,
++        Retire::Stream,
++        Retire::Listener,
++        Retire::Publisher,
++    ] {
++        for fallback in [false, true] {
++            run(removal, fallback).await;
++        }
++    }
++}
++
++async fn run(removal: Retire, fallback: bool) {
++    let core = Orchestrator::new(Config::default());
++    let (adapter, events) = StubAdapter::new();
++    core.register(adapter.clone()).unwrap();
++    let sid = SessionId::new();
++    let other = SessionId::new();
++    let stream = StreamId::new();
++    let publisher = ConnectionId::new();
++    let second_publisher = ConnectionId::new();
++    let id = listener(&core, &events).await;
++    let retained = listener(&core, &events).await;
++    let outsider = listener(&core, &events).await;
++    let (unrelated, mut unexpected) = StubMediaStream::new(StreamKind::Audio);
++    adapter.add_streams(outsider, vec![unrelated]);
++    let add = || {
++        core.try_add_direct_subscriptions(&sid, &id, &[(publisher.clone(), stream.clone())])
++            .unwrap()
++    };
++    add();
++    core.try_add_direct_subscriptions(
++        &other,
++        &retained,
++        &[(second_publisher.clone(), stream.clone())],
++    )
++    .unwrap();
++    let mut stable = adapter.plans.plan(&retained, false, None);
++    let (entered, paused) = oneshot::channel();
++    let (resume, released) = oneshot::channel();
++    let mut old = adapter.plans.plan(&id, fallback, Some((entered, released)));
++    let first = core.fanout_frame(&sid, &publisher, &stream, frame(StreamKind::Audio, b"old"));
++    tokio::pin!(first);
++    tokio::select! {
++        result=timeout(LIMIT,paused)=>result.unwrap().unwrap(),
++        _=&mut first=>panic!("the old delivery never reached its adapter"),
++    }
++    match removal {
++        Retire::Subscription => assert!(core.remove_subscription(&sid, &id, &publisher, &stream)),
++        Retire::Session => core.drop_session_subscriptions(&sid),
++        Retire::Stream => core.drop_publisher_stream_subscriptions(&sid, &publisher, &stream),
++        Retire::Listener => core.drop_connection_subscriptions(&id),
++        Retire::Publisher => core.drop_connection_subscriptions(&publisher),
++    }
++    assert_eq!(core.active_direct_listener_count(), 1);
++    assert_eq!(
++        core.fanout_frame(
++            &other,
++            &second_publisher,
++            &stream,
++            frame(StreamKind::Audio, b"sibling")
++        )
++        .await,
++        1
++    );
++    assert_eq!(&stable.try_recv().unwrap().payload[..], b"sibling");
++
++    // The new allocation finishes first. A public tuple match alone must
++    // authorize neither an old send nor replacement of the newer cache.
++    add();
++    let mut current = adapter.plans.plan(&id, false, None);
++    assert_eq!(
++        core.fanout_frame(&sid, &publisher, &stream, frame(StreamKind::Audio, b"new"))
++            .await,
++        1
++    );
++    assert_eq!(&current.try_recv().unwrap().payload[..], b"new");
++    resume.send(()).unwrap();
++    assert_eq!(timeout(LIMIT, &mut first).await.unwrap(), 0);
++    assert!(old.try_recv().is_err() && old.is_closed());
++    assert!(current.try_recv().is_err());
++    add();
++    assert_eq!(
++        core.fanout_frame(
++            &sid,
++            &publisher,
++            &stream,
++            frame(StreamKind::Audio, b"cached")
++        )
++        .await,
++        1
++    );
++    assert_eq!(&current.try_recv().unwrap().payload[..], b"cached");
++    assert_eq!(
++        core.fanout_frame(
++            &other,
++            &second_publisher,
++            &stream,
++            frame(StreamKind::Audio, b"retained")
++        )
++        .await,
++        1
++    );
++    assert_eq!(&stable.try_recv().unwrap().payload[..], b"retained");
++    assert!(unexpected.try_recv().is_err());
++    core.drop_session_subscriptions(&sid);
++    assert!(current.is_closed() && !stable.is_closed());
++    core.drop_session_subscriptions(&other);
++    assert!(stable.is_closed());
++    assert_eq!(core.active_direct_listener_count(), 0);
++}

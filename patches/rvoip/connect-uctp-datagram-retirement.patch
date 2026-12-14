@@ -1,0 +1,244 @@
+diff --git a/crates/uctp/rvoip-quic/src/media_stream.rs b/crates/uctp/rvoip-quic/src/media_stream.rs
+index 92c2efe835d237bcfddb988dde75579791495d05..1234471b1e74b95dff6af27a76c1ecdb99955bb2 100644
+--- a/crates/uctp/rvoip-quic/src/media_stream.rs
++++ b/crates/uctp/rvoip-quic/src/media_stream.rs
+@@ -24,6 +24,7 @@ use rvoip_core::ids::StreamId;
+ use rvoip_core::stream::{
+     MediaFrame, MediaReceiverReservation, MediaStream, QualitySnapshot, StreamKind,
+ };
++use rvoip_uctp::substrate::DatagramDelivery;
+ use rvoip_uctp::substrate::{
+     observe_rtp_datagram, pack_rtp_datagram, PeerMediaRegistration, PeerMediaRouteKey,
+     PeerMediaRouter, RtpDatagram, RtpIngressObservation, RtpMediaPayload,
+@@ -93,6 +94,7 @@ pub struct QuicDatagramMediaStream {
+     /// reader (one reader serves every logical Session and Stream).
+     inbound_tx: mpsc::Sender<MediaFrame>,
+     quality: parking_lot::RwLock<QualitySnapshot>,
++    delivery: DatagramDelivery,
+     cancel: CancellationToken,
+     outbound_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+     diagnostics: Arc<StdMutex<Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>>>,
+@@ -171,6 +173,8 @@ impl QuicDatagramMediaStream {
+ 
+         let stream_cancel = peer_cancel.child_token();
+         let pump_cancel = stream_cancel.clone();
++        let delivery = DatagramDelivery::default();
++        let handoff = delivery.clone();
+         let session_cancel = peer_cancel.clone();
+ 
+         // Outbound pump: frames_out → pack → quinn::Connection::send_datagram.
+@@ -428,13 +432,16 @@ impl QuicDatagramMediaStream {
+                             path.sent_packets,
+                         );
+                     }
+-                    let send_result = conn_for_pump.send_datagram(bytes);
++                    let send_result = handoff.try_send(|| conn_for_pump.send_datagram(bytes));
+                     if let Some(diagnostics) = diagnostics.as_ref() {
+                         diagnostics.observe_quic_send_buffer(
+                             conn_for_pump.datagram_send_buffer_space(),
+                             0,
+                         );
+                     }
++                    let Some(send_result) = send_result else {
++                        break 'pump;
++                    };
+                     if let Err(e) = send_result {
+                         if let Some(diagnostics) = diagnostics.as_ref() {
+                             use rvoip_core::media_diagnostics::QuicSendResult;
+@@ -497,6 +504,7 @@ impl QuicDatagramMediaStream {
+             peer_out_tx,
+             inbound_tx: in_tx,
+             quality: parking_lot::RwLock::new(QualitySnapshot::default()),
++            delivery,
+             cancel: stream_cancel,
+             outbound_task: StdMutex::new(Some(outbound_task)),
+             diagnostics,
+@@ -526,6 +534,11 @@ impl QuicDatagramMediaStream {
+ 
+ #[async_trait]
+ impl MediaStream for QuicDatagramMediaStream {
++    fn retire_delivery(&self) {
++        self.delivery.retire();
++        self.cancel.cancel();
++    }
++
+     fn set_media_diagnostics(&self, value: Arc<rvoip_core::media_diagnostics::MediaDiagnostics>) {
+         *self.diagnostics.lock().unwrap_or_else(|p| p.into_inner()) = Some(value);
+     }
+@@ -606,7 +619,7 @@ impl MediaStream for QuicDatagramMediaStream {
+     }
+ 
+     async fn close(self: Arc<Self>) -> RvoipResult<()> {
+-        self.cancel.cancel();
++        self.retire_delivery();
+         let task = self
+             .outbound_task
+             .lock()
+@@ -943,6 +956,7 @@ mod receiver_ownership_tests {
+             peer_out_tx,
+             inbound_tx,
+             quality: parking_lot::RwLock::new(QualitySnapshot::default()),
++            delivery: DatagramDelivery::default(),
+             cancel: CancellationToken::new(),
+             outbound_task: StdMutex::new(None),
+             diagnostics: Arc::new(StdMutex::new(None)),
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/datagram_delivery.rs b/crates/uctp/rvoip-uctp/src/substrate/datagram_delivery.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..014358e7915357cf4a649723eed1124a82f7da93
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/substrate/datagram_delivery.rs
+@@ -0,0 +1,26 @@
++//! Final local handoff for a single physical stream. Cancellation wakes an
++//! idle pump. This latch also covers packets already dequeued, reordered,
++//! or fragmented before retirement. The original pump owns admitted sends.
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Arc,
++};
++
++#[derive(Clone, Default)]
++pub struct DatagramDelivery(Arc<AtomicBool>);
++
++impl DatagramDelivery {
++    pub fn retire(&self) {
++        self.0.store(true, Ordering::Release);
++    }
++
++    /// Admission is the last operation before the nonblocking local send.
++    /// A send admitted before retirement completes on the owned pump.
++    #[inline]
++    pub fn try_send<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
++        if self.0.load(Ordering::Acquire) {
++            return None;
++        }
++        Some(send())
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/mod.rs b/crates/uctp/rvoip-uctp/src/substrate/mod.rs
+index be2ce4a9e80015f8e03718c4e71d0f30046707d2..c4d044eed653071f4ed3a1f1ec6b5660547d29ae 100644
+--- a/crates/uctp/rvoip-uctp/src/substrate/mod.rs
++++ b/crates/uctp/rvoip-uctp/src/substrate/mod.rs
+@@ -6,6 +6,7 @@
+ 
+ pub mod correlation;
+ pub mod datagram;
++mod datagram_delivery;
+ pub mod framing;
+ pub mod peer_media_router;
+ pub mod quinn;
+@@ -18,6 +19,7 @@ pub use video_epoch::{
+ };
+ 
+ pub use correlation::{send_and_wait, Pending};
++pub use datagram_delivery::DatagramDelivery;
+ pub use datagram::{
+     observe_rtp, observe_rtp_datagram, pack_observed_rtp_datagram, pack_rtp_datagram,
+     unpack_rtp_datagram, ObservedRtpDatagram, ObservedRtpPayload, RtpDatagram,
+diff --git a/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs b/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs
+index 7c5522f964e078255844aad2dc9747da0cdfc10d..4ed85df960d8e1270509557da33037ad832e96dc 100644
+--- a/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs
++++ b/crates/uctp/rvoip-uctp/tests/peer_media_router/subscribers.rs
+@@ -187,3 +187,24 @@ async fn announcement_refusal_and_collision_undo_only_the_attempt() {
+         }
+     }
+ }
++
++#[test]
++fn handoff_keeps_an_admitted_send_and_rejects_followups_on_the_retired_stream_only() {
++    use rvoip_uctp::substrate::DatagramDelivery;
++    let original = DatagramDelivery::default();
++    let paused = original.clone();
++    let sibling = DatagramDelivery::default();
++    let replacement = DatagramDelivery::default();
++    let mut sent = Vec::new();
++    let result = paused.try_send(|| {
++        original.retire();
++        sent.push("admitted");
++        17
++    });
++    assert_eq!(result, Some(17));
++    assert_eq!(paused.try_send(|| sent.push("fragment")), None);
++    assert_eq!(original.try_send(|| sent.push("reordered")), None);
++    assert_eq!(sibling.try_send(|| sent.push("sibling")), Some(()));
++    assert_eq!(replacement.try_send(|| sent.push("replacement")), Some(()));
++    assert_eq!(sent, ["admitted", "sibling", "replacement"]);
++}
+diff --git a/crates/uctp/rvoip-webtransport/src/media_stream.rs b/crates/uctp/rvoip-webtransport/src/media_stream.rs
+index 3c3dad265e60fb8e4c4a18beb5b453d7cc15993a..332cc343f0caaa0739bf45f116c6ba327b277cfa 100644
+--- a/crates/uctp/rvoip-webtransport/src/media_stream.rs
++++ b/crates/uctp/rvoip-webtransport/src/media_stream.rs
+@@ -22,6 +22,7 @@ use rvoip_core::stream::{
+ use rvoip_uctp::substrate::datagram::{
+     observe_rtp_datagram, pack_rtp_datagram, RtpDatagram, RtpMediaPayload,
+ };
++use rvoip_uctp::substrate::DatagramDelivery;
+ use rvoip_uctp::substrate::{
+     PeerMediaRegistration, PeerMediaRouteKey, PeerMediaRouter, RtpIngressObservation,
+ };
+@@ -42,6 +43,7 @@ pub struct WebTransportDatagramMediaStream {
+     out_tx: mpsc::Sender<MediaFrame>,
+     inbound_tx: mpsc::Sender<MediaFrame>,
+     quality: parking_lot::RwLock<QualitySnapshot>,
++    delivery: DatagramDelivery,
+     cancel: CancellationToken,
+     outbound_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+ }
+@@ -82,6 +84,8 @@ impl WebTransportDatagramMediaStream {
+ 
+         let stream_cancel = peer_cancel.child_token();
+         let pump_cancel = stream_cancel.clone();
++        let delivery = DatagramDelivery::default();
++        let handoff = delivery.clone();
+         let session_cancel = peer_cancel.clone();
+         let session_for_pump = session.clone();
+         let stream_id_for_pump = id.clone();
+@@ -153,7 +157,11 @@ impl WebTransportDatagramMediaStream {
+                         continue;
+                     }
+                 };
+-                if let Err(e) = session_for_pump.send_datagram(bytes) {
++                let Some(send_result) = handoff.try_send(|| session_for_pump.send_datagram(bytes))
++                else {
++                    break;
++                };
++                if let Err(e) = send_result {
+                     metrics::counter!(
+                         "uctp_datagram_drops_total",
+                         "direction" => "out",
+@@ -197,6 +205,7 @@ impl WebTransportDatagramMediaStream {
+             out_tx,
+             inbound_tx: in_tx,
+             quality: parking_lot::RwLock::new(QualitySnapshot::default()),
++            delivery,
+             cancel: stream_cancel,
+             outbound_task: StdMutex::new(Some(outbound_task)),
+         })
+@@ -221,6 +230,11 @@ impl WebTransportDatagramMediaStream {
+ 
+ #[async_trait]
+ impl MediaStream for WebTransportDatagramMediaStream {
++    fn retire_delivery(&self) {
++        self.delivery.retire();
++        self.cancel.cancel();
++    }
++
+     fn id(&self) -> StreamId {
+         self.id.clone()
+     }
+@@ -276,7 +290,7 @@ impl MediaStream for WebTransportDatagramMediaStream {
+     }
+ 
+     async fn close(self: Arc<Self>) -> RvoipResult<()> {
+-        self.cancel.cancel();
++        self.retire_delivery();
+         let task = self
+             .outbound_task
+             .lock()
+@@ -548,6 +562,7 @@ mod receiver_ownership_tests {
+             out_tx,
+             inbound_tx,
+             quality: parking_lot::RwLock::new(QualitySnapshot::default()),
++            delivery: DatagramDelivery::default(),
+             cancel: CancellationToken::new(),
+             outbound_task: StdMutex::new(None),
+         };
