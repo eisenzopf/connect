@@ -141,6 +141,29 @@ impl PreparedControl {
         self.wire.payload["subscription_record_id"].as_str()
     }
 
+    /// Recover the typed key only from the same writer that published
+    /// this Session's original. Caller-supplied keys never enter this path.
+    pub fn subscription_key(&self) -> Result<Option<connect_durable::OpKey>> {
+        if self.wire.command != Command::Reconcile {
+            return Ok(None);
+        }
+        let record = self.subscription_record_id().ok_or_else(Error::forbidden)?;
+        let writer = self
+            .origin()
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.session_writer.get()?.durable.upgrade())
+            .ok_or_else(Error::forbidden)?;
+        let key = writer
+            .ids()
+            .decode::<connect_durable::OpKey>(record)
+            .map_err(|_| Error::forbidden())?;
+        if writer.ids().encode(key) != record {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(key))
+    }
+
     pub fn binding(&self) -> Result<crate::ControlBinding> {
         let mut binding =
             crate::ControlBinding::new(self.reference()?, self.audience.request_digest())?;

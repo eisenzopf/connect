@@ -1,6 +1,6 @@
 //! Issue the exact durable device signal used by the shared physical
 //! control tests. Media observations are supplied at the adapter boundary.
-use crate::{ControlBinding, ControlSlot, PreparedControl};
+use crate::{ControlSlot, PreparedControl};
 use connect_durable as d;
 use connect_protocol::native_streams::Command;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,8 @@ impl Attempt {
         let wire = plan.intent().clone();
         let address = plan.conversation_key();
         let audience = plan.audience();
-        let digest = ControlBinding::new(plan.reference().unwrap(), audience.request_digest())
+        let digest = plan
+            .binding()
             .unwrap()
             .seal(
                 wire.command.name(),
@@ -49,6 +50,13 @@ impl Attempt {
             Command::Unsubscribe => (
                 d::Command::StreamUnsubscribe,
                 d::OperationAuthority::Unsubscribe(actor),
+            ),
+            Command::Reconcile => (
+                d::Command::StreamReconcile,
+                d::OperationAuthority::Reconcile {
+                    actor,
+                    subscription: plan.subscription_key().unwrap().unwrap(),
+                },
             ),
             _ => unreachable!(),
         };
@@ -85,7 +93,15 @@ impl Attempt {
             })
             .await
             .unwrap();
-        assert_eq!(issued.cost.data_statements(), 3);
+        // Only a reconciliation checks the original public selection by key.
+        assert_eq!(
+            issued.cost.data_statements(),
+            if command == d::Command::StreamReconcile {
+                4
+            } else {
+                3
+            }
+        );
         let (handle, effect) = issued.value;
         Self {
             db: db.clone(),

@@ -26,6 +26,7 @@ impl PreparedControl {
         };
         if row.digest != seal
             || row.command != command
+            || source.subscription() != self.subscription_key()?
             || (row.owner.tenant().get(), row.owner.get()) != self.keys()
             || row.journal != self.conversation_key()
             || Some(row.expires_at) != self.expires_at().checked_mul(1000)
