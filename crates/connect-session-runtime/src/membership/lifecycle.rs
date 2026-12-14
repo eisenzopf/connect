@@ -196,7 +196,7 @@ impl SessionMembership {
         } else {
             Phase::Invited
         };
-        if !session.claim_membership(self.conversation.as_str()) {
+        if !session.claim_membership(self.conversation.as_str(), self.revision) {
             return Err(Refusal::WrongScope);
         }
         self.routes = Arc::downgrade(&session.route_view());

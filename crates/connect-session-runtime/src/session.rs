@@ -346,15 +346,22 @@ impl Session {
 
     /// A roster can only be installed once for this incarnation. A reused
     /// public name never reuses the physical publication identity.
-    pub(crate) fn claim_membership(&mut self, conversation: &str) -> bool {
+    pub(crate) fn claim_membership(&mut self, conversation: &str, revision: u64) -> bool {
         if self.ended
             || self.membership_claimed
+            || !self.projected.is_empty()
+            || !self.permits.is_empty()
+            || self.next_cut != 0
             || self
                 .conversation()
-                .is_some_and(|current| current != conversation)
+                .is_some_and(|current| current != conversation || self.topology_revision != revision)
         {
             return false;
         }
+        // The first topology belongs to this roster even before its first
+        // attachment. Never inherit a grant from the transition projection.
+        self.conversation.get_or_insert_with(|| conversation.into());
+        self.topology_revision = revision;
         self.membership_claimed = true;
         true
     }
@@ -568,7 +575,7 @@ impl Session {
         participant: &ParticipantId,
         epoch: u64,
     ) -> Result<Vec<Effect>, MoveError> {
-        if self.published.contains(participant) {
+        if self.membership_claimed || self.published.contains(participant) {
             return Err(MoveError::NotPermitted);
         }
         if self
