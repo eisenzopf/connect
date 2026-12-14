@@ -29,6 +29,7 @@ impl Default for Operations {
 }
 
 pub(super) struct Active {
+    attempt: Arc<super::attempt::Attempt>,
     committed: Arc<std::sync::OnceLock<super::durable::OperationRecord>>,
     released: std::sync::atomic::AtomicBool,
     scope: RuntimeOffer,
@@ -36,6 +37,23 @@ pub(super) struct Active {
     stop: CancellationToken,
 }
 impl Active {
+    pub(super) fn dispatchable(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !self.released.load(std::sync::atomic::Ordering::Acquire)
+                && !self.stop.is_cancelled()
+                && !state.cancel_requested
+                && state.state == OperationState::Preparing
+        })
+    }
+
+    pub(super) fn activating(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            !self.released.load(std::sync::atomic::Ordering::Acquire)
+                && !state.cancel_requested
+                && state.state == OperationState::Committing
+        })
+    }
+
     pub(super) fn respond(&self, claim: &PeerOperationClaim) -> Result<OperationRecord> {
         let mut current = self.state.lock().map_err(|_| Error::storage())?;
         if self.released.load(std::sync::atomic::Ordering::Acquire) && !current.state.terminal() {
@@ -91,6 +109,8 @@ impl Registered {
     pub(crate) fn committing(&self) -> Result<()> {
         let mut state = self.inner.state.lock().map_err(|_| Error::storage())?;
         if state.cancel_requested
+            || !self.inner.attempt.acknowledged()
+            || self.inner.stop.is_cancelled()
             || state.state != OperationState::Preparing
             || state
                 .expires_at
@@ -98,6 +118,7 @@ impl Registered {
         {
             return Err(Error::forbidden());
         }
+        state.revision = state.revision.checked_add(1).ok_or_else(Error::storage)?;
         state.state = OperationState::Committing;
         Ok(())
     }
@@ -111,13 +132,14 @@ impl Registered {
         let Status::Stored(done) = observation.status else {
             return Err(Error::storage());
         };
-        if !done.state.terminal()
+        if (!done.state.terminal() && done.state != OperationState::Unknown)
             || observation.scope.accepted_revision != self.inner.scope.accepted_revision
         {
             return Err(Error::forbidden());
         }
         let mut current = self.inner.state.lock().map_err(|_| Error::storage())?;
         if current.state.terminal()
+            || current.state == OperationState::Unknown
             || (done.state == OperationState::Completed
                 && (current.cancel_requested || current.state != OperationState::Committing))
         {
@@ -203,6 +225,7 @@ impl Operations {
             events_omitted: 0,
         };
         let active = Arc::new(Active {
+            attempt: open.attempt.clone(),
             committed: open.committed.clone(),
             released: false.into(),
             scope,
@@ -215,6 +238,7 @@ impl Operations {
             if lane.contains_key(&key) {
                 return Err(Error::new("conflict", "Offer is already registered"));
             }
+            open.attempt.register(&active)?;
             lane.insert(key.clone(), Arc::downgrade(&active));
         }
         Ok(Registered {

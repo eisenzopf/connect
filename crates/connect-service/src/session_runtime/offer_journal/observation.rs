@@ -18,32 +18,7 @@ pub(super) enum Status {
     Stored(Box<OperationRecord>),
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Details {
-    pub streams: Vec<String>,
-    pub stream_revision: u64,
-    pub participant_revision: u64,
-}
-
-fn details(payload: Option<&[u8]>) -> Result<serde_json::Value> {
-    let result: Details = serde_json::from_slice(payload.ok_or_else(Error::storage)?)
-        .map_err(|_| Error::storage())?;
-    if result.streams.is_empty()
-        || result.streams.iter().any(|name| name.is_empty())
-        || result
-            .streams
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            != result.streams.len()
-    {
-        return Err(Error::storage());
-    }
-    serde_json::to_value(result).map_err(|_| Error::storage())
-}
-
-fn failure(code: durable::FailureCode) -> &'static str {
+pub(super) fn failure(code: durable::FailureCode) -> &'static str {
     use durable::FailureCode as C;
     match code {
         C::Interrupted => "interrupted",
@@ -75,6 +50,7 @@ impl Observation {
             || record.accepted_revision == 0
             || record.revision < record.accepted_revision
             || record.journal.is_none_or(|k| k <= 0)
+            || (record.state != durable::OperationState::Succeeded && record.outcome.is_some())
         {
             return Err(Error::forbidden());
         }
@@ -95,7 +71,10 @@ impl Observation {
         let (state, result) = match record.status().map_err(|_| Error::storage())? {
             S::Accepted => (P::Accepted, None),
             S::Committing => (P::Committing, None),
-            S::Succeeded => (P::Completed, Some(details(record.outcome.as_deref())?)),
+            S::Succeeded => (
+                P::Completed,
+                Some(super::ready::details(record.outcome.as_deref())?),
+            ),
             S::Cancelled => (P::Cancelled, None),
             S::Failed(_) | S::Expired | S::Interrupted => (P::Failed, None),
             S::Unknown => (P::Unknown, None),

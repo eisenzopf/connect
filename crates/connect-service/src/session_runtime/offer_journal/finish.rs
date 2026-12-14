@@ -1,42 +1,177 @@
-//! A retained handle outlives a failed transaction. The writer owns the
-//! journal guard until the whole group commits or rolls back.
+//! Settle the attempt, receipt and owner event in one transaction. The
+//! exact requested outcome stays with the attempt across a failed commit.
 use super::{durable, terminal, Arc, JournalWriter, Open};
+use connect_session_runtime::connection::OfferOutcome;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Answer {
+    Ready(Arc<[u8]>),
+    Cancelled,
+    Failed(durable::FailureCode),
+    Unknown,
+}
+
+impl Answer {
+    pub(super) fn ended(outcome: OfferOutcome) -> connect_protocol::Result<Self> {
+        use durable::FailureCode as C;
+        Ok(match outcome {
+            OfferOutcome::Cancelled | OfferOutcome::Ended => Self::Cancelled,
+            OfferOutcome::Refused => Self::Failed(C::Refused),
+            OfferOutcome::Failed => Self::Failed(C::ProviderFailed),
+            OfferOutcome::Expired => Self::Failed(C::Expired),
+            OfferOutcome::Unknown => Self::Unknown,
+            OfferOutcome::Completed => return Err(connect_protocol::Error::forbidden()),
+        })
+    }
+
+    fn write(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        open: &Open,
+    ) -> durable::Result<durable::OperationRecord> {
+        use durable::{Outcome, Settlement};
+        let (handle, effect) = open.settlement(tx)?;
+        let row = match self {
+            Self::Ready(bytes) if effect.is_some() && open.attempt.acknowledged() => {
+                tx.finish_kept(handle, Outcome::Succeeded(Some(bytes)))?
+            }
+            Self::Cancelled => tx.finish_kept(handle, Outcome::Cancelled(None))?,
+            Self::Failed(code) => tx.finish_kept(
+                handle,
+                Outcome::Failed {
+                    code: *code,
+                    payload: None,
+                },
+            )?,
+            Self::Unknown if effect.is_some() => tx.close_operation(
+                handle.op(),
+                durable::OperationState::Committing,
+                handle.revision(),
+                durable::Close::Unknown,
+            )?,
+            _ => return Err(durable::Error::Conflict("missing issued offer attempt")),
+        };
+        if let Some(effect) = effect {
+            match self {
+                Self::Ready(_) => {
+                    tx.settle_effect(effect, Settlement::Confirmed, None)?;
+                }
+                Self::Failed(_) | Self::Cancelled => {
+                    tx.settle_effect(effect, Settlement::Failed, None)?;
+                }
+                Self::Unknown => {
+                    tx.lose_effect_outcome(effect)?;
+                }
+            }
+        }
+        Ok(row)
+    }
+
+    fn matches(&self, row: &durable::OperationRecord) -> bool {
+        use durable::OperationState as S;
+        let (state, code, payload) = match self {
+            Self::Ready(bytes) => (S::Succeeded, None, Some(bytes.as_ref())),
+            Self::Cancelled => (S::Cancelled, None, None),
+            Self::Failed(code) => (S::Failed, Some(*code), None),
+            Self::Unknown => (S::Unknown, None, None),
+        };
+        row.state == state && row.code == code && row.outcome.as_deref() == payload
+    }
+}
 
 impl Open {
     pub(crate) fn op(&self) -> durable::OpKey {
         self.handle.op()
     }
 
+    /// Read only on uncertain acknowledgment. The atomic transaction makes
+    /// the exact terminal row sufficient evidence for its effect and event.
+    async fn confirm(
+        &self,
+        writer: &durable::Durable,
+        answer: &Answer,
+        error: durable::Error,
+    ) -> durable::Result<durable::Done<durable::OperationRecord>> {
+        let op = self.op();
+        let observed = writer.read(move |read| read.operation_by_key(op)).await?;
+        let Some(row) = observed.value else {
+            return Err(error);
+        };
+        if !self.owns(&row)
+            || row.owner_epoch != writer.owner_epoch()
+            || !answer.matches(&row)
+            || row.revision
+                != self
+                    .attempt
+                    .written_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(error);
+        }
+        Ok(durable::Done {
+            value: row,
+            group: observed.group,
+            cost: observed.cost,
+        })
+    }
+
     pub(super) async fn finish(
         &self,
         writer: &Arc<durable::Durable>,
         journal: Arc<dyn JournalWriter>,
-        outcome: durable::Outcome<'static>,
+        answer: Answer,
     ) -> durable::Result<durable::Done<durable::OperationRecord>> {
         if !self.writer.ptr_eq(&Arc::downgrade(writer)) {
             return Err(durable::Error::Conflict("foreign offer writer"));
         }
+        if self.committed.get().is_some()
+            || self.attempt.answer.get_or_init(|| answer.clone()) != &answer
+        {
+            return Err(durable::Error::Conflict("offer terminal already selected"));
+        }
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let id = writer.ids().encode(self.op());
         let open = self.clone();
-        let done = writer
+        let selected = answer.clone();
+        let result = writer
             .write_retained(move |tx| {
-                let record = tx.finish_kept(&open.handle, outcome)?;
+                let record = selected.write(tx, &open)?;
                 let event = terminal(&record, &id, &open.request.identity)?;
                 journal.append_in(tx, &[event])?;
                 if let Some(unit) = guard.as_mut() {
                     unit.appended(1);
                 }
+                open.attempt
+                    .written_revision
+                    .store(record.revision, std::sync::atomic::Ordering::Release);
                 Ok((record, guard))
             })
-            .await?;
+            .await;
+        #[cfg(test)]
+        let result = if result.is_ok()
+            && self
+                .attempt
+                .lose_finish
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(durable::Error::Storage)
+        } else {
+            result
+        };
+        let done = match result {
+            Ok(done) => durable::Done {
+                value: done.value.0,
+                cost: done.cost,
+                group: done.group,
+            },
+            Err(error @ (durable::Error::Storage | durable::Error::Conflict(_))) => {
+                self.confirm(writer, &answer, error).await?
+            }
+            Err(error) => return Err(error),
+        };
         self.committed
-            .set(done.value.0.clone())
+            .set(done.value.clone())
             .map_err(|_| durable::Error::Conflict("offer already committed"))?;
-        Ok(durable::Done {
-            value: done.value.0,
-            cost: done.cost,
-            group: done.group,
-        })
+        Ok(done)
     }
 }

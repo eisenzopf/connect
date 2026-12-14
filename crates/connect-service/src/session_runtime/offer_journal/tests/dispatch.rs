@@ -108,15 +108,20 @@ async fn both_dispatchers_read_the_original_offer_after_restart_without_a_replac
     let open = reserve(&world, &db, request).await;
     let record = db.ids().encode(open.op());
     const DETAILS: &[u8] = br#"{"streams":["mic"],"stream_revision":2,"participant_revision":4}"#;
+    let active = readiness::activate(&db, &open).await;
     let done = open
-        .finish(
-            &db,
+        .ready(
             world.store.clone(),
-            durable::Outcome::Succeeded(Some(DETAILS)),
+            &readiness::observation(&open),
+            &readiness::bindings(),
         )
+        .unwrap()
+        .wait()
         .await
         .unwrap()
         .value;
+    active.publish(done.clone()).unwrap();
+    drop(active);
     Arc::try_unwrap(db).ok().unwrap().close();
     let service = Service::new(world.store.clone());
     service.install_canonical_runtime().unwrap();
@@ -196,6 +201,8 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
     let stop = CancellationToken::new();
     let offers = runtime.replacer.get().unwrap().offers();
     let active = offers.register(key.clone(), &open, stop.clone()).unwrap();
+    open.begin().wait().await.unwrap();
+    readiness::claim(&runtime.durable, &open);
     let (credential, canceller) = issue(&world, cancel_only()).await;
     let (_, reader) = issue(&world, Scope::collaboration(vec!["*".into()])).await;
     assert!(!canceller.may_read_operation && !canceller.may_replace);
@@ -217,11 +224,9 @@ async fn current_signed_cancel_reaches_only_the_registered_offer_and_its_termina
     assert!(stop.is_cancelled());
     assert!(active.committing().is_err());
     let cancelled = open
-        .finish(
-            &runtime.durable,
-            world.store.clone(),
-            durable::Outcome::Cancelled(None),
-        )
+        .settle(world.store.clone(), OfferOutcome::Cancelled)
+        .unwrap()
+        .wait()
         .await
         .unwrap()
         .value;

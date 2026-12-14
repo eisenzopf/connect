@@ -1,0 +1,169 @@
+//! The writer marks one device exchange before dispatch. A pending or lost
+//! receipt grants no send, even when SQLite did commit its operation.
+use super::{durable, finish::Answer, live::Active, Arc, Open};
+use connect_protocol::{Error, Result};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock, Weak,
+};
+
+struct Issued {
+    handle: durable::Accepted,
+    effect: durable::EffectKey,
+}
+
+#[derive(Default)]
+pub(super) struct Attempt {
+    active: OnceLock<Weak<Active>>,
+    started: AtomicBool,
+    issued: OnceLock<Issued>,
+    acknowledged: AtomicBool,
+    pub(super) answer: OnceLock<Answer>,
+    pub(super) written_revision: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(super) lose_begin: AtomicBool,
+    #[cfg(test)]
+    pub(super) lose_finish: AtomicBool,
+    #[cfg(test)]
+    pub(super) rollback_begin: AtomicBool,
+}
+
+impl Attempt {
+    pub(super) fn register(&self, active: &Arc<Active>) -> Result<()> {
+        if self.started.load(Ordering::Acquire) || self.answer.get().is_some() {
+            return Err(Error::forbidden());
+        }
+        self.active
+            .set(Arc::downgrade(active))
+            .map_err(|_| Error::forbidden())
+    }
+
+    pub(super) fn acknowledged(&self) -> bool {
+        self.acknowledged.load(Ordering::Acquire)
+    }
+
+    fn current(&self) -> Option<Arc<Active>> {
+        self.active.get().and_then(Weak::upgrade)
+    }
+
+    pub(super) fn activating(&self) -> bool {
+        self.acknowledged() && self.current().is_some_and(|active| active.activating())
+    }
+}
+
+impl Open {
+    pub(crate) fn begun(&self) -> Result<(&durable::Accepted, durable::EffectKey)> {
+        let attempt = &self.attempt;
+        if !attempt.acknowledged()
+            || attempt.answer.get().is_some()
+            || !attempt
+                .current()
+                .is_some_and(|active| active.dispatchable())
+            || chrono::Utc::now().timestamp_millis() >= self.request.until
+        {
+            return Err(Error::forbidden());
+        }
+        let issued = attempt.issued.get().ok_or_else(Error::forbidden)?;
+        Ok((&issued.handle, issued.effect))
+    }
+
+    pub(super) async fn issue(&self) -> durable::Result<durable::Done<()>> {
+        let writer = self.writer.upgrade().ok_or(durable::Error::Closed)?;
+        if self.attempt.started.swap(true, Ordering::AcqRel) {
+            return Err(durable::Error::Conflict("offer attempt already issued"));
+        }
+        let open = self.clone();
+        let done = writer
+            .write(move |tx| {
+                if open.attempt.answer.get().is_some()
+                    || !open
+                        .attempt
+                        .current()
+                        .is_some_and(|active| active.dispatchable())
+                    || chrono::Utc::now().timestamp_millis() >= open.request.until
+                {
+                    return Err(durable::Error::Forbidden("offer withdrawn before dispatch"));
+                }
+                let (handle, effect) = tx.begin_effect_kept(
+                    &open.handle,
+                    durable::EffectIntent {
+                        provider: durable::Provider::DeviceSignal,
+                        provider_ref: None,
+                    },
+                )?;
+                open.attempt
+                    .issued
+                    .set(Issued { handle, effect })
+                    .map_err(|_| durable::Error::Conflict("offer receipt already issued"))?;
+                #[cfg(test)]
+                if open.attempt.rollback_begin.swap(false, Ordering::AcqRel) {
+                    return Err(durable::Error::Storage);
+                }
+                Ok(())
+            })
+            .await?;
+        #[cfg(test)]
+        if self.attempt.lose_begin.swap(false, Ordering::AcqRel) {
+            return Err(durable::Error::Storage);
+        }
+        self.attempt.acknowledged.store(true, Ordering::Release);
+        Ok(done)
+    }
+
+    pub(super) fn owns(&self, row: &durable::OperationRecord) -> bool {
+        row.op == self.op()
+            && row.command == durable::Command::ConnectionOffer
+            && row.owner == self.request.owner
+            && row.operation_id == self.request.operation.as_bytes()
+            && row.accepted_at == self.handle.accepted_at()
+            && row.accepted_revision == self.handle.revision()
+            && row.source.as_deref() == Some(&self.request.source)
+            && row.journal == Some(self.request.conversation)
+            && row.digest == super::audience_digest(&self.request.digest, &self.request.subjects)
+    }
+
+    /// Resolve a lost BEGIN acknowledgment in the terminal job. A rolled
+    /// back effect key may already belong to an unrelated operation.
+    pub(super) fn settlement<'a>(
+        &'a self,
+        tx: &durable::Tx<'_>,
+    ) -> durable::Result<(&'a durable::Accepted, Option<durable::EffectKey>)> {
+        let Some(issued) = self.attempt.issued.get() else {
+            return Ok((&self.handle, None));
+        };
+        if !self.attempt.acknowledged() {
+            let conflict = durable::Error::Conflict("offer attempt receipt mismatch");
+            let read = tx.reads();
+            let Some(row) = read.operation_by_key(self.op())? else {
+                return Err(conflict);
+            };
+            if !self.owns(&row)
+                || !self
+                    .writer
+                    .upgrade()
+                    .is_some_and(|w| row.owner_epoch == w.owner_epoch())
+            {
+                return Err(conflict);
+            }
+            if row.state == durable::OperationState::Accepted
+                && row.revision == self.handle.revision()
+            {
+                return Ok((&self.handle, None));
+            }
+            let Some(effect) = read.effect(issued.effect)? else {
+                return Err(conflict);
+            };
+            if row.state != durable::OperationState::Committing
+                || row.revision != issued.handle.revision()
+                || effect.op != row.op
+                || effect.owner_epoch != row.owner_epoch
+                || effect.state != durable::EffectState::Submitting
+                || effect.provider != durable::Provider::DeviceSignal
+                || effect.provider_ref.is_some()
+            {
+                return Err(conflict);
+            }
+        }
+        Ok((&issued.handle, Some(issued.effect)))
+    }
+}

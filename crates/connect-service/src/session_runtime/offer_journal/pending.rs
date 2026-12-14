@@ -35,17 +35,45 @@ impl Admission {
 }
 
 impl Open {
-    /// The handle selects its worker. No caller can substitute a different
-    /// installation with the same numeric key, revision and epoch.
-    pub(crate) fn completion(
+    /// Only a successful receipt permits one external negotiation.
+    pub(crate) fn begin(&self) -> Pending<()> {
+        let open = self.clone();
+        Pending(Some(Box::pin(async move { open.issue().await })))
+    }
+
+    pub(crate) fn ready(
         &self,
         journal: Arc<dyn JournalWriter>,
-        outcome: durable::Outcome<'static>,
+        ready: &connect_store::NativeReadyObservation,
+        bindings: &[connect_protocol::native_streams::CodecBinding],
+    ) -> connect_protocol::Result<Pending<durable::OperationRecord>> {
+        let details = self.observed(ready, bindings)?;
+        Ok(self.completion(journal, super::finish::Answer::Ready(details.into())))
+    }
+
+    pub(crate) fn settle(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        outcome: connect_session_runtime::connection::OfferOutcome,
+    ) -> connect_protocol::Result<Pending<durable::OperationRecord>> {
+        let answer = super::finish::Answer::ended(outcome)?;
+        if answer == super::finish::Answer::Unknown && !self.attempt.acknowledged() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        Ok(self.completion(journal, answer))
+    }
+
+    /// The handle selects its worker. No caller can substitute a different
+    /// installation with the same numeric key, revision and epoch.
+    fn completion(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        answer: super::finish::Answer,
     ) -> Pending<durable::OperationRecord> {
         let open = self.clone();
         Pending(Some(Box::pin(async move {
             let writer = open.writer.upgrade().ok_or(durable::Error::Closed)?;
-            open.finish(&writer, journal, outcome).await
+            open.finish(&writer, journal, answer).await
         })))
     }
 }

@@ -1,4 +1,5 @@
 mod dispatch;
+mod readiness;
 mod receipts;
 use super::*;
 use crate::session_runtime::{
@@ -11,6 +12,7 @@ use connect_protocol::{
     session_control::{Action, Request},
     Operation,
 };
+use connect_session_runtime::connection::OfferOutcome;
 
 fn setup(world: &TestStore) -> Admission {
     let scope = world.replacement_authority("connection-1");
@@ -66,6 +68,7 @@ fn setup(world: &TestStore) -> Admission {
         identity: world.owner.clone(),
         operation: "offer-1".into(),
         digest: [1; 32],
+        ready: ready::Scope::fixture(),
         source: durable::OperationSource {
             conversation_id: world.conversation.clone(),
             session_id: "session".into(),
@@ -138,12 +141,22 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         write(world.store.clone()).unwrap().value,
         Reservation::Replay(_)
     ));
-    let finish = |journal: Arc<dyn JournalWriter>| {
-        rt.block_on(open.finish(&db, journal, durable::Outcome::Succeeded(None)))
-    };
-    assert!(matches!(finish(refused), Err(durable::Error::Storage)));
     let stored = || durable_open::test_stored(&db, &rt, &request.operation);
     assert_eq!(stored().status().unwrap(), durable::Status::Accepted);
+    let active = rt.block_on(readiness::activate(&db, &open));
+    let finish = |journal: Arc<dyn JournalWriter>| {
+        rt.block_on(
+            open.ready(
+                journal,
+                &readiness::observation(&open),
+                &readiness::bindings(),
+            )
+            .unwrap()
+            .wait(),
+        )
+    };
+    assert!(matches!(finish(refused), Err(durable::Error::Storage)));
+    assert_eq!(stored().status().unwrap(), durable::Status::Committing);
     assert_eq!(world.operation_events(&start).len(), 1);
     let done = finish(world.store.clone()).unwrap();
     assert_eq!(done.value.op, open.op());
@@ -152,6 +165,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
         finish(world.store.clone()),
         Err(durable::Error::Conflict(_))
     ));
+    active.publish(done.value.clone()).unwrap();
     let Reservation::Replay(replay) = write(world.store.clone()).unwrap().value else {
         panic!("duplicate dispatch")
     };
@@ -222,10 +236,15 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     };
     assert_eq!(old.op(), retry.op());
     assert!(rt
-        .block_on(old.finish(&db, world.store.clone(), durable::Outcome::Succeeded(None)))
+        .block_on(old.finish(&db, world.store.clone(), finish::Answer::Cancelled))
         .is_err());
     let done = rt
-        .block_on(retry.finish(&db, world.store.clone(), durable::Outcome::Cancelled(None)))
+        .block_on(
+            retry
+                .settle(world.store.clone(), OfferOutcome::Cancelled)
+                .unwrap()
+                .wait(),
+        )
         .unwrap();
     assert_eq!(done.value.accepted_revision, 3);
     let events = world.operation_events(&start);

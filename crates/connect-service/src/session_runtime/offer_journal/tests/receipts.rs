@@ -74,15 +74,24 @@ fn cancelled_waiter_preserves_the_exact_issuer_and_one_commit() {
         };
         assert_eq!(there.op(), open.op());
         assert!(matches!(
-            open.finish(
-                &second,
-                foreign.store.clone(),
-                durable::Outcome::Succeeded(None)
-            )
-            .await,
+            open.finish(&second, foreign.store.clone(), finish::Answer::Cancelled)
+                .await,
             Err(durable::Error::Conflict(_))
         ));
-        let mut finish = open.completion(world.store.clone(), durable::Outcome::Succeeded(None));
+        let active = readiness::register(&open);
+        let mut begin = open.begin();
+        disconnect(&db, &mut begin).await;
+        assert!(open.begun().is_err());
+        begin.wait().await.unwrap();
+        readiness::claim(&db, &open);
+        active.committing().unwrap();
+        let mut finish = open
+            .ready(
+                world.store.clone(),
+                &readiness::observation(&open),
+                &readiness::bindings(),
+            )
+            .unwrap();
         disconnect(&db, &mut finish).await;
         assert_eq!(
             finish.wait().await.unwrap().value.status().unwrap(),
