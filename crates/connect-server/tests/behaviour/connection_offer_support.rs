@@ -446,6 +446,12 @@ pub(super) async fn create_identity(f: &Fixture, alias: &str) -> String {
 /// Build the room. `guest` and every extra get the given scopes; the host
 /// keeps the fixture's full native scope.
 pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
+    room_with_audio(guest, extras, &["g.711-mu"]).await
+}
+
+/// Session grants bound any future codec change. Connection offers and
+/// answers continue to advertise only PCMU at physical installation.
+pub(super) async fn room_with_audio(guest: Scope, extras: Vec<Scope>, audio: &[&str]) -> Room {
     let f = Fixture::with_native_end_scope("EdDSA", 16).await;
     identities::ready_endpoint_with_capabilities(&f, vec!["audio".into()]).await;
     let guest_config =
@@ -482,7 +488,7 @@ pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
             participants: invited,
             medium: "voice".into(),
             intent: "conference".into(),
-            capabilities: json!({"audio":["g.711-mu"]}),
+            capabilities: json!({"audio":audio}),
         },
     })
     .await
@@ -495,7 +501,7 @@ pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
             by_participant: None,
             expected_revision: Some(0),
             action: Action::Accept {
-                capabilities: json!({"audio":["g.711-mu"]}),
+                capabilities: json!({"audio":audio}),
             },
         })
         .await
@@ -511,7 +517,7 @@ pub(super) async fn room(guest: Scope, extras: Vec<Scope>) -> Room {
                 by_participant: None,
                 expected_revision: Some(index as u64 + 1),
                 action: Action::Accept {
-                    capabilities: json!({"audio":["g.711-mu"]}),
+                    capabilities: json!({"audio":audio}),
                 },
             })
             .await
