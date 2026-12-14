@@ -103,6 +103,64 @@ async fn only_current_other_publishers_and_receiver_survives_compatible_role_pro
                 assert!(sources
                     .iter()
                     .all(|(_, read)| read.current() && read.permits_subscriptions()));
+                if let Some((publisher, pair)) =
+                    sources.iter().find(|(s, _)| Arc::ptr_eq(s, other.origin()))
+                {
+                    let audio = |codec| {
+                        std::collections::BTreeSet::from([crate::EstablishedRtpFormat::new(
+                            "audio", codec,
+                        )
+                        .unwrap()])
+                    };
+                    let pair_formats = crate::EstablishedRtpFootprint {
+                        target: audio("opus"),
+                        source: Some(audio("opus")),
+                    };
+                    let install =
+                        |a: &crate::NativeMediaOrigin,
+                         b: &crate::NativeMediaOrigin,
+                         read: &crate::NativeMediaRead,
+                         footprint: &crate::EstablishedRtpFootprint| {
+                            f.store.try_install_native_selected_rtp_with_read(
+                                a,
+                                Some(b),
+                                read,
+                                footprint,
+                                |facts| {
+                                    assert!(facts.permits_subscriptions());
+                                    Ok(())
+                                },
+                            )
+                        };
+                    assert!(install(publisher, origin, pair, &pair_formats).is_err());
+                    assert!(install(origin, publisher, &listener, &pair_formats).is_err());
+                    let wrong = crate::EstablishedRtpFootprint {
+                        source: Some(audio("unnegotiated")),
+                        ..pair_formats.clone()
+                    };
+                    assert!(install(origin, publisher, pair, &wrong).is_err());
+                    let active = install(origin, publisher, pair, &pair_formats).expect(
+                        "the exact current sender and receiver must install their selected audio",
+                    );
+                    active.admit().unwrap();
+                    let publish = crate::EstablishedRtpFootprint {
+                        target: audio("opus"),
+                        source: None,
+                    };
+                    if listener.target().presence_role != "observer" {
+                        f.store
+                            .try_install_native_selected_rtp_with_read(
+                                origin,
+                                None,
+                                &listener,
+                                &publish,
+                                |_| Ok(()),
+                            )
+                            .unwrap()
+                            .admit()
+                            .unwrap();
+                    }
+                }
                 let mutual = sources.iter().any(|(s, _)| Arc::ptr_eq(s, other.origin()));
                 let own = sources.iter().any(|(s, _)| Arc::ptr_eq(s, origin));
                 let expected = idx == 1 || role_name != "observer";
