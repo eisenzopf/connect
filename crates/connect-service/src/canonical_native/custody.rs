@@ -6,6 +6,8 @@ use crate::canonical_media::PhysicalRetirement;
 use rvoip_core::staged_streams::metadata_release;
 use rvoip_uctp::v2::native::CanonicalNativeAdapter;
 use tokio_util::sync::CancellationToken;
+mod cleanup;
+pub(super) use cleanup::Cleanup;
 
 const RECOVERY: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_millis(100);
@@ -14,6 +16,24 @@ const RETRY: Duration = Duration::from_millis(100);
 struct Retry(u32);
 
 impl Retry {
+    /// Signed membership, physical removal and selection are all latched.
+    /// A settled owner with all three watches needs only the real expiry.
+    fn next(
+        &mut self,
+        settled: bool,
+        exact_route: bool,
+        expires: Option<i64>,
+        now: i64,
+    ) -> Duration {
+        if settled && exact_route {
+            if let Some(at) = expires {
+                self.0 = 0;
+                return Duration::from_millis(at.saturating_sub(now).max(1) as u64);
+            }
+        }
+        self.delay(settled, expires, now)
+    }
+
     fn delay(&mut self, settled: bool, expires: Option<i64>, now: i64) -> Duration {
         if !settled {
             let delay = RETRY * (1 << self.0.min(4));
@@ -61,7 +81,7 @@ impl Runtime {
         retirement: Option<&Arc<PhysicalRetirement>>,
     ) {
         let Some(retirement) = retirement else { return };
-        self.follow_live_offer(id, physical, cancel, retirement, &|| {
+        self.follow_live_offer(id, physical, cancel, retirement, Some(native), &|| {
             Ok(native.is_connection_live(id))
         })
         .await
@@ -75,10 +95,17 @@ impl Runtime {
         physical: &Physical,
         cancel: Option<&CancellationToken>,
         retirement: &Arc<PhysicalRetirement>,
+        adapter: Option<&CanonicalNativeAdapter>,
         live: &(dyn Fn() -> Result<bool> + Sync),
     ) {
         let mut reconciled = None;
         let mut retry = Retry::default();
+        // Route removal, unlike cancellation, is published only after the
+        // original adapter has actually erased that incarnation.
+        let route = adapter.and_then(|a| a.route_removal(id));
+        let latched = route.is_some();
+        let removed = wait_for(route);
+        tokio::pin!(removed);
         loop {
             // Arm first. A credential swap keeps the physical token and
             // replaces both the origin and its lifetime subscription.
@@ -143,11 +170,17 @@ impl Runtime {
             )
             .await;
             let settled = registered && lifetime.is_some() && changed.is_some();
-            let delay = retry.delay(settled, expires, chrono::Utc::now().timestamp_millis());
+            let delay = retry.next(
+                settled,
+                latched && offer_expiry.is_some(),
+                expires,
+                chrono::Utc::now().timestamp_millis(),
+            );
             tokio::select! {
                 biased;
                 _=self.stop.cancelled()=>return,
                 _=physical.lifetime.cancelled()=>return,
+                _=&mut removed=>return,
                 _=wait_for(cancel.map(CancellationToken::cancelled))=>return,
                 // A replacement and a role wake can arrive together. A
                 // selected replacement also needs a fresh role observation.
@@ -196,6 +229,23 @@ mod tests {
         let (settled, none) =
             observe_registration(false, async { panic!("invalidated owner") }).await;
         assert!(!settled && none.is_empty());
+    }
+
+    #[test]
+    fn complete_signed_watches_wait_for_the_real_expiry() {
+        let mut retry = Retry::default();
+        let deadline = Some(3_600_000);
+        assert_eq!(
+            retry.next(true, true, deadline, 0),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(retry.next(true, false, deadline, 0), RECOVERY);
+        assert_eq!(retry.next(false, true, deadline, 0), RETRY);
+        assert_eq!(
+            retry.next(true, true, deadline, 3_599_952),
+            Duration::from_millis(48)
+        );
+        assert_eq!(retry.next(false, true, deadline, 0), RETRY);
     }
 
     #[test]

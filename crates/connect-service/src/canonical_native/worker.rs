@@ -170,21 +170,28 @@ impl Runtime {
         // custody/quota; no other Connection or the physical peer is closed.
         let mut end_refusal_logged = false;
         let mut retirement_attempt = 0_u64;
+        let mut retries = custody::Cleanup::default();
         loop {
             self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
+            let mut refused = false;
             if explicit_end.is_none()
                 && native.is_connection_live(&id)
-                && retirement_notice.as_ref().is_some_and(|ours| {
-                    self.media
-                        .entry(&id)
-                        .is_ok_and(|current| Arc::ptr_eq(ours, &current.physical_retirement))
-                })
+                && retirement_notice
+                    .as_ref()
+                    .is_some_and(|ours| match self.media.entry(&id) {
+                        Ok(current) => Arc::ptr_eq(ours, &current.physical_retirement),
+                        Err(_) => {
+                            refused = true;
+                            false
+                        }
+                    })
             {
                 let ended = self
                     .core
                     .end_connection(id.clone(), rvoip_core::adapter::EndReason::Normal)
                     .await;
                 if let Err(error) = ended {
+                    refused = true;
                     if !end_refusal_logged {
                         tracing::debug!(stage = "core-end-first-refusal", connection = %id,
                             error = %error, "Native offer cleanup stage");
@@ -211,6 +218,7 @@ impl Runtime {
                 }
             }
             if let Attempt::Session(operation) = &lease {
+                let removed = native.route_removal(&id);
                 // Only positive physical absence releases the exact attempt.
                 // Keep an unconfirmed drain tracked through shutdown.
                 let absent = Absent {
@@ -236,10 +244,9 @@ impl Runtime {
                     }
                     break;
                 }
-                tokio::select! {
-                    _=tokio::time::sleep(Duration::from_millis(200))=>{},
-                    _=self.stop.cancelled(), if cleanup_cutoff.is_none()=>{},
-                }
+                retries
+                    .wait(removed, refused, &self.stop, cleanup_cutoff)
+                    .await;
                 continue;
             }
             let Attempt::Private(lease) = &lease else {
@@ -314,7 +321,7 @@ impl Runtime {
             }
             // Runtime shutdown still owes this original durable retirement.
             // Its tracked drain bounds and joins the custodian, or reports failure.
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            retries.failed_write(&self.stop, cleanup_cutoff).await;
         }
         if let Some(ours) = retirement_notice {
             self.media.remove_physical(&id, &ours);

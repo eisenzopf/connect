@@ -307,7 +307,7 @@ impl Runtime {
                                 tokio::select! { biased;
                                     _=attempt.closed()=>{},
                                     _=self.follow_live_offer(
-                                        id, &physical, Some(&operation_stop), &entry.physical_retirement, &observe
+                                        id, &physical, Some(&operation_stop), &entry.physical_retirement, None, &observe
                                     )=>{},
                                 }
                             }

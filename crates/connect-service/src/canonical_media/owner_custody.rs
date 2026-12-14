@@ -94,13 +94,21 @@ impl Runtime {
                 _=tokio::time::sleep(std::time::Duration::from_millis(remaining as u64))=>{},
             }
         }
-        self.follow_live_offer(id, physical, None, &entry.physical_retirement, &|| {
-            if !self.native_connection_live(id) {
-                return Ok(false);
-            }
-            entry.prepare_lifetime_snapshot(&self.media.store)?;
-            Ok(true)
-        })
+        let native = self.native_adapter(physical.binding.transport()).ok();
+        self.follow_live_offer(
+            id,
+            physical,
+            None,
+            &entry.physical_retirement,
+            native.as_deref(),
+            &|| {
+                if !self.native_connection_live(id) {
+                    return Ok(false);
+                }
+                entry.prepare_lifetime_snapshot(&self.media.store)?;
+                Ok(true)
+            },
+        )
         .await;
     }
 }
