@@ -155,3 +155,120 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         Ok(original)
     }
 }
+
+/// Classification is never permission. Keep this exact command observation
+/// beside the new grant until reply. A cold replay reads the durable record
+/// once. A live reply resolves the latest state of the same accepted record.
+pub(crate) struct CommandReplay {
+    pub(crate) scope: RuntimeReplacement,
+    digest: String,
+    source: ReplaySource,
+}
+
+enum ReplaySource {
+    Live(
+        SlotRef,
+        OriginalId,
+        crate::session_runtime::replace_submit::Named,
+    ),
+    Stored(Box<DurableRecord>),
+}
+
+impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Called on a blocking lane before resolving the source attachment. After
+    /// publication or restart, the old attachment is normally gone.
+    pub(crate) fn command_replay(
+        &self,
+        key: &OperationKey,
+        command: &connect_protocol::transitions::TransitionCommand,
+    ) -> Result<Option<CommandReplay>> {
+        let id = key.replacement_id().ok_or_else(Error::forbidden)?;
+        {
+            let live = self.carriers.lock();
+            if let Some(entry) = live.get(&id) {
+                if &entry.record.key != key {
+                    return Err(Error::forbidden());
+                }
+                if let Some(refused) = entry.accept_refused {
+                    return Err(crate::session_runtime::replace_submit::refusal(refused));
+                }
+                let scope = match entry.replayed.as_ref().or(entry.finished.as_ref()) {
+                    Some(saved) if saved.digest != entry.record.digest => {
+                        return Err(Error::forbidden())
+                    }
+                    Some(saved) => recovered(key, saved)?,
+                    None => accepted(key, entry)?,
+                };
+                return Ok(Some(CommandReplay {
+                    scope,
+                    digest: entry.record.digest.clone(),
+                    source: ReplaySource::Live(entry.slot, id, entry.named.clone()),
+                }));
+            }
+        }
+        let Some(record) = self.stored(key).map_err(|_| Error::storage())? else {
+            return Ok(None);
+        };
+        let scope = recovered(key, &record)?;
+        // Interrupted is the sole restart outcome that may be re-admitted.
+        // The later writer also checks the digest and exact original scope
+        // before advancing its accepted revision. Unknown is never retried.
+        if record.state == DurableState::Failed
+            && record.outcome == Some(Finish::Interrupted)
+            && record.digest == crate::session_runtime::replace_submit::digest(command)?
+            && self.owner.attached(&scope.source).is_some_and(|source| {
+                source.membership_epoch == Some(scope.epoch)
+                    && *source.identity == *scope.owner
+                    && *source.conversation == *scope.conversation
+            })
+        {
+            return Ok(None);
+        }
+        Ok(Some(CommandReplay {
+            scope,
+            digest: record.digest.clone(),
+            source: ReplaySource::Stored(Box::new(record)),
+        }))
+    }
+
+    pub(crate) fn replay_record(
+        &self,
+        replay: &CommandReplay,
+        key: &OperationKey,
+        command: &connect_protocol::transitions::TransitionCommand,
+        permitted: &str,
+    ) -> Result<connect_protocol::transitions::OperationRecord> {
+        use crate::session_runtime::replace_submit as submit;
+        let scope = &replay.scope;
+        if scope.record != permitted
+            || scope.operation != command.operation_id
+            || key.operation != command.operation_id
+            || scope.tenant != key.tenant
+            || scope.owner != key.owner
+            || scope.durable_keys != (key.keys.tenant, key.keys.principal)
+        {
+            return Err(Error::forbidden());
+        }
+        if replay.digest != submit::digest(command)? {
+            return Err(submit::refusal(ReplaceRefusal::Conflict));
+        }
+        let record = match &replay.source {
+            ReplaySource::Live(slot, id, named) => {
+                // Missing status alone defaults to Accepted. Require the
+                // matching view afterwards so an eviction cannot regress a
+                // published or settled command to Accepted.
+                match self.status(*slot, id) {
+                    ReplaceStatus::Finished(done) => submit::stored_record(&scope.operation, &done),
+                    status => {
+                        let view = self.view(*slot, id).ok_or_else(Error::forbidden)?;
+                        submit::live_record(&scope.operation, named, &view, &status)
+                    }
+                }
+            }
+            ReplaySource::Stored(record) => submit::stored_record(&scope.operation, record),
+        };
+        (record.record_id == permitted)
+            .then_some(record)
+            .ok_or_else(Error::forbidden)
+    }
+}

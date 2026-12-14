@@ -262,6 +262,7 @@ async fn worker(
     let plan = Arc::new(plan);
     let grant = Arc::new(Grant {
         _timing: None,
+        replacement: None,
         policy,
         invocation_id: refresh.refresh_id().into(),
         proof,

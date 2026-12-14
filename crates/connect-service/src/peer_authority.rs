@@ -58,6 +58,7 @@ pub(crate) struct Grant {
     policy: String,
     invocation_id: String,
     pub(crate) proof: PeerAuthorityGuard,
+    pub(crate) replacement: Option<Box<crate::canonical_transitions::CommandSource>>,
     request: PeerAuthorityRequest,
     credential: ValidatedBearer,
     native_stream_plan: Mutex<Option<native_streams::Planned>>,
@@ -508,10 +509,7 @@ impl StorePeerAuthority {
         let wait =
             AuthorityWait::new(deadline.saturating_duration_since(tokio::time::Instant::now()));
         let _cancel = wait.cancel_on_drop();
-        let replacer = self
-            .runtime
-            .upgrade()
-            .and_then(|r| r.replacer.get().cloned());
+        let runtime = self.runtime.upgrade();
         let read_trace = lifetime::read_admission_trace(command);
         let lease = tokio::task::spawn_blocking(move || {
             let read_span = read_trace.map(|(observation, queued)| {
@@ -529,8 +527,8 @@ impl StorePeerAuthority {
             // Test-only SQL accounting, named by the closed static wire kind.
             #[cfg(feature = "test-support")]
             let _sql = connect_store::native_handoff_pilot_for_test::enter(command);
-            let mut proof =
-                replacement::admit(&store, replacer.as_deref(), &request, &credentials, &wait)
+            let (mut proof, replacement) =
+                replacement::admit(&store, runtime.as_deref(), &request, &credentials, &wait)
                     .map_err(|error| {
                         observe_unavailable("peer-policy", command, "store-admit", &error);
                         store_error(error)
@@ -595,6 +593,7 @@ impl StorePeerAuthority {
                 policy,
                 invocation_id,
                 proof,
+                replacement,
                 request,
                 credential,
                 native_stream_plan: Mutex::new(None),
