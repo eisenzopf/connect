@@ -4,6 +4,10 @@ use crate::canonical::{Envelope, Scope};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use tokio::time::Instant;
+#[cfg(feature = "test-support")]
+mod answer_probe;
+#[cfg(feature = "test-support")]
+pub use answer_probe::ReconciliationAnswerProbe;
 const ORIGIN_CAPACITY: usize = 64;
 const RETIRED_QUERIES: usize = 64;
 const POLL: Duration = Duration::from_millis(100);
@@ -12,6 +16,8 @@ pub(super) struct Origin {
     key: OperationKey,
     record: Option<OperationRecordId>,
     completed: bool,
+    #[cfg(feature = "test-support")]
+    answer_probe: Option<std::sync::Weak<answer_probe::Hold>>,
 }
 fn bad(key: &OperationKey) -> Error {
     Error::request(ErrorKind::Protocol, Some(key), true)
@@ -59,6 +65,8 @@ pub(super) fn issued(cache: &std::sync::Mutex<NativeCache>, key: &OperationKey) 
                 key: key.clone(),
                 record: None,
                 completed: false,
+                #[cfg(feature = "test-support")]
+                answer_probe: None,
             });
         }
     }
@@ -614,6 +622,8 @@ impl Driver {
             else {
                 return Ok(false);
             };
+            #[cfg(feature = "test-support")]
+            answer_probe::received(entry, frame.expected_revision());
             if self.jobs.iter().any(|j| j.key == key)
                 || entry.reconciliation.as_ref().is_some_and(|s| s.key == key)
             {
@@ -790,6 +800,8 @@ impl Driver {
             let root = job.key.scope.command(Some(&job.key.operation_id));
             match answer {
                 Ok(answer) => {
+                    #[cfg(feature = "test-support")]
+                    let held = answer_probe::withhold(cache, &job.key, &j, job.deadline).await?;
                     tokio::time::timeout_at(
                         job.deadline,
                         peer.answer_connection_offer(offer, answer, &root),
@@ -797,6 +809,10 @@ impl Driver {
                     .await
                     .map_err(|_| Error::request(ErrorKind::Deadline, Some(&job.key), true))?
                     .map_err(|e| Error::transport(e, Some(&job.key)))?;
+                    #[cfg(feature = "test-support")]
+                    if let Some(held) = held {
+                        held.sent.cancel();
+                    }
                     job.confirmed = true;
                     progress(
                         cache,

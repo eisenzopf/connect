@@ -111,6 +111,8 @@ pub use streams::{
 };
 pub use tokio_util::sync::CancellationToken;
 pub use video_feedback::{epochs::VideoReceiveEpoch, NativeVideoFeedback, VideoKeyframeRequest};
+#[cfg(feature = "test-support")]
+pub use worker::ReconciliationAnswerProbe;
 #[derive(Clone)]
 pub struct RequestOptions {
     pub timeout: Duration,

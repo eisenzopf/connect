@@ -31,6 +31,9 @@ mod media;
 #[path = "support/sdk_handles/selection_packets.rs"]
 mod packets;
 use packets::{audio_only, drain, receive, revision, send, stream};
+#[cfg(feature = "test-support")]
+#[path = "behaviour/session_future_cancel.rs"]
+mod cancellation;
 #[path = "behaviour/session_future_room.rs"]
 mod room;
 use room::one;
