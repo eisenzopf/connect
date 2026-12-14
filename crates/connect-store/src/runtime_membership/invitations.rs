@@ -1,0 +1,79 @@
+//! A wait belongs to one original invitation and recipient. Role or
+//! enrollment changes and rolled-back decisions leave that wait intact.
+use super::*;
+
+pub(super) struct Pending {
+    source: String,
+    // Only a live delivery needs a notification. Never an IO grant.
+    resolved: OnceLock<Generation>,
+}
+
+impl Pending {
+    pub(super) fn new(source: String) -> Box<Self> {
+        Box::new(Self {
+            source,
+            resolved: OnceLock::new(),
+        })
+    }
+}
+
+impl Member {
+    pub(super) fn pending_id(&self) -> Option<&str> {
+        self.pending.as_ref().map(|p| p.source.as_str())
+    }
+}
+
+impl Index {
+    /// Only observe the last committed original, including while a writer
+    /// is suspended. Authority reads still refuse a suspended Session.
+    /// A waiting receiver must not assume a decision until settlement.
+    pub(crate) fn invitation_generation(
+        &self,
+        sid: &str,
+        source: &crate::SessionInvitationSource,
+    ) -> Option<Generation> {
+        let entries = self.0.get()?.directory.read().ok()?;
+        let session = entries.sessions.get(sid)?;
+        let member = session.original.get(source.target_participant_id())?;
+        let pending = member.pending.as_ref()?;
+        if !member.active
+            || member.epoch != source.target_membership_epoch()
+            || member.identity != source.target_identity_id()
+            || pending.source != source.invitation_id()
+        {
+            return None;
+        }
+        Some(pending.resolved.get_or_init(Generation::default).clone())
+    }
+}
+
+impl Session {
+    pub(super) fn transfer_invitations(&self, next: Option<&Session>, retired: &mut Withdrawals) {
+        let next = next.filter(|s| {
+            s.tenant == self.tenant
+                && s.view.session.conversation_id == self.view.session.conversation_id
+        });
+        for (pid, member) in &self.original {
+            let Some(watched) = member.pending.as_ref().and_then(|p| p.resolved.get()) else {
+                continue;
+            };
+            let same = next
+                .and_then(|s| s.original.get(pid))
+                .filter(|m| {
+                    m.active
+                        && m.identity == member.identity
+                        && m.epoch == member.epoch
+                        && m.pending_id() == member.pending_id()
+                })
+                .and_then(|m| m.pending.as_ref());
+            if let Some(pending) = same {
+                // The replacement is still under the directory write lock.
+                // No listener can see it before this transfer.
+                if pending.resolved.set(watched.clone()).is_ok() {
+                    continue;
+                }
+            }
+            retired.invalidate(watched);
+        }
+    }
+}

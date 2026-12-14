@@ -40,43 +40,32 @@ impl Service {
     ) -> Result<VerifiedRouteReply> {
         let sid = request.scope(rvoip_uctp::v2::Scope::Session)
             .ok_or_else(Error::forbidden)?.to_owned();
+        // Register before IO so even a decision made while the request is
+        // being sent wakes this route. An absent owner cannot start delivery.
+        let change = source.cancellation_hint(&sid).ok_or_else(Error::forbidden)?;
         let submitted = route
             .begin_request(request, deadline)
             .await
             .map_err(|_| Error::forbidden())?;
         let request_id = submitted.envelope_id().as_str().to_owned();
         let observed = submitted.wait_reply();
+        // Keep the original exchange alive through any correlated cancellation.
         tokio::pin!(observed);
-        let mut checked_absent = false;
-        loop {
-            // Active invitations wait on their own installed Session. A
-            // missing projection needs an immediate authoritative check
-            // (including cancellation before this route started waiting).
-            // Only repeated absence uses the legacy recovery clock.
-            let hint = source.cancellation_hint(&sid);
-            let absent = hint.is_none();
-            tokio::select! {
-                biased;
-                _ = stop.cancelled() => return Err(Error::forbidden()),
-                reply = &mut observed => return reply.map_err(|_| Error::forbidden()),
-                _ = async {
-                    match hint {
-                        Some(change) => change.await,
-                        None if checked_absent => tokio::time::sleep(Duration::from_secs(1)).await,
-                        None => (),
-                    }
-                } => (),
-            }
-            checked_absent = absent;
-            // Read under the original source after the writer releases.
-            // A rollback, role change or hint alone can never send cancel.
-            if self
-                .send_invitation_cancellation(route, source, &request_id)
-                .await?
-            {
-                return Err(Error::new("conflict", "Original invitation cancelled"));
-            }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(Error::forbidden()),
+            _ = change => (),
+            reply = &mut observed => return reply.map_err(|_| Error::forbidden()),
         }
+        // A withdrawal is not evidence of cancellation. Only the immutable
+        // fact for this exact source can supply a correlated notification.
+        if self
+            .send_invitation_cancellation(route, source, &request_id)
+            .await?
+        {
+            return Err(Error::new("conflict", "Original invitation cancelled"));
+        }
+        Err(Error::forbidden())
     }
     async fn send_invitation_cancellation(
         &self,

@@ -9,6 +9,9 @@ use std::sync::{
 };
 use std::task::{Context, Wake, Waker};
 
+#[path = "invitation_activation.rs"]
+mod activation;
+
 #[derive(Default)]
 struct Wakes(AtomicUsize);
 impl Wake for Wakes {
