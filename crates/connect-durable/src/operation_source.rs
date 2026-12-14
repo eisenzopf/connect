@@ -21,6 +21,7 @@ pub enum OperationAuthority {
     Update(OfferAuthority),
     Subscribe(OfferAuthority),
     Unsubscribe(OfferAuthority),
+    Advertise(OfferAuthority),
     Replacement(ReplacementAuthority),
 }
 
@@ -114,6 +115,7 @@ impl OperationSource {
             (Command::ConnectionEnd, OperationAuthority::End(a))
             | (Command::ConnectionUpdate, OperationAuthority::Update(a))
             | (Command::StreamSubscribe, OperationAuthority::Subscribe(a))
+            | (Command::CapabilityAdvertise, OperationAuthority::Advertise(a))
             | (Command::StreamUnsubscribe, OperationAuthority::Unsubscribe(a)) => Some(a),
             _ => None,
         }
@@ -130,6 +132,7 @@ impl OperationSource {
             | OperationAuthority::End(a)
             | OperationAuthority::Update(a)
             | OperationAuthority::Subscribe(a)
+            | OperationAuthority::Advertise(a)
             | OperationAuthority::Unsubscribe(a) => (
                 &a.actor_participant_id,
                 a.actor_epoch,
@@ -155,6 +158,7 @@ impl OperationSource {
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
+                | Command::CapabilityAdvertise
                 | Command::StreamUnsubscribe
         ) {
             let a = if command == Command::ConnectionOffer {
@@ -209,6 +213,7 @@ impl OperationSource {
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
+                | Command::CapabilityAdvertise
                 | Command::StreamUnsubscribe => {
                     for col in 15..=19 {
                         if r.get_ref(col)?.data_type() != rusqlite::types::Type::Null {
@@ -225,6 +230,7 @@ impl OperationSource {
                         Command::ConnectionEnd => OperationAuthority::End(scope),
                         Command::ConnectionUpdate => OperationAuthority::Update(scope),
                         Command::StreamSubscribe => OperationAuthority::Subscribe(scope),
+                        Command::CapabilityAdvertise => OperationAuthority::Advertise(scope),
                         Command::StreamUnsubscribe => OperationAuthority::Unsubscribe(scope),
                         _ => return Err(rusqlite::Error::InvalidQuery),
                     })

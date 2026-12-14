@@ -33,7 +33,8 @@ impl Index {
                 subjects,
                 epochs: if matches!(
                     offer.command,
-                    crate::RuntimeConnectionCommand::Subscribe(_)
+                    crate::RuntimeConnectionCommand::Advertise(_)
+                        | crate::RuntimeConnectionCommand::Subscribe(_)
                         | crate::RuntimeConnectionCommand::Unsubscribe(_)
                 ) {
                     Some(

@@ -12,6 +12,7 @@ mod audience;
 use audience::Audience;
 mod wake;
 mod control;
+mod catalog;
 mod control_origin;
 mod selection;
 pub use control::PreparedControl;
@@ -37,6 +38,7 @@ pub(super) struct Active {
     phase_changed: event_listener::Event,
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
+    catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control_held: std::sync::Mutex<Option<Weak<OfferAudience>>>,
     audience: Audience,
     topology_floor: std::sync::OnceLock<u64>,
@@ -290,6 +292,7 @@ impl Store {
             phase_changed: event_listener::Event::new(),
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
+            catalog: Default::default(),
             control_held: Default::default(),
             audience: Audience::Offer(prepared.audience()?),
             topology_floor: Default::default(),

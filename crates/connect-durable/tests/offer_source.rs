@@ -33,6 +33,7 @@ async fn subscribe_and_unsubscribe_may_not_exchange_authority() {
     let fx = fixture(&d).await;
     for (command, operation_id) in [
         (Command::ConnectionUpdate, b"update".as_slice()),
+        (Command::CapabilityAdvertise, b"advertise".as_slice()),
         (Command::StreamSubscribe, b"subscribe".as_slice()),
         (Command::StreamUnsubscribe, b"unsubscribe".as_slice()),
     ] {
@@ -54,6 +55,10 @@ async fn subscribe_and_unsubscribe_may_not_exchange_authority() {
             (
                 Command::StreamUnsubscribe,
                 OperationAuthority::Unsubscribe(source(5).offer().unwrap().clone()),
+            ),
+            (
+                Command::CapabilityAdvertise,
+                OperationAuthority::Advertise(source(5).offer().unwrap().clone()),
             ),
             (
                 Command::ConnectionEnd,
@@ -88,6 +93,7 @@ async fn subscribe_and_unsubscribe_may_not_exchange_authority() {
                 Command::ConnectionUpdate,
                 Command::StreamSubscribe,
                 Command::StreamUnsubscribe,
+                Command::CapabilityAdvertise,
             ] {
                 assert_eq!(saved.control(action).is_some(), action == command);
             }

@@ -46,14 +46,21 @@ struct Program {
 #[derive(Clone)]
 struct Tracks {
     audio: Arc<Direction>,
+    // Both ends share a pointer to a new role issuance. Already-issued
+    // leases continue to reference their exact, permanently fenced epoch.
+    renewed: Option<Arc<arc_swap::ArcSwapOption<Direction>>>,
     video: Option<Arc<Direction>>,
 }
 
 impl Tracks {
-    fn for_port(&self, medium: Medium) -> ControlResult<&Arc<Direction>> {
+    fn for_port(&self, medium: Medium) -> ControlResult<Arc<Direction>> {
         match medium {
-            Medium::Audio => Ok(&self.audio),
-            Medium::Video => self.video.as_ref().ok_or(StreamControlError::Authority),
+            Medium::Audio => Ok(self
+                .renewed
+                .as_ref()
+                .and_then(|slot| slot.load_full())
+                .unwrap_or_else(|| self.audio.clone())),
+            Medium::Video => self.video.clone().ok_or(StreamControlError::Authority),
             _ => Err(StreamControlError::Authority),
         }
     }
@@ -68,6 +75,7 @@ struct Direction {
     track: TrackId,
     granted: OnceLock<DirectedEdgeWitness>,
     source_role: Option<connect_store::SessionLifetime>,
+    telephone_role: Option<connect_store::RuntimeTelephoneRole>,
     retained: Weak<Connection>,
     successor: Successor,
     expires: chrono::DateTime<chrono::Utc>,
@@ -82,17 +90,23 @@ enum Successor {
     Telephone(Weak<owner_telephone::line::Line>),
 }
 impl Successor {
-    fn current(&self, from: &AttachmentId, to: &AttachmentId) -> bool {
+    fn current(
+        &self,
+        from: &AttachmentId,
+        to: &AttachmentId,
+        role: Option<&connect_store::RuntimeTelephoneRole>,
+    ) -> bool {
         match self {
             Self::Native { physical, origin } => {
-                origin.runtime_successor_current() == Some(true)
+                role.is_none()
+                    && origin.runtime_successor_current() == Some(true)
                     && physical
                         .upgrade()
                         .is_some_and(|p| !p.lifetime.is_cancelled())
             }
             Self::Telephone(line) => line
                 .upgrade()
-                .is_some_and(|a| a.permits_direction(from, to)),
+                .is_some_and(|a| a.permits_direction(from, to, role)),
         }
     }
 }
@@ -104,20 +118,27 @@ impl Direction {
                 .source_role
                 .as_ref()
                 .is_none_or(|g| g.publication_direction_current())
-            && self.successor.current(&self.from, &self.to)
-            && self.retained.upgrade().is_some_and(|remote| {
-                !remote.physical_retirement.peer_ended()
-                    && remote
-                        .origin
-                        .runtime_successor_current()
-                        .unwrap_or_else(|| {
-                            remote.lifetime.snapshot().is_ok_and(|lifetime| {
-                                lifetime.as_ref().as_ref().is_some_and(|lease| {
-                                    lease.observe_original(&remote.origin).is_ok()
-                                })
-                            })
+            && self
+                .successor
+                .current(&self.from, &self.to, self.telephone_role.as_ref())
+            && self.retained_current()
+    }
+
+    fn retained_current(&self) -> bool {
+        self.retained.upgrade().is_some_and(|remote| {
+            !remote.physical_retirement.peer_ended()
+                && remote
+                    .origin
+                    .runtime_successor_current()
+                    .unwrap_or_else(|| {
+                        remote.lifetime.snapshot().is_ok_and(|lifetime| {
+                            lifetime
+                                .as_ref()
+                                .as_ref()
+                                .is_some_and(|lease| lease.observe_original(&remote.origin).is_ok())
                         })
-            })
+                    })
+        })
     }
 
     fn selected(&self) -> bool {
@@ -177,7 +198,7 @@ impl Program {
         }
         Ok(Arc::new(Lease {
             program: self.clone(),
-            epoch: epoch.clone(),
+            epoch,
         }))
     }
 }
@@ -242,6 +263,7 @@ impl Routes {
 
 /// A staged pair is invisible to both peers until the one Core release.
 mod pair;
+pub(super) mod renewal;
 pub(super) use pair::Pair;
 
 impl Routes {

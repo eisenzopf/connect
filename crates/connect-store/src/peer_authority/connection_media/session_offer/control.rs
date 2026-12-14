@@ -10,7 +10,7 @@ fn intent(request: &PeerAuthorityRequest) -> Result<&Intent> {
     };
     if !matches!(
         intent.command,
-        Command::End | Command::Subscribe | Command::Unsubscribe
+        Command::End | Command::Advertise | Command::Subscribe | Command::Unsubscribe
     ) && !intent.local_update()
         && !intent.codec_update()
     {
@@ -37,6 +37,7 @@ impl RuntimeOffer {
                 hash
             }
             (RuntimeConnectionCommand::End(hash), Command::End)
+            | (RuntimeConnectionCommand::Advertise(hash), Command::Advertise)
             | (RuntimeConnectionCommand::Subscribe(hash), Command::Subscribe)
             | (RuntimeConnectionCommand::Unsubscribe(hash), Command::Unsubscribe) => hash,
             _ => return Err(Error::forbidden()),
@@ -120,7 +121,7 @@ impl NativeMediaOrigin {
                 subjects: active.control_audience()?.recipients,
                 epochs: if matches!(
                     intent(request)?.command,
-                    Command::Subscribe | Command::Unsubscribe
+                    Command::Advertise | Command::Subscribe | Command::Unsubscribe
                 ) {
                     Some(active.control_audience()?.epochs)
                 } else {
@@ -189,6 +190,7 @@ impl Store {
             Command::Update if wire.local_update() || wire.codec_update() => {
                 RuntimeConnectionCommand::Update(digest)
             }
+            Command::Advertise => RuntimeConnectionCommand::Advertise(digest),
             Command::Subscribe => RuntimeConnectionCommand::Subscribe(digest),
             Command::Unsubscribe => RuntimeConnectionCommand::Unsubscribe(digest),
             _ => return Err(Error::forbidden()),

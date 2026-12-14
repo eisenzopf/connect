@@ -102,6 +102,7 @@ impl SignedRole {
             phase_changed: event_listener::Event::new(),
             admission: member.generation,
             stream_revision: Default::default(),
+            catalog: Default::default(),
             control_held: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {

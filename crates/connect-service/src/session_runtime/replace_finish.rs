@@ -33,8 +33,8 @@ pub(crate) fn failure_code(stored: StoredFailure) -> durable::FailureCode {
     }
 }
 
-/// The [`StoredFailure`] a stored durable code means; `Interrupted` is
-/// close-out only and has none.
+/// Only a replace finish has a matching [`StoredFailure`]. Close-out
+/// and signed stream selection have their own failure codes.
 pub(crate) fn stored_failure(code: durable::FailureCode) -> Option<StoredFailure> {
     Some(match code {
         durable::FailureCode::Interrupted
@@ -159,16 +159,19 @@ mod tests {
             assert_eq!(stored_failure(code), Some(stored), "{stored:?}");
             assert!(hit.insert(code.code()), "{stored:?} maps to a used code");
         }
-        // Every durable code but Interrupted is reachable from a finish.
+        // Every code is either reachable exactly once or is explicitly
+        // owned by close-out or stream selection.
         for code in durable::FailureCode::ALL {
             let reachable = hit.contains(&code.code());
-            assert_eq!(
-                reachable,
-                *code != durable::FailureCode::Interrupted,
-                "{code:?}"
+            let excluded = matches!(
+                code,
+                durable::FailureCode::Interrupted
+                    | durable::FailureCode::SelectionNotFound
+                    | durable::FailureCode::SelectionIncompatible
             );
+            assert_eq!(reachable, !excluded, "{code:?}");
+            assert_eq!(stored_failure(*code).is_none(), excluded, "{code:?}");
         }
-        assert_eq!(stored_failure(durable::FailureCode::Interrupted), None);
         // Every problem's stored failure is one of them.
         for problem in FinishProblem::ALL {
             let code = failure_code(problem.stored_failure());

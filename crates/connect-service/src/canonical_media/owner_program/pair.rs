@@ -154,6 +154,7 @@ impl Pair {
                     track: TrackId::new(track).map_err(|_| denied())?,
                     granted: OnceLock::new(),
                     source_role: source_role.clone(),
+                    telephone_role: None,
                     retained: Arc::downgrade(&root.retained),
                     successor: successor.clone(),
                     expires,
@@ -188,6 +189,8 @@ impl Pair {
                 return Err(denied());
             }
             let epoch = Tracks {
+                renewed: matches!(&successor, Successor::Telephone(_))
+                    .then(|| Arc::new(arc_swap::ArcSwapOption::empty())),
                 audio: direction("audio")?,
                 video: needs_video.then(|| direction("video")).transpose()?,
             };

@@ -38,6 +38,10 @@ impl Attempt {
                 d::Command::ConnectionUpdate,
                 d::OperationAuthority::Update(actor),
             ),
+            Command::Advertise => (
+                d::Command::CapabilityAdvertise,
+                d::OperationAuthority::Advertise(actor),
+            ),
             Command::Subscribe => (
                 d::Command::StreamSubscribe,
                 d::OperationAuthority::Subscribe(actor),

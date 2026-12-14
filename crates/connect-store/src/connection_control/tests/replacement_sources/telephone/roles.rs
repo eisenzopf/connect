@@ -197,3 +197,53 @@ fn reissue_needs_the_same_endpoint_in_a_new_current_role() {
         assert!(pin!(speaker.changed()).poll(&mut cx).is_ready());
     }
 }
+
+#[test]
+fn held_writer_wakes_both_directions_on_unchanged_role_or_physical_loss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Poll, Wake};
+    #[derive(Default)]
+    struct Calls(AtomicUsize);
+    impl Wake for Calls {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    for loss in [None, Some(0), Some(1)] {
+        let (f, scope) = line();
+        let old = scope.telephone_role(false).unwrap();
+        let calls = Arc::new(Calls::default());
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut a = pin!(scope.settled_telephone_role(true));
+        let mut b = pin!(scope.settled_telephone_role(false));
+        let writer = f.change_fixture();
+        if let Some(index) = loss {
+            assert_eq!(writer.execute(
+                "UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",
+                [&f.pids[index]]).unwrap(), 1);
+        } else {
+            assert_eq!(writer.execute(OBSERVE, [&f.pids[2]]).unwrap(), 1);
+        }
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(calls.0.load(Ordering::Relaxed), 0);
+        drop(writer);
+        assert_eq!(calls.0.load(Ordering::Relaxed), 2);
+        for role in [
+            a.poll(&mut cx),
+            b.poll(&mut cx),
+            pin!(scope.settled_telephone_role(false)).poll(&mut cx),
+        ] {
+            let Poll::Ready(role) = role else {
+                panic!("settlement stranded listener")
+            };
+            if loss.is_some() {
+                assert!(role.is_none());
+            } else {
+                assert!(role.unwrap().observed());
+                assert!(scope.telephone_role_current(false, &old) && !old.observed());
+            }
+        }
+    }
+}

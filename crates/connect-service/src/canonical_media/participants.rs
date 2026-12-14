@@ -213,6 +213,9 @@ impl ParticipantPolicy for Policy {
         if let Some(i) = held.downcast_ref::<super::webrtc::RtcInvocation>() {
             return i.role_control(self, scope);
         }
+        if let Some(role) = held.downcast_ref::<super::owner_telephone::roles::Projection>() {
+            return role.control(self, scope);
+        }
         if let Some(role) = held.downcast_ref::<super::roles::Projection>() {
             return role.control(self, scope);
         }

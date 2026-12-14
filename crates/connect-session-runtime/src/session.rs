@@ -17,9 +17,9 @@ mod retirement;
 mod selected;
 mod topology;
 use selected::EdgeVersion;
-#[cfg(any(test, feature = "store-projection"))]
-pub use selected::ProjectedEdge;
 pub use selected::{DirectedEdgeWitness, ProjectionEpoch};
+#[cfg(any(test, feature = "store-projection"))]
+pub use selected::{DirectionObservation, ProjectedEdge};
 
 use crate::ids::{ConnectionId, OriginalId, ParticipantId, TrackId};
 use crate::moves::selection::Witness;
@@ -244,6 +244,8 @@ pub struct Session {
     appearances: appearance::Appearances,
     edges: BTreeMap<Edge, EdgeVersion>,
     last_edge_version: u64,
+    #[cfg(any(test, feature = "store-projection"))]
+    observing: std::sync::Weak<Edge>,
     by_connection: HashMap<ConnectionId, BTreeSet<Edge>>,
     epochs: HashMap<ParticipantId, u64>,
     route_generation: u64,
@@ -305,6 +307,8 @@ impl Session {
             appearances: Default::default(),
             edges: BTreeMap::new(),
             last_edge_version: 0,
+            #[cfg(any(test, feature = "store-projection"))]
+            observing: std::sync::Weak::new(),
             by_connection: HashMap::new(),
             epochs: HashMap::new(),
             route_generation: 0,

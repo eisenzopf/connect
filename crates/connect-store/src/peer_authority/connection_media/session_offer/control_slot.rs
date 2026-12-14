@@ -78,7 +78,7 @@ impl PreparedControl {
         proof: &PeerAuthorityGuard,
     ) -> Result<NativeMediaRead> {
         self.check(store, proof)?;
-        if !self.intent().local_update()
+        if !(self.intent().local_update() || self.intent().command == Command::Advertise)
             || self.intent().expected_revision != Some(self.stream_revision())
         {
             return Err(Error::forbidden());

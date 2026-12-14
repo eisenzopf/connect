@@ -19,6 +19,7 @@ impl PreparedControl {
         let command = match wire.command {
             Command::End => durable::Command::ConnectionEnd,
             Command::Update => durable::Command::ConnectionUpdate,
+            Command::Advertise => durable::Command::CapabilityAdvertise,
             Command::Subscribe => durable::Command::StreamSubscribe,
             Command::Unsubscribe => durable::Command::StreamUnsubscribe,
             _ => return Err(Error::forbidden()),
@@ -99,12 +100,19 @@ impl ControlSlot {
         if !self.original(control) || self.resolved {
             return Err(Error::forbidden());
         }
-        let revision = control.next_revision(row)?;
+        let (revision, catalog) = if control.intent().command == Command::Advertise {
+            (self.revision, Some(control.catalog_result(row)?))
+        } else {
+            (control.next_revision(row)?, None)
+        };
         proof.consume(signal, row).map_err(|_| Error::forbidden())?;
         self.active
             .stream_revision
             .compare_exchange(self.revision, revision, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::forbidden())?;
+        if let Some(item) = catalog {
+            self.active.catalog.store(Some(item));
+        }
         self.resolved = true;
         Ok(())
     }

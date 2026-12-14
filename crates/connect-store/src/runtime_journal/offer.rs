@@ -32,6 +32,19 @@ pub(crate) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
         .any(|id| id.as_str() == Some(actor.identity_id.as_str()))
 }
 
+/// The page and direct operation read must classify the same commands.
+pub(crate) fn connection_command(command: &str) -> bool {
+    matches!(
+        command,
+        "connection.offer"
+            | "connection.end"
+            | "connection.update"
+            | "stream.subscribe"
+            | "stream.unsubscribe"
+            | "capability.advertise"
+    )
+}
+
 pub(crate) fn visible(
     c: &Connection,
     actor: &crate::Actor,
@@ -40,10 +53,9 @@ pub(crate) fn visible(
     epoch: u64,
     data: &Value,
 ) -> Result<bool> {
-    let Some(
-        command @ ("connection.offer" | "connection.end" | "connection.update" | "stream.subscribe"
-        | "stream.unsubscribe"),
-    ) = data["command_type"].as_str()
+    let Some(command) = data["command_type"]
+        .as_str()
+        .filter(|s| connection_command(s))
     else {
         return Ok(false);
     };
@@ -96,15 +108,7 @@ impl Acceptance<'_> {
         receipt: Option<&crate::RuntimeOffer>,
         wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<bool> {
-        if !matches!(
-            self.command,
-            "connection.offer"
-                | "connection.end"
-                | "connection.update"
-                | "stream.subscribe"
-                | "stream.unsubscribe"
-        ) || !actor.permits(self.command)
-        {
+        if !connection_command(self.command) || !actor.permits(self.command) {
             return Ok(false);
         }
         let (record, conversation, participant, epoch, revision, session) = (
@@ -158,8 +162,10 @@ impl Acceptance<'_> {
         {
             return Ok(false);
         }
-        if matches!(self.command, "stream.subscribe" | "stream.unsubscribe")
-            && !publisher_epochs(c, conversation, session, &original, &raw)?
+        if matches!(
+            self.command,
+            "stream.subscribe" | "stream.unsubscribe" | "capability.advertise"
+        ) && !publisher_epochs(c, conversation, session, &original, &raw)?
         {
             return Ok(false);
         }

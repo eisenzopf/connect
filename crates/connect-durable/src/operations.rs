@@ -429,6 +429,16 @@ impl Tx<'_> {
         if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));
         }
+        if code.is_some_and(FailureCode::selection_refusal)
+            && !matches!(
+                accepted.control().map(|control| control.command),
+                Some(Command::StreamSubscribe | Command::StreamUnsubscribe)
+            )
+        {
+            return Err(Error::Invalid(
+                "selection refusal requires a signed selection",
+            ));
+        }
         self.require_issuance(accepted)?;
         if accepted.epoch != self.epoch || accepted.writer != self.keys.writer {
             return Err(Error::Conflict("operation attempt is no longer open"));
@@ -506,6 +516,13 @@ impl Tx<'_> {
         outcome: Outcome<'_>,
     ) -> Result<OperationRecord> {
         let (state, code, payload) = outcome.parts();
+        // An uncertain external effect cannot retroactively become a
+        // pre-dispatch refusal or a retryable never-dispatched operation.
+        if code.is_some_and(|c| c.selection_refusal() || c == FailureCode::Interrupted) {
+            return Err(Error::Invalid(
+                "pre-dispatch failure cannot resolve uncertainty",
+            ));
+        }
         check::payload(payload, check::MAX_OUTCOME, "outcome")?;
         let finished_at = now_ms();
         let mut settled = self
