@@ -40,7 +40,7 @@ mod native_endpoint;
 mod runtime_replacement;
 pub use runtime_replacement::{
     RuntimeController, RuntimeControllerMembership, RuntimeOperationGuard,
-    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 mod native_streams;
 #[cfg(feature = "test-support")]
@@ -224,6 +224,7 @@ pub struct PeerAuthorityGuard {
     pub(crate) request: PeerAuthorityRequest,
     pub(crate) creation_id: Option<String>,
     replacement_record: Option<String>,
+    offer_record: Option<String>,
     native_member: Option<(String, u64)>,
 }
 impl PeerAuthorityGuard {
@@ -240,6 +241,9 @@ impl PeerAuthorityGuard {
     /// used to cancel or return a later runtime operation with the same name.
     pub fn replacement_record(&self) -> Option<&str> {
         self.replacement_record.as_deref()
+    }
+    pub fn offer_record(&self) -> Option<&str> {
+        self.offer_record.as_deref()
     }
     pub fn key_id(&self) -> &str {
         &self.request.key_id
@@ -1210,6 +1214,10 @@ impl Store {
                 drop(guard);
                 continue;
             };
+            let offer_record = match replacement {
+                Some(runtime_replacement::Subject::Offer(o)) => Some(o.record.clone()),
+                _ => None,
+            };
             let replacement = replacement.and_then(|r| r.original());
             let successor = connection_media::SignedSuccessor::capture(
                 replacement,
@@ -1224,6 +1232,7 @@ impl Store {
                 credential_witness,
                 membership,
                 replacement_record: replacement.map(|r| r.record.clone()),
+                offer_record,
                 native_member,
                 _owner: owner,
                 _scopes: guard,

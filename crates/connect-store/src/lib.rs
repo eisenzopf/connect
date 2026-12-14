@@ -161,7 +161,7 @@ pub use peer_authority::{
 pub use peer_authority::{NativeSessionOwner, NativeSessionReservation, RuntimeCandidate};
 pub use peer_authority::{
     RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness, RuntimeOperationGuard,
-    RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
+    RuntimeOffer, RuntimeReplacement, RuntimeSessionWitness, RuntimeTarget,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;

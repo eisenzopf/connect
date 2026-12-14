@@ -6,6 +6,8 @@ use connect_protocol::membership::ContentKind;
 use connect_protocol::transitions::id;
 
 mod controller;
+mod offer;
+pub use offer::RuntimeOffer;
 mod replay;
 mod target;
 pub(super) use controller::Subject;
@@ -192,6 +194,13 @@ pub struct RuntimeOperationGuard {
     _resources: Arc<AuthorityGuardSet>,
     until: i64,
     record: String,
+    offer: bool,
+}
+
+struct GuardScope<'a> {
+    record: &'a str,
+    offer: bool,
+    resources: Vec<AuthorityScope>,
 }
 
 impl RuntimeOperationGuard {
@@ -214,6 +223,9 @@ impl RuntimeOperationGuard {
         )
     }
 
+    pub fn offer_record(&self) -> Option<&str> {
+        self.offer.then_some(&self.record)
+    }
     pub fn replacement_record(&self) -> &str {
         &self.record
     }
@@ -265,9 +277,29 @@ impl Store {
         mutation: bool,
         check: impl Fn(&Connection, &CredentialMetadata) -> Result<Option<Generation>>,
     ) -> Result<RuntimeOperationGuard> {
+        self.authorize_operation_scope(
+            credential,
+            expires_at,
+            wait,
+            GuardScope {
+                record: &original.record,
+                offer: false,
+                resources: original.scopes(mutation)?,
+            },
+            check,
+        )
+    }
+
+    fn authorize_operation_scope(
+        &self,
+        credential: &str,
+        expires_at: i64,
+        wait: &AuthorityWait,
+        scope: GuardScope<'_>,
+        check: impl Fn(&Connection, &CredentialMetadata) -> Result<Option<Generation>>,
+    ) -> Result<RuntimeOperationGuard> {
         let owner = self.require_runtime_owner()?;
-        let resources =
-            self.acquire_authority(&AuthorityScope::merged(&original.scopes(mutation)?)?, wait)?;
+        let resources = self.acquire_authority(&AuthorityScope::merged(&scope.resources)?, wait)?;
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
         let (until, membership, credential) = crate::authority_facts::steady(&c, |tx| {
             let meta = crate::peer_credentials::credential_metadata(tx, credential)?;
@@ -281,7 +313,8 @@ impl Store {
             owner,
             _resources: resources,
             until,
-            record: original.record.clone(),
+            record: scope.record.to_owned(),
+            offer: scope.offer,
         };
         guard
             .current()
