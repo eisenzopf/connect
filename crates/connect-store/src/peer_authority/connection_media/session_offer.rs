@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 mod wake;
 mod control;
 pub use control::PreparedControl;
+mod control_slot;
+pub use control_slot::ControlSlot;
 
 const PENDING: u8 = 0;
 const READY: u8 = 1;
@@ -28,7 +30,8 @@ pub(super) struct Active {
     phase: AtomicU8,
     phase_changed: event_listener::Event,
     admission: crate::runtime_membership::Generation,
-    stream_revision: std::sync::OnceLock<u64>,
+    stream_revision: std::sync::atomic::AtomicU64,
+    control_held: std::sync::atomic::AtomicBool,
     audience: Arc<crate::OfferAudience>,
 }
 
@@ -187,7 +190,7 @@ impl SessionOfferLease {
             }
             self.active
                 .stream_revision
-                .set(stream_revision)
+                .compare_exchange(0,stream_revision,Ordering::AcqRel,Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
             self.active
                 .phase
@@ -276,6 +279,7 @@ impl Store {
             phase_changed: event_listener::Event::new(),
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
+            control_held: Default::default(),
             audience: prepared.audience()?,
         });
         let binding = PeerAuthorityRequest {

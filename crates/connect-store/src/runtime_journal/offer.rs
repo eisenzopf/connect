@@ -148,6 +148,11 @@ impl Acceptance<'_> {
         {
             return Ok(false);
         }
+        if matches!(self.command, "stream.subscribe" | "stream.unsubscribe")
+            && !publisher_epochs(c, conversation, session, &original, &raw)?
+        {
+            return Ok(false);
+        }
         let current = match crate::audience::member(c, &actor.identity_id, conversation, true) {
             Ok(member) => member,
             Err(error) if matches!(error.code.as_str(), "forbidden" | "gone") => return Ok(false),
@@ -168,4 +173,50 @@ impl Acceptance<'_> {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Cold status and event reads check the whole captured publisher ceiling
+/// in one bounded join. An identity rejoining with a new epoch does not count.
+fn publisher_epochs(
+    c: &Connection,
+    cid: &str,
+    sid: &str,
+    event: &Value,
+    raw: &str,
+) -> Result<bool> {
+    let Some(epochs) = event["control_memberships"].as_array() else {
+        return Ok(false);
+    };
+    let Some(names) = event["offer_subjects"].as_array() else {
+        return Ok(false);
+    };
+    if epochs.is_empty() || epochs.len() != names.len() || epochs.len() > 256 {
+        return Ok(false);
+    }
+    let mut command=c.prepare_cached(
+        "SELECT j.key,p.identity_id,p.participant_id,p.membership_epoch
+         FROM json_each(?1,'$.control_memberships') j
+         JOIN participants p ON p.participant_id=json_extract(j.value,'$[0]') AND p.conversation_id=?2 AND p.active=1
+         JOIN resource_audiences a ON a.kind='session' AND a.id=?3 AND a.conversation_id=?2
+           AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch
+         JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0"
+    ).map_err(|_|Error::storage())?;
+    let mut rows = command
+        .query(params![raw, cid, sid])
+        .map_err(|_| Error::storage())?;
+    let mut seen = vec![false; epochs.len()];
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        let at: usize = row.get(0).map_err(|_| Error::storage())?;
+        let Some(false) = seen.get(at) else {
+            return Ok(false);
+        };
+        let name: String = row.get(1).map_err(|_| Error::storage())?;
+        let member: String = row.get(2).map_err(|_| Error::storage())?;
+        let epoch: u64 = row.get(3).map_err(|_| Error::storage())?;
+        if names[at] != name || epochs[at] != serde_json::json!([member, epoch]) {
+            return Ok(false);
+        }
+        seen[at] = true;
+    }
+    Ok(seen.into_iter().all(|v| v))
 }

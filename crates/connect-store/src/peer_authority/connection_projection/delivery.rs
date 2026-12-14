@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(super) struct Delivery {
-    memberships: Arc<[(String, u64)]>,
+    pub(super) memberships: Arc<[(String, u64)]>,
     endpoint: String,
     device: String,
     conversation: i64,

@@ -17,7 +17,7 @@ pub(crate) use connection_media::EstablishedSipPeer;
 pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
-pub use connection_media::{NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionOfferLease};
+pub use connection_media::{ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate, SessionOfferLease};
 pub use credential_witness::RuntimeCredentialWitness;
 pub(crate) mod connection_projection;
 

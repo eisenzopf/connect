@@ -51,7 +51,7 @@ mod session_offer;
 mod registry;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
-pub use session_offer::{PreparedControl, SessionLifetime, SessionOfferLease};
+pub use session_offer::{ControlSlot, PreparedControl, SessionLifetime, SessionOfferLease};
 mod replacement_continuation;
 pub(crate) use replacement_activation::ReplacementActivationInput;
 pub use replacement_activation::{

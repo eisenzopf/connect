@@ -61,6 +61,7 @@ pub struct OfferAudience {
     epoch: u64,
     keys: (i64, i64),
     recipients: Arc<[String]>,
+    control_memberships: Option<Arc<[(String, u64)]>>,
     request_digest: [u8; 32],
     delivery: Option<delivery::Delivery>,
 }
@@ -81,6 +82,8 @@ impl OfferAudience {
             epoch: self.epoch,
             keys: self.keys,
             recipients: self.recipients.clone(),
+            control_memberships: matches!(command, RuntimeConnectionCommand::Subscribe(_) | RuntimeConnectionCommand::Unsubscribe(_))
+                .then(|| self.delivery.as_ref().map(|d| d.memberships.clone())).flatten(),
             request_digest: digest,
             delivery: None,
         })
@@ -93,6 +96,12 @@ impl OfferAudience {
 
     pub fn request_digest(&self) -> [u8; 32] {
         self.request_digest
+    }
+    pub fn control_memberships(&self) -> Option<&[(String,u64)]> {
+        self.control_memberships.as_deref()
+    }
+    pub(super) fn original_memberships(&self) -> Result<&[(String,u64)]> {
+        self.delivery.as_ref().map(|d|d.memberships.as_ref()).ok_or_else(Error::forbidden)
     }
 
     pub(crate) fn installed(
@@ -145,6 +154,7 @@ impl PreparedOffer {
             epoch: self.view.connection.membership_epoch,
             keys: self.keys.ok_or_else(Error::forbidden)?,
             recipients: Arc::from(self.recipients.as_slice()),
+            control_memberships: None,
             request_digest,
             delivery: delivery::Delivery::capture(self, request_digest)?,
         }))
