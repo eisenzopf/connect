@@ -135,6 +135,8 @@ fn record(operation: &str, digest: &str) -> AcceptRecord {
         conversation: conversation(),
         conversation_k: conversation_k(),
         session: "ses".into(),
+        connection: Some("conn-1".to_owned()),
+        expected_revision: Some(7),
         terminal_reserve: 1,
         expires_at: None,
     }
@@ -226,6 +228,15 @@ fn a_replace_is_accepted_committing_and_finished_with_its_journal_in_few_stateme
         .unwrap();
     assert_eq!(record.state, DurableState::Completed);
     assert_eq!(record.outcome, Some(done.clone()));
+    assert_eq!(
+        record.conversation_id.as_deref(),
+        Some(f.world.conversation.as_str())
+    );
+    assert_eq!(record.session_id.as_deref(), Some("ses"));
+    assert_eq!(record.connection_id.as_deref(), Some("conn-1"));
+    assert_eq!(record.expected_revision, Some(7));
+    assert_eq!(record.created_at, accepted.created_at);
+    assert!(record.created_at > 0 && record.updated_at >= record.created_at);
     let finish = f.sink.spent();
     let cost = durable::Cost {
         statements: finish.statements - before.statements,
@@ -518,6 +529,20 @@ fn a_same_id_retry_after_an_interruption_is_accepted() {
         Some(durable::FailureCode::Interrupted)
     );
     let retry = accept(&f.sink, "op-int");
+    assert_eq!(first.record_id, retry.record_id);
+    assert!(retry.accepted_revision > first.accepted_revision);
+    assert_eq!(
+        f.sink.begin_external(&first, &takeover("op-int")),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(
+        f.sink.finish(&first, &Finish::Interrupted, &[]),
+        Err(DurableError::NotOpen)
+    );
+    assert_eq!(
+        stored(&f, "op-int").state,
+        durable::OperationState::Accepted
+    );
     // Same row ID (the operation index), a new open attempt: it finishes.
     let record = f.sink.finish(&retry, &Finish::Cancelled, &[]).unwrap();
     assert_eq!(record.state, DurableState::Cancelled);

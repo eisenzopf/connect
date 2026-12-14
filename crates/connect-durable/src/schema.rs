@@ -11,6 +11,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../migrations/003_journal_conversation_key.sql"),
     ),
+    (4, include_str!("../migrations/004_operation_source.sql")),
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.

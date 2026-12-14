@@ -20,8 +20,22 @@
 //! The service binds the trait to `connect-durable`
 //! ([`super::durable_binding::DurableBinding`]); tests use [`MemorySink`].
 pub(crate) use connect_session_runtime::binding::DurableKeys;
+use connect_session_runtime::OriginalId;
 use std::collections::HashMap;
 use std::sync::Mutex;
+
+/// The runtime shares a namespace across owners. Scope its internal key
+/// to the durable principal, without changing the client's original ID.
+pub(crate) fn replacement_id(tenant: i64, principal: i64, operation: &str) -> Option<OriginalId> {
+    use sha2::{Digest, Sha256};
+    OriginalId::new(operation).ok()?;
+    let mut digest = Sha256::new();
+    digest.update(b"connect:connection.replace:v1\0");
+    digest.update(tenant.to_be_bytes());
+    digest.update(principal.to_be_bytes());
+    digest.update(operation.as_bytes());
+    OriginalId::new(&hex::encode(digest.finalize())).ok()
+}
 
 /// The caller-scoped identity of one command. A retry with the same key and
 /// digest is a replay; with another digest it conflicts.
@@ -46,6 +60,8 @@ pub(crate) struct AcceptRecord {
     /// The conversation's integer key, from the Session owner.
     pub(crate) conversation_k: i64,
     pub(crate) session: String,
+    pub(crate) connection: Option<String>,
+    pub(crate) expected_revision: Option<u64>,
     /// The terminal reserve admission took (connect-durable column).
     pub(crate) terminal_reserve: u16,
     /// The command's deadline, Unix milliseconds; recovery closes an
@@ -58,6 +74,10 @@ pub(crate) struct AcceptRecord {
 pub(crate) struct AcceptedRef {
     pub(crate) key: OperationKey,
     pub(crate) record_id: String,
+    pub(crate) created_at: i64,
+    /// Re-admitting an Interrupted operation preserves its ID and advances
+    /// its acceptance revision. Stale handles can no longer act on it.
+    pub(crate) accepted_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +179,14 @@ pub(crate) struct JournalNote {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DurableRecord {
     pub(crate) accepted: AcceptedRef,
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) connection_id: Option<String>,
+    pub(crate) expected_revision: Option<u64>,
+    /// Public operation timestamps, in Unix seconds.
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
+    pub(crate) expires_at: Option<i64>,
     pub(crate) digest: String,
     pub(crate) state: DurableState,
     pub(crate) outcome: Option<Finish>,
@@ -303,11 +331,20 @@ impl DurableSink for MemorySink {
         let accepted = AcceptedRef {
             key: record.key.clone(),
             record_id: format!("mem-{}", inner.next),
+            created_at: chrono::Utc::now().timestamp(),
+            accepted_revision: 1,
         };
         inner.records.insert(
             record.key.clone(),
             DurableRecord {
                 accepted: accepted.clone(),
+                conversation_id: Some(record.conversation.clone()),
+                session_id: Some(record.session.clone()),
+                connection_id: record.connection.clone(),
+                expected_revision: record.expected_revision,
+                created_at: accepted.created_at,
+                updated_at: accepted.created_at,
+                expires_at: record.expires_at.map(|ms| ms / 1000),
                 digest: record.digest.clone(),
                 state: DurableState::Accepted,
                 outcome: None,
@@ -329,8 +366,12 @@ impl DurableSink for MemorySink {
         if record.state.is_final() {
             return Err(DurableError::NotOpen);
         }
-        if record.attempts.iter().any(|a| a.id == attempt.id) {
-            return Ok(());
+        if let Some(old) = record.attempts.iter().find(|a| a.id == attempt.id) {
+            return if old == attempt {
+                Ok(())
+            } else {
+                Err(DurableError::Refused)
+            };
         }
         record.state = DurableState::Committing;
         record.attempts.push(attempt.clone());
@@ -371,6 +412,16 @@ impl DurableSink for MemorySink {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_runtime_original_is_stable_and_owner_scoped() {
+        let id = replacement_id(1, 2, "op").unwrap();
+        assert_eq!(replacement_id(1, 2, "op").unwrap(), id);
+        assert_ne!(replacement_id(2, 2, "op").unwrap(), id);
+        assert_ne!(replacement_id(1, 1, "op").unwrap(), id);
+        assert_ne!(replacement_id(1, 2, "other").unwrap(), id);
+        assert!(replacement_id(1, 2, "").is_none());
+    }
+
     fn record(operation: &str, digest: &str) -> AcceptRecord {
         AcceptRecord {
             key: OperationKey {
@@ -387,6 +438,8 @@ mod tests {
             conversation: "cnv".into(),
             conversation_k: 7,
             session: "ses".into(),
+            connection: Some("conn-1".to_owned()),
+            expected_revision: Some(7),
             terminal_reserve: 1,
             expires_at: None,
         }

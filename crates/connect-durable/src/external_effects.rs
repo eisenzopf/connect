@@ -118,6 +118,7 @@ impl Tx<'_> {
             epoch: operation.epoch,
             operation_id: operation.operation_id.clone(),
             committing: operation.committing,
+            accepted_at: operation.accepted_at,
         };
         let key = self.begin_effect(&mut next, effect)?;
         Ok((next, key))

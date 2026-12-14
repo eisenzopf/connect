@@ -81,6 +81,16 @@ pub struct AcceptIntent<'a> {
     pub journal: Option<i64>,
 }
 
+/// Public source carried by the runtime. A stored operation must still
+/// identify its original resources after the Session has stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationSource {
+    pub conversation_id: String,
+    pub session_id: String,
+    pub connection_id: Option<String>,
+    pub expected_revision: Option<u64>,
+}
+
 /// Proof that this process accepted an operation and has not finished it.
 /// Only [`Tx::accept`] makes one and [`Tx::finish`] consumes it. It carries
 /// the owner epoch that made it: a handle from another process (an earlier
@@ -92,6 +102,7 @@ pub struct Accepted {
     pub(crate) epoch: i64,
     pub(crate) operation_id: Vec<u8>,
     pub(crate) committing: bool,
+    pub(crate) accepted_at: i64,
 }
 
 impl Accepted {
@@ -101,6 +112,9 @@ impl Accepted {
     /// The revision this handle last wrote.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+    pub fn accepted_at(&self) -> i64 {
+        self.accepted_at
     }
     pub fn link(&self) -> OperationLink {
         OperationLink {
@@ -242,6 +256,9 @@ pub struct OperationRecord {
     pub terminal_reserve: Option<u16>,
     pub expires_at: Option<i64>,
     pub accepted_at: i64,
+    pub accepted_revision: u64,
+    pub updated_at: i64,
+    pub source: Option<OperationSource>,
     pub finished_at: Option<i64>,
     /// The key of the connect-store conversation its journal entries are
     /// addressed to.
@@ -279,10 +296,17 @@ pub struct PurgeReport {
     pub cost: crate::Cost,
 }
 
-const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_conversation_k";
-const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_conversation_k";
+const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_conversation_k,o.conversation_id,o.session_id,o.connection_id,o.expected_revision,o.committing_at,o.accepted_revision";
+const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision,committing_at,accepted_revision";
 
 fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
+    let accepted_at: i64 = r.get(13)?;
+    let finished_at: Option<i64> = r.get(14)?;
+    let committing_at: Option<i64> = r.get(20)?;
+    let updated_at = finished_at
+        .or(committing_at)
+        .unwrap_or(accepted_at)
+        .max(accepted_at);
     Ok(OperationRecord {
         op: OpKey(r.get(0)?),
         owner: PrincipalKey {
@@ -299,8 +323,19 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
         owner_epoch: r.get(10)?,
         terminal_reserve: r.get(11)?,
         expires_at: r.get(12)?,
-        accepted_at: r.get(13)?,
-        finished_at: r.get(14)?,
+        accepted_at,
+        finished_at,
+        updated_at,
+        accepted_revision: r.get(21)?,
+        source: match r.get::<_, Option<String>>(16)? {
+            Some(conversation_id) => Some(OperationSource {
+                conversation_id,
+                session_id: r.get(17)?,
+                connection_id: r.get(18)?,
+                expected_revision: r.get(19)?,
+            }),
+            None => None,
+        },
         journal: r.get(15)?,
         outcome: None,
     })
@@ -308,7 +343,7 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
 
 fn with_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     let mut found = record(r)?;
-    found.outcome = r.get(16)?;
+    found.outcome = r.get(22)?;
     Ok(found)
 }
 
@@ -391,6 +426,29 @@ impl Tx<'_> {
     /// writes nothing: the INSERT does nothing and one read on the unique
     /// key returns the stored record.
     pub fn accept(&mut self, intent: AcceptIntent<'_>) -> Result<Accept> {
+        self.accept_with_source(intent, None)
+    }
+
+    /// Accept with the public resource names used for status and replay.
+    /// The source is part of the accept row, immutable across retries.
+    pub fn accept_with_source(
+        &mut self,
+        intent: AcceptIntent<'_>,
+        source: Option<&OperationSource>,
+    ) -> Result<Accept> {
+        let mut source_bytes = 0;
+        if let Some(source) = source {
+            check::id(&source.conversation_id, "conversation_id")?;
+            check::id(&source.session_id, "session_id")?;
+            check::optional_id(source.connection_id.as_deref(), "connection_id")?;
+            if let Some(revision) = source.expected_revision {
+                check::to_i64(revision, "expected_revision")?;
+            }
+            source_bytes = 16
+                + source.conversation_id.len()
+                + source.session_id.len()
+                + source.connection_id.as_ref().map_or(0, String::len);
+        }
         check::key_bytes(intent.operation_id, "operation_id")?;
         check::assigned(intent.owner.key, self.keys.principal, "owner key")?;
         check_reserve(intent.command, intent.terminal_reserve)?;
@@ -412,7 +470,7 @@ impl Tx<'_> {
         let op = self.keys.op + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k,conversation_id,session_id,connection_id,expected_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(operation_id,owner_k) DO NOTHING")
             .map_err(storage)?
             .execute(params![
                 op,
@@ -426,19 +484,24 @@ impl Tx<'_> {
                 intent.terminal_reserve,
                 intent.expires_at,
                 now,
-                intent.journal
+                intent.journal,
+                source.map(|s| s.conversation_id.as_str()),
+                source.map(|s| s.session_id.as_str()),
+                source.and_then(|s| s.connection_id.as_deref()),
+                source.and_then(|s| s.expected_revision),
             ])
             .map_err(storage)?;
         if inserted == 1 {
             self.keys.op = op;
             self.tenant_add(intent.owner.tenant, 1, 0);
-            self.bytes += 80 + intent.operation_id.len();
+            self.bytes += 80 + intent.operation_id.len() + source_bytes;
             return Ok(Accept::New(Accepted {
                 op,
                 revision: 1,
                 epoch: self.epoch,
                 operation_id: intent.operation_id.to_vec(),
                 committing: false,
+                accepted_at: now,
             }));
         }
         let existing =
@@ -447,6 +510,7 @@ impl Tx<'_> {
             || existing.digest != *intent.digest
             || existing.command != intent.command
             || existing.journal != intent.journal
+            || existing.source.as_ref() != source
         {
             return Err(Error::Conflict(
                 "operation ID was used for a different command",
@@ -459,7 +523,7 @@ impl Tx<'_> {
         }
         let revision: u64 = self
             .sql
-            .prepare_cached("UPDATE durable_operations SET state=1,code=NULL,revision=revision+1,owner_epoch=?3,terminal_reserve=?4,expires_at=?5,accepted_at=?6,finished_at=NULL WHERE op_k=?1 AND revision=?2 RETURNING revision")
+            .prepare_cached("UPDATE durable_operations SET state=1,code=NULL,accepted_revision=revision+1,revision=revision+1,committing_at=NULL,owner_epoch=?3,terminal_reserve=?4,expires_at=?5,accepted_at=?6,finished_at=NULL WHERE op_k=?1 AND revision=?2 RETURNING revision")
             .map_err(storage)?
             .query_row(
                 params![existing.op.0, check::to_i64(existing.revision, "revision")?, self.epoch, intent.terminal_reserve, intent.expires_at, now],
@@ -472,6 +536,7 @@ impl Tx<'_> {
             epoch: self.epoch,
             operation_id: existing.operation_id,
             committing: false,
+            accepted_at: now,
         }))
     }
 
@@ -600,9 +665,9 @@ pub(crate) fn mark_committing(tx: &mut Tx<'_>, accepted: &mut Accepted) -> Resul
     }
     let changed = tx
         .sql
-        .prepare_cached("UPDATE durable_operations SET state=2,revision=revision+1,owner_epoch=?3 WHERE op_k=?1 AND revision=?2")
+        .prepare_cached("UPDATE durable_operations SET state=2,revision=revision+1,owner_epoch=?3,committing_at=?4 WHERE op_k=?1 AND revision=?2")
         .map_err(storage)?
-        .execute(params![accepted.op, check::to_i64(accepted.revision, "revision")?, tx.epoch])
+        .execute(params![accepted.op, check::to_i64(accepted.revision, "revision")?, tx.epoch, now_ms()])
         .map_err(storage)?;
     if changed != 1 {
         return Err(Error::Conflict("operation attempt is no longer open"));

@@ -955,6 +955,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 match self.sink.accept(&record) {
                     Ok(Accept::New(accepted)) => {
                         if let Some(entry) = self.lock().get_mut(original) {
+                            entry.created_at = accepted.created_at;
                             entry.accepted = Some(accepted);
                             entry.settle_accept(None);
                         }
@@ -963,6 +964,9 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     Ok(Accept::Replay(existing)) => {
                         self.capacity().release(original);
                         if let Some(entry) = self.lock().get_mut(original) {
+                            entry.created_at = existing.created_at;
+                            entry.record.expires_at =
+                                existing.expires_at.map(|s| s.saturating_mul(1000));
                             entry.replayed = Some(existing);
                             entry.settle_accept(None);
                         }
@@ -1185,6 +1189,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             conversation: submit.conversation.clone(),
                             conversation_k: submit.conversation_k,
                             session: submit.session.clone(),
+                            connection: submit.named.connection_id.clone(),
+                            expected_revision: submit.named.expected_revision,
                             terminal_reserve: reserve,
                             expires_at: wall_ms()
                                 .and_then(|now| now.checked_add(submit.within))
