@@ -77,6 +77,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
         // Reproduce the exact table and open index before migration 6.
         database.execute_batch(
             "DELETE FROM durable_schema WHERE version>=6;
+             DROP INDEX durable_offer_name;
              DROP INDEX durable_operations_published;
              ALTER TABLE durable_operations DROP COLUMN actor_participant_id;
              ALTER TABLE durable_operations DROP COLUMN actor_epoch;
@@ -107,7 +108,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                9
+                10
             );
         }
     }

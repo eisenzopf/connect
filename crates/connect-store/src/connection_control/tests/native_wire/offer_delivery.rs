@@ -75,6 +75,8 @@ use issuer::original;
 async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_current_grants() {
     let f = Fixture::new();
     let (db, audience, handle, effect, lease) = original(&f).await;
+    // Same pre-answer observer construction as the public worker.
+    let observer = f.store.native_data_writer(lease.origin()).unwrap();
     let before = f.count("journal");
     let cursors: Vec<_> = f.keys.iter().map(|key| cursor(&f, key)).collect();
     let issuer = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
@@ -144,6 +146,15 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
     for key in [&only_host, &only_guest, &restricted] {
         assert!(observed(&f, key).is_empty());
     }
+    assert!(f
+        .store
+        .try_reserve_native_data_write(
+            &observer,
+            "absent-operation",
+            "absent-message",
+            "absent-source"
+        )
+        .is_err());
     assert_eq!(f.count("journal"), before + 4);
     assert_eq!(f.count("connections"), 0);
     let record_id = db.ids().encode(row.op);

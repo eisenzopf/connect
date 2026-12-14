@@ -52,7 +52,8 @@ async fn v8_index_upgrade_rolls_back_as_a_unit_and_never_attributes_an_adapter()
         "DROP INDEX durable_operations_open;
         ALTER TABLE durable_operations DROP COLUMN replacement_transport;
         CREATE INDEX durable_operations_open ON durable_operations(op_k) WHERE state<=2 OR state=6;
-        DELETE FROM durable_schema WHERE version=9;
+        DROP INDEX durable_offer_name;
+        DELETE FROM durable_schema WHERE version>=9;
         VACUUM;
         BEGIN IMMEDIATE",
     )
