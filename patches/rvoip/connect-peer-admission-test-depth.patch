@@ -1,0 +1,8 @@
+diff --git a/crates/uctp/rvoip-uctp/tests/v2_peer_admission.rs b/crates/uctp/rvoip-uctp/tests/v2_peer_admission.rs
+--- a/crates/uctp/rvoip-uctp/tests/v2_peer_admission.rs
++++ b/crates/uctp/rvoip-uctp/tests/v2_peer_admission.rs
+@@ -1,3 +1,4 @@
++#![recursion_limit = "256"]
+ #![allow(unused_imports)]
+ //! Real canonical transport drivers, shared auth and retained shutdown.
+ #![allow(dead_code)]

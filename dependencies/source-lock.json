@@ -4046,6 +4046,12 @@
       "path": "patches/rvoip/connect-native-route-removal.patch",
       "sha256": "b7d35cb52a9375fc65d072d430f7dbce869b805a311c0d6d3e59419b44edb4c3",
       "source": "Wake native custodians on removal of the exact adapter route. A request cancellation or an unfinished media drain leaves the route live. Cover both registered canonical transports, a late first poll and a sibling."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-peer-admission-test-depth.patch",
+      "sha256": "f9b770644275b8c3e133d98ce666a1b472be1893d6c3fbd3c625e1d9b0d1ec85",
+      "source": "Give the target-specific peer admission integration test crate the same compile-time auto trait proof depth as Core and connect-service. Preserve all behavioral assertions."
     }
   ]
 }
