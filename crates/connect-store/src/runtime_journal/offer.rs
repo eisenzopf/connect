@@ -6,7 +6,7 @@ use connect_protocol::membership::ContentKind;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
-pub(super) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
+pub(crate) fn matches_subjects(actor: &crate::Actor, data: &Value) -> bool {
     let Some(names) = data["offer_subjects"].as_array() else {
         return false;
     };
