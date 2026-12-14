@@ -422,3 +422,48 @@ fn a_binding_fence_clears_the_connection_for_every_caller() {
     s.attach(c("a2"), p("agent")).unwrap();
     s.subscribe(e("a2", "r")).unwrap();
 }
+
+#[test]
+fn a_private_replacement_cannot_extend_the_incumbents_authorized_audience() {
+    let mut s = session();
+    s.subscribe(e("r", "a")).unwrap();
+    s.subscribe(e("b", "x")).unwrap();
+    let original = o("private");
+    let track = TrackId::new("audio").unwrap();
+    s.admit_replacement(MoveRequest {
+        expected_revision: 1,
+        original: original.clone(),
+        digest: "d".into(),
+        variant: MoveVariant::ReplaceAttachment {
+            participant: p("agent"),
+            old: c("a"),
+            new: c("phone"),
+        },
+        required: vec![TrackKey {
+            track: track.clone(),
+            direction: Direction::Receive,
+        }],
+        deadline: 10,
+        drain: None,
+        durable: false,
+        successor_may_receive: BTreeSet::new(),
+    })
+    .unwrap();
+    let allowed = |s: &Session, source: &str, target: &str| {
+        s.permits_replacement_receive(&original, &c(source), &c(target), &track)
+    };
+    assert!(allowed(&s, "r", "phone"));
+    assert!(!s.edges().any(|edge| edge.receiver == c("phone")));
+    assert!(!allowed(&s, "b", "phone"));
+    assert!(!allowed(&s, "b", "x"));
+    assert!(!allowed(&s, "phone", "r"));
+    assert!(!s.permits_replacement_receive(&o("other"), &c("r"), &c("phone"), &track));
+    assert!(!s.permits_replacement_receive(
+        &original,
+        &c("r"),
+        &c("phone"),
+        &TrackId::new("video").unwrap()
+    ));
+    s.withdraw(&p("agent"), Withdrawal::Receive, 2);
+    assert!(!allowed(&s, "r", "phone"));
+}

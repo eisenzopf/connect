@@ -3,6 +3,51 @@ use super::*;
 use connect_orchestration::typed::connection_selection::Guards;
 
 impl Session {
+    /// A replacement may prepare a private copy of an incumbent's directed
+    /// edge. This read never installs the candidate in the public graph.
+    pub fn permits_replacement_receive(
+        &self,
+        original: &OriginalId,
+        source: &ConnectionId,
+        receiver: &ConnectionId,
+        track: &TrackId,
+    ) -> bool {
+        let Some(m) = self.moves.get(original) else {
+            return false;
+        };
+        let MoveVariant::ReplaceAttachment { old, new, .. } = &m.request.variant else {
+            return false;
+        };
+        if self.ended
+            || source == receiver
+            || !matches!(
+                self.phase(original),
+                Some(MovePhase::Preparing | MovePhase::CutInFlight { .. })
+            )
+            || !self.attachments.get(new).is_some_and(
+                |a| matches!(&a.state, AttachmentState::Candidate(id) if id == original),
+            )
+        {
+            return false;
+        }
+        let from = if source == new { old } else { source };
+        let to = if receiver == new { old } else { receiver };
+        if from != old && to != old {
+            return false;
+        }
+        self.may_send(source)
+            && self.may_receive(receiver)
+            && self.floor_admits(source, receiver)
+            && self.floor_admits(from, to)
+            && self.route_permitted(from, to)
+            && (receiver != new || m.request.successor_may_receive.contains(source))
+            && self.edges.contains(&Edge {
+                source: from.clone(),
+                receiver: to.clone(),
+                track: track.clone(),
+            })
+    }
+
     /// Reserve a move under its original and dispatch private preparation.
     /// The incumbent keeps serving.
     pub fn admit(&mut self, request: MoveRequest) -> Result<AdmitOutcome, MoveError> {
