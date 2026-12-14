@@ -76,7 +76,9 @@ impl Call {
             stamp: &self.stamp,
             begun: &begun,
         };
-        issued.possible = true;
+        if !issued.mark_attempted(&self.stamp) {
+            return Err(Error::forbidden());
+        }
         let outcome = ready.commit(&issued.plan, proof, &mut self.leg).await;
         if matches!(&outcome, Err(_) | Ok(Outcome::Unpublished)) {
             issued.possible = false;

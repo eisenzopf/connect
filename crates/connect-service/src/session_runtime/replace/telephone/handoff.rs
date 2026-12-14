@@ -7,9 +7,59 @@ use tokio::sync::oneshot;
 pub(crate) struct Issued {
     owner: Weak<SessionRuntime>,
     slot: SlotRef,
+    registration: Registration,
     pub(super) plan: CutPlan,
     pub(super) possible: bool,
     pub(super) answered: bool,
+}
+impl Issued {
+    pub(in crate::session_runtime::replace) fn mark_attempted(
+        &mut self,
+        stamp: &Registration,
+    ) -> bool {
+        if self.answered || self.possible || stamp != &self.registration {
+            return false;
+        }
+        self.possible = true;
+        true
+    }
+
+    /// Core published but supplied no usable receipt. Consume just this
+    /// in-flight plan and remove the matching successor in the same turn.
+    /// Never downgrade publication to an opportunity to dial again.
+    pub(in crate::session_runtime::replace) fn unobserved(&mut self, stamp: &Registration) -> bool {
+        if self.answered
+            || !self.possible
+            || stamp != &self.registration
+            || stamp.slot != self.slot
+            || stamp.original != self.plan.attempt.original
+        {
+            return false;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let now = owner.now();
+        self.answered = owner
+            .turn(self.slot, |session| {
+                if !session.owns_cut(&self.plan) || stamp.issued(session).is_none() {
+                    return (false, vec![]);
+                }
+                let Ok(mut effects) =
+                    session.complete_cut(&self.plan.attempt, CutOutcome::Published, now)
+                else {
+                    return (false, vec![]);
+                };
+                if session.attachment(&stamp.candidate).is_some_and(|a| {
+                    matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                }) {
+                    effects.extend(session.detach(&stamp.candidate));
+                }
+                (true, effects)
+            })
+            .unwrap_or(false);
+        self.answered
+    }
 }
 impl Drop for Issued {
     fn drop(&mut self) {
@@ -111,7 +161,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             let call = entry.telephone.as_mut()?;
             if entry.slot != slot
                 || !entry.prepared
-                || session.issued_cut(original) != Some(&plan.attempt)
+                || !session.owns_cut(plan)
                 || call
                     .running
                     .as_ref()
@@ -120,15 +170,21 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             {
                 return Some(None);
             }
-            Some(call.delivery.take())
+            let registration = call.running.as_ref()?;
+            Some(
+                call.delivery
+                    .take()
+                    .map(|sender| (sender, registration.clone())),
+            )
         });
         let Ok(Some(delivery)) = claimed else {
             return false;
         };
-        if let Some(sender) = delivery {
+        if let Some((sender, registration)) = delivery {
             // Drop on send failure returns the exact token outside both locks.
             let _ = sender.send(Issued {
                 owner: Arc::downgrade(&self.owner),
+                registration,
                 slot,
                 plan: plan.clone(),
                 possible: false,
