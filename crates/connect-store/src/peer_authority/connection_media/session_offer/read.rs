@@ -44,6 +44,39 @@ impl SessionLifetime {
 }
 
 impl NativeMediaOrigin {
+    /// Read a published offer only inside its original delivery interval.
+    /// This observation does not retain the lease or confer media authority.
+    pub(crate) fn session_publication(
+        &self,
+        actor: &Actor,
+        member: &connect_protocol::membership::MemberView,
+    ) -> Result<Option<connect_protocol::events::ConnectionState>> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if actor.identity_id != member.identity_id
+            || !actor.permits("session_get")
+            || !actor.permits_recipient(&active.actor.identity_id)
+            || !active.audience.addressed_to(member)
+            || !active.presence.active()
+            || !active.current()
+            || active.phase.load(Ordering::Acquire) != READY
+        {
+            return Ok(None);
+        }
+        Ok(Some(connect_protocol::events::ConnectionState {
+            connection_id: self.connection_id().into(),
+            session_id: self.session_id().into(),
+            participant_id: self.participant_id().into(),
+            membership_epoch: self.membership_epoch(),
+            endpoint_id: active.view.connection.endpoint_id.clone(),
+            device_id: active.view.device_id.clone(),
+            generation: self.generation(),
+            revision: 1,
+            stream_revision: Some(*active.stream_revision.get().ok_or_else(Error::storage)?),
+            state: "ready".into(),
+            replaces: None,
+        }))
+    }
+
     pub(in crate::peer_authority::connection_media) fn session_active(
         &self,
     ) -> Option<&Arc<Active>> {

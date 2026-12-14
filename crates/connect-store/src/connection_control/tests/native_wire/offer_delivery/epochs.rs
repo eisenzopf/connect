@@ -140,6 +140,8 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
         [&f.pids[2]], |row| row.get(0),
     ).unwrap();
     assert_eq!(stored_epoch, 1);
+    assert!(observed(&f, &f.keys[2]).is_empty());
+    assert_eq!(observed(&f, &f.keys[0]).len(), 1);
     assert!(events(&f, &f.keys[2], &cursors[2]).is_empty());
     for i in [0, 1, 3] {
         let visible = events(&f, &f.keys[i], &cursors[i]);
@@ -163,6 +165,7 @@ async fn a_late_release_never_inherits_a_recipient_or_issuer_readmission() {
         )
         .is_err());
     readmit(&f, 1);
+    assert!(observed(&f, &f.keys[0]).is_empty());
     assert!(events(&f, &f.keys[0], &cursors[0]).is_empty());
     Arc::try_unwrap(db).ok().unwrap().close();
 }

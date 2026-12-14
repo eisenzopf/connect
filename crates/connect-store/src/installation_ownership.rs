@@ -88,7 +88,7 @@ pub struct InstallationOwnership {
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
     pub(crate) session_offers:crate::peer_authority::SessionOffers,
-    pub(crate) session_writer:OnceLock<Weak<connect_durable::Durable>>,
+    pub(crate) session_writer: OnceLock<crate::ephemeral_journal::SessionWriter>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
 }

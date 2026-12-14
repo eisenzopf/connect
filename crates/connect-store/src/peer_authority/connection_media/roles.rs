@@ -1,14 +1,17 @@
 //! One complete current physical footprint for durable Session role projection.
 //! This grants no role command; the host must bind only the already stored role.
+mod roster;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 pub struct SessionRoleMediaRead {
+    roster: Option<crate::runtime_membership::Generation>,
     native: BTreeMap<String, NativeMediaRead>,
     telephone: BTreeMap<String, crate::TelephoneMediaRead>,
 }
 impl SessionRoleMediaRead {
     pub fn current(&self) -> bool {
         (!self.native.is_empty() || !self.telephone.is_empty())
+            && self.roster.as_ref().is_none_or(|r| r.current())
             && self.native.values().all(NativeMediaRead::current)
             && self
                 .telephone
@@ -34,16 +37,28 @@ impl Store {
     ) -> Result<SessionRoleMediaRead> {
         if native.len() + telephone.len() > self.limits().connections
             || native.is_empty() && telephone.is_empty()
+            || native
+                .iter()
+                .any(|n| n.runtime_successor_current().is_some())
         {
             return Err(Error::forbidden());
         }
-        let c = self.try_connection()?;
+        // A Session-issued origin is never resolved from legacy metadata,
+        // even during turnover. A mixed scene checks the other origins only.
+        let legacy = !telephone.is_empty() || native.iter().any(|n| n.session_active().is_none());
+        let database = legacy.then(|| self.try_connection()).transpose()?;
+        let connection = || database.as_deref().ok_or_else(Error::forbidden);
         let mut required = Vec::new();
         for source in native {
-            required.extend(facts(self, &c, source)?.1);
+            if let Some(active) = source.session_active() {
+                current_owner(self, source)?;
+                required.extend(active.facts()?.1);
+            } else {
+                required.extend(facts(self, connection()?, source)?.1);
+            }
         }
         for source in telephone {
-            required.extend(self.telephone_established_scopes(&c, source)?);
+            required.extend(self.telephone_established_scopes(connection()?, source)?);
         }
         let held = self.try_acquire_authority(&AuthorityScope::merged(&required)?)?;
         let mut required = Vec::new();
@@ -52,7 +67,32 @@ impl Store {
         let mut telephone_reads = BTreeMap::new();
         let owner = self.require_runtime_owner()?;
         for source in native {
-            let (view, scopes, expires) = facts(self, &c, source)?;
+            if source.session_active().is_some() {
+                let mut read = self.session_media_read(source, None, Some(&held))?;
+                let view = read.target();
+                if view.connection.state != "ready"
+                    || view.connection.conversation_id != conversation
+                    || view.connection.session_id != session
+                    || view.connection.participant_id != participant
+                    || view.connection.membership_epoch != epoch
+                    || !seen.insert((
+                        view.connection.connection_id.clone(),
+                        view.connection.generation,
+                    ))
+                {
+                    return Err(Error::forbidden());
+                }
+                read.expires_at = read.expires_at.min(crate::now() + 5);
+                if native_reads
+                    .insert(source.runtime_connection_id().to_owned(), read)
+                    .is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+                continue;
+            }
+            let c = connection()?;
+            let (view, scopes, expires) = facts(self, c, source)?;
             if view.connection.conversation_id != conversation
                 || view.connection.session_id != session
                 || view.connection.participant_id != participant
@@ -65,7 +105,7 @@ impl Store {
                 return Err(Error::forbidden());
             }
             required.extend(scopes);
-            let may_subscribe = subscription_permission(&c, source)?;
+            let may_subscribe = subscription_permission(c, source)?;
             native_reads.insert(
                 source.runtime_connection_id().into(),
                 NativeMediaRead {
@@ -83,7 +123,7 @@ impl Store {
         }
         for source in telephone {
             let read = self.telephone_media_established_in(
-                &c,
+                connection()?,
                 source.clone(),
                 held.clone(),
                 crate::now() + 5,
@@ -97,34 +137,36 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            required.extend(self.telephone_established_scopes(&c, source)?);
+            required.extend(self.telephone_established_scopes(connection()?, source)?);
             telephone_reads.insert(s.runtime_connection_id.clone(), read);
         }
-        if !self.authority_covers(&held, &required) {
+        if native_reads.len() != native.len()
+            || telephone_reads.len() != telephone.len()
+            || native_reads
+                .keys()
+                .any(|id| telephone_reads.contains_key(id))
+            || !self.authority_covers(&held, &required)
+        {
             return Err(Error::forbidden());
         }
-        // Every live observed physical source of this member must be represented.
-        // A partial registry snapshot cannot lend another device's permissions.
-        let mut q=c.prepare("SELECT n.id,n.generation FROM connections n JOIN sessions s ON s.id=n.session_id WHERE s.conversation_id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?5 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?5 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?5 AND l.retired=0)) LIMIT ?6").map_err(|_|Error::storage())?;
-        let current = q
-            .query_map(
-                params![
-                    conversation,
-                    session,
-                    participant,
-                    epoch,
-                    self.runtime_epoch(),
-                    self.limits().connections + 1
-                ],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)),
-            )
-            .map_err(|_| Error::storage())?
-            .collect::<std::result::Result<BTreeSet<_>, _>>()
-            .map_err(|_| Error::storage())?;
-        if current != seen {
+        let mut expected = if let Some(c) = database.as_deref() {
+            self.legacy_role_sources(c, conversation, session, participant, epoch)?
+        } else {
+            BTreeSet::new()
+        };
+        let roster = self.check_role_roster(
+            native,
+            conversation,
+            session,
+            participant,
+            epoch,
+            &mut expected,
+        )?;
+        if expected != seen {
             return Err(Error::forbidden());
         }
         let read = SessionRoleMediaRead {
+            roster,
             native: native_reads,
             telephone: telephone_reads,
         };

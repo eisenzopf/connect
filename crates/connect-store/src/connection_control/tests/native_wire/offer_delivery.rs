@@ -20,6 +20,26 @@ fn cursor(f: &Fixture, key: &str) -> String {
         .cursor
 }
 
+fn observed(f: &Fixture, key: &str) -> Vec<connect_protocol::events::ConnectionState> {
+    f.store
+        .conversation_snapshot(
+            key,
+            &f.cid,
+            SnapshotQuery {
+                page: None,
+                limit: Some(100),
+            },
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            connect_protocol::events::SnapshotItem::Connection(v) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
 fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
     let page = f
         .store
@@ -46,6 +66,7 @@ fn events(f: &Fixture, key: &str, after: &str) -> Vec<JournalEvent> {
 }
 
 mod epochs;
+mod history;
 mod issuer;
 mod publication;
 use issuer::original;
@@ -103,7 +124,26 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
     let done = write(false).await.unwrap();
     let (row, guard) = done.value;
     drop(guard);
+    assert!(!observed(&f, &f.keys[1])
+        .iter()
+        .any(|item| item.state == "ready"));
     lease.publish_ready(&row).unwrap();
+    for key in &f.keys {
+        let visible = observed(&f, key);
+        assert_eq!(visible.len(), 1, "{visible:?}");
+        let ready = &visible[0];
+        assert_eq!(ready.connection_id, "connection-delivery");
+        assert_eq!(ready.participant_id, f.pids[1]);
+        assert_eq!(ready.session_id, "session");
+        assert_eq!(ready.state, "ready");
+        assert_eq!(
+            (ready.generation, ready.revision, ready.stream_revision),
+            (1, 1, Some(5))
+        );
+    }
+    for key in [&only_host, &only_guest, &restricted] {
+        assert!(observed(&f, key).is_empty());
+    }
     assert_eq!(f.count("journal"), before + 4);
     assert_eq!(f.count("connections"), 0);
     let record_id = db.ids().encode(row.op);
@@ -132,11 +172,27 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         .connection_events(db.ids(), &row, Some((2, 2)))
         .unwrap();
     lease.retire();
+    assert!(!observed(&f, &f.keys[1])
+        .iter()
+        .any(|item| item.state == "ready"));
     let guard = f.store.runtime_journal_unit(4).unwrap();
     db.write(move |tx| tx.append_transition_journal(&retired))
         .await
         .unwrap();
     drop(guard);
+    for key in &f.keys {
+        let observed = observed(&f, key);
+        assert_eq!(observed.len(), 1, "{observed:?}");
+        assert_eq!(observed[0].state, "retired");
+        assert_eq!(
+            (
+                observed[0].generation,
+                observed[0].revision,
+                observed[0].stream_revision
+            ),
+            (2, 2, None)
+        );
+    }
     for (i, (key, cursor)) in f.keys.iter().zip(cursors.iter()).enumerate() {
         let page = events(&f, key, cursor);
         assert_eq!(page.len(), 2, "{page:?}");
@@ -164,6 +220,7 @@ async fn guest_facts_are_atomic_and_scoped_to_the_original_participants_and_curr
         }
     }
     for key in [only_host, only_guest, restricted] {
+        assert!(observed(&f, &key).is_empty());
         assert!(events(&f, &key, &cursors[2]).is_empty());
     }
     let c = f.store.connection().unwrap();

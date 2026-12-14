@@ -127,7 +127,7 @@ impl Store {
         let (origins, stamp) = owner
             .session_offers
             .snapshot(cid, sid)?
-            .ok_or_else(Error::forbidden)?;
+            .ok_or_else(|| Error::new("not-found", "No live Session offer roster"))?;
         for origin in &origins {
             check_original_runtime(origin, &owner)?;
             if origin.session_offer_live() != Some(true) {

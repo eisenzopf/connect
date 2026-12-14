@@ -10,22 +10,7 @@ pub(super) async fn original(
     d::EffectKey,
     crate::SessionOfferLease,
 ) {
-    let config = d::Config {
-        installation_id: [9; 16],
-        id_secret: [8; 32],
-        meter: true,
-        transition_journal: Some(d::TransitionJournal::new(
-            crate::register_runtime_journal_writer,
-            |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
-            |c, entries| {
-                crate::append_runtime_journal_in(c, entries).map_err(|_| d::Error::Storage)
-            },
-            RuntimeJournalEntry::bound_bytes,
-        )),
-        ..Default::default()
-    };
-    let db = Arc::new(d::Durable::open(f.store.path(), config).unwrap());
-    f.store.bind_session_writer(&db).unwrap();
+    let db = writer(f);
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     let identity = guest.clone();
     let owner = db
@@ -102,4 +87,24 @@ pub(super) async fn original(
         .session_offer_lease(&plan, &proof, dispatch)
         .unwrap();
     (db, audience, Arc::new(handle), effect, lease)
+}
+
+pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
+    let config = d::Config {
+        installation_id: [9; 16],
+        id_secret: [8; 32],
+        meter: true,
+        transition_journal: Some(d::TransitionJournal::new(
+            crate::register_runtime_journal_writer,
+            |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
+            |c, entries| {
+                crate::append_runtime_journal_in(c, entries).map_err(|_| d::Error::Storage)
+            },
+            RuntimeJournalEntry::bound_bytes,
+        )),
+        ..Default::default()
+    };
+    let db = Arc::new(d::Durable::open(f.store.path(), config).unwrap());
+    f.store.bind_session_writer(&db).unwrap();
+    db
 }

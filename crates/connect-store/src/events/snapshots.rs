@@ -68,7 +68,7 @@ pub(super) fn create_captured(
     let projected = store
         .events
         .publications
-        .merge(c, actor, key, cid, &mut items, &mut bytes)?;
+        .merge(store, c, actor, key, cid, &mut items, &mut bytes)?;
     let id = format!("snap_{}", uuid::Uuid::new_v4());
     let sequence = store
         .events

@@ -2,6 +2,7 @@
 //! frozen result still undergoes current visibility checks on later pages.
 //! This module neither grants media access nor interprets operation bytes.
 use super::*;
+mod offers;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -166,6 +167,7 @@ impl Reader {
     /// capture, including two observations in the same clock tick.
     pub(super) fn merge(
         &self,
+        store: &Store,
         c: &Connection,
         actor: &Actor,
         key: i64,
@@ -173,13 +175,14 @@ impl Reader {
         items: &mut Vec<SnapshotItem>,
         bytes: &mut usize,
     ) -> Result<Vec<usize>> {
-        let Some(read) = self.0.get() else {
-            return Ok(Vec::new());
-        };
+        let mut changed = offers::merge(store, c, actor, cid, items, *bytes)?;
         let mut chain = Vec::new();
         for item in items.iter_mut() {
             let SnapshotItem::Session(s) = item else {
                 continue;
+            };
+            let Some(read) = self.0.get() else {
+                break;
             };
             let mut previous = 0;
             for mut cut in read.read(c, key, cid, &s.id)? {
@@ -197,7 +200,7 @@ impl Reader {
                 chain.push(cut);
             }
         }
-        if chain.is_empty() {
+        if chain.is_empty() && changed.is_empty() {
             return Ok(Vec::new());
         }
         let mut index: HashMap<_, _> = items
@@ -209,7 +212,6 @@ impl Reader {
             })
             .collect();
         let mut retired = HashSet::new();
-        let mut changed = HashSet::new();
         for cut in chain {
             let existing = index.get(&cut.target.connection_id).copied();
             if existing.is_some_and(|n| !transferred(&items[n], &cut)) {

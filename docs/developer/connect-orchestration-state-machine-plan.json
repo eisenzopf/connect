@@ -11595,12 +11595,147 @@
             "local_evidence_sha256": {
               "root/core-739d219d.log": "0e1ffb736133b8d42fb50ad844d44506e95c9c2a66135fcc7df560aa06d4d782"
             }
+          },
+          {
+            "commit": "a027e1cc88ec868008077f2f7a4f540bb40da410",
+            "scope": "Signed move, route and SQL regression",
+            "observed": "10 of 12 signed moves passed. Retained and candidate audio checks failed. Three route checks passed. The cost check failed with 132 executed statements, six frames and 25.63 ms maximum gap.",
+            "local_evidence_sha256": {
+              "root/moves-a027e1cc.log": "7e2ef35c4a537c4370a07b6022838c7d34da6de61164e089984e3b7e46ddcd7b"
+            }
+          },
+          {
+            "commit": "5d8e76ad59c426e6e6c310038ec2fd55ba47bfb9",
+            "scope": "Second signed move, route and SQL regression",
+            "observed": "8 of 12 signed moves passed. Four failed, including cancellation and before-Ready revocation. Three route checks passed. The cost check failed with 133 statements, six frames and 33.65 ms maximum gap.",
+            "local_evidence_sha256": {
+              "root/moves-5d8e76ad.log": "a50a242b056a4e04a43fc8e0389542a519c7aa05a3952373e31cc997d4158e49"
+            }
+          },
+          {
+            "commit": "739d219d3b29c51b07b62194729e4be3db68307e",
+            "scope": "Independent dispatch closeout challenge",
+            "observed": "The four controls passed. Three additional counterexamples exposed dispatch after cancellation, failed effect settlement or Unknown closeout.",
+            "local_evidence_sha256": {
+              "owner/offer-counter-739d.log": "3ba3a5cd23295e4d2458ad9e391d3fb37200ba3114d0528228d90ea3f0be7c58",
+              "owner/offer-counter-739d.rs": "972119ca4cdd098f1524dc8dfb756da16066a6a0a8df35f815d3b1d46379f6ec",
+              "owner/offer-control-739d.log": "a1be6bc30d17b31106cbaac503823061d0baa07e138f59d3c9f30e0cba22779b"
+            }
+          },
+          {
+            "commit": "ed153331d7180f7e4d78cb04e5521a65ca0644c8",
+            "scope": "Closed signal and group-commit dispatch",
+            "observed": "128 durable tests passed, four ignored. The independent runs passed 9 and 11 checks respectively, including the three earlier counterexamples.",
+            "local_evidence_sha256": {
+              "root/core-ed153331.log": "2fa26e228f44cffa95e571ae97a9f43b6326347126694999da8999a3e56c0d95",
+              "owner/offer-control-plain-ed15.log": "f7c9b1f8754c5add79a4f1018bb9bada2c4c44dbf38e742824ded4de331bf83e",
+              "owner/offer-control-ed15.log": "74053c4557adb7503ec7ebac8ab15c244c5658a0e5df47cb25f1ec956500a528"
+            }
+          },
+          {
+            "commit": "599c1e1a0dceeae6eb0fc8ee97b43730c2aa9bab",
+            "scope": "Production ordinary native offer integration compile",
+            "observed": "Service and Server libraries compiled offline with test-support and warnings. The signed SDK path, private consultation, handoff, SIP and WebRTC have separate proof obligations.",
+            "local_evidence_sha256": {
+              "root/current-check-599c1e1a.log": "4b855c70cffa8032a479c30f4110ec7c9b6460abbc7d841c86b327ad21646fca"
+            }
+          },
+          {
+            "commit": "4639b0d81420958e760e50b18f6bb6b7e289cb99",
+            "scope": "Established-route fixture failure",
+            "observed": "138 passed, one failed and four ignored. The fixture attempted to use established media without starting the production watcher.",
+            "local_evidence_sha256": {
+              "root/verify-4639b0d8-unit.log": "adde760ea746bd0019e63432aaf9f2008917d8ebb5dc5743fc852b681f92147a"
+            }
+          },
+          {
+            "commit": "7d9e82e1bfb22aee770de786582f6fb27a6c4203",
+            "scope": "Established-route watcher and dispatch rerun",
+            "observed": "15 focused Store checks passed with the production watcher running, 2151 filtered.",
+            "local_evidence_sha256": {
+              "root/verify-7d9e82e1-unit.log": "d66a3e265836a1738d428b136e24212e2a8726becd673e29363e1b23c7f49f0d"
+            }
+          },
+          {
+            "commit": "a0fe32a51d9cd4f83126ccb56e6f4335d3c743b6",
+            "scope": "Independent Ready publication counterexamples",
+            "observed": "Both probes failed. Editable precommit and relabelled successful results could be presented as an activation proof.",
+            "local_evidence_sha256": {
+              "journal/endpoint/a0fe32a5.log": "a18dbb511991d99e16921ca119ef98565195c7152fae0df94cc14ffe3ce1d304"
+            }
+          },
+          {
+            "commit": "a20463e336179fa7948e317d33ef7921d34396cc",
+            "scope": "Verified effect and exact result at Ready publication",
+            "observed": "426 durable and Session checks passed, five ignored. 140 focused Store checks passed, four ignored and 2022 filtered. The independent counterexamples were separately rerun at 1f19f502.",
+            "local_evidence_sha256": {
+              "root/core-a20463e3.log": "8c5189c564103580b582e40ce3be3e8ccb2c12a4c7e6ba46eabf86ccc14d9044",
+              "root/verify-a20463e3-unit.log": "19e0e2513978db9531c80d20ae215a8e8a7a1fe4a60f08ad1bba550c28116dae"
+            }
+          },
+          {
+            "commit": "0a30fd9ace9801cc376c3c576566226ccc30d201",
+            "scope": "Established role interval",
+            "observed": "140 focused Store checks passed, four ignored, 2022 filtered. Speaker to observer to speaker preserved physical membership while withdrawing the prior packet permission.",
+            "local_evidence_sha256": {
+              "root/verify-0a30fd9a-unit.log": "5a07ca39a22fa6d44cbfe69e2750831c896e361f13875043e89a70f73f3bd615"
+            }
+          },
+          {
+            "commit": "b4bef17fbad6b15994282aec406c2bf68a714677",
+            "scope": "Service binding and control tests",
+            "observed": "261 targeted service checks passed, 296 filtered. This covers component bindings and does not qualify an SDK command.",
+            "local_evidence_sha256": {
+              "root/service-proof-b4bef17f.log": "46e7a058616608c36e50c2ca32b3317057d72f6819c0e7d1fa3024035e5f9e07"
+            }
+          },
+          {
+            "commit": "642f97a4bc2bd86d5e08f8f52dc6592442bad72a",
+            "scope": "Independent terminal slot counterexample",
+            "observed": "The two-offer Session lost its slot before exact cleanup. One focused test failed, 232 filtered.",
+            "local_evidence_sha256": {
+              "journal/endpoint/642f97a4.log": "ded6d34d06bc939ca6b367a2dcfe8f4cf3669b221702dff5f13a93cc2fe351a3"
+            }
+          },
+          {
+            "commit": "1f19f5023a56ce5ebecfb3ea64b38efe4d1e811b",
+            "scope": "Outstanding offers during shutdown and independent controls",
+            "observed": "13 focused Store checks passed. Separate verification passed the trigger-count control, 47 Session checks and 28 Store checks including the terminal-slot and both publication counterexamples. These runs did not exercise public media continuity.",
+            "local_evidence_sha256": {
+              "root/verify-1f19f502-unit.log": "90d1668bf63cd741986c6560939eb0db3fe7b3d039d50f04bd5dff22872de96c",
+              "journal/endpoint/1f19f502.log": "8b0b2128db3d8663e4a11bb71cdfec6c9d9130155b456c2f50d7b2fcfe3d7936"
+            }
+          },
+          {
+            "commit": "da25438370330e7c8c58899ae82c29403970fefa",
+            "scope": "Authorized live offer snapshots",
+            "observed": "19 focused Store checks passed, 2157 filtered. Confirmed Ready was visible to all four original members with no connections row. Restricted scopes and an unpublished result did not produce a Ready snapshot.",
+            "local_evidence_sha256": {
+              "root/verify-da254383-unit.log": "7d8a7e66092a85a4c22e97262be9d504b9e1baeac447baef1d2764ffde402a31"
+            }
+          },
+          {
+            "commit": "599c1e1a0dceeae6eb0fc8ee97b43730c2aa9bab",
+            "scope": "First signed offer regression using the Session writer",
+            "observed": "1 of 13 signed cases passed. Twelve received a refusal before the answer. Only the separate idle deadline passed. An isolated positive-case rerun also failed. Its shared-file journal contains the accepted host operation and a failed outcome. This run predates the lifetime and snapshot changes.",
+            "local_evidence_sha256": {
+              "root/offers-599c1e1a.log": "6064e59607ead031d115758f594ae9a00e09b34fdeb904ce3723d9f39722c28b",
+              "root/first-offer-403.log": "e35e23c2af5242c66e949304214c72d250b0637226aab3f0224ab82dfcba8ff8"
+            }
+          },
+          {
+            "commit": "c92ef384d984f45916a26a80476a33b05d34f814",
+            "scope": "Retired public offers and restart resync",
+            "observed": "36 targeted Store tests passed, 2144 filtered. Reopened a real Store after confirmed Ready with no release event. All four scoped readers saw retired state with no live stream. The indexed history search avoided a full scan and temporary sort. The four-recipient cancellation job measured three executed statements, 12 trigger invocations and two transaction controls. Its raw SQLite step count rose from 2390 at da254383 to 2439.",
+            "local_evidence_sha256": {
+              "root/verify-c92ef384-unit.log": "3200fae82d45737cdd26c305ce3a0a9a31ba87765fde7d6d090366fca93cdb12"
+            }
           }
         ],
         "open": [
-          "Wire the signed offer plan, group commit, one external attempt, Ready result, current-authorized operation reads, cancellation, receiver fanout, physical retirement and restart into the same production path. Remove superseded writes only with equivalent behavior evidence.",
-          "Diagnose intermittent audio and WebRTC continuity, private decoder and release failures. Remeasure the entire signed move through cleanup against fewer than 100 statements and zero Store DML.",
-          "Proceed through remaining commands and event-driven scheduling with independent controls, schema removal and new scale evidence. G6-058 hold and original check mappings remain in effect."
+          "Verify the integrated public signed offer, stream, retirement, replay and restart paths and their effect on replacements. Requalify the failed audio, cancellation and revocation cases and the entire move through cleanup against fewer than 100 statements and zero Store DML.",
+          "Migrate remaining commands and scheduler work. Delete obsolete writers and tables after positive, negative and recovery evidence. Repeat the scale measurements on the integrated path.",
+          "Keep G6-058 on hold. The original matrix, remote providers, ARM and publication remain outside this checkpoint."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
