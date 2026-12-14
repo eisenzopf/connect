@@ -1,4 +1,4 @@
-%% Model SHA-256 d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1
+%% Model SHA-256 366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b
 %% Region projections. The transition table lists all guards and atomic writes.
 flowchart TD
   subgraph r0["Artifact.content"]
@@ -490,4 +490,5 @@ flowchart TD
     r19s0 -->|"ORCH-STREAM-INTENT/connection.update:unmute"| r19s1
     r19s1 -->|"ORCH-STREAM-INTENT/applied"| r19s0
     r19s1 -->|"ORCH-STREAM-INTENT/refused"| r19s0
+    r19s0 -->|"ORCH-STREAM-INTENT/stream.reconcile"| r19s1
   end

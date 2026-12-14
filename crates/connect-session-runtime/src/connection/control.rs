@@ -84,24 +84,49 @@ impl RuntimeModel {
                 return transport_turn(transport::Event::ConnectionUpdateCodecRenegotiate, facts)
             }
         };
-        let guards = stream::GuardValues {
-            fact_current_authority: facts.current_authority,
-            fact_compatible: facts.compatible,
-            event_revision: facts.expected_revision,
-            fact_revision: Some(facts.stream_revision),
-            ..Default::default()
-        };
-        let (next, step) = stream::step(stream::State::default(), event, &guards)
-            .map_err(|_| ConnectionError::WrongState)?;
-        match (next.stream_program, step.effects) {
-            (stream::StreamProgram::Changing, [Effect::CoreReplaceWholeProgram]) => {
-                Ok(ControlTurn {
-                    cursor: Cursor::Program(next),
-                    effect: ControlEffect::ReplaceProgram,
-                })
-            }
-            _ => Err(ConnectionError::WrongState),
+        program_turn(event, facts, false)
+    }
+
+    /// A scene change may materialize the last explicit selection, including
+    /// its exclusions. It cannot create an explicit subscription. The host
+    /// obtains the current record from the reserved physical owner.
+    pub fn reconcile_subscription(
+        self,
+        facts: ControlFacts,
+        plan_subscription: &str,
+        current_subscription: Option<&str>,
+    ) -> Result<ControlTurn> {
+        if facts.stream_revision == 0 || facts.expected_revision.is_none() {
+            return Err(ConnectionError::WrongState);
         }
+        let matches =
+            !plan_subscription.is_empty() && Some(plan_subscription) == current_subscription;
+        program_turn(stream::Event::StreamReconcile, facts, matches)
+    }
+}
+
+fn program_turn(
+    event: stream::Event,
+    facts: ControlFacts,
+    original_subscription: bool,
+) -> Result<ControlTurn> {
+    let guards = stream::GuardValues {
+        fact_current_authority: facts.current_authority,
+        fact_compatible: facts.compatible,
+        event_binding_matches_fact_binding: facts.current_binding,
+        event_subscription_matches_fact_subscription: original_subscription,
+        event_revision: facts.expected_revision,
+        fact_revision: Some(facts.stream_revision),
+        ..Default::default()
+    };
+    let (next, step) = stream::step(stream::State::default(), event, &guards)
+        .map_err(|_| ConnectionError::WrongState)?;
+    match (next.stream_program, step.effects) {
+        (stream::StreamProgram::Changing, [Effect::CoreReplaceWholeProgram]) => Ok(ControlTurn {
+            cursor: Cursor::Program(next),
+            effect: ControlEffect::ReplaceProgram,
+        }),
+        _ => Err(ConnectionError::WrongState),
     }
 }
 

@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>d1acc79b476c51636960a5486930052dab0bb3d75d9f0e372a101a66db3b3aa1</code></p>
-<p>20 regions, 204 input events, 233 transitions and 86 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b</code></p>
+<p>20 regions, 205 input events, 234 transitions and 86 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -2149,6 +2149,15 @@
 <dt>Atomic assignments</dt><dd>Stream.program = stable</dd>
 <dt>Effects in declaration order</dt><dd>None</dd>
 <dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/stream.reconcile</h3><dl>
+<dt>Input</dt><dd>stream.reconcile</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, currentBinding, originalSubscription, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md, contracts/connect-operations.md</dd>
 <dt>Proof</dt><dd>COS-T03</dd>
 </dl></article>
 </details>
