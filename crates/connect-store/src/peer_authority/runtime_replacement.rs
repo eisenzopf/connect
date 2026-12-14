@@ -127,6 +127,7 @@ impl RuntimeReplacement {
 
     pub(super) fn peer(
         &self,
+        store: &Store,
         c: &Connection,
         meta: &CredentialMetadata,
         req: &PeerAuthorityRequest,
@@ -140,7 +141,7 @@ impl RuntimeReplacement {
                 ))
             }
             (PeerCommand::NativeConnectionOffer(intent), Some(target)) => {
-                target.check(c, meta, &req.device, self, intent)
+                target.check(store, c, meta, &req.device, self, intent)
             }
             _ => Err(Error::forbidden()),
         }
