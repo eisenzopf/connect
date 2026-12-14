@@ -1,10 +1,14 @@
 //! A native pair moving to an installed SIP route. The route account and
 //! public endpoint are resolved by the host, never provided by the caller.
+pub(crate) mod audio;
 pub(crate) mod control;
 pub(crate) mod dialog;
 mod invite;
 mod permit;
+pub(crate) mod preparation;
+mod private;
 mod reservation;
+pub(in crate::canonical_media) mod scene;
 use super::owner_move::NativeMove;
 use crate::canonical_runtime::Runtime;
 use crate::telephone_replacement::account::Account;

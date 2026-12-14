@@ -1,5 +1,6 @@
 //! The original local call. Its leases and answer observations belong to
 //! one accepted Session attachment until handoff or confirmed teardown.
+mod preparation;
 use super::super::*;
 use super::{Physical, Registration};
 use crate::canonical_media::owner_telephone::{dialog::Dialog, TelephoneMove};
@@ -177,11 +178,7 @@ impl Call {
     /// Await the exact journal completion even on cancellation. Neither
     /// success nor failure can initiate another attempt for this call.
     pub(crate) async fn submit(&mut self) -> Result<()> {
-        let mut live = self.current()?;
-        let dialog = self.dialog.as_ref().ok_or_else(Error::forbidden)?;
-        live.preparation = Some(dialog.held.prepared.clone());
-        live.telephone_replacement = Some(dialog.replacement()?);
-        self.begin(&live, Stage::Submission)?;
+        let live = self.scene(Stage::Submission)?;
         let writes = self.leg.take_durable();
         let [write] = writes.as_slice() else {
             return Err(Error::forbidden());
