@@ -287,11 +287,13 @@ impl Runtime {
                 }
             }
         }
-        if let Some(project) = projection {
-            project.finish(|| clock.generation() == observed)?;
-        }
+        // A busy publisher or receiver makes the whole observation
+        // incomplete. A partial roster must not withdraw missing routes.
         if let Some(error) = incomplete {
             return Err(error);
+        }
+        if let Some(project) = projection {
+            project.finish(|| clock.generation() == observed)?;
         }
         if clock.generation() != observed {
             return Err(connect_protocol::Error::new(

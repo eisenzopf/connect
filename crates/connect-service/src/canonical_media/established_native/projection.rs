@@ -5,15 +5,18 @@ use connect_session_runtime::{ConnectionId as RuntimeId, Edge, ProjectedEdge, Sl
 
 pub(in crate::canonical_media) struct InstalledPair {
     ports: SelectedRtpEdge,
-    publisher: Arc<Lease>,
-    receiver: Arc<Lease>,
+    publisher: Route,
+    receiver: Route,
     source_generation: u64,
     receiver_generation: u64,
 }
 
-impl connect_session_runtime::ProjectionEpoch for Epoch {
+// Unavailable metadata cannot authorize a retired physical port. Keep
+// only weak routes in Session witnesses, and check the exact selection
+// and live epoch even if a retry has not yet projected a new roster.
+impl connect_session_runtime::ProjectionEpoch for InstalledRoute {
     fn projection_current(&self) -> bool {
-        self.current()
+        self.lease.epoch.current() && !self.selection.is_retired()
     }
 }
 
@@ -22,7 +25,7 @@ impl NativeQuicBindings {
         &self,
         selection: RtpRouteSelection,
         source: Option<(&Arc<NativeMediaOrigin>, &NativeQuicBindings)>,
-    ) -> Option<Arc<Lease>> {
+    ) -> Option<Route> {
         if !self.is_ordinary() {
             return None;
         }
@@ -49,7 +52,7 @@ impl NativeQuicBindings {
                     (None, None) if packet.may_publish => {}
                     _ => return None,
                 }
-                Some(route.lease.clone())
+                Some(route.clone())
             });
         let one = exact.next()?;
         exact.next().is_none().then_some(one)
@@ -95,9 +98,14 @@ impl InstalledPair {
     pub(in crate::canonical_media) fn project(&self) -> Option<ProjectedEdge> {
         if self.ports.source.is_retired()
             || self.ports.target.is_retired()
-            || !self.publisher.epoch.current()
-            || !self.receiver.epoch.current()
-            || chrono::Utc::now() >= self.publisher.expires_at.min(self.receiver.expires_at)
+            || !self.publisher.lease.epoch.current()
+            || !self.receiver.lease.epoch.current()
+            || chrono::Utc::now()
+                >= self
+                    .publisher
+                    .lease
+                    .expires_at
+                    .min(self.receiver.lease.expires_at)
         {
             return None;
         }
@@ -111,8 +119,8 @@ impl InstalledPair {
             edge,
             self.source_generation,
             self.receiver_generation,
-            &self.publisher.epoch,
-            &self.receiver.epoch,
+            &self.publisher,
+            &self.receiver,
         ))
     }
 }
