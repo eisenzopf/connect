@@ -86,6 +86,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 live.insert(
                     original.clone(),
                     Live {
+                        telephone: submit.scope.telephone.as_ref().map(|_| Box::default()),
                         reservation: Some(Reservation::default()),
                         record: AcceptRecord {
                             key: submit.key.clone(),

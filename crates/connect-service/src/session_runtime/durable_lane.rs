@@ -122,20 +122,21 @@ pub(super) async fn store_worker(
                 job
             }
         };
-        let StoreWork::Effect(slot, mut effect, ticket) = job.item;
+        let StoreWork::Effect(slot, mut effect, mut ticket) = job.item;
         let reservation = matches!(effect, Effect::RecordIntent { .. });
         let mut attempt = 0;
         let outcome = loop {
             let carrier = carriers.clone();
             let written = tokio::task::spawn_blocking(move || {
-                let outcome = carrier.durable(slot, &effect);
-                (effect, outcome)
+                let outcome = carrier.durable(slot, &effect, &mut ticket);
+                (effect, outcome, ticket)
             })
             .await;
-            let Ok((written, outcome)) = written else {
+            let Ok((written, outcome, returned)) = written else {
                 return;
             };
             effect = written;
+            ticket = returned;
             if outcome != DurableOutcome::Unknown
                 || reservation
                 || attempt >= DURABLE_UNKNOWN_RETRIES

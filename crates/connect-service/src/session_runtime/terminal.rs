@@ -12,7 +12,7 @@ type Named = (SlotRef, OriginalId);
 #[derive(Default)]
 pub(super) struct Settlements(Mutex<HashMap<Named, usize>>);
 
-pub(super) struct Ticket {
+pub(crate) struct Ticket {
     pending: Arc<Settlements>,
     name: Named,
 }
@@ -31,6 +31,12 @@ impl Settlements {
             pending: self.clone(),
             name,
         })
+    }
+}
+
+impl Ticket {
+    pub(super) fn covers(&self, slot: SlotRef, original: &OriginalId) -> bool {
+        self.name.0 == slot && &self.name.1 == original
     }
 }
 

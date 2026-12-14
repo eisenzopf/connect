@@ -434,6 +434,9 @@ mod effects;
 #[path = "replace/tests/snapshots.rs"]
 mod snapshots;
 
+#[path = "replace/tests/telephone_settlement.rs"]
+mod telephone_settlement;
+
 #[path = "replace/tests/telephone.rs"]
 mod telephone;
 

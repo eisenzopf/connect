@@ -17,12 +17,12 @@
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 mod deadlines;
 mod durable_lane;
-use durable_lane::store_worker;
 use connect_session_runtime::{
     route, AdmitOutcome, ConnectionId, CutAttempt, CutOutcome, CutPlan, CutRefusal, Dispatch,
     Effect, MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError,
     Session, SessionKey, SlotRef, TrackId, TrackKey,
 };
+use durable_lane::store_worker;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -38,6 +38,9 @@ pub(crate) enum DurableOutcome {
     Refused,
     /// The write may or may not have committed. Retry the same original.
     Unknown,
+    /// The accepted original is still waiting for an adapter outcome.
+    /// Its exact ticket moved from the queue to the pending settlement.
+    Deferred,
 }
 
 /// The answer to an admission. Its effects have already been routed.
@@ -56,7 +59,12 @@ pub(crate) trait Carriers: Send + Sync + 'static {
     /// Apply one guarded cut plan. The adapter reports the physical result
     /// with [`SessionRuntime::complete_cut`].
     fn cut(&self, slot: SlotRef, plan: CutPlan);
-    fn durable(&self, slot: SlotRef, effect: &Effect) -> DurableOutcome;
+    fn durable(
+        &self,
+        slot: SlotRef,
+        effect: &Effect,
+        ticket: &mut Option<terminal::Ticket>,
+    ) -> DurableOutcome;
     fn notice(&self, slot: SlotRef, effect: Effect);
 }
 
@@ -493,7 +501,7 @@ impl SessionRuntime {
             // Neither the owner nor the writer requested cancellation.
             DurableOutcome::Refused => self.turn(slot, |s| ((), s.reserve_refused(original))),
             // The worker still owns this exact reservation.
-            DurableOutcome::Unknown => return,
+            DurableOutcome::Unknown | DurableOutcome::Deferred => return,
         };
     }
 }
@@ -575,7 +583,12 @@ impl Carriers for ShadowCarriers {
     fn cut(&self, _slot: SlotRef, _plan: CutPlan) {
         self.cuts.fetch_add(1, Ordering::Relaxed);
     }
-    fn durable(&self, _slot: SlotRef, _effect: &Effect) -> DurableOutcome {
+    fn durable(
+        &self,
+        _slot: SlotRef,
+        _effect: &Effect,
+        _ticket: &mut Option<terminal::Ticket>,
+    ) -> DurableOutcome {
         self.durable.fetch_add(1, Ordering::Relaxed);
         // A followed move is admitted only after the Store path has recorded
         // its reservation, so the owner's intent record is already durable.
