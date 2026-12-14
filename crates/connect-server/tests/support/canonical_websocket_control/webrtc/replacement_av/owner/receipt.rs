@@ -16,7 +16,20 @@ pub(super) async fn observe(
     decoded_samples: u64,
     host: &Arc<SignalingHost>,
 ) {
-    let released = target_peer.read().await;
+    // Keep the absolute five-second delivery deadline. On a miss,
+    // observe the authenticated original to distinguish a pending public
+    // frame from a post-publication failure. Neither is a successful cut.
+    let released = tokio::select! {
+        biased;
+        _ = tokio::time::sleep(Duration::from_secs(5)) => {
+            let status = signed_original_status(target_peer, cid, operation).await;
+            assert_eq!(status["record_id"],record);
+            panic!("No release within five seconds, original state={} phase={} prepared={} routes={}",
+                status["state"], status["webrtc_public_video_phase"]["phase"],
+                status["native_replacement_prepared"], host.adapter().route_count());
+        }
+        frame = target_peer.read() => frame,
+    };
     assert_eq!(
         released.kind(),
         "connection.ready",
