@@ -259,20 +259,21 @@ impl Runtime {
         &self,
         id: &ConnectionId,
         completed: &mut Option<connect_store::NativeConnectionLifetimeStamp>,
-    ) {
+    ) -> bool {
         let Ok(entry) = self.media.entry(id) else {
-            return;
+            return false;
         };
         let session = SessionId::from_string(entry.origin.session_id());
         let Ok(observed) = self
             .media
             .connection_lifetime_generation(&entry.origin, None)
         else {
-            return;
+            return false;
         };
         if *completed == Some(observed) {
-            self.enroll_selected_media_routes(&session, id, &entry.enrollment);
-            return;
+            return self
+                .try_enroll_selected_media_routes(&session, id, &entry.enrollment)
+                .is_ok();
         }
         reconcile_observed_generation(completed, observed, async {
             if !self.try_reconcile_connection_role(id).await {
@@ -283,6 +284,7 @@ impl Runtime {
                 .is_ok()
         })
         .await;
+        *completed == Some(observed)
     }
     pub(crate) async fn reconcile_connection_role(&self, id: &ConnectionId) {
         let _ = self.try_reconcile_connection_role(id).await;

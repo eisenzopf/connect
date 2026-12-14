@@ -1219,6 +1219,7 @@ impl Policy {
         drop(entries);
         self.remove_private_rtp_member(id);
         if let Some(connection) = removed {
+            connection.physical_retirement.changed.notify_waiters();
             self.project_detach(&connection);
         }
     }

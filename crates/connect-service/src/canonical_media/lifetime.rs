@@ -22,6 +22,8 @@ fn observe_selected_entry<T, R>(
 /// Store facts still decide whether the exact unsubmitted intent can be refused.
 #[derive(Default)]
 pub(crate) struct PhysicalRetirement {
+    /// Same physical endpoint, including a credential successor.
+    pub(crate) changed: tokio::sync::Notify,
     physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
     durable: std::sync::OnceLock<Option<tokio_util::sync::CancellationToken>>,
 }
@@ -52,6 +54,17 @@ impl PhysicalRetirement {
 }
 
 impl Connection {
+    pub(crate) fn lifetime_changes(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        self.lifetime
+            .snapshot()
+            .ok()?
+            .as_ref()
+            .as_ref()
+            .map(connect_store::NativeConnectionLifetimeSnapshot::changes)
+    }
+
     pub(super) fn prepare_lifetime_snapshot(
         &self,
         store: &Arc<Store>,
