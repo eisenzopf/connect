@@ -24,7 +24,10 @@ impl Open {
             || Some(origin.connection_id()) != request.source.connection_id.as_deref()
             || origin.participant_id() != actor.actor_participant_id
             || origin.membership_epoch() != actor.actor_epoch
-            || !request.ready.matches_origin(origin)
+            || !request
+                .ready
+                .as_ref()
+                .is_some_and(|r| r.matches_origin(origin))
         {
             return Err(Error::forbidden());
         }
@@ -56,7 +59,10 @@ impl Open {
             || Some(fact.connection.as_str()) != request.source.connection_id.as_deref()
             || fact.participant.as_str() != actor.actor_participant_id
             || fact.membership_epoch != actor.actor_epoch
-            || !request.ready.matches_release(fact)
+            || !request
+                .ready
+                .as_ref()
+                .is_some_and(|r| r.matches_release(fact))
         {
             return Err(Error::forbidden());
         }

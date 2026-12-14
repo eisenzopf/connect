@@ -6,6 +6,7 @@ use connect_durable as durable;
 use connect_store::RuntimeJournalEntry;
 use std::sync::Arc;
 mod attempt;
+mod control;
 mod delivery;
 mod finish;
 mod live;
@@ -42,7 +43,7 @@ pub(crate) struct Admission {
     operation: String,
     digest: [u8; 32],
     source: durable::OperationSource,
-    ready: ready::Scope,
+    ready: Option<ready::Scope>,
     subjects: Vec<String>,
     audience: Option<Arc<connect_store::OfferAudience>>,
     conversation: i64,
@@ -52,15 +53,11 @@ pub(crate) struct Admission {
 pub(super) fn source(
     record: &durable::OperationRecord,
 ) -> durable::Result<(&durable::OperationSource, &durable::OfferAuthority)> {
-    if record.command != durable::Command::ConnectionOffer {
-        return Err(durable::Error::Invalid("wrong offer command"));
-    }
     let scope = record
         .source
         .as_deref()
         .ok_or(durable::Error::Invalid("missing offer source"))?;
-    let authority = scope
-        .offer()
+    let authority = control::issuer(scope, record.command)
         .ok_or(durable::Error::Invalid("missing original offer authority"))?;
     Ok((scope, authority))
 }
@@ -75,6 +72,8 @@ struct Fact<'a> {
     accepted_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     offer_subjects: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_memberships: Option<&'a [(String, u64)]>,
     state: &'a str,
     code: Option<&'a str>,
 }
@@ -133,9 +132,10 @@ pub(super) fn terminal(
             .connection_id
             .as_deref()
             .ok_or(durable::Error::Invalid("offer connection"))?,
-        command_type: "connection.offer",
+        command_type: control::kind(record.command, record.digest)?.name(),
         accepted_revision: record.accepted_revision,
         offer_subjects: None,
+        control_memberships: None,
         state,
         code,
     }
@@ -159,19 +159,21 @@ impl Admission {
         {
             return Err(durable::Error::Invalid("invalid offer audience"));
         }
-        if self.source.offer().map(|a| &a.initiator_identity) != Some(&self.identity) {
+        let command = self.command()?;
+        let kind = control::kind(command, self.digest)?;
+        if control::issuer(&self.source, command).map(|a| &a.initiator_identity)
+            != Some(&self.identity)
+        {
             return Err(durable::Error::Invalid("ordinary offer principal"));
         }
-        let digest = audience_digest(&self.digest, names);
-        let reserve = 1 + names.len() as u16;
+        let digest = self.record_digest();
+        let reserve = self.ready.is_some().then_some(1 + names.len() as u16);
         let ids = writer.ids().clone();
         let issuing_writer = Arc::downgrade(writer);
         let mut guard = journal.unit(0).map_err(|_| durable::Error::Storage)?;
         let result = writer
             .write_retained(move |tx| {
-                let actor = self
-                    .source
-                    .offer()
+                let actor = control::issuer(&self.source, command)
                     .ok_or(durable::Error::Invalid("missing offer authority"))?;
                 if self.until <= chrono::Utc::now().timestamp_millis() {
                     return Err(durable::Error::Forbidden("expired before offer acceptance"));
@@ -180,10 +182,10 @@ impl Admission {
                     durable::AcceptIntent {
                         owner: self.owner,
                         operation_id: self.operation.as_bytes(),
-                        command: durable::Command::ConnectionOffer,
+                        command,
                         digest: &digest,
                         session: None,
-                        terminal_reserve: Some(reserve),
+                        terminal_reserve: reserve,
                         expires_at: Some(self.until),
                         journal: Some(self.conversation),
                     },
@@ -200,9 +202,13 @@ impl Admission {
                             .connection_id
                             .as_deref()
                             .ok_or(durable::Error::Invalid("offer connection"))?,
-                        command_type: "connection.offer",
+                        command_type: kind.name(),
                         accepted_revision: handle.revision(),
                         offer_subjects: Some(&self.subjects),
+                        control_memberships: self
+                            .audience
+                            .as_deref()
+                            .and_then(connect_store::OfferAudience::control_memberships),
                         state: "accepted",
                         code: None,
                     }

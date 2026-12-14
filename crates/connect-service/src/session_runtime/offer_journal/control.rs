@@ -1,0 +1,223 @@
+//! Session controls share the operation namespace and durable writer.
+//! Only an actual offer can publish a new public Connection.
+use super::{durable, finish::Answer, Admission, Arc, JournalWriter, Open, Pending};
+use connect_protocol::{
+    native_streams::{Command as Wire, SelectionObservation},
+    Error, Result,
+};
+use connect_session_runtime::connection::{ConnectionFact, ConnectionState};
+use connect_store::{PreparedControl, RuntimeConnectionCommand as Kind};
+use durable::{Command, OperationAuthority as Authority};
+use serde_json::Value;
+
+pub(super) fn issuer(
+    source: &durable::OperationSource,
+    command: Command,
+) -> Option<&durable::OfferAuthority> {
+    if command == Command::ConnectionOffer {
+        source.offer()
+    } else {
+        source.control(command)
+    }
+}
+
+pub(super) fn kind(command: Command, digest: [u8; 32]) -> durable::Result<Kind> {
+    Ok(match command {
+        Command::ConnectionOffer => Kind::Offer,
+        Command::ConnectionEnd => Kind::End(digest),
+        Command::StreamSubscribe => Kind::Subscribe(digest),
+        Command::StreamUnsubscribe => Kind::Unsubscribe(digest),
+        _ => return Err(durable::Error::Invalid("unsupported Session operation")),
+    })
+}
+
+impl Admission {
+    pub(crate) fn control(plan: &PreparedControl) -> Result<Self> {
+        let wire = plan.intent();
+        let origin = plan.origin();
+        let (tenant, principal) = plan.keys();
+        if tenant <= 0 || principal <= 0 || plan.conversation_key() <= 0 || origin.generation() != 1
+        {
+            return Err(Error::forbidden());
+        }
+        let actor = durable::OfferAuthority {
+            actor_participant_id: origin.participant_id().into(),
+            actor_epoch: origin.membership_epoch(),
+            initiator_identity: plan.owner().into(),
+        };
+        let authority = match wire.command {
+            Wire::End => Authority::End(actor),
+            Wire::Subscribe => Authority::Subscribe(actor),
+            Wire::Unsubscribe => Authority::Unsubscribe(actor),
+            _ => return Err(Error::forbidden()),
+        };
+        let audience = plan.audience();
+        Ok(Self {
+            owner: durable::PrincipalKey::new(durable::TenantKey::new(tenant), principal),
+            identity: plan.owner().into(),
+            operation: wire.operation_id.clone(),
+            digest: audience.request_digest(),
+            ready: None,
+            source: durable::OperationSource {
+                conversation_id: wire.conversation_id.clone(),
+                session_id: wire.session_id.clone(),
+                connection_id: Some(wire.connection_id.clone()),
+                expected_revision: wire.expected_revision,
+                authority: Some(authority),
+            },
+            subjects: audience.recipients().to_owned(),
+            audience: Some(audience.clone()),
+            conversation: plan.conversation_key(),
+            until: plan
+                .expires_at()
+                .checked_mul(1000)
+                .ok_or_else(Error::forbidden)?,
+        })
+    }
+
+    pub(super) fn command(&self) -> durable::Result<Command> {
+        let invalid = durable::Error::Invalid("invalid connection scope");
+        match (&self.source.authority, self.ready.is_some()) {
+            (Some(Authority::Offer(_)), true) => Ok(Command::ConnectionOffer),
+            (Some(Authority::End(_)), false) => Ok(Command::ConnectionEnd),
+            (Some(a @ (Authority::Subscribe(_) | Authority::Unsubscribe(_))), false) => {
+                if self.source.expected_revision.is_none()
+                    || self
+                        .audience
+                        .as_deref()
+                        .and_then(connect_store::OfferAudience::control_memberships)
+                        .is_none_or(|epochs| epochs.len() != self.subjects.len())
+                {
+                    return Err(invalid);
+                }
+                Ok(if matches!(a, Authority::Subscribe(_)) {
+                    Command::StreamSubscribe
+                } else {
+                    Command::StreamUnsubscribe
+                })
+            }
+            _ => Err(invalid),
+        }
+    }
+
+    pub(super) fn record_digest(&self) -> [u8; 32] {
+        if self.ready.is_some() {
+            super::audience_digest(&self.digest, &self.subjects)
+        } else {
+            self.digest
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ended {
+    connection_id: String,
+    ended: bool,
+}
+
+pub(super) fn details(
+    record: &durable::OperationRecord,
+    source: &durable::OperationSource,
+) -> Result<Value> {
+    let bytes = record.outcome.as_deref().ok_or_else(Error::storage)?;
+    let id = source.connection_id.as_deref().ok_or_else(Error::storage)?;
+    let command = match record.command {
+        Command::ConnectionOffer => return super::ready::details(Some(bytes)),
+        Command::ConnectionEnd => {
+            let outcome: Ended = serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
+            if !outcome.ended || outcome.connection_id != id {
+                return Err(Error::storage());
+            }
+            return serde_json::to_value(outcome).map_err(|_| Error::storage());
+        }
+        Command::StreamSubscribe => Wire::Subscribe,
+        Command::StreamUnsubscribe => Wire::Unsubscribe,
+        _ => return Err(Error::storage()),
+    };
+    let observed: SelectionObservation =
+        serde_json::from_slice(bytes).map_err(|_| Error::storage())?;
+    observed.validate().map_err(|_| Error::storage())?;
+    // Prepared ordinary Session offers start at generation 1. A successor
+    // is a different physical owner and does not enter this command path.
+    if observed.command_type != command
+        || observed.connection_id != id
+        || observed.connection_generation != 1
+        || Some(observed.expected_revision) != source.expected_revision
+    {
+        return Err(Error::storage());
+    }
+    serde_json::to_value(observed).map_err(|_| Error::storage())
+}
+
+impl Open {
+    fn control_result(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        outcome: &impl serde::Serialize,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        if !self.attempt.activating()
+            || !self.attempt.acknowledged()
+            || self.request.ready.is_some()
+            || self
+                .request
+                .audience
+                .as_ref()
+                .is_none_or(|a| !Arc::ptr_eq(a, plan.audience()))
+        {
+            return Err(Error::forbidden());
+        }
+        let bytes = serde_json::to_vec(outcome).map_err(|_| Error::storage())?;
+        Ok(self.completion(journal, Answer::Control(bytes.into())))
+    }
+
+    pub(crate) fn selection(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        observed: &SelectionObservation,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        plan.require_selection(observed)?;
+        self.control_result(journal, plan, observed)
+    }
+
+    pub(crate) fn ended(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+        plan: &PreparedControl,
+        fact: &ConnectionFact,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        let origin = plan.origin();
+        if plan.intent().command != Wire::End
+            || fact.state != ConnectionState::Retired
+            || fact.connection.as_str() != origin.connection_id()
+            || fact.participant.as_str() != origin.participant_id()
+            || fact.membership_epoch != origin.membership_epoch()
+            || fact.generation != origin.generation() + 1
+            || fact.revision != 3
+            || fact.replaces.is_some()
+            || fact.stream_revision.is_some()
+        {
+            return Err(Error::forbidden());
+        }
+        self.control_result(
+            journal,
+            plan,
+            &Ended {
+                connection_id: origin.connection_id().into(),
+                ended: true,
+            },
+        )
+    }
+
+    pub(crate) fn stale_revision(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+    ) -> Result<Pending<durable::OperationRecord>> {
+        if self.request.ready.is_some() || self.attempt.acknowledged() {
+            return Err(Error::forbidden());
+        }
+        Ok(self.completion(journal, Answer::Failed(durable::FailureCode::Conflict)))
+    }
+}

@@ -1,3 +1,4 @@
+mod controls;
 mod dispatch;
 mod lifetime;
 mod readiness;
@@ -70,7 +71,7 @@ fn setup(world: &TestStore) -> Admission {
         identity: world.owner.clone(),
         operation: "offer-1".into(),
         digest: [1; 32],
-        ready: ready::Scope::fixture(),
+        ready: Some(ready::Scope::fixture()),
         source: durable::OperationSource {
             conversation_id: world.conversation.clone(),
             session_id: "session".into(),

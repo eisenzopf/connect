@@ -110,7 +110,9 @@ pub(super) fn details(payload: Option<&[u8]>) -> Result<Value> {
 
 impl Admission {
     fn matches_ready(&self, ready: &NativeReadyObservation) -> bool {
-        let scope = &self.ready;
+        let Some(scope) = &self.ready else {
+            return false;
+        };
         !ready.handoff_preparation
             && ready.private_consultation.is_none()
             && ready.runtime_connection_id == scope.runtime
@@ -150,7 +152,12 @@ impl Open {
             || bindings.iter().any(|b| {
                 b.connection_generation != ready.generation
                     || !details.streams.contains(&b.stream_id)
-                    || self.request.ready.offered.get(&b.stream_id) != Some(&b.medium)
+                    || self
+                        .request
+                        .ready
+                        .as_ref()
+                        .and_then(|r| r.offered.get(&b.stream_id))
+                        != Some(&b.medium)
             })
         {
             return Err(Error::forbidden());

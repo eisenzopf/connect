@@ -184,7 +184,9 @@ impl Operations {
         stop: CancellationToken,
     ) -> Result<Registered> {
         let request = &open.request;
-        let actor = request.source.offer().ok_or_else(Error::forbidden)?;
+        let command = request.command().map_err(|_| Error::forbidden())?;
+        let actor =
+            super::control::issuer(&request.source, command).ok_or_else(Error::forbidden)?;
         if key.keys.tenant != request.owner.tenant().get()
             || key.keys.principal != request.owner.get()
             || key.owner != request.identity
@@ -195,7 +197,8 @@ impl Operations {
         }
         let writer = open.writer.upgrade().ok_or_else(Error::storage)?;
         let scope = RuntimeOffer {
-            command: connect_store::RuntimeConnectionCommand::Offer,
+            command: super::control::kind(command, request.digest)
+                .map_err(|_| Error::forbidden())?,
             tenant: key.tenant.clone(),
             owner: key.owner.clone(),
             operation: key.operation.clone(),
@@ -216,7 +219,7 @@ impl Operations {
         let state = OperationRecord {
             operation_id: key.operation.clone(),
             record_id: scope.record.clone(),
-            command_type: "connection.offer".into(),
+            command_type: scope.command.name().into(),
             conversation_id: Some(scope.conversation.clone()),
             session_id: Some(scope.session.clone()),
             connection_id: Some(scope.source.clone()),
