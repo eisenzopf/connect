@@ -18,20 +18,38 @@ impl std::fmt::Debug for SessionInvitationCancellation {
 }
 /// Held from before dispatch through the final physical-current check.
 /// A later refresh cannot re-arm an exchange that lost its owner.
+#[derive(Clone)]
 pub struct SessionInvitationWatch {
-    generation: crate::runtime_membership::Generation,
+    signal: Arc<crate::runtime_membership::InvitationSignal>,
     owner: Arc<InstallationOwnership>,
 }
 impl SessionInvitationWatch {
     pub fn current(&self) -> bool {
-        self.owner.current() && self.generation.current()
+        self.owner.current() && self.signal.generation.current()
     }
     pub fn invalidated(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let generation = self.generation.clone();
+        let generation = self.signal.generation.clone();
         async move { generation.invalidated().await }
+    }
+    /// Only the successful writer that withdrew this exact target can
+    /// supply its receipt. Delivery still requires current route authority.
+    pub fn committed(&self) -> Option<&SessionInvitationResolution> {
+        if !self.owner.current() || self.signal.generation.current() {
+            return None;
+        }
+        self.signal.terminal.get().map(Arc::as_ref)
     }
 }
 impl SessionInvitationSource {
+    /// A decision can commit after caller registration but before a route
+    /// starts its request. It belongs to the same held generation.
+    pub fn committed(&self) -> Option<&SessionInvitationResolution> {
+        let signal = self.registered.as_ref()?;
+        if !self.owner.current() || signal.generation.current() {
+            return None;
+        }
+        signal.terminal.get().map(Arc::as_ref)
+    }
     /// Register before sending. None means the target is no longer pending
     /// or its owner is unavailable. If a request was already sent, only
     /// the original journal may confirm cancellation and supply its reason.
@@ -39,18 +57,30 @@ impl SessionInvitationSource {
         if !self.owner.current() {
             return None;
         }
-        let generation = self
+        let signal = self
             .owner
             .memberships
             .invitation_generation(session_id, self)?;
+        if self
+            .registered
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, &signal))
+        {
+            return None;
+        }
         Some(SessionInvitationWatch {
-            generation,
+            signal,
             owner: self.owner.clone(),
         })
     }
 }
 
-pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()> {
+pub(crate) fn freeze(
+    c: &Connection,
+    r: &Request,
+    by: &MemberView,
+    limit: usize,
+) -> Result<Option<Box<publication::Publication>>> {
     let connect_protocol::session_control::Action::Cancel {
         reason_code,
         reason,
@@ -58,22 +88,51 @@ pub(crate) fn freeze(c: &Connection, r: &Request, by: &MemberView) -> Result<()>
     else {
         return Err(Error::storage());
     };
-    c.execute(
+    let cancelled_at = crate::now();
+    let mut statement = c.prepare(
         "INSERT INTO session_invitation_cancellations(source_id,participant_id,membership_epoch,
          by_participant_id,by_membership_epoch,reason_code,reason,cancelled_at)
          SELECT source_id,participant_id,membership_epoch,?2,?3,?4,?5,?6
-         FROM pending_session_invitations WHERE session_id=?1",
-        params![
+         FROM pending_session_invitations WHERE session_id=?1
+         RETURNING source_id,participant_id,membership_epoch",
+    ).map_err(|_| Error::storage())?;
+    let mut rows = statement
+        .query(params![
             r.session_id,
             by.participant_id,
             by.membership_epoch,
             reason_code,
             reason,
-            crate::now()
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    Ok(())
+            cancelled_at
+        ])
+        .map_err(|_| Error::storage())?;
+    let mut targets = Some(std::collections::HashMap::new());
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        if let Some(current) = &mut targets {
+            let source = row.get(0).map_err(|_| Error::storage())?;
+            let participant = row.get(1).map_err(|_| Error::storage())?;
+            let epoch = row.get(2).map_err(|_| Error::storage())?;
+            if current.len() == limit || current.insert(participant, (source, epoch)).is_some() {
+                // Historical appearances outside the live bound must use
+                // their exact durable receipt. Never publish a partial set.
+                targets = None;
+            }
+        }
+    }
+    Ok(targets.map(|targets| {
+        publication::Publication::cancelled(
+            SessionInvitationCancellation {
+                conversation_id: r.conversation_id.clone(),
+                session_id: r.session_id.clone(),
+                by_participant_id: by.participant_id.clone(),
+                by_membership_epoch: by.membership_epoch,
+                reason_code: *reason_code,
+                reason: reason.clone(),
+                cancelled_at,
+            },
+            targets,
+        )
+    }))
 }
 fn load(
     c: &Connection,

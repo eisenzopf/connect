@@ -79,7 +79,8 @@ impl Tx<'_> {
         if handle.control().is_none_or(|a| !a.matches(record))
             || !matches!(
                 record.command,
-                Command::StreamSubscribe
+                Command::SessionEnd
+                    | Command::StreamSubscribe
                     | Command::StreamReconcile
                     | Command::StreamUnsubscribe
                     | Command::ConnectionUpdate
@@ -88,7 +89,7 @@ impl Tx<'_> {
             || record
                 .source
                 .as_ref()
-                .and_then(|s| s.control(record.command))
+                .and_then(|s| s.device_subject(record.command))
                 .is_none()
         {
             return Err(Error::Conflict("unmatched control operation"));
@@ -101,12 +102,12 @@ impl Tx<'_> {
         // dispatch never satisfies the writer's commit condition.
         if handle
             .control()
-            .is_some_and(|a| a.is_selection() && a.dispatched())
+            .is_some_and(|a| a.requires_publication() && a.dispatched())
         {
-            self.pending_selection_publications = self
-                .pending_selection_publications
+            self.pending_control_publications = self
+                .pending_control_publications
                 .checked_sub(1)
-                .ok_or(Error::Conflict("unexpected selection publication"))?;
+                .ok_or(Error::Conflict("unexpected control publication"))?;
         }
         Ok(ControlPublication {
             job: self.issue(),

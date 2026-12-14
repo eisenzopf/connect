@@ -81,13 +81,17 @@ pub(crate) fn admit(
     let mut normalized = r.clone();
     normalized.normalize()?;
     actor.require(r.action.required_scope())?;
+    let saved = crate::operations::receipts::receipt(c, &actor.identity_id, &r.operation_id)?;
+    if saved.is_none() && matches!(r.action, Action::End { .. }) {
+        if let Some(scope) = store.live_session_end(actor, r)? {
+            return Ok((scope.targets, None));
+        }
+    }
     let own = own(c, actor, r)?;
     let conversation = crate::conversations::authorized_conversation(c, actor, &r.conversation_id)?;
     // Recover the original local receipt before revalidating a new topology.
     // The common engine subsequently checks the normalized intent digest.
-    if let Some(saved) =
-        crate::operations::receipts::receipt(c, &actor.identity_id, &r.operation_id)?
-    {
+    if let Some(saved) = saved {
         crate::operations::receipts::check_receipt_authority(c, actor, &saved, None)?;
         if saved.conversation_id.as_deref() != Some(r.conversation_id.as_str()) {
             return Err(Error::forbidden());
@@ -248,10 +252,32 @@ pub(crate) fn terminal(c: &Connection, r: &Request, state: &str, reason: &str) -
     c.execute("UPDATE session_bindings SET state='ended',updated_at=?2 WHERE session_id=?1 AND state='ready'",params![r.session_id,crate::now()]).map_err(|_|Error::storage())?;
     Ok(())
 }
-pub(crate) fn apply(c: &Connection, actor: &Actor, r: &Request, store: &Store) -> Result<Outcome> {
+pub(crate) fn apply(
+    c: &Connection,
+    actor: &Actor,
+    r: &Request,
+    store: &Store,
+    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
+) -> Result<Outcome> {
+    // The operation writer has resolved replay and holds the conversation
+    // and recipient fences. Use the final roster for both the issuer and
+    // expected revision, without querying a second view of the Session.
+    if let Some(scope) = store.live_session_end(actor, r)? {
+        let old = &scope.view.session;
+        if r.expected_revision != Some(old.topology_revision)
+            || old.topology_revision >= 9_007_199_254_740_991
+        {
+            return Err(conflict());
+        }
+        if !scope.generation.current() || scope.issuer.identity_id != actor.identity_id {
+            return Err(Error::forbidden());
+        }
+        terminal(c, r, "ended", r.action.reason().1)?;
+        return complete(c, actor, r, store, false);
+    }
     resources(c, store, actor, r)?;
     let own = own(c, actor, r)?;
-    apply_checked(c, actor, r, store, own, None)
+    apply_checked(c, actor, r, store, own, None, publication)
 }
 
 fn apply_checked(
@@ -261,6 +287,7 @@ fn apply_checked(
     store: &Store,
     own: connect_protocol::membership::MemberView,
     targets: Option<Vec<connect_protocol::membership::MemberView>>,
+    publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
 ) -> Result<Outcome> {
     let current = view(c, &r.conversation_id, &r.session_id);
     let new = matches!(&current,Err(error) if error.code=="forbidden")
@@ -286,7 +313,9 @@ fn apply_checked(
         return Err(conflict());
     }
     match &r.action {
-        Action::Invite { .. } => invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?,
+        Action::Invite { .. } => {
+            *publication = invite::apply(c, actor, r, store, &own, old.as_ref(), targets)?;
+        }
         Action::Accept { capabilities } => {
             if appearance(c, r, &own.participant_id, own.membership_epoch)?.as_deref()
                 != Some("invited")
@@ -326,7 +355,9 @@ fn apply_checked(
             if old.as_ref().is_none_or(|s| s.state != "invited") {
                 return Err(conflict());
             }
-            crate::session_invitations::cancellations::freeze(c, r, &own)?;
+            *publication = crate::session_invitations::cancellations::freeze(
+                c, r, &own, store.limits.participants,
+            )?;
             let changed=c.execute("UPDATE session_participants SET state='left' WHERE session_id=?1 AND state='invited'",[&r.session_id]).map_err(|_|Error::storage())?;
             if changed == 0 {
                 return Err(conflict());
@@ -422,6 +453,16 @@ fn apply_checked(
         }
         Action::End { reason, .. } => terminal(c, r, "ended", reason)?,
     }
+    complete(c, actor, r, store, new)
+}
+
+fn complete(
+    c: &Connection,
+    actor: &Actor,
+    r: &Request,
+    store: &Store,
+    new: bool,
+) -> Result<Outcome> {
     if !new {
         c.execute(
             "UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1",

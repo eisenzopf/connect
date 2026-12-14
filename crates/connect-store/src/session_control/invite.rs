@@ -13,7 +13,13 @@ pub(crate) struct Invitation {
 }
 
 impl Invitation {
-    pub(crate) fn apply(self, c: &Connection, actor: &Actor, store: &Store) -> Result<Outcome> {
+    pub(crate) fn apply(
+        self,
+        c: &Connection,
+        actor: &Actor,
+        store: &Store,
+        publication: &mut Option<Box<crate::session_invitations::publication::Publication>>,
+    ) -> Result<Outcome> {
         if self.issuer.identity_id != actor.identity_id {
             return Err(Error::forbidden());
         }
@@ -24,6 +30,7 @@ impl Invitation {
             store,
             self.issuer,
             Some(self.targets),
+            publication,
         )
     }
 }
@@ -97,7 +104,7 @@ pub(super) fn apply(
     own: &MemberView,
     old: Option<&SessionView>,
     prepared: Option<Vec<MemberView>>,
-) -> Result<()> {
+) -> Result<Option<Box<crate::session_invitations::publication::Publication>>> {
     let Action::Invite {
         participants,
         medium,
@@ -112,6 +119,7 @@ pub(super) fn apply(
     if !supports(capabilities, capabilities, &kinds) {
         return Err(unsupported());
     }
+    let ordinary = prepared.is_some();
     let targets = match prepared {
         Some(targets) => targets,
         None => targets(c, store, &r.conversation_id, participants)?.0,
@@ -174,7 +182,7 @@ pub(super) fn apply(
     }
     if !targets.is_empty() {
         crate::session_invitations::insert_presence(c, r, &targets, "invited", !new)?;
-        crate::session_invitations::freeze(
+        let source = crate::session_invitations::freeze(
             c,
             store,
             actor,
@@ -185,6 +193,23 @@ pub(super) fn apply(
             intent,
             capabilities,
         )?;
+        if ordinary {
+            return Ok(Some(
+                crate::session_invitations::publication::Publication::issue(
+                    source,
+                    own,
+                    targets,
+                    crate::SessionInvitationOffer {
+                        conversation_id: r.conversation_id.clone(),
+                        session_id: r.session_id.clone(),
+                        from_participant_id: own.participant_id.clone(),
+                        medium: medium.clone(),
+                        intent: intent.clone(),
+                        capabilities_offer: capabilities.clone(),
+                    },
+                ),
+            ));
+        }
     }
-    Ok(())
+    Ok(None)
 }

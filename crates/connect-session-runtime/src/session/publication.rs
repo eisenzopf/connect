@@ -66,6 +66,7 @@ impl Session {
                 RetireReason::AtCut
             }),
         };
+        let current = self.topology_revision();
         let m = self.moves.get_mut(original).expect("original held");
         let correlated = guards.event_custody_matches_fact_custody;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
@@ -78,9 +79,9 @@ impl Session {
         // The physical publication changes topology exactly once, even if a
         // subsequent withdrawal prevents the successor from serving.
         let revision = if m.projected_cut {
-            self.topology_revision.max(m.request.expected_revision + 1)
+            current.max(m.request.expected_revision + 1)
         } else {
-            self.topology_revision + 1
+            current + 1
         };
         let mut effects = match step.effects {
             [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {

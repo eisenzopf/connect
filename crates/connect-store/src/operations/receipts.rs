@@ -215,7 +215,7 @@ pub(super) fn save(
     result: &Result<Outcome>,
     context: Option<&TaskLinkContext>,
     origin: Option<&crate::membership::control::Origin>,
-) -> Result<()> {
+) -> Result<(String, Option<(String, u64)>)> {
     let record = format!("opr_{}", uuid::Uuid::new_v4());
     let mut intent = crate::artifact_links::canonical_intent(
         serde_json::to_value(operation).map_err(|_| Error::storage())?,
@@ -346,5 +346,5 @@ pub(super) fn save(
         ],
     )
     .map_err(|_| Error::storage())?;
-    Ok(())
+    Ok((record, participant))
 }

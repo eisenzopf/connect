@@ -1,8 +1,10 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 mod controller;
+mod ending;
 pub use controller::RuntimeControllerMembership;
 mod invitations;
+pub(crate) use invitations::Signal as InvitationSignal;
 mod load;
 mod offer;
 mod selection;
@@ -32,6 +34,7 @@ struct Member {
     /// An invited or departed member can still recover an owned operation.
     /// Only present Session members can bind a new target.
     present_role: Option<String>,
+    affected_by_end: bool,
     kind: connect_protocol::provisioning::IdentityKind,
     role: String,
     accepted: Option<Arc<serde_json::Value>>,
@@ -93,6 +96,7 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     membership: bool,
+    invitation: OnceLock<Box<crate::session_invitations::publication::Publication>>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 

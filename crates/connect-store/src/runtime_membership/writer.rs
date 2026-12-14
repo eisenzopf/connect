@@ -11,6 +11,8 @@ impl Session {
                 observed.original.get(pid).is_some_and(|n| {
                     n.identity == m.identity && n.epoch == m.epoch && n.active == m.active
                         && n.pending_id() == m.pending_id()
+                        && n.affected_by_end == m.affected_by_end
+                        && n.present_role == m.present_role
                 })
             })
         {
@@ -118,7 +120,7 @@ impl Index {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket { membership });
+            let ticket = Arc::new(Ticket { membership, invitation: OnceLock::new() });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -164,11 +166,18 @@ impl Index {
             // Missing active entries fail closed. A failed read can never
             // install a partial audience or retain the prior generation.
             let installed = next.and_then(|value| match value {
-                Some(session) => entries.install(session, limits),
+                Some(session) => {
+                    session.install_invitation(&ticket);
+                    entries.install(session, limits)
+                }
                 None => Ok(()),
             });
             if let Some(prior) = previous {
-                prior.transfer_invitations(entries.sessions.get(id.as_str()), &mut retired);
+                prior.transfer_invitations(
+                    entries.sessions.get(id.as_str()),
+                    &mut retired,
+                    ticket.invitation.get().map(Box::as_ref),
+                );
                 prior.transfer_presence(entries.sessions.get(id.as_str()), &mut retired);
             }
             if installed.is_err() {

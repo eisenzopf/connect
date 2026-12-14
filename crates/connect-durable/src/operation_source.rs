@@ -18,6 +18,7 @@ pub struct OperationSource {
 pub enum OperationAuthority {
     Offer(OfferAuthority),
     End(OfferAuthority),
+    SessionEnd(OfferAuthority),
     Update(OfferAuthority),
     Subscribe(OfferAuthority),
     Unsubscribe(OfferAuthority),
@@ -114,6 +115,23 @@ impl OperationSource {
         self.control(Command::ConnectionEnd)
     }
 
+    /// This subject names the participant who ended the Session. It never
+    /// grants access to a Connection, even one with the same public name.
+    pub fn session_end(&self) -> Option<&OfferAuthority> {
+        match self.authority.as_ref()? {
+            OperationAuthority::SessionEnd(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn device_subject(&self, command: Command) -> Option<&OfferAuthority> {
+        match command {
+            Command::ConnectionOffer => self.offer(),
+            Command::SessionEnd => self.session_end(),
+            _ => self.control(command),
+        }
+    }
+
     /// Encode this original key with the installation's ID codec. It is
     /// still meaningful after retention purges the selection operation.
     pub fn subscription(&self) -> Option<OpKey> {
@@ -144,6 +162,7 @@ impl OperationSource {
             ),
             OperationAuthority::Offer(a)
             | OperationAuthority::End(a)
+            | OperationAuthority::SessionEnd(a)
             | OperationAuthority::Update(a)
             | OperationAuthority::Subscribe(a)
             | OperationAuthority::Reconcile { actor: a, .. }
@@ -170,6 +189,7 @@ impl OperationSource {
         if matches!(
             command,
             Command::ConnectionOffer
+                | Command::SessionEnd
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
@@ -177,13 +197,16 @@ impl OperationSource {
                 | Command::CapabilityAdvertise
                 | Command::StreamUnsubscribe
         ) {
-            let a = if command == Command::ConnectionOffer {
-                self.offer()
-            } else {
-                self.control(command)
-            }
-            .ok_or(Error::Invalid("missing native connection authority"))?;
-            if self.connection_id.is_none() {
+            let a = self
+                .device_subject(command)
+                .ok_or(Error::Invalid("missing device authority"))?;
+            if command == Command::SessionEnd {
+                if self.connection_id.is_some()
+                    || !matches!(self.expected_revision, Some(0..=9_007_199_254_740_991))
+                {
+                    return Err(Error::Invalid("Session end scope"));
+                }
+            } else if self.connection_id.is_none() {
                 return Err(Error::Invalid("native connection authority scope"));
             }
             check::id(&a.actor_participant_id, "actor_participant_id")?;
@@ -223,7 +246,7 @@ impl OperationSource {
     /// must fail the read, never become an unrestricted None.
     pub(crate) fn from_row(r: &Row<'_>, command: Command) -> rusqlite::Result<Option<Self>> {
         let Some(conversation_id) = r.get::<_, Option<String>>(7)? else {
-            if command == Command::StreamReconcile {
+            if matches!(command, Command::StreamReconcile | Command::SessionEnd) {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             for col in [8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19] {
@@ -237,6 +260,7 @@ impl OperationSource {
         let authority = if let Some(actor_participant_id) = r.get::<_, Option<String>>(12)? {
             match command {
                 Command::ConnectionOffer
+                | Command::SessionEnd
                 | Command::ConnectionEnd
                 | Command::ConnectionUpdate
                 | Command::StreamSubscribe
@@ -259,6 +283,7 @@ impl OperationSource {
                     Some(match command {
                         Command::ConnectionOffer => OperationAuthority::Offer(scope),
                         Command::ConnectionEnd => OperationAuthority::End(scope),
+                        Command::SessionEnd => OperationAuthority::SessionEnd(scope),
                         Command::ConnectionUpdate => OperationAuthority::Update(scope),
                         Command::StreamSubscribe => OperationAuthority::Subscribe(scope),
                         Command::StreamReconcile => OperationAuthority::Reconcile {

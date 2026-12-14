@@ -1,17 +1,27 @@
 //! A wait belongs to one original invitation and recipient. Role or
 //! enrollment changes and rolled-back decisions leave that wait intact.
 use super::*;
+use crate::session_invitations::publication::Publication;
+mod issue;
+
+#[derive(Default)]
+pub(crate) struct Signal {
+    pub(crate) generation: Generation,
+    pub(crate) terminal: OnceLock<Arc<crate::SessionInvitationResolution>>,
+}
 
 pub(super) struct Pending {
     source: String,
+    origin: OnceLock<Arc<issue::Origin>>,
     // Only a live delivery needs a notification. Never an IO grant.
-    resolved: OnceLock<Generation>,
+    resolved: OnceLock<Arc<Signal>>,
 }
 
 impl Pending {
     pub(super) fn new(source: String) -> Box<Self> {
         Box::new(Self {
             source,
+            origin: OnceLock::new(),
             resolved: OnceLock::new(),
         })
     }
@@ -31,7 +41,7 @@ impl Index {
         &self,
         sid: &str,
         source: &crate::SessionInvitationSource,
-    ) -> Option<Generation> {
+    ) -> Option<Arc<Signal>> {
         let entries = self.0.get()?.directory.read().ok()?;
         let session = entries.sessions.get(sid)?;
         let member = session.original.get(source.target_participant_id())?;
@@ -43,18 +53,23 @@ impl Index {
         {
             return None;
         }
-        Some(pending.resolved.get_or_init(Generation::default).clone())
+        Some(pending.resolved.get_or_init(Default::default).clone())
     }
 }
 
 impl Session {
-    pub(super) fn transfer_invitations(&self, next: Option<&Session>, retired: &mut Withdrawals) {
+    pub(super) fn transfer_invitations(
+        &self,
+        next: Option<&Session>,
+        retired: &mut Withdrawals,
+        committed: Option<&Publication>,
+    ) {
         let next = next.filter(|s| {
             s.tenant == self.tenant
                 && s.view.session.conversation_id == self.view.session.conversation_id
         });
         for (pid, member) in &self.original {
-            let Some(watched) = member.pending.as_ref().and_then(|p| p.resolved.get()) else {
+            let Some(previous) = member.pending.as_ref() else {
                 continue;
             };
             let same = next
@@ -69,11 +84,30 @@ impl Session {
             if let Some(pending) = same {
                 // The replacement is still under the directory write lock.
                 // No listener can see it before this transfer.
-                if pending.resolved.set(watched.clone()).is_ok() {
-                    continue;
+                if let Some(origin) = previous.origin.get() {
+                    let _ = pending.origin.set(origin.clone());
                 }
             }
-            retired.invalidate(watched);
+            let Some(watched) = previous.resolved.get() else {
+                continue;
+            };
+            if same.is_some_and(|pending| pending.resolved.set(watched.clone()).is_ok()) {
+                continue;
+            }
+            if let Some(result) =
+                committed.and_then(|p| p.result(member.pending_id()?, pid, member.epoch))
+            {
+                let _ = watched.terminal.set(result);
+            }
+            retired.invalidate(&watched.generation);
+        }
+    }
+}
+
+impl Ticket {
+    pub(crate) fn bind_invitation(&self, receipt: Box<Publication>) {
+        if self.membership {
+            let _ = self.invitation.set(receipt);
         }
     }
 }

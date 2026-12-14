@@ -21,6 +21,7 @@ impl Drop for Job {
 impl Service {
     pub(crate) async fn queue_session_invitations(
         self: &Arc<Self>,
+        session_id: String,
         record_id: String,
         caller: Option<Caller>,
     ) -> Result<()> {
@@ -36,10 +37,12 @@ impl Service {
         let registered = if let Some(caller) = caller {
             let store = self.store.clone();
             let record = record_id.clone();
-            let Some(batch) =
-                tokio::task::spawn_blocking(move || store.session_invitation_batch(&record))
-                    .await
-                    .map_err(|_| Error::storage())??
+            let session = session_id.clone();
+            let Some(batch) = tokio::task::spawn_blocking(move || {
+                store.session_invitation_delivery(&session, &record)
+            })
+            .await
+            .map_err(|_| Error::storage())??
             else {
                 return Ok(());
             };
@@ -68,7 +71,7 @@ impl Service {
             let loaded = tokio::task::spawn_blocking(move || -> Result<_> {
                 let batch = match registered {
                     Some(batch) => batch,
-                    None => match store.session_invitation_batch(&record_id)? {
+                    None => match store.session_invitation_delivery(&session_id, &record_id)? {
                         Some(batch) => batch,
                         None => return Ok(None),
                     },
@@ -185,7 +188,7 @@ impl Service {
                     Reply::Physical((observed, watch)) => {
                         let request_id = observed.request_id().as_str().to_owned();
                         match self
-                            .commit_session_invitation(source.clone(), observed, watch)
+                            .commit_session_invitation(source.clone(), observed, watch.clone())
                             .await
                         {
                             Ok(committed) => {
@@ -195,7 +198,11 @@ impl Service {
                             // A cancellation or another decision can win after
                             // response verification but before this commit.
                             Err(_) => match self
-                                .resolved_invitation(&source, Some((&route, &request_id)))
+                                .resolved_invitation(
+                                    &source,
+                                    Some((&route, &request_id)),
+                                    Some(&watch),
+                                )
                                 .await
                             {
                                 Ok(saved) => *saved,

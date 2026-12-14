@@ -168,7 +168,7 @@ impl SessionMembership {
         };
         let turn = session
             .model()
-            .session_end(from, authorized, expected, self.revision)?;
+            .session_end(from, authorized, expected, self.revision())?;
         let pending = Arc::new(Pending {
             owner: Arc::downgrade(&session.route_view()),
             original: original.clone(),
@@ -211,6 +211,7 @@ impl SessionMembership {
             pending.issuer.clone(),
         )));
         Ok(self.commit(
+            session,
             &pending.original,
             None,
             Fact::SessionEnded {

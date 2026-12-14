@@ -12697,13 +12697,219 @@
               "root/model-1b29305aa.log": "27a541542f573bc817eeb89da040d1a631325ab1e5bf67d598dd2b2d971b47e9",
               "root/verification-1b29305aa.log": "3109556be218533bb8a26a5a0970ea0911519d2f4cb9346ff7b9e9df80a0a4d8"
             }
+          },
+          {
+            "commit": "1b29305aa76646d7cb1b0bf901d88a0253010f54",
+            "scope": "Invitation batch and registration ordering",
+            "observed": "144 Store checks passed, 2,102 filtered. In the isolated no-decision delivery fixture the original one-target lookup used 4 SELECTs and the three-target lookup used 8. The new path issued 2 for either size. This excludes the initial command writer, later responses, media and replay.",
+            "local_evidence_sha256": {
+              "journal/invitation-before-96fc3f91d.rs": "124adddfdd8da6a310e308161fbe05c849c6e7f81db33f378549377f0761be14",
+              "journal/store-invitation-96fc3f91d-before.log": "193f27d56c43de634337b93a655e8153c0b0acdf13eb0c9cc2d5102a613316a5",
+              "root/verify-1b29305aa-unit.log": "261ac0a2f6a44b36c23c10aae76a6e5cf0612c669a6056c9ac592d2416a8f8c2"
+            }
+          },
+          {
+            "commit": "60aafd13d746efa89b13a99068b8f857aab24af3",
+            "scope": "Signed replacement, retirement and independent continuity measurements",
+            "observed": "13 offers passed. Of 14 replacement checks, 12 passed. Both continuous probes observed 10 initial frames. Candidate and endpoint recorded 6 and 7 old frames before readiness, 57 and 60 successor frames after terminal, and 35.41 and 15.50 ms transition gaps respectively. Original bounded replacement checks failed with 6 and 9 frames against 10. The cost test failed with 5 frames, 65 statements and 42.77 ms maximum gap. Candidate cancellation and restart succeeded in this run. Separate measurements do not replace the original failures.",
+            "local_evidence_sha256": {
+              "root/moves-60aafd13d.log": "1a953d92d83bcb37fe165b63864e439a5618ee94bc7c39879380a363167975ae"
+            }
+          },
+          {
+            "commit": "1d545d1e2654ef9f33a9cc7450f0f2ac89936120",
+            "scope": "Signed quality timing and authorization failures",
+            "observed": "7 passed and 4 failed. Native routes passed 3 checks and successor passed 1. All three controls failed. Quality reports arrived at 711, 702 and 714 ms for a 700 ms target. Two live windows matched 145 of 145 PCMU frames in each direction. The mute interval failed the positive packets_received assertion. Catalog and cadence conflicts were not the expected signed errors. Three delivery checks passed. The held acknowledgement case expected a connection offer and received an operation update. Codec grant and conflict changes still need a new signed run.",
+            "local_evidence_sha256": {
+              "root/moves-1d545d1e2.log": "4f8ebf1da91802c2a504a1f018ef1dbd0545bbef58f3576b3f2094fec2a7ce19"
+            }
+          },
+          {
+            "commit": "1e4d04c7b3f309c62cec548e82f238d72c85a223",
+            "scope": "Cancellation under an active reoffer before narrowing the guard",
+            "observed": "2 checks passed and the retained selection test failed with authority-busy when cancelling its own original.",
+            "local_evidence_sha256": {
+              "root/verify-1e4d04c7b-unit.log": "79204a609b3da307ace11a0812426b039d5089d863cc1cfaf42f9ae74c3a8061"
+            }
+          },
+          {
+            "commit": "2af563158c29a7f96a6d018c2a16c1f35a0e6bdb",
+            "scope": "Cancellation after narrowing the guard to the child operation",
+            "observed": "12 selected Store cases passed, 2,235 filtered. The pending signed answer and subsequent media still require server checks. The cancellation adapter patch on 6e7cea221 was prepared independently.",
+            "local_evidence_sha256": {
+              "root/verify-2af563158-unit.log": "de6c0a166e839a2d3556c1824abaecc435a8ed5056a114a3e5bf6681df6a3267",
+              "root/prepare-9deb35b0.log": "395611da97a77f6fc5209ec49a74869753cb63d573346758b87fde7fe2ddf0fe"
+            }
+          },
+          {
+            "commit": "1a129fe13eb6d16487ff3d3ff32f645239cdc92b",
+            "scope": "Integrated invitation writer and old registration split",
+            "observed": "197 Store cases passed, 2,051 filtered. Initial admission used 29 SELECT or WITH statements, 2 recipient batches, 0 individual lookups and 16 writes at both 1 and 3 targets. Virtual machine steps grew from 6,940 to 9,593. Reissue used 12 writes. Exact replay measured 12 reads and zero writes. This remains a Store transaction.",
+            "local_evidence_sha256": {
+              "journal/invitation-writer-c612b8d7f-probe.rs": "0f94f4407d2611bc3d05650441d84ff2de8526e80cfc0440952e2f037ae4ee90",
+              "journal/store-invitation-writer-before-c612b8d7f.log": "7ce8b0434d7e1652c7ba20920c2d122251eb0c1bb21cde0d6a2f8955fcd469d3",
+              "journal/store-invitation-writer-94ea0e64b.log": "2c4dd131328ef6e5e2236c6daefb2065ff38cbbd82ab89fa47c883d2141ab5bf",
+              "root/verify-1a129fe13-unit.log": "eb259f4f6a1b293cae710e127f921a779bc959c7fc49247abb6c5ba40548c7b4"
+            }
+          },
+          {
+            "commit": "0ddfe5d1bb5fcef982883fbb05b3c19cf2c13b7e",
+            "scope": "Failed and stopped invitation builds before the caller import fix",
+            "observed": "The service build on 1b29305aa and independent server build on c612b8d7f both reported E0433 in the split caller module. The signed 1a129fe13 prerequisite build was stopped before tests. None is counted. This revision adds the missing Identifier import.",
+            "local_evidence_sha256": {
+              "root/service-proof-1b29305aa.log": "e509282d8e5c4e3d0a19754e17d6aab6b8d4d2e33d34527c95d6de29c51c3448",
+              "root/service-proof-1b29305aa-stopped.log": "ad4b8520364757c6d060bd93e9802108be0343ce4e635e223688dd07aac2d12f",
+              "journal/server-invitation-c612b8d7f.log": "6bcd69b2eb6e17910b3b0177ed360261eafb58075ac04e6c90d8b5538b7e7dce",
+              "journal/server-invitation-c612b8d7f-stop.log": "5ec3953626b18b0cb8c56493506c4371b91cddb8da48d83384497492b28876d7",
+              "root/moves-1a129fe13-stopped.log": "1d94a3aeef5e3d3b2f31b22bfc0d3036586e74d8a07054ac1b0815ea7a0d909d"
+            }
+          },
+          {
+            "commit": "6b251ed49fcec46f6c2a0cb6112bc6d42ce475d5",
+            "scope": "Service components before the later invitation and Session end changes",
+            "observed": "322 selected service checks passed, 278 filtered, zero ignored. This earlier snapshot is not evidence for newer integrated changes.",
+            "local_evidence_sha256": {
+              "root/service-proof-6b251ed49.log": "6e3a008fb548bc2722ce2fbf85517edc36fbed669a07fa91fc36937389117786"
+            }
+          },
+          {
+            "commit": "a053e85434450d04706aca8384f9e7b055c7c411",
+            "scope": "Invitation recipient activation and ownership loss",
+            "observed": "200 Store checks passed and 2,051 were filtered. The registered recipient now waits on its own generation. This result predates the additional simultaneous withdrawal and physical reply control.",
+            "local_evidence_sha256": {
+              "root/verify-a053e8543-unit.log": "4988f78663207e944092abdd9591ec39f31f608e4a100a675e015d5fb6970214"
+            }
+          },
+          {
+            "commit": "25404e9b6c61a9e988a2fb4ecdf7059ac733f40b",
+            "scope": "Session end and physical join in the Rust owner",
+            "observed": "316 runtime checks passed, 1 ignored. Subsequent independent review found that two owners with identical public names and timers were not distinguished. The first suite did not cover that case.",
+            "local_evidence_sha256": {
+              "root/core-25404e9b6.log": "f3ddc87c78bca7a974922916394a478be303a7b814a43d344a2a1249927e7d82"
+            }
+          },
+          {
+            "commit": "0ce89c5fc8e00ffb71832b6cb141da37e7f9de6b",
+            "scope": "Wrong Session owner counterexamples",
+            "observed": "Two counterexamples failed and four checks passed before the repair. An explicit termination and a reconnect timer could act on a sibling with matching public names.",
+            "local_evidence_sha256": {
+              "root/core-0ce89c5fc.log": "9d00f029c0c305444f0fd4347c5a01b7cb62da4a0fbaa78d957c7bb16d1805db"
+            }
+          },
+          {
+            "commit": "4501664d0782bffc503ea438f1b6865cbd593079",
+            "scope": "Explicit end and grace bound to one route owner",
+            "observed": "The first owner change on 3a71e860f passed 253 unit tests and failed the reserved attachment refusal. After restoring that refusal the runtime run passed 320 checks, 1 ignored. Additional projection counterexamples followed.",
+            "local_evidence_sha256": {
+              "root/core-3a71e860f.log": "fe5134216ce93f47b6a04596fb8cc9751455b98aa9dfb5d4eeebc4777a0666a6",
+              "root/core-4501664d0.log": "c95aad4e4e347d242037aa8981394f4d422ec1b476d6f6ca81497e3b9d8abe37"
+            }
+          },
+          {
+            "commit": "42e3d8486f8ef5921d218b38ffa91f25d0c81206",
+            "scope": "Exact invitation response when another physical route commits first",
+            "observed": "201 Store checks passed on the integrated revision, 2,051 filtered. The independent d14f9258a Store selection passed 103 tests. The isolated service response control passed and failed when the ready branches were deliberately reversed. The terminal resolution still uses an exact Store lookup. Live delivery and cold replay remain separate obligations.",
+            "local_evidence_sha256": {
+              "journal/store-invitation-writer-d14f9258a.log": "7c54e40fd1d9f8a9541a67163392ce2e5eaa120a9a8ef02d89c24540569c09e7",
+              "journal/invitation-race-d14f9258a/positive.log": "10e7f52dab80f0a9ef659bd2d141d296e479f700b483ebdf6edf6eed41a4cbd5",
+              "journal/invitation-race-d14f9258a/reordered.log": "741321c9fdb9fd485848ce5ff6e038ff62733bf1f0542bbfd21fe7d458eae8f0",
+              "root/verify-42e3d8486-unit.log": "1127a586cf99aa90dd907cc2721922e7d7fd6a27fdd8f2bcb4a64d8652b9ad82"
+            }
+          },
+          {
+            "commit": "b32ec78b336e31b86f3b1e223d814df99a9d78eb",
+            "scope": "Projection versus the live roster",
+            "observed": "All three new controls failed. A foreign conversation could be projected after opening, a later invitation could be bypassed by a projected permit, and a pre-existing projected guest could survive a roster install.",
+            "local_evidence_sha256": {
+              "root/core-b32ec78b3.log": "4be98be101b2ede1d37f5937e0c2a37580731b188f4248e41109ea80f6f64e31"
+            }
+          },
+          {
+            "commit": "39b4659167c51f70a8c4a1fb138977b044830ab7",
+            "scope": "One topology revision for membership decisions and physical moves",
+            "observed": "On b82203569 the revocation during an in-flight cut failed as stale, with 253 unit passes. The first shared revision build on 3220b382d failed to compile with E0502. The corrected runtime passed 324 checks, 1 ignored, including all three projection cases, original revocation and a move followed by stale and current invitations. The service still uses the Store projection for unswitched joins.",
+            "local_evidence_sha256": {
+              "root/core-b82203569.log": "86b1fa6579729d30ba885424af380ecf03357f28231eb881c1e7c91f3d902b96",
+              "root/core-3220b382d.log": "115439a7567a81273b44551e80a1433f1e49dcf9e23213f66bdfebe23025ebd5",
+              "root/core-39b465916.log": "99cd57901a847d2c5012dc27683229a66b12c486d35cba5aec5b1f1df98702d6"
+            }
+          },
+          {
+            "commit": "b1d253167c98dc5dc6f48eebd62819622280e75a",
+            "scope": "First durable Session end acceptance, effect and recovery controls",
+            "observed": "163 durable checks passed, 4 ignored. The new cases checked a whole Session without a Connection, rejection of borrowed command authority, exact topology and issuer epoch, rollback, restart and an unresolved attempt. Independent review identified missing terminal signal closure and an unsupported recovery success. The static runs covered 85 entry samples, 13 checker tests, 145 reference-model rows and 63 documentation mappings only.",
+            "local_evidence_sha256": {
+              "root/core-b1d253167.log": "b1bb39fa2a47ef2a6f60d12e7ecc5ae1d683906e85d7a81f2df8b14cec5015fe",
+              "root/entries-b1d253167.log": "fb9193dc7ecdcc7843de128fbdcc6cc61b379e2d60a800e92c1d3bff39802ceb",
+              "root/entry-tests-b1d253167.log": "188db5604b09cc2c1f27dc424a4651c14a482160498e25dcf8e45802353ba749",
+              "root/model-b1d253167.log": "27a541542f573bc817eeb89da040d1a631325ab1e5bf67d598dd2b2d971b47e9",
+              "root/verification-b1d253167.log": "3109556be218533bb8a26a5a0970ea0911519d2f4cb9346ff7b9e9df80a0a4d8"
+            }
+          },
+          {
+            "commit": "ea3f68d4fa5286c47f80df02a9d3157bce940bf9",
+            "scope": "External projection of an already issued roster cut",
+            "observed": "The new test failed before the guard. A separate probe against 39b465916 reproduced the missing revision after a Store follow and intervening invitation. It passed 32 other lifecycle checks.",
+            "local_evidence_sha256": {
+              "root/core-ea3f68d4f.log": "5ecb80d6e25d0715ae3d72613694b3f1b5ec5293c75b98fcc418fbb12f34d1b1",
+              "journal/owner-follow-39b465916/compile.log": "1ba00cf4061f584992457c88a3d141e2775dfcbea552de781cd96b82a709d800",
+              "journal/owner-follow-39b465916/case.rs": "267afbe0a0f6a5407a4a6184874b53ed89c9755aa790b54977ace21e591e276e"
+            }
+          },
+          {
+            "commit": "61c5d3752c4862e90d4d920bddb6fe468a7b13c7",
+            "scope": "Independent roster revision and bounded resident work",
+            "observed": "325 runtime checks passed and 1 was ignored in the ordinary run. The isolated reviewer suite passed 34 lifecycle checks covering both orders. The separate optimized resident probe passed. At 50,000 and 100,000 unrelated resident Sessions a move required 1 owner turn, 1 lookup, 12 edge changes, 3 readiness updates and 1 publication. Peak resident set reported by time was 1,272,233,984 bytes. This measures the Rust fixture and does not qualify concurrent carrier interactions.",
+            "local_evidence_sha256": {
+              "root/core-61c5d3752.log": "97fc06c7976c3b2d1e068456f6c45683b2d6e21552bcc1569f4f708a51927a10",
+              "journal/owner-follow-61c5d3752/compile.log": "8d3144078eb696dc821fdda2c0e86d74022b2309dd53abb0c41d10e562c2e775",
+              "journal/owner-follow-61c5d3752/case.rs": "267afbe0a0f6a5407a4a6184874b53ed89c9755aa790b54977ace21e591e276e",
+              "root/scale-61c5d3752.log": "38c979ce6143a71ea00fb13287d775a2034f4dc756f0db4272f6fb107570909e"
+            }
+          },
+          {
+            "commit": "2529fedc65028186fba243836d2cf47daaa7a635",
+            "scope": "Session end recovery and unclaimed dispatch counterexamples",
+            "observed": "2 checks passed and 3 failed. Unverified success could be written over an uncertain result. An unclaimed dispatch could also survive a terminal operation within one job or across two jobs. Keep the successful isolated cases distinct from these failures.",
+            "local_evidence_sha256": {
+              "root/core-2529fedc6.log": "504be61f54655477b6a05f48be0b2a8a5373d1cc325459a8e7be3a3be4f4c97e"
+            }
+          },
+          {
+            "commit": "2af7909555a8dfb4c47b1da6816e3eb9e7741e49",
+            "scope": "Native lifecycle subscriptions and measured deadlines",
+            "observed": "The lifecycle author observed 7 failures and 2 passes before the change, then 59 passes, with 194 filtered. On the combined subscription cancellation and lifecycle locks, a separately prepared copy also passed 59 with 194 filtered. The first preparation omitted sibling path dependencies and another copy collided with read-only Git files. Neither attempt ran tests. Passive waiting now uses original notifications or a measured deadline. A transient busy retry remains. This does not verify the service hook or signed media.",
+            "local_evidence_sha256": {
+              "proof/lifecycle-1b29305aa/red.log": "cb3b57481a82e0fe22c4d3b7ebbeea5850d17040272c949940ca85bd955d309a",
+              "proof/lifecycle-1b29305aa/green.log": "09acb3e410c6a21df0a286daa28e0eeb1553183b126d084ae9a811a57c12daa8",
+              "proof/lifecycle-1b29305aa/green-proof.tsv": "0026ccb34903b987829b90b138587e80b087980dff8a85dc90ec4bc227c737d4",
+              "root/prepare-cd86d339.log": "7cbc44efa4202173ea2e6acd42b17d558a2ddca7c1d5bf934e057ad0db73952e",
+              "root/uctp-2af790955-clean.log": "fb3098be3f521a44ae65304591142bbca220d9d799aa10e74c0a7eb4635e0b84",
+              "root/uctp-2af790955.log": "d84de1358b03abea766bb85e2f9364c6856fc8c2b7b9685d53de36aeb3c5e474"
+            }
+          },
+          {
+            "commit": "db239c1c3ba10c0a6fce1edeeea8903b73206e5a",
+            "scope": "Earlier signed reoffer before the answer and cancellation changes",
+            "observed": "28 passed, 12 failed, 2 filtered. 13 offers, 3 native routes, the successor and offer cost passed. Four replacements failed, including two revocation checks. One expected refusal arrived as a transport error followed by a Tokio shutdown panic. Both delivery failures received session.participant.joined where the fixture expected an ACK. All three controls failed. Both future selection tests failed, including resources_changed and a refused camera selection. The replacement cost check saw 9 frames and 71 statements. These failures remain separate from later runs.",
+            "local_evidence_sha256": {
+              "root/moves-db239c1c3.log": "ee9da9c041bc6c965d100b970a8e6e8f35baf0590cd00dc3d49a9069593f727d"
+            }
+          },
+          {
+            "commit": "7e22b5f6e240c25a2df65b5b6afc4ddaa97c1d5f",
+            "scope": "Session end signal closure and restart after review",
+            "observed": "166 durable tests passed and 4 release-only probes were ignored. All 6 Session end cases passed, including rollback, unclaimed and same-job closure, Unknown after restart, refusal of unsupported reconciliation, and a transition owner without an integer Session key. No new table or migration. A successful command still needs proof of the original physical join, journal and service path.",
+            "local_evidence_sha256": {
+              "root/core-7e22b5f6e.log": "3b505095df6fadc8a3e82845c28b7c822caf021203b9ab70ef086aa4050efe7f"
+            }
           }
         ],
         "open": [
-          "Verify the candidate retirement reply, retained media counts, signed quality reports and delivery failure cases on current builds. Keep the original test limits and measured windows.",
-          "Confirm the automatic selection path on signed SDKs, including status during preparation, withheld answer, replay, current audience and loss of the original device. Keep grant-specific codec controls separate from the original failure.",
-          "Move invitation writes and restart activation to one Rust owner. Check the batched delivery on normal clients and preserve caller registration ordering.",
-          "Finish the remaining startup model, server and library paths. Remove obsolete SQL, tables and polling as their callers switch. The full G6-058 matrix remains on hold."
+          "Confirm the signed reoffer after answer and cancellation, delivery ordering, codec-specific grants and conflicts. Keep original media thresholds, failures and diagnostic windows separately mapped.",
+          "Bind the v3 Session end and its durable operation to HTTP, native clients, current owner authority, exact teardown and one terminal journal fact. Cover restart, refusal and recovery of an interrupted response.",
+          "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
+          "Complete the server and library paths and measure realistic resource and media load. No full G6-058 matrix run is authorized."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",

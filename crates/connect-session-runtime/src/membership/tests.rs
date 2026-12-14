@@ -392,9 +392,15 @@ impl World {
                     manage_sessions: true,
                     ..actor
                 };
-                let m = &mut self.sessions[i].membership;
-                let before = m.revision();
-                let r = m.invite(&o, &actor, Some(before), vec![g.clone()]);
+                let live = &mut self.sessions[i];
+                let before = live.membership.revision();
+                let r = live.membership.invite(
+                    &mut live.routes,
+                    &o,
+                    &actor,
+                    Some(before),
+                    vec![g.clone()],
+                );
                 self.session_answer(i, before, &o, r, vec![g]);
             }
             10..=19 => {
@@ -570,8 +576,10 @@ impl World {
                 let Ok(g) = self.conv.grant(&s, member) else {
                     return;
                 };
-                let m = &mut self.sessions[i].membership;
-                let answer = m.invite(&o, &actor, expected, vec![g.clone()]);
+                let live = &mut self.sessions[i];
+                let answer =
+                    live.membership
+                        .invite(&mut live.routes, &o, &actor, expected, vec![g.clone()]);
                 self.session_answer(i, before, &o, answer, vec![g]);
                 return;
             }

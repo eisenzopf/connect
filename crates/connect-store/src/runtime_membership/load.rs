@@ -22,7 +22,7 @@ fn active(tail: &str) -> String {
           WHERE t.session_id=sp.session_id AND t.participant_id=sp.participant_id
             AND t.membership_epoch=sp.membership_epoch
           ORDER BY t.invitation_k DESC LIMIT 1)
-       END
+       END,sp.state NOT IN ('left','removed')
 FROM sessions s
 LEFT JOIN session_reconnect_boundaries b ON b.session_id=s.id
 JOIN conversations room ON room.id=s.conversation_id
@@ -76,6 +76,7 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
         enrolled: row.get(28)?,
         active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
         present_role: row.get(23)?,
+        affected_by_end: row.get::<_,Option<bool>>(30)?.unwrap_or(false),
         kind: serde_json::from_value(serde_json::Value::String(row.get(24)?))
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         role: row.get(25)?,

@@ -10,6 +10,7 @@ use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 
 pub(crate) struct OperationCommit {
+    pub(crate) invitation: Option<Box<crate::session_invitations::publication::Publication>>,
     /// Authorized business rejection is retained; infrastructure errors are outer errors.
     pub outcome: Result<Outcome>,
     /// Existing fault injection points apply only to newly committed receipts.
@@ -118,6 +119,7 @@ fn execute_context(
         return Ok(OperationCommit {
             outcome: Ok(outcome),
             new_receipt: false,
+            invitation: None,
         });
     }
     // Sends replay their frozen audience before resolving a new `all` target.
@@ -202,6 +204,7 @@ fn execute_context(
         return Ok(OperationCommit {
             outcome: receipts::view_result(c, actor, &saved)?,
             new_receipt: false,
+            invitation: None,
         });
     }
     crate::transitions::reject_reserved_id(c, actor, id)?;
@@ -243,9 +246,10 @@ fn execute_context(
         )
         .map_err(|_| Error::storage())?;
     }
+    let mut publication = None;
     let mut result = match issue {
-        Some(plan) => plan.apply(c, actor, store),
-        None => mutations::apply(c, actor, operation, &resources, store, create_id),
+        Some(plan) => plan.apply(c, actor, store, &mut publication),
+        None => mutations::apply(c, actor, operation, &resources, store, create_id, &mut publication),
     };
     if context.is_none() {
         if let Ok(Outcome::Accepted {
@@ -300,7 +304,7 @@ fn execute_context(
     if matches!(operation, Operation::ArtifactLinkAppend { .. }) {
         crate::artifact_links::check_operation(c, actor, operation, context, store)?;
     }
-    receipts::save(
+    let (record, member) = receipts::save(
         c,
         actor,
         operation,
@@ -311,6 +315,9 @@ fn execute_context(
         membership_origin.as_ref(),
     )?;
     Ok(OperationCommit {
+        invitation: publication
+            .filter(|_| result.is_ok() && context.is_none())
+            .and_then(|p| p.bind(record, member)),
         outcome: result,
         new_receipt: true,
     })

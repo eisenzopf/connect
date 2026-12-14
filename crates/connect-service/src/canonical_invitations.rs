@@ -48,7 +48,7 @@ impl Service {
         // being sent wakes this route. An absent owner cannot start delivery.
         let Some(watch) = source.watch(&sid) else {
             return self
-                .resolved_invitation(source, None)
+                .resolved_invitation(source, None, None)
                 .await
                 .map(Reply::Saved);
         };
@@ -56,7 +56,7 @@ impl Service {
             Ok(submitted) => submitted,
             Err(_) if !watch.current() => {
                 return self
-                    .resolved_invitation(source, None)
+                    .resolved_invitation(source, None, Some(&watch))
                     .await
                     .map(Reply::Saved);
             }
@@ -70,7 +70,7 @@ impl Service {
             stop,
             watch.invalidated(),
             &mut observed,
-            self.resolved_invitation(source, Some((route, &request_id))),
+            self.resolved_invitation(source, Some((route, &request_id)), Some(&watch)),
         )
         .await?;
         Ok(match reply {
@@ -82,14 +82,23 @@ impl Service {
         &self,
         source: &SessionInvitationSource,
         sent: Option<(&rvoip_uctp::v2::reachability::RouteHandle, &str)>,
+        watch: Option<&connect_store::SessionInvitationWatch>,
     ) -> Result<Box<connect_store::SessionInvitationDecisionOutcome>> {
         use connect_store::SessionInvitationResolution;
-        let store = self.store.clone();
-        let original = source.clone();
-        let receipt =
+        let receipt = if let Some(committed) = watch
+            .and_then(|w| w.committed())
+            .or_else(|| source.committed())
+        {
+            Some(committed.clone())
+        } else {
+            // A cold replay or an unswitched writer has no live receipt.
+            // Never infer cancellation or permission from withdrawal alone.
+            let store = self.store.clone();
+            let original = source.clone();
             tokio::task::spawn_blocking(move || store.session_invitation_resolution(&original))
                 .await
-                .map_err(|_| Error::storage())??;
+                .map_err(|_| Error::storage())??
+        };
         let (cancelled, route, request_id) = match (receipt, sent) {
             (Some(SessionInvitationResolution::Decided(saved)), _) => return Ok(saved),
             (Some(SessionInvitationResolution::Cancelled(value)), Some((route, id))) => {

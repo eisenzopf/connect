@@ -123,7 +123,7 @@ pub struct SessionMembership {
     joining: Option<Joining>,
     end_issuer: Option<Box<(OriginalId, IdentityId)>>,
     ending: Option<Ending>,
-    /// Topology revision: advances on every accepted change.
+    /// Last roster decision, also available after releasing the route owner.
     revision: u64,
     presence: HashMap<ParticipantId, Presence>,
     by_identity: HashMap<IdentityId, ParticipantId>,
@@ -196,7 +196,7 @@ impl SessionMembership {
         } else {
             Phase::Invited
         };
-        if !session.claim_membership(self.conversation.as_str()) {
+        if !session.claim_membership(self.conversation.as_str(), self.revision) {
             return Err(Refusal::WrongScope);
         }
         self.routes = Arc::downgrade(&session.route_view());
@@ -260,7 +260,9 @@ impl SessionMembership {
     }
 
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.routes
+            .upgrade()
+            .map_or(self.revision, |owner| owner.revision())
     }
 
     pub fn presence(&self, participant: &ParticipantId) -> Option<&Presence> {

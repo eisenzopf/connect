@@ -61,6 +61,7 @@ impl Store {
         let (source,identity,epoch)=c.query_row("SELECT s.id,t.identity_id,t.membership_epoch FROM session_invitation_sources s JOIN session_invitation_targets t ON t.source_id=s.id WHERE s.owner_id=?1 AND s.operation_id=?2 AND t.participant_id=?3",params![caller,operation,participant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         Ok(SessionInvitationSource {
             owner,
+            registered: None,
             runtime: self.runtime_epoch.clone(),
             source,
             participant: participant.into(),

@@ -95,11 +95,30 @@ impl RouteTable {
 /// it for the life of a media binding; the owner swaps tables into it.
 #[derive(Debug, Default)]
 pub struct RouteView {
+    // One topology clock per incarnation. Only a turn holding the Session
+    // writes it. The membership reader already holds this view weakly.
+    topology: std::sync::atomic::AtomicU64,
     current: ArcSwap<RouteTable>,
     pending: ArcSwapOption<BTreeMap<CutAttempt, Arc<RouteTable>>>,
 }
 
 impl RouteView {
+    pub(crate) fn for_session() -> Self {
+        Self {
+            topology: 1.into(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.topology.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn set_revision(&self, revision: u64) {
+        self.topology
+            .store(revision, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn current(&self) -> Arc<RouteTable> {
         self.current.load_full()
     }

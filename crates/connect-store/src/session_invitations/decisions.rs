@@ -236,6 +236,10 @@ impl Store {
         }
         self.require_peer_source(&tx, peer, credential)?;
         tx.commit().map_err(|_| Error::storage())?;
+        if claim.source.owner.memberships.installed() {
+            self.authority_writer_boundary
+                .committed_invitation(publication::Publication::decision(outcome.clone()));
+        }
         Ok(outcome)
     }
 }
