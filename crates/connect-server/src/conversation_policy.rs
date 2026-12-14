@@ -15,16 +15,7 @@ impl Worker {
             "conversation-policy",
             stop.clone(),
             async move {
-                loop {
-                    tokio::select! {biased;_=cancelled.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
-                    let store = service.store.clone();
-                    let count =
-                        tokio::task::spawn_blocking(move || store.expire_idle_conversations(32))
-                            .await??;
-                    if count > 0 {
-                        service.notify_changed();
-                    }
-                }
+                service.run_idle_policy(cancelled).await?;
                 Ok(())
             },
         );

@@ -21,6 +21,7 @@ pub use participant_routes::SelectedEndpointBinding;
 mod audience;
 mod canonical_control;
 mod conversation_control;
+pub use conversation_control::IdleDecision;
 mod conversation_queries;
 mod conversations;
 mod cursor;

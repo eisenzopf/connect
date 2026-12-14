@@ -368,6 +368,12 @@ impl Drop for AuthorityTiming {
     }
 }
 impl AuthorityGuardSet {
+    pub(crate) fn conversation_ids(&self) -> impl Iterator<Item = &str> {
+        self.scopes
+            .keys()
+            .filter_map(|(kind, id)| (*kind == Kind::Conversation).then_some(id.as_str()))
+    }
+
     /// Metadata for a fresh admission, never a conversion of this proof.
     /// The caller must acquire the entire returned footprint independently.
     pub(crate) fn read_scopes(&self) -> Vec<AuthorityScope> {

@@ -252,3 +252,50 @@ fn conversation_list_time_participant_tenant_and_recipient_filters_are_current()
         "forbidden"
     );
 }
+
+#[test]
+fn keyed_idle_deadline_rehydrates_and_rechecks_current_activity_without_closing_other_conversations(
+) {
+    use crate::IdleDecision;
+    let f = Fixture::new(Limits::default());
+    let mut ephemeral = f.input();
+    ephemeral.policy = ConversationPolicy::Ephemeral;
+    ephemeral.idle_close_secs = Some(120);
+    let first = f.create("first", ephemeral.clone());
+    let second = f.create("second", ephemeral);
+    let persistent = f.create("persistent", f.input());
+    let deadlines = f.store.idle_deadlines_after(0).unwrap();
+    assert_eq!(deadlines.len(), 2);
+    assert_eq!(deadlines[0].1, first.id);
+    assert_eq!(deadlines[1].1, second.id);
+    assert!(f
+        .store
+        .idle_deadlines_after(deadlines[1].0)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        f.store.check_idle_conversation(&first.id).unwrap(),
+        IdleDecision::Later(deadlines[0].2)
+    );
+    assert_eq!(
+        f.store.check_idle_conversation(&persistent.id).unwrap(),
+        IdleDecision::Inactive
+    );
+    f.set_opened_at(&first.id, 1);
+    f.set_opened_at(&second.id, 1);
+    assert_eq!(
+        f.store.check_idle_conversation(&second.id).unwrap(),
+        IdleDecision::Closed
+    );
+    assert_eq!(
+        f.store.check_idle_conversation(&second.id).unwrap(),
+        IdleDecision::Inactive
+    );
+    let rows = f.store.idle_deadlines_after(0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, first.id);
+    assert_eq!(
+        f.store.check_idle_conversation(&first.id).unwrap(),
+        IdleDecision::Closed
+    );
+}

@@ -17,6 +17,7 @@ use std::sync::Arc;
 mod authenticated_operations;
 mod authentication;
 mod store_commits;
+mod idle_policy;
 mod back_reference;
 mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]

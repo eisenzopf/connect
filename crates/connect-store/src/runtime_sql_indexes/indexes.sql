@@ -23,3 +23,12 @@ CREATE INDEX IF NOT EXISTS pending_transition_recovery
 CREATE INDEX IF NOT EXISTS pending_record_finalization
     ON session_record_intents(session_id, uuid)
     WHERE state='pending';
+CREATE INDEX IF NOT EXISTS idle_conversation_start
+    ON conversations(conversation_k, id, opened_at, idle_close_secs)
+    WHERE policy='ephemeral' AND closed=0 AND idle_close_secs IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idle_open_voice
+    ON voice_calls(conversation_id)
+    WHERE state NOT IN ('ended','cancelled','failed','forbidden');
+CREATE INDEX IF NOT EXISTS idle_open_sip
+    ON sip_legs(conversation_id)
+    WHERE state NOT IN ('ended','cancelled','failed','forbidden');
