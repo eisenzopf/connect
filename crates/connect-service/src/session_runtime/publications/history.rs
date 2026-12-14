@@ -50,7 +50,7 @@ struct Receipt {
     webrtc_public_video_bridge: Option<Box<connect_protocol::webrtc_public_video_bridge::Snapshot>>,
 }
 
-fn decode(
+pub(super) fn decode(
     record: &durable::OperationRecord,
     record_id: &str,
     cid: &str,
