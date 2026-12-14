@@ -145,8 +145,13 @@ impl ReplacementPolicy {
 }
 #[async_trait]
 impl NativeLifecyclePolicy for ReplacementPolicy {
-    fn receiver_epochs_only(&self) -> bool {
-        self.state.phase.load(Ordering::Acquire) == PREPARATION
+    fn selection(&self) -> rvoip_uctp::v2::native_lifecycle::LifecycleSelection {
+        use rvoip_uctp::v2::native_lifecycle::LifecycleSelection;
+        match self.state.phase.load(Ordering::Acquire) {
+            ORDINARY => LifecycleSelection::Ordinary,
+            MOVING => LifecycleSelection::AllEpochs,
+            _ => LifecycleSelection::ReceiverEpochs,
+        }
     }
     async fn authorize(
         &self,
@@ -223,10 +228,14 @@ impl PreparedReplacementLifecycle {
         self.register()
     }
     pub(crate) fn begin_movement(&self) {
-        self.state
+        if self
+            .state
             .phase
             .compare_exchange(PREPARATION, MOVING, Ordering::AcqRel, Ordering::Acquire)
-            .ok();
+            .is_ok()
+        {
+            self.registration.policy_changed();
+        }
     }
     pub(crate) fn activate(&self, entry: Arc<Connection>) -> connect_protocol::Result<()> {
         if entry.origin.runtime_connection_id() != self.id.as_str() {
@@ -242,7 +251,9 @@ impl PreparedReplacementLifecycle {
                 .set(entry)
                 .map_err(|_| connect_protocol::Error::forbidden())?;
         }
-        self.state.phase.store(ORDINARY, Ordering::Release);
+        if self.state.phase.swap(ORDINARY, Ordering::AcqRel) != ORDINARY {
+            self.registration.policy_changed();
+        }
         self.register()
     }
 }
