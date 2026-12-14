@@ -1,10 +1,13 @@
 //! Classify on owner state before the Store's general Operation dispatch.
 //! Neither routing metadata nor a public record ID grants permission.
 use super::*;
+use crate::canonical_runtime::Runtime;
+use crate::canonical_transitions::{controller, CommandSource};
 use crate::session_runtime::{
     replace_submit::{Caller, Named},
     replace_wiring::ServiceReplacer,
 };
+use connect_protocol::transitions::TransitionIntent;
 use connect_protocol::{transitions::OperationAction, Error, Result};
 use connect_store::{RuntimeOperationGuard, RuntimeReplacement};
 
@@ -42,23 +45,50 @@ fn status(
 
 pub(super) fn admit(
     store: &Store,
-    replacer: Option<&ServiceReplacer>,
+    runtime: Option<&Runtime>,
     request: &PeerAuthorityRequest,
     credentials: &[ValidatedBearer],
     wait: &AuthorityWait,
-) -> Result<PeerAuthorityGuard> {
+) -> Result<(PeerAuthorityGuard, Option<Box<CommandSource>>)> {
+    let replacer = runtime.and_then(|r| r.replacer.get()).map(Arc::as_ref);
+    let binding = || {
+        let credential = credentials.last().ok_or_else(Error::forbidden)?;
+        let id = credential
+            .token_id
+            .as_deref()
+            .ok_or_else(Error::forbidden)?;
+        let meta = store.runtime_credential_metadata(id, wait)?;
+        StoreCredentialBinding::from_metadata(&meta, credential)
+    };
     let source = match (&request.command, replacer) {
         (PeerCommand::Operation(claim), Some(replacer))
             if !matches!(claim.action, OperationAction::Reconcile { .. }) =>
         {
-            let credential = credentials.last().ok_or_else(Error::forbidden)?;
-            let id = credential
-                .token_id
-                .as_deref()
-                .ok_or_else(Error::forbidden)?;
-            let meta = store.runtime_credential_metadata(id, wait)?;
-            let binding = StoreCredentialBinding::from_metadata(&meta, credential)?;
-            status(replacer, &binding, claim)?
+            status(replacer, &binding()?, claim)?
+        }
+        (PeerCommand::Transition(command), Some(replacer))
+            if matches!(command.intent, TransitionIntent::Replace { .. }) =>
+        {
+            let binding = binding()?;
+            let caller = Caller::of(binding.credential_id(), &binding);
+            caller.require_current_replace()?;
+            let key = caller.key(&command.operation_id)?;
+            if let Some(replay) = replacer.command_replay(&key, command)? {
+                let guard = store.admit_runtime_replay_peer(request, wait, &replay.scope)?;
+                return Ok((guard, Some(Box::new(CommandSource::Replay(replay)))));
+            }
+            let admission = crate::session_runtime::replace_submit::admission(
+                replacer.owner(),
+                &caller,
+                command,
+            )?;
+            if let Some(pair) = controller(runtime.ok_or_else(Error::forbidden)?, &admission)? {
+                let guard = store.admit_runtime_controller_peer(request, wait, &pair)?;
+                return Ok((guard, Some(Box::new(CommandSource::Controller(pair)))));
+            }
+            // Existing-candidate and non-native controls retain their own
+            // resource checks. A failed native grant never falls back here.
+            None
         }
         (PeerCommand::NativeConnectionOffer(intent), replacer)
             if intent.offer.get("replacement_preparation").is_some() =>
@@ -74,10 +104,11 @@ pub(super) fn admit(
         }
         _ => None,
     };
-    match source {
-        Some(original) => store.admit_runtime_peer(request, wait, &original),
-        None => store.admit_peer_authority(request, wait),
-    }
+    let proof = match source {
+        Some(original) => store.admit_runtime_peer(request, wait, &original)?,
+        None => store.admit_peer_authority(request, wait)?,
+    };
+    Ok((proof, None))
 }
 
 impl crate::canonical_runtime::Runtime {

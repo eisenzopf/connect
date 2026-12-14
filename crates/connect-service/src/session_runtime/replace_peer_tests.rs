@@ -70,3 +70,166 @@ async fn missing_authority_on_known_replacement_is_not_a_legacy_fallback() {
     assert!(matches!(r.replacer.operation_resources(&key),Err(e) if e.code=="forbidden"));
     r.stop.cancel();
 }
+
+fn with_command(
+    operation: &str,
+) -> (
+    ReplaceSubmit,
+    connect_protocol::transitions::TransitionCommand,
+) {
+    use crate::session_runtime::replace_submit::{digest, Named};
+    let mut command = connect_protocol::transitions::TransitionCommand {
+        operation_id: operation.into(),
+        conversation_id: "cnv".into(),
+        session_id: "ses".into(),
+        connection_id: Some("conn-laptop".into()),
+        expected_revision: 1,
+        intent: connect_protocol::transitions::TransitionIntent::Replace {
+            retained_connid: "conn-bob".into(),
+            endpoint_id: Some("end-phone".into()),
+            candidate_connid: None,
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    command.normalize().unwrap();
+    let mut request = scoped(operation);
+    request.digest = digest(&command).unwrap();
+    request.named = Named::of(&command);
+    request.authority = Some(ReplacementAuthority {
+        actor_participant_id: "alice".into(),
+        actor_epoch: 1,
+        initiator_identity: "idn-alice".into(),
+        retained_identity: "idn-bob".into(),
+        source_connection_id: "conn-laptop".into(),
+        retained_connection_id: "conn-bob".into(),
+        candidate_connection_id: None,
+    });
+    (request, command)
+}
+
+#[tokio::test]
+async fn command_replay_after_publication_and_eviction_returns_the_same_record_without_a_second_cut(
+) {
+    use connect_protocol::transitions::OperationState;
+    let r = rig();
+    let (request, command) = with_command("replay");
+    let key = request.key.clone();
+    let replay = || r.replacer.command_replay(&key, &command).unwrap();
+    assert!(replay().is_none());
+    r.replacer.submit(r.slot, &grant(), request).unwrap();
+    prepared(&r, "replay").await;
+    let live = replay().unwrap();
+    let id = live.scope.record.clone();
+    let read = |replay| {
+        r.replacer
+            .replay_record(replay, &key, &command, &id)
+            .unwrap()
+    };
+    assert_eq!(read(&live).state, OperationState::Preparing);
+    let plan = ready_and_cut(&r, "replay").await;
+    assert_eq!(read(&live).state, OperationState::Committing);
+    publish_observation(&r, &plan.attempt);
+    eventually("published", || finished(&r, "replay").is_some()).await;
+    let complete = read(&live);
+    assert_eq!(complete.state, OperationState::Completed);
+    assert_eq!(complete.result, Some(serde_json::json!({"generation":2})));
+    let writes = r.sink.writes();
+    assert_eq!(writes.accepts, 1);
+    assert_eq!(writes.externals, 1);
+    assert_eq!(writes.finishes, 1);
+    assert!(r.replacer.owner().attached("conn-laptop").is_none());
+    r.replacer.forget(&o("replay"));
+    assert!(r.replacer.find(&key).is_none());
+    let cold = replay().unwrap();
+    assert_eq!(read(&cold), complete);
+    assert!(r
+        .replacer
+        .replay_record(&cold, &key, &command, "forged")
+        .is_err());
+    let mut changed = command.clone();
+    changed.expected_revision += 1;
+    assert_eq!(
+        r.replacer
+            .replay_record(&cold, &key, &changed, &id)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    let mut other = key.clone();
+    other.keys.tenant += 1;
+    assert!(r
+        .replacer
+        .command_replay(&other, &command)
+        .unwrap()
+        .is_none());
+    assert!(r
+        .replacer
+        .replay_record(&cold, &other, &command, &id)
+        .is_err());
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+    assert_eq!(r.sink.writes(), writes);
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn cold_unknown_is_never_dispatched_and_interrupted_needs_the_active_original_epoch() {
+    use connect_protocol::transitions::OperationState;
+    for outcome in [Finish::Unknown, Finish::Interrupted] {
+        let r = rig();
+        let (request, command) = with_command("recovered");
+        let key = &request.key;
+        let record = AcceptRecord {
+            key: key.clone(),
+            command_type: "connection.replace",
+            digest: request.digest,
+            conversation: request.conversation,
+            conversation_k: request.conversation_k,
+            session: request.session,
+            connection: command.connection_id.clone(),
+            expected_revision: Some(command.expected_revision),
+            authority: request.authority,
+            terminal_reserve: 2,
+            expires_at: Some(i64::MAX),
+        };
+        let Accept::New(handle) = r.sink.accept(&record).unwrap() else {
+            panic!("new operation")
+        };
+        r.sink.finish(&handle, &outcome, &[]).unwrap();
+        let writes = r.sink.writes();
+        let replay = || r.replacer.command_replay(key, &command).unwrap();
+        let cold = replay().unwrap();
+        let result = r
+            .replacer
+            .replay_record(&cold, key, &command, &handle.record_id)
+            .unwrap();
+        assert_eq!(
+            result.state,
+            if outcome == Finish::Unknown {
+                OperationState::Unknown
+            } else {
+                OperationState::Failed
+            }
+        );
+        let owner = r.replacer.owner();
+        owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+        assert!(owner.project_origin(&c("laptop"), r.slot, "cnv", 7, "idn-alice", 1));
+        assert_eq!(replay().is_none(), outcome == Finish::Interrupted);
+        let mut changed = command.clone();
+        changed.expected_revision += 1;
+        let changed_scope = r.replacer.command_replay(key, &changed).unwrap().unwrap();
+        assert_eq!(
+            r.replacer
+                .replay_record(&changed_scope, key, &changed, &handle.record_id)
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+        assert!(r.media.cuts.lock().unwrap().is_empty());
+        assert_eq!(r.sink.writes(), writes);
+        r.stop.cancel();
+    }
+}
+
+#[path = "replace_command_wire_tests.rs"]
+mod wire;

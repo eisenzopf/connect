@@ -1,7 +1,9 @@
 //! Signed transition commands enter the durable ledger, never stock core state.
 use crate::{Service, StoreInvocationAuthority};
+mod replacement;
 use connect_protocol::transitions::OperationState;
 use connect_protocol::{transitions::*, Error, Result};
+pub(crate) use replacement::{controller, CommandSource};
 use rvoip_uctp::v2::{payloads::*, Envelope, Payload, Scope};
 
 pub(crate) fn command(e: &Envelope) -> Result<Option<TransitionCommand>> {
@@ -100,16 +102,15 @@ impl Service {
         command: TransitionCommand,
         authority: Option<StoreInvocationAuthority>,
         caller: Option<crate::session_runtime::replace_submit::Caller>,
+        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
     ) -> Result<OperationRecord> {
-        // connection.replace runs on the Session runtime and connect-durable
-        // only; the Store path is not entered for it.
+        // The Session owner and connect-durable decide replacement. Store
+        // checks current grants but never applies the old transition here.
         if matches!(command.intent, TransitionIntent::Replace { .. }) {
             let caller = caller.ok_or_else(Error::forbidden)?;
-            let result = self.submit_replace(&caller, &command).await;
-            if result.is_ok() {
-                self.notify_changed();
-            }
-            return result;
+            return self
+                .submit_replace(&caller, &command, authority.as_ref(), http_guard)
+                .await;
         }
         #[cfg(feature = "test-support")]
         if crate::canonical_handoff::session_observe(&command) {
@@ -213,14 +214,20 @@ impl Service {
         &self,
         caller: &crate::session_runtime::replace_submit::Caller,
         command: &TransitionCommand,
+        authority: Option<&StoreInvocationAuthority>,
+        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
     ) -> Result<OperationRecord> {
         use crate::session_runtime::replace_submit as submit;
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
         let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
+        let peer = replacement::signed(authority, caller, command)?;
+        if let Some(record) =
+            replacement::replay(runtime, &replacer, peer, caller, command, http_guard).await?
+        {
+            return Ok(record);
+        }
         let mut admission = submit::admission(replacer.owner(), caller, command)?;
-        let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
-        let controller = binding.runtime_controller_witness(runtime.media.store.clone()).await?;
-        crate::canonical_media::owner_move::NativeMove::capture(runtime, binding, controller, &mut admission)?;
+        let guard = replacement::capture(runtime, peer, caller, command, &mut admission).await?;
         let original = admission
             .submit
             .key
@@ -243,6 +250,8 @@ impl Service {
             crate::session_runtime::replace::ReplaceStatus::Finished(_) => status,
             _ => replacer.status(slot, &original),
         };
+        guard.check(peer)?;
+        self.notify_changed();
         Ok(submit::live_record(
             &command.operation_id,
             &submit::Named::of(command),

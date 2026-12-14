@@ -1,0 +1,224 @@
+//! Command admission and replay. The signed path retains its classification
+//! with the exact new grant. HTTP holds the corresponding operation guard
+//! through dispatch and response. Neither path rebinds an old media source.
+use super::*;
+use crate::canonical_runtime::Runtime;
+use crate::peer_authority::Grant;
+use crate::session_runtime::{
+    replace::peer::CommandReplay,
+    replace_submit::{Admission, Caller},
+    replace_wiring::ServiceReplacer,
+};
+use connect_protocol::provisioning::EndpointTransport;
+use connect_store::{
+    AuthorityWait, RuntimeController, RuntimeControllerMembership, RuntimeCredentialWitness,
+    RuntimeOperationGuard, VerifiedEndpoint,
+};
+use rvoip_core::ids::ConnectionId;
+use std::sync::Arc;
+
+pub(crate) enum CommandSource {
+    Replay(CommandReplay),
+    Controller(RuntimeController),
+}
+
+/// Only this transport family has a managed native pair. Both projected
+/// public IDs and actual Core incumbents are checked again during capture.
+pub(crate) fn controller(
+    runtime: &Runtime,
+    admission: &Admission,
+) -> Result<Option<RuntimeController>> {
+    let submit = &admission.submit;
+    let request = submit.scope.request.as_ref().ok_or_else(Error::forbidden)?;
+    let TransitionIntent::Replace {
+        endpoint_id: Some(id),
+        ..
+    } = &request.intent
+    else {
+        return Ok(None);
+    };
+    let target = runtime
+        .endpoints
+        .verified(id)
+        .ok_or_else(Error::forbidden)?;
+    if !matches!(
+        target.transport,
+        EndpointTransport::Quic | EndpointTransport::Webtransport | EndpointTransport::Webrtc
+    ) {
+        return Ok(None);
+    }
+    let origin = |id: &connect_session_runtime::ConnectionId| {
+        let entry = runtime
+            .media
+            .entry(&ConnectionId::from_string(id.as_str()))
+            .map_err(|_| Error::forbidden())?;
+        (entry.origin.runtime_connection_id() == id.as_str())
+            .then(|| entry.origin.clone())
+            .ok_or_else(Error::forbidden)
+    };
+    let scope = submit.authority.as_ref().ok_or_else(Error::forbidden)?;
+    let pair = RuntimeController {
+        source: origin(&submit.old)?,
+        retained: origin(
+            submit
+                .scope
+                .retained
+                .as_ref()
+                .ok_or_else(Error::forbidden)?,
+        )?,
+        target,
+        tenant: submit.key.tenant.clone(),
+        durable_keys: (submit.key.keys.tenant, submit.key.keys.principal),
+        initiator: scope.initiator_identity.clone(),
+        retained_owner: scope.retained_identity.clone(),
+    };
+    if pair.source.participant_id() != scope.actor_participant_id
+        || pair.source.membership_epoch() != scope.actor_epoch
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(pair))
+}
+
+pub(super) fn signed<'a>(
+    authority: Option<&'a StoreInvocationAuthority>,
+    caller: &Caller,
+    command: &TransitionCommand,
+) -> Result<Option<&'a Grant>> {
+    caller.require_current_replace()?;
+    let Some(authority) = authority else {
+        return Ok(None);
+    };
+    let grant = authority
+        .guard::<Arc<Grant>>()
+        .ok_or_else(Error::forbidden)?;
+    let record = grant.proof.controller_record(&caller.credential, command)?;
+    let expected = match grant.replacement.as_deref() {
+        Some(CommandSource::Replay(replay)) => Some(replay.scope.record.as_str()),
+        _ => None,
+    };
+    if record != expected {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(grant))
+}
+
+pub(super) async fn replay(
+    runtime: &Runtime,
+    replacer: &Arc<ServiceReplacer>,
+    peer: Option<&Grant>,
+    caller: &Caller,
+    command: &TransitionCommand,
+    http_guard: &mut Option<RuntimeOperationGuard>,
+) -> Result<Option<OperationRecord>> {
+    let key = caller.key(&command.operation_id)?;
+    if let Some(grant) = peer {
+        let Some(CommandSource::Replay(replay)) = grant.replacement.as_deref() else {
+            return Ok(None);
+        };
+        let permitted = grant
+            .proof
+            .replacement_record()
+            .ok_or_else(Error::forbidden)?;
+        let record = replacer.replay_record(replay, &key, command, permitted)?;
+        grant.proof.controller_record(&caller.credential, command)?;
+        return Ok(Some(record));
+    }
+    let credential = caller.credential.clone();
+    let until = caller.expires_at.ok_or_else(Error::forbidden)?;
+    let store = runtime.media.store.clone();
+    let replacer = replacer.clone();
+    let command = command.clone();
+    let wait = AuthorityWait::new(std::time::Duration::from_secs(2));
+    let _cancel = wait.cancel_on_drop();
+    let replay = tokio::task::spawn_blocking(move || {
+        let Some(replay) = replacer.command_replay(&key, &command)? else {
+            return Ok::<_, Error>(None);
+        };
+        let guard =
+            store.admit_runtime_replay(&credential, until, &command, &replay.scope, &wait)?;
+        let record = replacer.replay_record(&replay, &key, &command, guard.replacement_record())?;
+        Ok(Some((record, guard)))
+    })
+    .await
+    .map_err(|_| Error::storage())??;
+    let Some((record, guard)) = replay else {
+        return Ok(None);
+    };
+    if !guard.current() {
+        return Err(Error::forbidden());
+    }
+    *http_guard = Some(guard);
+    Ok(Some(record))
+}
+
+pub(super) struct AdmissionGuard {
+    credential: RuntimeCredentialWitness,
+    native: Option<(RuntimeControllerMembership, Arc<VerifiedEndpoint>)>,
+}
+
+impl AdmissionGuard {
+    pub(super) fn check(&self, peer: Option<&Grant>) -> Result<()> {
+        if !self.credential.current()
+            || peer.is_some_and(|g| !g.proof.current())
+            || self
+                .native
+                .as_ref()
+                .is_some_and(|(session, endpoint)| !session.current() || endpoint.withdrawn())
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn capture(
+    runtime: &Arc<Runtime>,
+    peer: Option<&Grant>,
+    caller: &Caller,
+    command: &TransitionCommand,
+    admission: &mut Admission,
+) -> Result<AdmissionGuard> {
+    let binding = caller.binding.as_ref().ok_or_else(Error::forbidden)?;
+    let store = &runtime.media.store;
+    let credential = binding.runtime_controller_witness(store.clone()).await?;
+    let pair = if let Some(grant) = peer {
+        match grant.replacement.as_deref() {
+            Some(CommandSource::Controller(pair)) => Some(pair),
+            None => None,
+            Some(CommandSource::Replay(_)) => return Err(Error::forbidden()),
+        }
+    } else {
+        None
+    };
+    let http = if peer.is_none() {
+        controller(runtime, admission)?
+    } else {
+        None
+    };
+    let pair = pair.or(http.as_ref());
+    let native = pair
+        .map(|p| {
+            store
+                .runtime_controller_membership(&binding.actor, command, p)
+                .map(|generation| (generation, p.target.clone()))
+        })
+        .transpose()?;
+    crate::canonical_media::owner_move::NativeMove::capture(
+        runtime,
+        binding,
+        credential.clone(),
+        admission,
+    )?;
+    match (pair, admission.submit.scope.native.as_ref()) {
+        (Some(pair), Some(plan))
+            if Arc::ptr_eq(&pair.source, &plan.source.origin)
+                && Arc::ptr_eq(&pair.retained, &plan.retained.origin)
+                && Arc::ptr_eq(&pair.target, &plan.endpoint) => {}
+        (None, None) => {}
+        _ => return Err(Error::forbidden()),
+    }
+    let guard = AdmissionGuard { credential, native };
+    guard.check(peer)?;
+    Ok(guard)
+}
