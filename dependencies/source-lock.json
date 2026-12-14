@@ -4088,6 +4088,12 @@
       "path": "patches/rvoip/connect-uctp-subscriber-stream-retirement.patch",
       "sha256": "101cb5a554440375ef63d4054c9d3af219b48505eda1e2f49a7688b26cf25e59",
       "source": "Retire only the exact QUIC or WebTransport subscriber binding and stream, joining its pump on the owning peer. Preserve unsubscribe acknowledgements, borrowed streams and same-ID replacements."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-uctp-datagram-retirement.patch",
+      "sha256": "de493a38cf1ad81b4153c985de4f227c3b1e434af85c235c333d7b24b0eabd91",
+      "source": "Fence the final local QUIC and WebTransport handoff for retired streams, including queued VP8 fragments. Keep admitted sends owned by the peer pump."
     }
   ]
 }
