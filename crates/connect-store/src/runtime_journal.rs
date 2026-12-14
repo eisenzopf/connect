@@ -103,12 +103,12 @@ pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]
     append_new(c, &rows)
 }
 
-/// The conversation's integer key: its rowid in this Store, stable for the
-/// life of the row (the Store never VACUUMs). The Session owner reads it
+/// The conversation's declared primary key survives compaction and cannot
+/// be reused when a conversation is deleted. The Session owner reads it
 /// once, when the Session opens (boundary entry 3's transition), and a
 /// runtime operation's durable record carries it.
 pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
-    c.prepare_cached("SELECT rowid FROM conversations WHERE id=?1")
+    c.prepare_cached("SELECT conversation_k FROM conversations WHERE id=?1")
         .and_then(|mut s| {
             rusqlite::OptionalExtension::optional(s.query_row([conversation_id], |r| r.get(0)))
         })
@@ -118,7 +118,7 @@ pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Opti
 /// The conversation ID a key names (start-up close-outs, which journal from
 /// the durable row alone).
 pub fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
-    c.prepare_cached("SELECT id FROM conversations WHERE rowid=?1")
+    c.prepare_cached("SELECT id FROM conversations WHERE conversation_k=?1")
         .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
         .map_err(|_| Error::storage())
 }
@@ -327,10 +327,17 @@ mod tests {
         assert_eq!(store.append_runtime_journal(&entries).unwrap(), 0);
         let events = operation_events(&store, &key, &cid, &before);
         assert_eq!(events.len(), 1, "{events:?}");
-        let text = events[0].to_string();
-        for expected in ["replace-1", "\"7\"", "completed"] {
-            assert!(text.contains(expected), "{expected} missing from {text}");
-        }
+        assert_eq!(events[0]["event_id"], "rt-7-1-0");
+        assert_eq!(events[0]["operation_id"], "replace-1");
+        assert_eq!(events[0]["conversation_id"], cid);
+        assert_eq!(events[0]["revision"], 3);
+        assert_eq!(
+            events[0]["data"],
+            serde_json::json!({
+                "kind": "operation",
+                "data": {"operation_id": "replace-1", "record_id": "7", "state": "completed"}
+            })
+        );
     }
 
     /// Replace ruling 3: an entry is read only by its append-time audience.
@@ -399,7 +406,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(read.is_err(), "a revoked credential reads nothing");
+        assert_eq!(read.unwrap_err().code, Error::unauthorized().code);
         // The owner's membership epoch moves on (a removal and re-add).
         {
             let scopes = vec![
@@ -430,17 +437,15 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .map(|page| {
-                page.events
-                    .iter()
-                    .filter(|e| e.kind == "operation_updated")
-                    .count()
-            })
-            // The cursor of the old membership is refused outright; the
-            // projection's epoch check is the second guard for any read that
-            // reaches the row.
-            .unwrap_or(0);
-        assert_eq!(seen, 0, "the old membership's entry stays hidden");
+            .unwrap_err();
+        assert_eq!(seen.code, "forbidden", "old membership cursor refused");
+        let next = cursor(&store, &key, &cid);
+        store
+            .append_runtime_journal(&[entry("rt-rv-1", &owner, &cid)])
+            .unwrap();
+        let events = operation_events(&store, &key, &cid, &next);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event_id"], "rt-rv-1");
     }
 
     #[test]
@@ -548,5 +553,36 @@ mod tests {
         );
         assert_eq!(store.conversation_key("cnv_missing").unwrap(), None);
         assert_eq!(conversation_id_in(&c, key + 1000).unwrap(), None);
+    }
+
+    #[test]
+    fn a_journal_address_survives_vacuum_and_is_never_reassigned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("compact.sqlite");
+        let c = Connection::open(&path).unwrap();
+        // Isolate the actual conversation table definition so the fixture
+        // can delete rows above and below a live reference.
+        c.execute_batch(include_str!("../migrations/002_conversations.sql"))
+            .unwrap();
+        c.execute_batch("INSERT INTO conversations(id) VALUES('before'),('keep'),('after');")
+            .unwrap();
+        let keep = conversation_key_in(&c, "keep").unwrap().unwrap();
+        let deleted = conversation_key_in(&c, "after").unwrap().unwrap();
+        c.execute_batch("DELETE FROM conversations WHERE id IN ('before','after'); VACUUM;")
+            .unwrap();
+        drop(c);
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("INSERT INTO conversations(id) VALUES('next'),('last');")
+            .unwrap();
+        assert_eq!(
+            conversation_id_in(&c, keep).unwrap().as_deref(),
+            Some("keep")
+        );
+        assert_eq!(
+            conversation_id_in(&c, deleted).unwrap(),
+            None,
+            "a stale operation cannot be delivered to another conversation"
+        );
+        assert!(conversation_key_in(&c, "next").unwrap().unwrap() > deleted);
     }
 }
