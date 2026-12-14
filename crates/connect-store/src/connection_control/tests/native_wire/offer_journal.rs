@@ -334,7 +334,10 @@ fn preparation_while_locked(
     let _held = f.store.connection().unwrap();
     let actor = &proof.metadata.actor;
     let tenant = &proof.metadata.tenant_id;
-    let prepare = |actor, tenant: &str, intent, epoch| {
+    let prepare = |actor: &crate::Actor,
+                   tenant: &str,
+                   intent: &connect_protocol::connection_control::OfferIntent,
+                   epoch| {
         owner
             .memberships
             .prepare_offer(actor, tenant, intent, pid, epoch)
@@ -392,7 +395,7 @@ fn leave_withdraws_the_prepared_generation_and_blocks_new_offers() {
         panic!()
     };
     let original = preparation_while_locked(&f, &proof, intent);
-    let metadata = proof.metadata.clone();
+    let metadata = f.store.credential_metadata(&f.keys[1]).unwrap();
     let member = &original.session.actor;
     drop(proof);
     f.store
