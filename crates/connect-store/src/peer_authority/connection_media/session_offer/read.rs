@@ -3,12 +3,43 @@
 use super::*;
 
 #[derive(Clone, Default)]
-pub struct SessionLifetime(pub(super) Option<Weak<Active>>);
+pub struct SessionLifetime(
+    pub(super) Option<Weak<Active>>,
+    pub(super) Option<crate::runtime_membership::Generation>,
+);
+
+impl PartialEq for SessionLifetime {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) if a.ptr_eq(b) => match (&self.1, &other.1) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same(b),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 impl SessionLifetime {
     pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|signal| signal.upgrade().is_some_and(|active| active.current()))
+        self.0.as_ref().is_none_or(|weak| {
+            weak.upgrade().is_some_and(|active| {
+                active.current()
+                    && self
+                        .1
+                        .as_ref()
+                        .is_none_or(|role| role.current() && active.presence.active())
+            })
+        })
+    }
+    pub(in crate::peer_authority::connection_media) fn terminal(&self) -> bool {
+        self.1.as_ref().is_some_and(|role| !role.current())
+            || self
+                .0
+                .as_ref()
+                .is_some_and(|weak| weak.upgrade().is_none_or(|active| !active.current()))
     }
 }
 

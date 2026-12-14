@@ -42,6 +42,7 @@ pub(crate) struct NativeMember {
     pub subjects: Vec<String>,
     pub memberships: Arc<[(String, u64)]>,
     pub generation: Generation,
+    pub presence: Arc<Presence>,
     pub reconnect_deadline: Option<i64>,
 }
 
@@ -132,6 +133,7 @@ impl Index {
                     conversation_revision: view.conversation_revision,
                     present: true,
                 },
+                presence: member.presence(session, &presence_role),
                 presence_role,
                 accepted,
                 subjects,

@@ -393,3 +393,5 @@ fn a_membership_change_or_retired_attachment_refuses_the_late_activation() {
         assert_eq!(s.release_offer(&accepted), Observed::Stale);
     }
 }
+
+mod replacement;

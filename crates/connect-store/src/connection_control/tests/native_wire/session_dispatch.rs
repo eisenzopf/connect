@@ -188,7 +188,37 @@ async fn exercise(changed: bool, activate: bool) {
         assert_eq!(*route.admit().unwrap(), 1);
         let current = f.store.try_native_media_read(origin, None).unwrap();
         assert_eq!(current.target().connection.state, "ready");
+        let revision = current.target().session.session.topology_revision;
+        drop(current);
+        drop(_held);
+        role(&f, revision, "observer");
+        assert!(lease.current());
+        assert!(!packet.current());
+        assert!(route.is_terminal());
+        assert!(route.admit().is_err());
+        let observer = f
+            .store
+            .try_install_native_established_media(origin, None, |facts| {
+                Ok(facts.target().presence_role.clone())
+            })
+            .unwrap();
+        assert_eq!(observer.selected_binding().unwrap(), "observer");
+        assert!(observer.admit().is_err());
+        assert!(!observer.packet_epoch().current());
+        role(&f, revision + 1, "speaker");
+        assert!(lease.current());
+        assert!(!packet.current());
+        assert!(observer.is_terminal());
+        let speaker = f
+            .store
+            .try_install_native_established_media(origin, None, |_| Ok(()))
+            .unwrap();
+        let current = f.store.try_native_media_read(origin, None).unwrap();
+        assert!(speaker.admit().is_ok());
+        let latest = speaker.packet_epoch();
+        assert!(latest.current());
         lease.retire();
+        assert!(!latest.current());
         assert!(!packet.current());
         assert!(route.is_terminal());
         assert!(!current.current());
@@ -218,4 +248,29 @@ async fn changed_audience_digest_cannot_dispatch_the_signed_offer() {
 #[tokio::test]
 async fn activation_and_established_packet_epoch_follow_the_exact_session_attempt() {
     exercise(false, true).await
+}
+
+fn role(f: &Fixture, revision: u64, role: &str) {
+    use connect_protocol::{
+        session_control::{Action, Request},
+        Operation,
+    };
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: format!("set-{role}"),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: f.pids[1].clone(),
+                        role: role.into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
 }

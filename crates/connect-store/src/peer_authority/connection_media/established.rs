@@ -64,17 +64,18 @@ impl<T> NativeEstablishedMedia<T> {
     }
     /// Distinguish definitive stop from an exact write awaiting reconciliation.
     pub fn is_terminal(&self) -> bool {
-        !self.seal.session_current() || self.route.epoch.is_terminal()
+        self.seal.session_terminal() || self.route.epoch.is_terminal()
     }
     pub fn packet_epoch(&self) -> NativeMediaSnapshotEpoch {
         NativeMediaSnapshotEpoch {
             route: self.route.epoch.clone(),
             sessions: [
-                self.seal.target.session_lifetime(),
+                self.seal.captured.target.session.clone(),
                 self.seal
+                    .captured
                     .source
                     .as_ref()
-                    .map(NativeMediaOrigin::session_lifetime)
+                    .map(|rights| rights.session.clone())
                     .unwrap_or_default(),
             ],
             source: None,
@@ -150,6 +151,7 @@ fn normalize_codec(codec: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 struct Rights {
+    session: SessionLifetime,
     role: String,
     endpoint_transport: EndpointTransport,
     endpoint_address: String,
@@ -158,7 +160,8 @@ struct Rights {
 }
 impl Rights {
     fn covered_by(&self, current: &Self) -> bool {
-        self.role == current.role
+        self.session == current.session
+            && self.role == current.role
             && self.endpoint_transport == current.endpoint_transport
             && self.endpoint_address == current.endpoint_address
             && self.media_formats.is_subset(&current.media_formats)
@@ -180,6 +183,7 @@ impl Rights {
             return Err(Error::forbidden());
         }
         Ok(Self {
+            session: view.session_lifetime.clone(),
             role: view.presence_role.clone(),
             endpoint_transport: view.endpoint_transport.clone(),
             endpoint_address: view.endpoint_address.clone(),

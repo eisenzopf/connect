@@ -16,6 +16,9 @@ struct State {
 pub(crate) struct Generation(Arc<State>);
 
 impl Generation {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub(crate) fn current(&self) -> bool {
         !self.0.withdrawn.load(Ordering::Acquire)
     }

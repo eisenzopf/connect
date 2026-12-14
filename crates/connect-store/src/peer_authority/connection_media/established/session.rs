@@ -4,11 +4,21 @@ use super::*;
 
 impl Seal {
     pub(super) fn session_current(&self) -> bool {
-        self.target.session_offer_current()
+        self.captured.target.session.current()
             && self
+                .captured
                 .source
                 .as_ref()
-                .is_none_or(NativeMediaOrigin::session_offer_current)
+                .is_none_or(|source| source.session.current())
+    }
+
+    pub(super) fn session_terminal(&self) -> bool {
+        self.captured.target.session.terminal()
+            || self
+                .captured
+                .source
+                .as_ref()
+                .is_some_and(|source| source.session.terminal())
     }
 
     pub(super) fn session_pair(

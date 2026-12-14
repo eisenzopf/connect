@@ -42,6 +42,7 @@ impl Issuer {
 }
 
 pub(crate) struct Plan {
+    pub(in crate::peer_authority) presence: Arc<crate::runtime_membership::Presence>,
     pub(in crate::peer_authority) endpoint: Arc<VerifiedEndpoint>,
     pub(in crate::peer_authority) credentials: RuntimeCredentialWitness,
     pub(in crate::peer_authority) generation: crate::runtime_membership::Generation,
@@ -184,6 +185,7 @@ impl Store {
                 endpoint,
                 credentials,
                 generation: member.generation,
+                presence: member.presence,
                 memberships: member.memberships,
                 reconnect_deadline: member.reconnect_deadline,
                 public_key: issuer.public_key.clone(),

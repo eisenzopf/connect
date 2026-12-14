@@ -40,10 +40,8 @@ impl Directory {
         self.sessions.insert(session.id.clone(), session);
         Ok(())
     }
-    fn remove(&mut self, id: &str, pending: &mut Withdrawals) {
-        let Some(previous) = self.sessions.remove(id) else {
-            return;
-        };
+    fn remove(&mut self, id: &str, pending: &mut Withdrawals) -> Option<Session> {
+        let previous = self.sessions.remove(id)?;
         pending.invalidate(&previous.generation);
         for key in previous.dependencies() {
             if let Some(sessions) = self.dependents.get_mut(&key) {
@@ -53,6 +51,7 @@ impl Directory {
                 }
             }
         }
+        Some(previous)
     }
 }
 
@@ -85,6 +84,7 @@ impl Index {
                 return Err(load::capacity());
             }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
+                current.suspend_presence();
                 retired.invalidate(&current.generation);
             }
             let ticket = Arc::new(());
@@ -116,7 +116,7 @@ impl Index {
             {
                 continue;
             }
-            entries.remove(&id, &mut retired);
+            let previous = entries.remove(&id, &mut retired);
             entries.suspended.remove(&id);
             // Missing active entries fail closed. A failed read can never
             // install a partial audience or retain the prior generation.
@@ -124,6 +124,9 @@ impl Index {
                 Some(session) => entries.install(session, limits),
                 None => Ok(()),
             });
+            if let Some(prior) = previous {
+                prior.transfer_presence(entries.sessions.get(id.as_str()), &mut retired);
+            }
             if installed.is_err() {
                 tracing::error!("Session membership refresh failed, authority withdrawn");
             }

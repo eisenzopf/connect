@@ -12,6 +12,9 @@ pub(crate) struct SessionProjection {
     closed: bool,
 }
 impl SessionProjection {
+    pub(crate) fn is_open(&self) -> bool {
+        !self.closed
+    }
     pub(crate) fn open(self) -> Result<Self> {
         if self.closed {
             Err(Error::forbidden())

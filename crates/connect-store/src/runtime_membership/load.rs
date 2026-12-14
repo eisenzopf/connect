@@ -40,7 +40,7 @@ pub(super) fn capacity() -> Error {
 fn header(row: &Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get::<_, String>(0)?.into(),
-        view: Box::new(projected::decode(row)?),
+        view: Arc::new(projected::decode(row)?),
         tenant: row.get(17)?,
         source: row.get(18)?,
         reconnect_deadline: row.get(27)?,
@@ -58,6 +58,7 @@ fn member(session: &mut Session, row: &Row<'_>) -> rusqlite::Result<()> {
         return Ok(());
     };
     let member = Member {
+        presence: OnceLock::new(),
         identity: identity.clone(),
         epoch: row.get(21)?,
         active: row.get::<_, Option<bool>>(22)?.unwrap_or(false),
