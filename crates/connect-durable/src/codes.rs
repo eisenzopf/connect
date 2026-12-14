@@ -252,6 +252,12 @@ codes! {
     }
 }
 
+impl FailureCode {
+    pub(crate) fn selection_refusal(self) -> bool {
+        matches!(self, Self::SelectionNotFound | Self::SelectionIncompatible)
+    }
+}
+
 codes! {
     EventKind {
         OperationAccepted = 1,

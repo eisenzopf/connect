@@ -101,7 +101,11 @@ async fn selection_codes_round_trip_on_the_original_request_but_not_a_move_or_un
         .await
         .unwrap()
         .value;
-    for code in [SelectionNotFound, SelectionIncompatible] {
+    for code in [
+        SelectionNotFound,
+        SelectionIncompatible,
+        FailureCode::Interrupted,
+    ] {
         let result = d
             .write(move |tx| tx.reconcile_operation(op, revision, refused(code)))
             .await;
