@@ -965,23 +965,26 @@ impl Handoffs {
         let original = request.original.clone();
         let linked = request.consultation.clone();
         let admitted = s
-            .admit(MoveRequest {
-                original: original.clone(),
-                digest: request.digest,
-                variant: MoveVariant::TransferResponsibility {
-                    from: request.from,
-                    from_connection: request.from_connection,
-                    to: request.to,
-                    to_connection: request.to_connection,
-                    disposition: request.disposition,
-                    scope: request.scope,
+            .admit_move(
+                MoveRequest {
+                    original: original.clone(),
+                    digest: request.digest,
+                    variant: MoveVariant::TransferResponsibility {
+                        from: request.from,
+                        from_connection: request.from_connection,
+                        to: request.to,
+                        to_connection: request.to_connection,
+                        disposition: request.disposition,
+                        scope: request.scope,
+                    },
+                    required: request.required,
+                    deadline: request.deadline,
+                    drain: None,
+                    durable: request.durable,
+                    successor_may_receive: request.successor_may_receive,
                 },
-                required: request.required,
-                deadline: request.deadline,
-                drain: None,
-                durable: request.durable,
-                successor_may_receive: request.successor_may_receive,
-            })
+                linked.as_ref(),
+            )
             .map_err(HandoffError::Move)?;
         let effects = match admitted {
             AdmitOutcome::Replay(receipt) => return Ok(Admitted::Replay(receipt)),

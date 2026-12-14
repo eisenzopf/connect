@@ -226,9 +226,9 @@ fn media_effects_are_routed_before_durable_ones_in_the_same_turn() {
     .unwrap();
     let first = host.dispatch().take();
     let lanes: Vec<Lane> = first.iter().map(|(l, _)| *l).collect();
-    // Preparation goes first; the intent record and the cut request keep
-    // their decision order behind it.
-    assert_eq!(lanes, vec![Lane::Media, Lane::Store, Lane::Owner]);
+    // Ephemeral preparation emits no journal reservation. Publication
+    // below still arms the actual drain before the settlement reaches SQL.
+    assert_eq!(lanes, vec![Lane::Media, Lane::Owner]);
 
     host.turn(slot, 0, |s| {
         (

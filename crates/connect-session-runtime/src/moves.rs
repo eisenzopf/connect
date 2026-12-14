@@ -8,6 +8,8 @@
 //! - [`MoveVariant::TransferResponsibility`]: another participant takes the
 //!   speaking role. The old sender is fenced at the cut and keeps only an
 //!   explicitly requested receive-only observer leg.
+pub(crate) mod selection;
+
 use crate::ids::{ConnectionId, OriginalId, ParticipantId};
 use crate::session::TrackKey;
 use std::collections::BTreeMap;
@@ -237,7 +239,7 @@ pub(crate) struct Expected {
 #[derive(Clone, Debug)]
 pub(crate) struct Move {
     pub(crate) request: MoveRequest,
-    pub(crate) phase: MovePhase,
+    pub(crate) flow: selection::Flow,
     pub(crate) readiness: Readiness,
     pub(crate) expected: Expected,
     /// The plan handed to the adapter while the cut is in flight. Completion
@@ -246,10 +248,6 @@ pub(crate) struct Move {
     /// Withdrawals that arrived while the cut was in flight. They are applied
     /// in the same turn that learns the publication outcome.
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,
-    /// The durable profile's reservation has not been answered by the store
-    /// yet (`move.reserved` or `move.reserve-refused`). Cleared by either
-    /// answer, so the store answers each reservation at most once.
-    pub(crate) awaiting_reservation: bool,
 }
 
 /// What the adapter must do at the guarded publication.

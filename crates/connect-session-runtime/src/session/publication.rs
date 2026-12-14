@@ -1,0 +1,258 @@
+//! Apply an attributed publication to the live, authorized route graph.
+use super::*;
+
+impl Session {
+    pub(super) fn publish(
+        &mut self,
+        original: &OriginalId,
+        route_generation: u64,
+        now: u64,
+    ) -> Result<Vec<Effect>, MoveError> {
+        // A physically applied cut cannot be retried even if its successor
+        // lost authority while the publication outcome was in flight.
+        let m = &self.moves[original];
+        let successor = m.request.variant.successor();
+        let plan = m.plan.as_ref().expect("a cut in flight carries its plan");
+        let revoked = !self.connection_authorized(successor)
+            || (!plan.add_receivers.is_empty() && !self.may_receive(successor));
+        let drain = m
+            .request
+            .drain
+            .filter(|_| matches!(m.request.variant, MoveVariant::ReplaceAttachment { .. }));
+        let event = if revoked {
+            Event::PhysicalPublicationRevoked
+        } else if drain.is_some() {
+            Event::PhysicalPublication
+        } else {
+            Event::PhysicalPublicationNoDrain
+        };
+        let guards = GuardValues {
+            correlated: m.request.original == *original && plan.original == *original,
+            applied_witness: plan.route_generation == route_generation,
+            // Reconciliation binds the *issued cut*, not a later lease or
+            // permission generation. A revoked binding still has to learn
+            // whether the original physical cut was published.
+            current_binding: matches!(m.flow.phase(),
+                MovePhase::CutInFlight { route_generation: g } | MovePhase::Uncertain { route_generation: g }
+                if *g == plan.route_generation),
+            ..GuardValues::default()
+        };
+        let data = Witness {
+            route_generation: if revoked {
+                self.route_generation.max(route_generation) + 1
+            } else {
+                route_generation
+            },
+            drain_until: drain.map(|policy| now.saturating_add(policy.duration)),
+            retired: Some(if revoked {
+                RetireReason::Revoked
+            } else {
+                RetireReason::AtCut
+            }),
+        };
+        let m = self.moves.get_mut(original).expect("original held");
+        let step = m
+            .flow
+            .advance(event, guards, data)
+            .map_err(|_| MoveError::NotPreparing)?;
+        match step.effects {
+            [Command::AuthorityFenceCandidate, Command::JournalSettleOriginal] => {
+                return Ok(self.publish_revoked(original))
+            }
+            [Command::NotifyOriginalPublication, Command::JournalSettleOriginalCut] => {}
+            _ => unreachable!("unbound publication effect"),
+        }
+        Ok(self.install_published(original, route_generation))
+    }
+
+    fn install_published(&mut self, original: &OriginalId, route_generation: u64) -> Vec<Effect> {
+        let m = self.moves.get_mut(original).expect("caller checked");
+        let plan = m.plan.take().expect("a cut in flight carries its plan");
+        let deferred = std::mem::take(&mut m.deferred);
+        let variant = m.request.variant.clone();
+        let phase = m.flow.phase().clone();
+        self.work.publications += 1;
+        let incumbent = variant.incumbent().clone();
+        let successor = variant.successor().clone();
+        let mut touched: BTreeSet<ConnectionId> = BTreeSet::new();
+        for edge in &plan.switch_sources {
+            self.remove_edge(edge);
+            touched.insert(edge.receiver.clone());
+            self.insert_edge(Edge {
+                source: successor.clone(),
+                receiver: edge.receiver.clone(),
+                track: edge.track.clone(),
+            });
+        }
+        for edge in &plan.add_receivers {
+            touched.insert(edge.source.clone());
+            self.insert_edge(edge.clone());
+        }
+        for edge in &plan.remove {
+            touched.insert(edge.source.clone());
+            touched.insert(edge.receiver.clone());
+            self.remove_edge(edge);
+        }
+        touched.insert(incumbent.clone());
+        touched.insert(successor.clone());
+        self.route_generation = route_generation;
+        let g_inc = self.generation();
+        let g_suc = self.generation();
+        let mut effects = vec![Effect::Settle {
+            original: original.clone(),
+            state: ReceiptState::Published { route_generation },
+        }];
+        match (&variant, phase) {
+            (MoveVariant::ReplaceAttachment { .. }, MovePhase::Draining { until, .. }) => {
+                effects.push(Effect::ArmDrain {
+                    original: original.clone(),
+                    receiver: incumbent.clone(),
+                    until,
+                });
+                effects.push(Effect::Schedule {
+                    original: original.clone(),
+                    at: until,
+                    timer: TimerKind::Drain,
+                });
+                self.scheduled
+                    .push((original.clone(), until, TimerKind::Drain));
+                self.set_attachment(
+                    &incumbent,
+                    g_inc,
+                    false,
+                    AttachmentState::ReceiveOnly(original.clone()),
+                );
+            }
+            (MoveVariant::ReplaceAttachment { .. }, MovePhase::Alone { .. }) => {
+                self.set_attachment(&incumbent, g_inc, false, AttachmentState::Retired);
+                self.busy.remove(&incumbent);
+            }
+            (MoveVariant::TransferResponsibility { disposition, .. }, MovePhase::Alone { .. }) => {
+                let state = if *disposition == Disposition::Observe {
+                    AttachmentState::Active
+                } else {
+                    AttachmentState::Retired
+                };
+                self.set_attachment(&incumbent, g_inc, false, state);
+                self.busy.remove(&incumbent);
+            }
+            _ => unreachable!("invalid publication phase"),
+        }
+        self.set_attachment(&successor, g_suc, true, AttachmentState::Active);
+        self.busy.remove(&successor);
+        self.receipts
+            .set(original, ReceiptState::Published { route_generation });
+        effects.push(Effect::Hint {
+            route_generation,
+            participants: self.participants_of(&touched),
+        });
+        for (participant, withdrawal, _) in deferred {
+            effects.extend(self.fence_participant(&participant, withdrawal));
+        }
+        effects
+    }
+
+    /// The cut published physically, but the gate no longer admits its
+    /// successor (revoked, lease passed or fenced while the cut was in
+    /// flight). Nothing is installed for the successor: the incumbent's old
+    /// routes go (the adapter already cut them), no route switches to or is
+    /// added for the successor, and the move settles `Revoked`. An observing
+    /// transfer's incumbent stays attached and receives again only through
+    /// the gate (the handoff family's restoration).
+    fn publish_revoked(&mut self, original: &OriginalId) -> Vec<Effect> {
+        let m = self.moves.get_mut(original).expect("caller checked");
+        let plan = m.plan.take().expect("a cut in flight carries its plan");
+        let deferred = std::mem::take(&mut m.deferred);
+        let variant = m.request.variant.clone();
+        let incumbent = variant.incumbent().clone();
+        let successor = variant.successor().clone();
+        self.work.publications += 1;
+        let mut removed = Vec::new();
+        for edge in plan.switch_sources.iter().chain(plan.remove.iter()) {
+            if self.remove_edge(edge) {
+                removed.push(edge.clone());
+            }
+        }
+        // Whatever the successor still holds stops too: its send gate and
+        // the routes leaving it (its receive routes are already gone if its
+        // receive was withdrawn; a send-only loss keeps what it hears).
+        for edge in self.edges_of(&successor) {
+            let receive_lost = edge.receiver == successor && !self.may_receive(&successor);
+            if (edge.source == successor || receive_lost) && self.remove_edge(&edge) {
+                removed.push(edge);
+            }
+        }
+        let mut senders = Vec::new();
+        for c in [&incumbent, &successor] {
+            if self.attachments.get(c).is_some_and(|a| a.sends) {
+                senders.push(c.clone());
+            }
+        }
+        let incumbent_state = match &variant {
+            MoveVariant::TransferResponsibility { disposition, .. }
+                if *disposition == Disposition::Observe =>
+            {
+                AttachmentState::Active
+            }
+            _ => AttachmentState::Retired,
+        };
+        let g_inc = self.generation();
+        let g_suc = self.generation();
+        self.set_attachment(&incumbent, g_inc, false, incumbent_state);
+        self.set_attachment(&successor, g_suc, false, AttachmentState::Active);
+        self.busy.remove(&incumbent);
+        self.busy.remove(&successor);
+        self.receipts.set(original, ReceiptState::Revoked);
+        self.route_generation = self.route_generation.max(plan.route_generation) + 1;
+        let route_generation = self.route_generation;
+        let mut touched: BTreeSet<ConnectionId> = BTreeSet::from([incumbent, successor]);
+        for e in &removed {
+            touched.insert(e.source.clone());
+            touched.insert(e.receiver.clone());
+        }
+        let mut effects = vec![
+            Effect::Settle {
+                original: original.clone(),
+                state: ReceiptState::Revoked,
+            },
+            Effect::FenceRoutes {
+                route_generation,
+                removed,
+                senders,
+            },
+            Effect::Hint {
+                route_generation,
+                participants: self.participants_of(&touched),
+            },
+        ];
+        for (participant, withdrawal, _) in deferred {
+            effects.extend(self.fence_participant(&participant, withdrawal));
+        }
+        effects
+    }
+
+    pub(super) fn set_attachment(
+        &mut self,
+        c: &ConnectionId,
+        generation: u64,
+        sends: bool,
+        state: AttachmentState,
+    ) {
+        if let Some(a) = self.attachments.get_mut(c) {
+            a.generation = generation;
+            a.sends = sends;
+            a.state = state;
+        }
+    }
+
+    pub(super) fn participants_of(
+        &self,
+        connections: &BTreeSet<ConnectionId>,
+    ) -> BTreeSet<ParticipantId> {
+        connections
+            .iter()
+            .filter_map(|c| self.attachments.get(c))
+            .map(|a| a.participant.clone())
+            .collect()
+    }
+}

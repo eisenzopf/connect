@@ -32,3 +32,140 @@ fn startup_accepts_only_the_compiler_input() {
         assert_eq!(RuntimeModel::from_yaml(bytes), Err(ModelMismatch));
     }
 }
+
+use connect_session_runtime::{
+    AdmitOutcome, ConnectionId, CutOutcome, CutRefusal, Direction, Effect, MoveError, MovePhase,
+    MoveRequest, MoveVariant, OriginalId, ParticipantId, Permit, ReceiptState, Session, TrackId,
+    TrackKey,
+};
+
+fn fixture() -> (Session, MoveRequest) {
+    let mut s = Session::new(8);
+    let participant = ParticipantId::new("alice").unwrap();
+    let old = ConnectionId::new("a").unwrap();
+    let new = ConnectionId::new("b").unwrap();
+    s.permit_for_test(
+        &participant,
+        Some(Permit {
+            epoch: 9,
+            may_send: true,
+            may_receive: true,
+        }),
+    );
+    s.attach(old.clone(), participant.clone()).unwrap();
+    s.attach(new.clone(), participant.clone()).unwrap();
+    let request = MoveRequest {
+        variant: MoveVariant::ReplaceAttachment {
+            participant,
+            old,
+            new,
+        },
+        required: vec![TrackKey {
+            track: TrackId::new("alpha").unwrap(),
+            direction: Direction::Receive,
+        }],
+        deadline: 100,
+        original: OriginalId::new("original").unwrap(),
+        digest: "hash".into(),
+        durable: true,
+        drain: None,
+        successor_may_receive: Default::default(),
+    };
+    (s, request)
+}
+
+#[test]
+fn the_chart_refuses_an_expired_admission_before_reserving() {
+    let (mut s, mut request) = fixture();
+    request.deadline = 0;
+    assert_eq!(s.admit(request.clone()), Err(MoveError::InvalidRequest));
+    assert_eq!(s.receipt_count(), 0);
+    assert_eq!(s.move_transition(&request.original), None);
+    assert!(!s.in_move(request.variant.successor()));
+}
+
+#[test]
+fn late_durable_reply_uses_the_abandoned_reservation_row_and_never_prepares() {
+    let (session, request) = fixture();
+    let runtime = Runtime::new(1, 8);
+    let slot = runtime
+        .open(SessionKey {
+            tenant: TenantId::new("t").unwrap(),
+            session: SessionId::new("s").unwrap(),
+        })
+        .unwrap();
+    let id = request.original.clone();
+    runtime
+        .turn(slot, 10, |s| {
+            *s = session;
+            let AdmitOutcome::Accepted(effects) = s.admit(request).unwrap() else {
+                panic!()
+            };
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::RecordIntent { .. }, Effect::Schedule { .. }]
+            ));
+            assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/begin"));
+        })
+        .unwrap();
+    // A deadline can pass before the scheduled turn runs.
+    runtime
+        .turn(slot, 100, |s| {
+            assert_eq!(
+                s.reserved(&id),
+                [
+                    Effect::Settle {
+                        original: id.clone(),
+                        state: ReceiptState::Expired
+                    },
+                    Effect::ReleaseReservation {
+                        original: id.clone()
+                    },
+                ]
+            );
+            assert_eq!(
+                s.move_transition(&id),
+                Some("ORCH-REPLACE/late-reservation")
+            );
+            assert_eq!(s.phase(&id), Some(&MovePhase::Expired));
+            assert!(s.reserved(&id).is_empty());
+            assert!(s.reserve_refused(&id).is_empty());
+            assert_eq!(s.receipt(&id).unwrap().state, ReceiptState::Expired);
+        })
+        .unwrap();
+}
+
+#[test]
+fn unpublished_is_retryable_under_v3_and_the_next_cut_publishes_once() {
+    let (mut s, request) = fixture();
+    let id = request.original.clone();
+    let track = request.required[0].clone();
+    s.admit(request).unwrap();
+    let effects = s.reserved(&id);
+    let [Effect::Prepare { generation, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/prepare"));
+    assert_eq!(s.begin_cut(&id, 1), Err(CutRefusal::NotReady));
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/prepare"));
+    s.observe_ready(&id, &track, *generation);
+    s.begin_cut(&id, 2).unwrap();
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/request-publish"));
+    s.complete_cut(&id, CutOutcome::Uncertain, 3).unwrap();
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/uncertain"));
+    assert_eq!(s.cancel(&id), Err(MoveError::NotPreparing));
+    assert!(s
+        .complete_cut(&id, CutOutcome::Unpublished, 4)
+        .unwrap()
+        .is_empty());
+    assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/cut-unpublished"));
+    assert_eq!(s.phase(&id), Some(&MovePhase::Preparing));
+    s.begin_cut(&id, 5).unwrap();
+    s.complete_cut(&id, CutOutcome::Published, 6).unwrap();
+    assert_eq!(
+        s.move_transition(&id),
+        Some("ORCH-NOTIFY/after-cut-no-drain")
+    );
+    assert!(s.complete_cut(&id, CutOutcome::Published, 7).is_err());
+    assert_eq!(s.work().publications, 1);
+}
