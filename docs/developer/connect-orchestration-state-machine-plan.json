@@ -10813,12 +10813,51 @@
             "local_evidence_sha256": {
               "root/entries-87a418a6.log": "7ac891ef3189bfd69154870e890a3c2e502529163866874c2ceac71e18a82e03"
             }
+          },
+          {
+            "commit": "5f0f36556fc19c572347d40c2015d226bc16b2ea",
+            "scope": "RT-0 and RT-8, fixed-revision service integration before test repairs",
+            "observed": "The targeted server library filters passed 2 with 132 filtered. Service passed 123 and failed 5 with 313 filtered. Four telephone assertions inspected context before durable acceptance. A lost-finish-acknowledgment check compared randomized cursors. Follow-ups await acceptance and verify the resume position of each cursor. They need a joined rerun.",
+            "local_evidence_sha256": {
+              "root/joined-5f0f3655.log": "153366b71760fc3730ab1865dda5d855099733b77ab5d857c9204a8c24f44f53"
+            }
+          },
+          {
+            "commit": "5c3120f5c7e0a3a4f59451d16793253ef897f819",
+            "scope": "Legacy replacement SQL and VM regression controls",
+            "observed": "The Store tests ran 197 top-level statements and 127 executed trigger statements. Parallel VM counts of 30944, 30867 and 38644 failed the unchanged 31000 limit. The 24 serial samples ranged from 30854 to 30867. On an instrumented copy, unrelated unowned writes and crossing a clock second each reproduced excess work. The precise cause of the original spike is unresolved.",
+            "local_evidence_sha256": {
+              "root/verify-5c3120f5-unit.log": "cc60bf50bd7318b37b003a5cd133c0a776f8a64d54a89720884224bb229e05ed",
+              "root/verify-5c3120f5-repeat.log": "5d94ebef819896896128639b6bcbba84af70bef8cdc1a350f37c0c9b6e00ed4f",
+              "owner/vm-control.log": "189288322b776a58bb5dcc848ba938fafd4f0aaa93f6f08b8ade11e3fff2fdf1",
+              "owner/vm-probe.log": "d6642a68e149138200b329c2894b207dbd1fe72d194f08b07f541ebcf7ee3c73"
+            }
+          },
+          {
+            "commit": "0dfffad7b8df65c39bb13cd7a6e0866c8980faa3",
+            "scope": "Provisioning, journal, signed scope and presence integration",
+            "observed": "Shared-file 4/4, provisioning 18/18 and schema 4/4 passed. The focused Store set passed 31, failed the VM limit at 32531 steps and ignored 2 measurement tests. Session runtime, orchestration, durable and media aggregate passed 598 with 4 release measurements ignored. No signed media or scale acceptance.",
+            "local_evidence_sha256": {
+              "root/verify-0dfffad7-store.log": "17b2b4ed030cf98ede9474cee9756b71084adb5be379978b9384d048dc92f29b",
+              "root/verify-0dfffad7-unit.log": "4918e9d991a94939a12fa6fe5fe1ff3eb49c1b6840226d4b4b13907c89de9aa2",
+              "root/core-0dfffad7.log": "a0e6410470e1d8a90d2184627b66402337e14960bcb2e0a5b185ab023e24f1f8"
+            }
+          },
+          {
+            "commit": "f1f861e417ec207df009aabdfb9ebab446cdfc8c",
+            "scope": "Runtime membership, target allocation and recovery integration",
+            "observed": "Four-crate component run stopped on W1 after one group contained a single committed job. A complete rerun passed 598 with four release measurements ignored. The injected interleaving reproduced the W1 failure. A worker-entry handshake and independent retest are pending. The new signed allocation code is outside this component run.",
+            "local_evidence_sha256": {
+              "root/core-f1f861e4.log": "7f3ba7f897d9b3a7cae94137078707681acb7a73dc10d5ef3168f52b7d544132",
+              "root/core-f1f861e4-continue.log": "84d11adbbd72cc376114ff258c978a2a1b104c3181f400929e937709ef8cbb40",
+              "journal/w1-race.log": "fff4f7e134d82113bb769fbfe214f039db920db781c00cdbd401682e2591fc45"
+            }
           }
         ],
         "open": [
-          "Rebuild and test on a single revision after integrating the durable source fields and scoped keys. A moving-checkout cargo check mixed crate revisions and failed.",
-          "Bind the signed replacement path, participant control and real media. Preserve original authority and operation identity through cancellation, replay and restart.",
-          "Verify decoded media with blocked dependencies, the public command SQL budget, resident Session scaling and the remaining migrations before deleting old tables."
+          "Rebuild and rerun the joined server and service including signed SDK allocation, current authority, cancellation and restart controls.",
+          "Fix the durable W1 test race and keep the legacy VM failure open. Measure the public replacement path against the unchanged SQL and media budgets.",
+          "Complete media startup, device cutover, failure reconciliation and teardown. Verify decoded media with blocked dependencies, resident scaling and remaining command switches before deleting the old tables."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
