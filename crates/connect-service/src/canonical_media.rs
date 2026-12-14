@@ -1018,6 +1018,11 @@ impl Policy {
         let id = ConnectionId::from_string(origin.runtime_connection_id().to_owned());
         let mut entries = self.entries.lock().map_err(denied)?;
         if let Some(previous) = entries.get(&id) {
+            // A successful registration transfers access to the retirement
+            // token. Only this exact attempt may observe its previous entry.
+            if !Arc::ptr_eq(&previous.origin, &origin) {
+                return Err(StreamControlError::Authority);
+            }
             if !rvoip_core::staged_streams::reliable_data::same_credential(
                 &previous.principal,
                 &principal,
