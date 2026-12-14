@@ -196,6 +196,7 @@ mod session_invitations;
 mod session_lifecycle;
 mod session_participant_lifecycle;
 mod session_reconnect;
+pub use session_reconnect::Reconnect;
 mod session_terminal_lifecycle;
 pub use session_invitations::decisions::{
     SessionInvitationDecision, SessionInvitationDecisionClaim, SessionInvitationDecisionOutcome,

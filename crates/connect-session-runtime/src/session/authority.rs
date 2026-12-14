@@ -42,6 +42,9 @@ impl Session {
             return effects;
         }
         self.epochs.insert(participant.clone(), epoch);
+        if withdrawal == Withdrawal::All {
+            self.forget_appearance(participant);
+        }
         for original in involved {
             let phase = self.moves[&original].flow.phase().clone();
             match phase {
@@ -191,6 +194,7 @@ impl Session {
             return Vec::new();
         }
         self.ended = true;
+        self.appearances = Default::default();
         self.cut_waiters.clear();
         let mut effects = Vec::new();
         let originals: Vec<OriginalId> = self.moves.keys().cloned().collect();

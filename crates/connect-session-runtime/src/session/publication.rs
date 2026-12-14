@@ -137,6 +137,9 @@ impl Session {
             original: original.clone(),
             state: ReceiptState::Published { route_generation },
         }];
+        if matches!(variant, MoveVariant::ReplaceAttachment { .. }) {
+            self.replace_public_device(&incumbent, &successor);
+        }
         match (&variant, phase) {
             (MoveVariant::ReplaceAttachment { .. }, MovePhase::Draining { until, .. }) => {
                 effects.push(Effect::ArmDrain {
@@ -281,6 +284,9 @@ impl Session {
         sends: bool,
         state: AttachmentState,
     ) {
+        if state == AttachmentState::Retired {
+            self.lose_flow(c);
+        }
         if let Some(a) = self.attachments.get_mut(c) {
             a.generation = generation;
             a.sends = sends;

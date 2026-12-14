@@ -97,6 +97,7 @@ impl Session {
         self.attachments.insert(
             connection,
             Attachment {
+                membership_epoch: permit.epoch,
                 participant,
                 generation,
                 sends: permit.may_send,
@@ -215,6 +216,7 @@ impl Session {
     /// exact plan: sending is fenced now and the attachment is detached in
     /// the turn that learns the cut's outcome. A draining receiver retires.
     pub fn detach(&mut self, connection: &ConnectionId) -> Vec<Effect> {
+        self.lose_flow(connection);
         match self.attachments.get(connection) {
             None => return Vec::new(),
             Some(a) if a.state == AttachmentState::Retired => return Vec::new(),

@@ -194,6 +194,16 @@ pub(crate) fn reconcile_is_unchanged(c: &Connection, store: &Store, sid: &str) -
 /// A valid replacement preserves only a previously observed appearance; it
 /// does not enter connected_now or manufacture readiness/Session activation.
 pub(crate) fn has_departed_presence(c: &Connection, store: &Store, sid: &str) -> Result<bool> {
+    Ok(appearance_wake(c, store, sid)?.0)
+}
+
+/// Whether an appearance needs immediate reconciliation, and the next
+/// expiry (Unix milliseconds) of a claim that is protecting an appearance.
+pub(crate) fn appearance_wake(
+    c: &Connection,
+    store: &Store,
+    sid: &str,
+) -> Result<(bool, Option<i64>)> {
     let mut statement=c.prepare_cached(
         "SELECT presence.participant_id,presence.membership_epoch,EXISTS(SELECT 1 FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch AND p.active=1 JOIN sessions s ON s.id=sp.session_id WHERE sp.session_id=presence.session_id AND sp.participant_id=presence.participant_id AND sp.membership_epoch=presence.membership_epoch AND sp.state='present' AND s.state IN ('accepted','ready','active')) FROM session_connected_presence presence WHERE presence.session_id=?1 AND presence.state='joined' AND NOT EXISTS(SELECT 1 FROM connections c WHERE c.session_id=presence.session_id AND c.participant_id=presence.participant_id AND c.membership_epoch=presence.membership_epoch AND c.state NOT IN ('retired','failed','interrupted'))",
     ).map_err(|_|Error::storage())?;
@@ -215,22 +225,22 @@ pub(crate) fn has_departed_presence(c: &Connection, store: &Store, sid: &str) ->
         [sid],|row|row.get(0),
     ).map_err(|_|Error::storage())?;
     if departed {
-        return Ok(true);
+        return Ok((true, None));
     }
+    let mut next = None;
     for (participant, epoch, admitted) in missing {
-        if !admitted
-            || !crate::transitions::native_replacement_preserves_joined_presence(
-                c,
-                store,
-                sid,
-                &participant,
-                epoch,
-            )?
-        {
-            return Ok(true);
+        if !admitted {
+            return Ok((true, None));
         }
+        let Some(until) =
+            crate::transitions::joined_presence_until(c, store, sid, &participant, epoch)?
+        else {
+            return Ok((true, None));
+        };
+        let deadline = until.saturating_mul(1_000);
+        next = Some(next.map_or(deadline, |held: i64| held.min(deadline)));
     }
-    Ok(false)
+    Ok((false, next))
 }
 
 /// Runs inside the mutation/observed-retirement transaction, never from silence.

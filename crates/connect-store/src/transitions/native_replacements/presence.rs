@@ -12,20 +12,45 @@ pub(crate) fn preserves_joined_presence(
     pid: &str,
     epoch: u64,
 ) -> Result<bool> {
+    Ok(joined_presence_until(c, store, sid, pid, epoch)?.is_some())
+}
+
+/// The earliest instant at which this particular claim ceases to cover
+/// the appearance. Re-evaluate the other claims at that instant.
+pub(crate) fn joined_presence_until(
+    c: &Connection,
+    store: &Store,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<Option<i64>> {
     let joined:bool=c.query_row(
         "SELECT EXISTS(SELECT 1 FROM session_connected_presence WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='joined')",
         params![sid,pid,epoch],|r|r.get(0),
     ).map_err(|_|Error::storage())?;
     if !joined {
-        return Ok(false);
+        return Ok(None);
     }
     let owner = store.require_runtime_owner()?;
     // A replacement's start is held in memory until the switch-over
     // (decision D4); only a confirmed start can claim the appearance.
     let mut q = c.prepare_cached(
-        "SELECT n.operation_record_id,n.credential_id,n.original_digest,n.plan_json,n.selection_json,n.candidate_runtime_id,n.generation,n.candidate_connection_id,o.session_id,o.conversation_id,o.operation_id FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.session_id=?1 AND json_extract(n.plan_json,'$.expected_preparation.participant')=?2 AND json_extract(n.plan_json,'$.expected_preparation.membership_epoch')=?3 AND n.runtime_epoch=?4 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?5 AND n.expires_at>?5 AND o.worker_runtime=?6 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.digest=n.original_digest AND n.candidate_connection_id=json_extract(n.plan_json,'$.candidate_connection_id') AND n.candidate_runtime_id=json_extract(n.plan_json,'$.candidate_runtime_id') AND n.generation=json_extract(n.plan_json,'$.generation') ORDER BY o.record_id LIMIT 65",
+        "SELECT n.operation_record_id,n.credential_id,n.original_digest,n.plan_json,n.selection_json,n.candidate_runtime_id,n.generation,n.candidate_connection_id,o.session_id,o.conversation_id,o.operation_id,MIN(o.expires_at,n.expires_at) FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.session_id=?1 AND json_extract(n.plan_json,'$.expected_preparation.participant')=?2 AND json_extract(n.plan_json,'$.expected_preparation.membership_epoch')=?3 AND n.runtime_epoch=?4 AND o.command_type='connection.replace' AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?5 AND n.expires_at>?5 AND o.worker_runtime=?6 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.digest=n.original_digest AND n.candidate_connection_id=json_extract(n.plan_json,'$.candidate_connection_id') AND n.candidate_runtime_id=json_extract(n.plan_json,'$.candidate_runtime_id') AND n.generation=json_extract(n.plan_json,'$.generation') ORDER BY o.record_id LIMIT 65",
     ).map_err(|_|Error::storage())?;
-    type Pending = (String, String, String, String, String, String, u64, String, String, String, String);
+    type Pending = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        u64,
+        String,
+        String,
+        String,
+        String,
+        i64,
+    );
     let pending = q
         .query_map(
             params![
@@ -49,6 +74,7 @@ pub(crate) fn preserves_joined_presence(
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             },
         )
@@ -58,7 +84,20 @@ pub(crate) fn preserves_joined_presence(
     let candidates: Vec<_> = pending
         .into_iter()
         .filter_map(
-            |(record, credential, digest, plan, selection, runtime, generation, candidate, session, conversation, operation)| {
+            |(
+                record,
+                credential,
+                digest,
+                plan,
+                selection,
+                runtime,
+                generation,
+                candidate,
+                session,
+                conversation,
+                operation,
+                until,
+            )| {
                 let step = match store.replacement_setup.step(&record, "start") {
                     Some(step) => step,
                     None => written_start(c, &record).ok().flatten()?,
@@ -77,7 +116,15 @@ pub(crate) fn preserves_joined_presence(
                     && descriptor["intent"]["session_id"] == serde_json::json!(session)
                     && descriptor["intent"]["conversation_id"] == serde_json::json!(conversation)
                     && descriptor["intent"]["operation_id"] == serde_json::json!(operation);
-                started.then_some((record, credential, digest, plan, selection, step.expected))
+                started.then_some((
+                    record,
+                    credential,
+                    digest,
+                    plan,
+                    selection,
+                    step.expected,
+                    until,
+                ))
             },
         )
         .collect();
@@ -87,8 +134,8 @@ pub(crate) fn preserves_joined_presence(
             "Pending appearance claim inventory exceeds its bound",
         ));
     }
-    for (record, credential, digest, plan, selection, descriptor) in candidates {
-        let checked: Result<()> = (|| {
+    for (record, credential, digest, plan, selection, descriptor, until) in candidates {
+        let checked: Result<i64> = (|| {
             let row = rows::for_authority(c, &record)?;
             let request = row.request()?;
             let origin = NativeReplacementOrigin {
@@ -105,7 +152,7 @@ pub(crate) fn preserves_joined_presence(
                 serde_json::from_str(&selection).map_err(|_| Error::storage())?;
             let descriptor: serde_json::Value =
                 serde_json::from_str(&descriptor).map_err(|_| Error::storage())?;
-            require_claim(
+            let authority_until = require_claim(
                 c,
                 store,
                 &origin,
@@ -116,10 +163,10 @@ pub(crate) fn preserves_joined_presence(
                 pid,
                 epoch,
             )?;
-            Ok(())
+            Ok(authority_until.min(until))
         })();
         match checked {
-            Ok(()) => return Ok(owner.current()),
+            Ok(at) => return Ok(owner.current().then_some(at)),
             Err(error)
                 if matches!(
                     error.code.as_str(),
@@ -132,7 +179,7 @@ pub(crate) fn preserves_joined_presence(
             Err(error) => return Err(error),
         }
     }
-    Ok(false)
+    Ok(None)
 }
 fn text<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a str> {
     value[key].as_str().ok_or_else(Error::forbidden)
@@ -164,7 +211,7 @@ fn require_claim(
     sid: &str,
     pid: &str,
     epoch: u64,
-) -> Result<()> {
+) -> Result<i64> {
     let source = &selection["source"];
     let source_id = text(source, "connection_id")?;
     if origin.request.session_id != sid
@@ -246,15 +293,12 @@ fn require_claim(
     ).map_err(|_|Error::storage())?;
     let role:Option<String>=c.query_row("SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![sid,pid,epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     let original_role = text(plan, "source_role")?;
-    if !exact
-        || role.as_deref() != Some(original_role)
-        || crate::now()
-            >= original_until.min(source_until).min(target_until).min(
-                source["physical_expires_at"]
-                    .as_i64()
-                    .ok_or_else(Error::forbidden)?,
-            )
-    {
+    let until = original_until.min(source_until).min(target_until).min(
+        source["physical_expires_at"]
+            .as_i64()
+            .ok_or_else(Error::forbidden)?,
+    );
+    if !exact || role.as_deref() != Some(original_role) || crate::now() >= until {
         return Err(Error::forbidden());
     }
     for actor in [&source_actor.actor, &target_actor.actor] {
@@ -264,7 +308,7 @@ fn require_claim(
             }
         }
     }
-    Ok(())
+    Ok(until)
 }
 
 /// A start this process does not hold was written by its switch-over or by

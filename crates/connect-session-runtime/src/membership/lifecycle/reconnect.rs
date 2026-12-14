@@ -1,0 +1,153 @@
+//! A confirmed last public loss arms one timer. The timer identifies its
+//! particular loss even if two disconnects occur at the same clock tick.
+use super::*;
+use connect_orchestration::typed::{
+    connection_selection::{Event, GuardValues, Guards},
+    presence::{grace, Engagement, GraceChange},
+};
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GraceTimer {
+    session: SessionId,
+    generation: u64,
+    pub at: u64,
+}
+
+impl SessionMembership {
+    pub(super) fn admits_new_device(&self, session: &Session) -> bool {
+        self.joining.is_none()
+            && self.grace.as_ref().is_none_or(|timer| {
+                GuardValues {
+                    event_now: Some(session.owner_tick()),
+                    fact_grace_deadline: Some(timer.at),
+                    ..Default::default()
+                }
+                .grace_in_time(Event::SessionReconnected)
+            })
+    }
+
+    pub fn grace_timer(&self) -> Option<&GraceTimer> {
+        self.grace.as_ref()
+    }
+
+    pub(super) fn lost_last(&mut self, session: &Session) {
+        if self.phase != Phase::Accepted || self.grace.is_some() {
+            return;
+        }
+        let inputs = GuardValues {
+            event_custody_matches_fact_custody: self.ending.is_none()
+                && self.phase == Phase::Accepted,
+            fact_no_eligible_or_pending: session.public_participants() == 0,
+            ..Default::default()
+        };
+        if let Ok(GraceChange::Arm) = grace(Engagement::Active, Event::SessionLastLoss, &inputs) {
+            self.grace_generation += 1;
+            self.grace = Some(GraceTimer {
+                session: self.session.clone(),
+                generation: self.grace_generation,
+                at: session
+                    .owner_tick()
+                    .saturating_add(self.limits.reconnect_grace_ms),
+            });
+        }
+    }
+
+    /// The connection adapter verified a public flow under this attachment
+    /// generation. An allocated connection, media silence or invitation
+    /// acceptance alone changes no appearance. Returns true only on first join.
+    pub fn public_flow(
+        &mut self,
+        session: &mut Session,
+        connection: &ConnectionId,
+        generation: u64,
+    ) -> Result<bool, Refusal> {
+        let participant = self
+            .owner_of(connection)
+            .ok_or(Refusal::UnknownConnection)?;
+        let epoch = self.presence[participant].epoch;
+        if let Some(timer) = &self.grace {
+            let inputs = GuardValues {
+                event_custody_matches_fact_custody: timer.session == self.session,
+                event_binding_matches_fact_binding: session.attachment(connection).is_some_and(
+                    |a| {
+                        a.generation == generation
+                            && a.membership_epoch == epoch
+                            && &a.participant == participant
+                    },
+                ),
+                fact_all_accepted_ready: self.permits(participant, Permission::Receive),
+                event_now: Some(session.owner_tick()),
+                fact_grace_deadline: Some(timer.at),
+                ..Default::default()
+            };
+            if grace(Engagement::Grace, Event::SessionReconnected, &inputs)
+                != Ok(GraceChange::Resume)
+            {
+                return Err(Refusal::WrongState);
+            }
+        }
+        let joined = session
+            .public_flow(connection, participant, epoch, generation)
+            .map_err(|_| Refusal::Forbidden)?;
+        self.grace = None;
+        Ok(joined)
+    }
+
+    /// Re-read the current negotiation under its original authority when the
+    /// timer fires. An authorized pending offer delays expiry, never renews it.
+    /// Deliver the returned fences and await Session join before recording end.
+    pub fn grace_expiry(
+        &mut self,
+        session: &mut Session,
+        timer: &GraceTimer,
+        authorized_pending: bool,
+    ) -> Result<Vec<Effect>, Refusal> {
+        let current = self.grace.as_ref().ok_or(Refusal::WrongState)?;
+        if self.joining.is_some() {
+            return Err(Refusal::WrongState);
+        }
+        let inputs = GuardValues {
+            event_custody_matches_fact_custody: timer.session == self.session,
+            event_timer_matches_fact_grace_timer: timer == current,
+            fact_no_eligible_or_pending: session.public_participants() == 0 && !authorized_pending,
+            event_now: Some(session.owner_tick()),
+            fact_grace_deadline: Some(current.at),
+            ..Default::default()
+        };
+        if grace(Engagement::Grace, Event::GraceExpiry, &inputs) != Ok(GraceChange::FenceAndJoin) {
+            return Err(Refusal::WrongState);
+        }
+        self.joining = self.grace.take();
+        Ok(session.end())
+    }
+
+    /// A failed or stale external join never emits a terminal fact.
+    pub fn grace_joined(
+        &mut self,
+        session: &mut Session,
+        timer: &GraceTimer,
+        original: &OriginalId,
+        joined: bool,
+    ) -> Result<Decision, Refusal> {
+        let inputs = GuardValues {
+            event_custody_matches_fact_custody: timer.session == self.session
+                && self.joining.as_ref() == Some(timer),
+            event_applied_witness: joined,
+            ..Default::default()
+        };
+        if grace(Engagement::Ending, Event::SessionJoined, &inputs) != Ok(GraceChange::RecordEnd) {
+            return Err(Refusal::WrongState);
+        }
+        let (ending, effects, releases) =
+            self.finish(session, EndKind::Ended, "reconnect-grace-expired");
+        self.revision += 1;
+        let intent = self.intent(original, None, Fact::SessionEnded { by: None, ending });
+        Ok(Decision {
+            revision: self.revision,
+            intent: Some(intent),
+            effects,
+            releases,
+            ..Default::default()
+        })
+    }
+}

@@ -28,6 +28,25 @@ impl State {
                     FunctionFlags::SQLITE_UTF8,
                     move |context| {
                         let relation: String = context.get(0)?;
+                        // Reuse the existing typed row footprint, even when
+                        // no RTP route or handoff owner is currently enrolled.
+                        if matches!(
+                            relation.as_str(),
+                            "owner-session" | "session" | "session-participant"
+                        ) {
+                            let sid: String = context.get(1)?;
+                            if let Ok(mut slot) = state.slot.lock() {
+                                slot.pending_changes.session(sid);
+                            }
+                        }
+                        if matches!(
+                            relation.as_str(),
+                            "participant" | "endpoint" | "owner-endpoint" | "conversation"
+                        ) {
+                            if let Ok(mut slot) = state.slot.lock() {
+                                slot.pending_changes.session_authority = true;
+                            }
+                        }
                         if relation.starts_with("owner-")
                             && state
                                 .registry

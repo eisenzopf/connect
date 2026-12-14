@@ -30,6 +30,12 @@ pub enum StoreChange {
     /// A Session lifecycle fact is waiting for delivery.
     SessionLifecycle,
     Operation(OperationStateChange),
+    /// Recheck this Session under current authority after the writer releases.
+    SessionInput(String),
+    /// The bounded transaction coalescer overflowed. Recover from the journal.
+    RecoverSessions,
+    /// An endpoint, membership or conversation grant may have lapsed.
+    SessionAuthority,
 }
 
 /// Called under SQL custody: implementations must not block or reenter Store.
@@ -44,19 +50,46 @@ pub trait StoreChangeSignal: Send + Sync {
 pub(super) struct Pending {
     lifecycle: bool,
     operations: Vec<OperationStateChange>,
+    sessions: BTreeSet<String>,
+    recover_sessions: bool,
+    pub(super) session_authority: bool,
 }
 
 impl Pending {
+    pub(super) fn session(&mut self, sid: String) {
+        if self.sessions.len() < MAX_OPERATIONS {
+            self.sessions.insert(sid);
+        } else if !self.sessions.contains(&sid) {
+            self.recover_sessions = true;
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.lifecycle = false;
         self.operations.clear();
+        self.sessions.clear();
+        self.recover_sessions = false;
+        self.session_authority = false;
     }
     pub(super) fn commit(&mut self, committed: &mut Vec<StoreChange>) {
+        if std::mem::take(&mut self.session_authority) {
+            push(committed, StoreChange::SessionAuthority);
+        }
         if std::mem::take(&mut self.lifecycle) {
             push(committed, StoreChange::SessionLifecycle);
         }
         for change in self.operations.drain(..) {
             push(committed, StoreChange::Operation(change));
+        }
+        if std::mem::take(&mut self.recover_sessions) {
+            self.sessions.clear();
+            push(committed, StoreChange::RecoverSessions);
+        } else {
+            committed.extend(
+                std::mem::take(&mut self.sessions)
+                    .into_iter()
+                    .map(StoreChange::SessionInput),
+            );
         }
     }
 }
@@ -70,15 +103,19 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 impl State {
     pub(super) fn register_store_changes(self: &Arc<Self>, db: &Connection) -> Result<()> {
         let state = self.clone();
-        db.create_scalar_function(LIFECYCLE, 0, FunctionFlags::SQLITE_UTF8, move |_| {
+        db.create_scalar_function(LIFECYCLE, 1, FunctionFlags::SQLITE_UTF8, move |row| {
+            let sid = row.get::<Option<String>>(0)?;
             if let Ok(mut slot) = state.slot.lock() {
                 slot.pending_changes.lifecycle = true;
+                if let Some(sid) = sid {
+                    slot.pending_changes.session(sid);
+                }
             }
             Ok(1_i64)
         })
         .map_err(|_| Error::storage())?;
         let state = self.clone();
-        db.create_scalar_function(OPERATION, 7, FunctionFlags::SQLITE_UTF8, move |row| {
+        db.create_scalar_function(OPERATION, 8, FunctionFlags::SQLITE_UTF8, move |row| {
             let mut change = OperationStateChange {
                 owner_id: row.get(0)?,
                 operation_id: row.get(1)?,
@@ -89,6 +126,11 @@ impl State {
                 progress: row.get(6)?,
             };
             if let Ok(mut slot) = state.slot.lock() {
+                if row.get::<bool>(7)? {
+                    if let Some(sid) = &change.session_id {
+                        slot.pending_changes.session(sid.clone());
+                    }
+                }
                 let pending = &mut slot.pending_changes.operations;
                 // Several statements may move one operation in a transaction.
                 // Only its last state is worth announcing.
@@ -138,19 +180,22 @@ pub(crate) fn install_store_change_triggers(db: &Connection) -> Result<()> {
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_change_{table}
              AFTER INSERT ON main.{table}
              BEGIN SELECT {OPERATION}(owner_id,operation_id,state,revision,conversation_id,
-                 session_id,1) FROM main.operations WHERE record_id=NEW.operation_record_id; END;"
+                 session_id,1,0) FROM main.operations WHERE record_id=NEW.operation_record_id; END;"
         )
     })
     .concat();
     db.execute_batch(&format!(
         "{phases}
          CREATE TEMP TRIGGER IF NOT EXISTS connect_change_operation_state
-         AFTER UPDATE OF state,revision ON main.operations WHEN OLD.state IS NOT NEW.state
+         AFTER UPDATE OF state,revision,cancel_requested,expires_at ON main.operations
+         WHEN OLD.state IS NOT NEW.state OR (NEW.session_id IS NOT NULL
+            AND NEW.command_type IN ('connection.replace','connection.offer')
+            AND (OLD.cancel_requested IS NOT NEW.cancel_requested OR OLD.expires_at IS NOT NEW.expires_at))
          BEGIN SELECT {OPERATION}(NEW.owner_id,NEW.operation_id,NEW.state,NEW.revision,
-             NEW.conversation_id,NEW.session_id,0); END;
+             NEW.conversation_id,NEW.session_id,0,COALESCE(NEW.command_type IN ('connection.replace','connection.offer'),0)); END;
          CREATE TEMP TRIGGER IF NOT EXISTS connect_change_session_lifecycle
          AFTER INSERT ON main.session_lifecycle_hints
-         BEGIN SELECT {LIFECYCLE}(); END;"
+         BEGIN SELECT {LIFECYCLE}(NEW.session_id); END;"
     ))
     .map_err(|_| Error::storage())
 }
@@ -165,12 +210,12 @@ mod tests {
         let state = State::new(&registry);
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE operations(record_id TEXT PRIMARY KEY,owner_id,operation_id,state,revision,conversation_id,session_id);
-             CREATE TABLE session_lifecycle_hints(sequence INTEGER PRIMARY KEY,kind);
+            "CREATE TABLE operations(record_id TEXT PRIMARY KEY,owner_id,operation_id,state,revision,conversation_id,session_id,cancel_requested,expires_at,command_type);
+             CREATE TABLE session_lifecycle_hints(sequence INTEGER PRIMARY KEY,kind,session_id);
              CREATE TABLE native_replacement_public_video_phases(operation_record_id);
              CREATE TABLE native_replacement_public_video_bridge(operation_record_id);
              CREATE TABLE native_replacement_public_video_terminals(operation_record_id);
-             INSERT INTO operations VALUES('r','me','op','accepted',1,'c','s');",
+             INSERT INTO operations VALUES('r','me','op','accepted',1,'c','s',0,100,'connection.offer');",
         )
         .unwrap();
         state.register(&db).unwrap();
@@ -179,7 +224,7 @@ mod tests {
 
         db.execute_batch(
             "BEGIN; UPDATE operations SET state='preparing',revision=2;
-             INSERT INTO session_lifecycle_hints(kind) VALUES('session_started'); ROLLBACK;",
+             INSERT INTO session_lifecycle_hints(kind,session_id) VALUES('session_started','s'); ROLLBACK;",
         )
         .unwrap();
         db.execute_batch("UPDATE operations SET session_id='s'")
@@ -189,7 +234,7 @@ mod tests {
         db.execute_batch(
             "BEGIN; UPDATE operations SET state='committing',revision=2;
              UPDATE operations SET state='completed',revision=3;
-             INSERT INTO session_lifecycle_hints(kind) VALUES('session_started'); COMMIT;",
+             INSERT INTO session_lifecycle_hints(kind,session_id) VALUES('session_started','s'); COMMIT;",
         )
         .unwrap();
         assert_eq!(
@@ -205,6 +250,7 @@ mod tests {
                     session_id: Some("s".into()),
                     progress: false,
                 }),
+                StoreChange::SessionInput("s".into()),
             ]
         );
 
@@ -215,9 +261,31 @@ mod tests {
         )
         .unwrap();
         let changes = taken();
-        let [StoreChange::Operation(change)] = &changes[..] else {
+        let [StoreChange::Operation(change), StoreChange::SessionInput(_)] = &changes[..] else {
             panic!("one announcement: {changes:?}")
         };
         assert!(change.progress && change.state == "ready" && change.revision == 4);
+        db.execute_batch("UPDATE operations SET cancel_requested=1")
+            .unwrap();
+        assert!(
+            matches!(&taken()[..],[StoreChange::Operation(c), StoreChange::SessionInput(s)] if c.session_id.as_deref()==Some("s") && s=="s")
+        );
+    }
+
+    #[test]
+    fn coalescing_is_bounded_and_overflow_requests_recovery() {
+        let mut pending = Pending::default();
+        let mut announced = vec![];
+        for _ in 0..=MAX_OPERATIONS {
+            pending.session("one".into());
+        }
+        pending.commit(&mut announced);
+        assert_eq!(announced, [StoreChange::SessionInput("one".into())]);
+        announced.clear();
+        for n in 0..=MAX_OPERATIONS {
+            pending.session(n.to_string());
+        }
+        pending.commit(&mut announced);
+        assert_eq!(announced, [StoreChange::RecoverSessions]);
     }
 }
