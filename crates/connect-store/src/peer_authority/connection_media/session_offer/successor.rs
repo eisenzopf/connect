@@ -104,7 +104,11 @@ impl SignedRole {
             stream_revision: Default::default(),
             control_held: Default::default(),
             // A replacement's public snapshot is decoded by its own history.
-            audience: None,
+            audience: Audience::Successor {
+                conversation: intent.conversation_id.clone(),
+                subjects: member.subjects.into_boxed_slice(),
+                epochs: member.memberships,
+            },
             topology_floor: Default::default(),
         });
         Ok(Successor {

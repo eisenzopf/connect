@@ -1,0 +1,43 @@
+//! The old and new origins can be selected together only under reciprocal,
+//! epoch-exact visibility. A replacement is never a new offer event and has
+//! no generation-one offer worker that a control may implicitly borrow.
+use super::*;
+use connect_protocol::membership::MemberView;
+
+pub(super) enum Audience {
+    Offer(Arc<crate::OfferAudience>),
+    Successor {
+        conversation: String,
+        subjects: Box<[String]>,
+        epochs: Arc<[(String, u64)]>,
+    },
+}
+impl Audience {
+    pub(super) fn offer(&self) -> Option<&crate::OfferAudience> {
+        match self {
+            Self::Offer(a) => Some(a),
+            Self::Successor { .. } => None,
+        }
+    }
+
+    pub(super) fn addressed_to(&self, member: &MemberView) -> bool {
+        match self {
+            Self::Offer(a) => a.addressed_to(member),
+            Self::Successor {
+                conversation,
+                subjects,
+                epochs,
+            } => {
+                member.active
+                    && member.conversation_id == *conversation
+                    && subjects
+                        .binary_search(&member.identity_id)
+                        .ok()
+                        .and_then(|i| epochs.get(i))
+                        .is_some_and(|(id, epoch)| {
+                            id == &member.participant_id && *epoch == member.membership_epoch
+                        })
+            }
+        }
+    }
+}

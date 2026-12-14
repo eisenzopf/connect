@@ -61,7 +61,7 @@ impl Active {
     /// Current control receipts name a generation-one offer worker. An
     /// installed successor owns its own generation and retirement resource.
     fn control_audience(&self) -> Result<&crate::OfferAudience> {
-        self.audience.as_deref().ok_or_else(Error::forbidden)
+        self.audience.offer().ok_or_else(Error::forbidden)
     }
 }
 

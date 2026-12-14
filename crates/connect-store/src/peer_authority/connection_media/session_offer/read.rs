@@ -57,7 +57,7 @@ impl NativeMediaOrigin {
             || !actor.permits_recipient(&active.actor.identity_id)
             || !active
                 .audience
-                .as_ref()
+                .offer()
                 .is_some_and(|a| a.addressed_to(member))
             || !active.presence.active()
             || !active.current()

@@ -8,6 +8,8 @@ use connect_protocol::provisioning::EndpointTransport;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 mod successor;
+mod audience;
+use audience::Audience;
 mod wake;
 mod control;
 mod selection;
@@ -35,7 +37,7 @@ pub(super) struct Active {
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
     control_held: std::sync::Mutex<Option<Weak<OfferAudience>>>,
-    audience: Option<Arc<crate::OfferAudience>>,
+    audience: Audience,
     topology_floor: std::sync::OnceLock<u64>,
 }
 
@@ -288,7 +290,7 @@ impl Store {
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
             control_held: Default::default(),
-            audience: Some(prepared.audience()?),
+            audience: Audience::Offer(prepared.audience()?),
             topology_floor: Default::default(),
         });
         let binding = PeerAuthorityRequest {
