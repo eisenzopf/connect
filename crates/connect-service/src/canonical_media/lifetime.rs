@@ -70,12 +70,34 @@ impl Connection {
     pub(crate) fn lifetime_changes(
         &self,
     ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
-        self.lifetime
-            .snapshot()
-            .ok()?
-            .as_ref()
-            .as_ref()
-            .map(connect_store::NativeConnectionLifetimeSnapshot::changes)
+        self.observe_lifetime().1
+    }
+
+    /// A Session offer has its own revocation path even if no registry
+    /// snapshot exists yet. Both observations precede the current read.
+    pub(crate) fn observe_lifetime(
+        &self,
+    ) -> (
+        Option<i64>,
+        Option<impl std::future::Future<Output = ()> + Send + 'static>,
+    ) {
+        let registry = self.lifetime.snapshot().ok().and_then(|published| {
+            published.as_ref().as_ref().map(connect_store::NativeConnectionLifetimeSnapshot::changes)
+        });
+        let signed = self.origin.session_offer_lifetime();
+        let until = signed.as_ref().map(|(until, _)| until.saturating_mul(1000));
+        let subscribed = signed.is_some() || registry.is_some();
+        let changed = async move {
+            match (signed, registry) {
+                (Some((_, direct)), Some(selected)) => {
+                    tokio::select! { _ = direct => {}, _ = selected => {} }
+                }
+                (Some((_, direct)), None) => direct.await,
+                (None, Some(selected)) => selected.await,
+                (None, None) => std::future::pending().await,
+            }
+        };
+        (until, subscribed.then_some(changed))
     }
 
     pub(super) fn prepare_lifetime_snapshot(

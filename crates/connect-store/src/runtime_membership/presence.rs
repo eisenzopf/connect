@@ -38,6 +38,11 @@ impl Member {
 }
 
 impl Presence {
+    /// A scheduling witness only. Projection still rechecks the exact
+    /// member, role and publication while the control grant is held.
+    pub(crate) fn role_generation(&self) -> Generation {
+        self.roles.load().grant.clone()
+    }
     pub(crate) fn active(&self) -> bool {
         self.life.current() && !self.suspended.load(Ordering::Acquire)
     }

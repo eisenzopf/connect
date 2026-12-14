@@ -1,0 +1,117 @@
+//! A role change keeps the signed endpoint attached but cannot resurrect
+//! an old packet grant. The passive subscriber still needs a real source.
+use super::*;
+use std::time::Duration;
+use tokio::time::timeout;
+
+async fn activate(
+    f: &Fixture,
+    writer: &durable::Durable,
+    principal: durable::PrincipalKey,
+    idx: usize,
+) -> crate::SessionOfferLease {
+    let identity = f.store.revalidate(&f.keys[idx]).unwrap().identity_id;
+    f.store
+        .record_identity_durable_keys(&identity, principal.tenant().get(), principal.get())
+        .unwrap();
+    let request = f.native_request_for(idx, 600, &format!("active-{idx}"));
+    let proof = f.admit(&request);
+    let plan = f.store.plan_session_offer(&f.keys[idx], &proof).unwrap();
+    let (handle, key) = issue(writer, principal, &plan, false).await;
+    let signal = writer.claim_offer(&handle, key).unwrap();
+    let lease = f.store.session_offer_lease(&plan, &proof, signal).unwrap();
+    let result = writer
+        .write_retained(move |tx| {
+            tx.settle_effect(key, durable::Settlement::Confirmed, None)?;
+            tx.finish_kept(
+                &handle,
+                durable::Outcome::Succeeded(Some(
+                    br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1}"#,
+                )),
+            )
+        })
+        .await
+        .unwrap()
+        .value;
+    lease.publish_ready(&result).unwrap();
+    lease
+}
+
+async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOfferLease; 2] {
+    f.store.bind_session_writer(writer).unwrap();
+    f.store.load_runtime_memberships().unwrap();
+    f.store.endpoint_directory().unwrap();
+    let (host, guest) = writer
+        .write(|tx| {
+            let tenant = tx.provision_tenant("tenant")?;
+            Ok((
+                tx.provision_principal(tenant, "host")?,
+                tx.provision_principal(tenant, "guest")?,
+            ))
+        })
+        .await
+        .unwrap()
+        .value;
+    [
+        activate(f, writer, host, 0).await,
+        activate(f, writer, guest, 1).await,
+    ]
+}
+
+#[tokio::test]
+async fn role_wake_invalidates_old_packets_but_the_new_observer_can_receive() {
+    let mut f = Fixture::new();
+    for actor in 0..2 {
+        // Receiving requires an explicit stream subscription grant on
+        // that original. The default voice-only fixture has no such grant.
+        let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+        let mut scope = Scope::collaboration(vec!["*".into()]);
+        scope.operations.push("stream.subscribe".into());
+        f.keys[actor] = f
+            .store
+            .issue(&identity, scope, crate::now() + 600)
+            .unwrap()
+            .id;
+    }
+    let writer = open(&f);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let [host, guest] = pair(&f, &writer).await;
+    let publisher = host.origin();
+    let listener = guest.origin();
+    let read = f.store.try_native_media_read(listener, None).unwrap();
+    let rev = read.target().session.session.topology_revision;
+    drop(read);
+    let bind = |from, to| {
+        f.store
+            .try_install_native_established_media(to, Some(from), |_| Ok(()))
+            .unwrap()
+    };
+    let original = bind(listener.as_ref(), publisher.as_ref());
+    assert!(original.admit().is_ok());
+    let old = original.packet_epoch();
+    let (_, unrelated) = publisher.session_offer_lifetime().unwrap();
+    let (_, unpolled) = listener.session_offer_lifetime().unwrap();
+    role(&f, rev, "observer");
+    timeout(Duration::from_secs(1), unpolled).await.unwrap();
+    assert!(guest.current() && host.current());
+    assert!(!old.current());
+    let (_, next) = listener.session_offer_lifetime().unwrap();
+    tokio::pin!(next);
+    tokio::select! {biased;
+        _=unrelated=>panic!("the sender retained the same role"),
+        _=&mut next=>panic!("the replacement role has not changed"),
+        _=tokio::task::yield_now()=>{}
+    }
+    let outgoing = bind(listener.as_ref(), publisher.as_ref());
+    let incoming = bind(publisher.as_ref(), listener.as_ref());
+    assert!(outgoing.admit().is_err());
+    assert!(incoming.admit().is_ok());
+    assert!(incoming.packet_epoch().current());
+    role(&f, rev + 1, "speaker");
+    timeout(Duration::from_secs(1), next).await.unwrap();
+    assert!(
+        !old.current() && !outgoing.packet_epoch().current() && !incoming.packet_epoch().current()
+    );
+    assert!(bind(listener.as_ref(), publisher.as_ref()).admit().is_ok());
+    assert!(host.current() && guest.current());
+}

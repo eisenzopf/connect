@@ -18,6 +18,14 @@ impl Default for EnrollmentGeneration {
 }
 
 impl EnrollmentGeneration {
+    // One custodian per physical endpoint. A pending hint coalesces
+    // and survives the interval before that owner's next subscription.
+    fn wake_pending(&self, installed: &Self, changed: &tokio::sync::Notify) {
+        if std::ptr::eq(self, installed) {
+            changed.notify_one();
+        }
+    }
+
     pub(crate) fn invalidate(&self) {
         self.0.store(u64::MAX, Ordering::Release);
     }
@@ -240,7 +248,19 @@ impl Runtime {
         id: &ConnectionId,
         completed: &EnrollmentGeneration,
     ) {
-        let _ = self.try_enroll_selected_media_routes(session, id, completed);
+        if self
+            .try_enroll_selected_media_routes(session, id, completed)
+            .is_err()
+        {
+            // Only external selection attempts call this wrapper. The
+            // custodian calls try_enroll directly and waits for the exact
+            // cause of a busy pass. Never feed it its own refusal.
+            if let Ok(entry) = self.media.entry(id) {
+                if entry.origin.session_id() == session.as_str() {
+                    completed.wake_pending(&entry.enrollment, &entry.physical_retirement.changed);
+                }
+            }
+        }
     }
 
     pub(crate) fn try_enroll_selected_media_routes(
@@ -309,6 +329,36 @@ impl Runtime {
 #[cfg(test)]
 mod role_enrollment_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn external_refusals_wake_only_the_exact_endpoint_and_coalesce() {
+        let current = EnrollmentGeneration::default();
+        let prior = EnrollmentGeneration::default();
+        let listener = tokio::sync::Notify::new();
+        let armed = listener.notified();
+        tokio::pin!(armed);
+        armed.as_mut().enable();
+        prior.wake_pending(&current, &listener);
+        tokio::select! {biased;
+            _=&mut armed=>panic!("stale enrollment woke a different credential"),
+            _=tokio::task::yield_now()=>{},
+        }
+        current.wake_pending(&current, &listener);
+        tokio::time::timeout(std::time::Duration::from_millis(100), armed)
+            .await
+            .unwrap();
+        for _ in 0..32 {
+            current.wake_pending(&current, &listener);
+        }
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.notified())
+            .await
+            .unwrap();
+        tokio::select! {biased;
+            _=listener.notified()=>panic!("duplicate retries were queued"),
+            _=tokio::task::yield_now()=>{},
+        }
+        assert_eq!(current.0.load(Ordering::Acquire), u64::MAX);
+    }
 
     #[test]
     fn sip_role_cycle_invalidates_enrollment_at_the_confirmed_role_even_with_unchanged_selection() {

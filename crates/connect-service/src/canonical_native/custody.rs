@@ -3,6 +3,7 @@
 //! backoff. Only confirmed retirement or withdrawal ends the original.
 use super::*;
 use crate::canonical_media::PhysicalRetirement;
+use rvoip_core::staged_streams::metadata_release;
 use rvoip_uctp::v2::native::CanonicalNativeAdapter;
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +35,22 @@ async fn wait_for<T: std::future::Future<Output = ()>>(signal: Option<T>) {
     }
 }
 
+async fn observe_registration(
+    current: bool,
+    attempt: impl std::future::Future<Output = bool>,
+) -> (bool, metadata_release::Refused) {
+    if !current {
+        return (false, metadata_release::Refused::default());
+    }
+    let (registered, refused) = metadata_release::recording_async(attempt).await;
+    if registered {
+        // Ignore intermediate contention after a complete observation.
+        (true, metadata_release::Refused::default())
+    } else {
+        (false, refused)
+    }
+}
+
 impl Runtime {
     pub(super) async fn follow_native_offer(
         &self,
@@ -44,6 +61,22 @@ impl Runtime {
         retirement: Option<&Arc<PhysicalRetirement>>,
     ) {
         let Some(retirement) = retirement else { return };
+        self.follow_live_offer(id, physical, cancel, retirement, &|| {
+            Ok(native.is_connection_live(id))
+        })
+        .await
+    }
+
+    /// Adapter liveness and the exact selected registry incarnation are
+    /// independent checks. The WebRTC caller also awaits driver completion.
+    pub(crate) async fn follow_live_offer(
+        &self,
+        id: &ConnectionId,
+        physical: &Physical,
+        cancel: Option<&CancellationToken>,
+        retirement: &Arc<PhysicalRetirement>,
+        live: &(dyn Fn() -> Result<bool> + Sync),
+    ) {
         let mut reconciled = None;
         let mut retry = Retry::default();
         loop {
@@ -58,7 +91,7 @@ impl Runtime {
             if !Arc::ptr_eq(&entry.physical_retirement, retirement) {
                 return;
             }
-            let lifetime = entry.lifetime_changes();
+            let (offer_expiry, lifetime) = entry.observe_lifetime();
             let session = SessionId::from_string(entry.origin.session_id());
             let selection = self.core.staged_media_selection_clock(&session).ok();
             let mut changed = selection
@@ -70,25 +103,41 @@ impl Runtime {
             if self.stop.is_cancelled()
                 || cancel.is_some_and(CancellationToken::is_cancelled)
                 || physical.lifetime.is_cancelled()
-                || !native.is_connection_live(id)
             {
                 return;
             }
-            let current = match self.media.connection_lifetime_current(&entry.origin, None) {
+            let current = match live().and_then(|active| {
+                if active {
+                    self.media.connection_lifetime_current(&entry.origin, None)
+                } else {
+                    Ok(false)
+                }
+            }) {
                 Ok(false) => return,
                 Err(error) if error.code == "forbidden" => return,
                 Err(_) => false,
                 Ok(true) => true,
             };
-            let expires = entry.principal.expires_at.map(|t| t.timestamp_millis());
+            let expires = entry
+                .principal
+                .expires_at
+                .map(|t| t.timestamp_millis())
+                .into_iter()
+                .chain(offer_expiry)
+                .min();
+            if expires.is_some_and(|until| until <= chrono::Utc::now().timestamp_millis()) {
+                return;
+            }
             // A sleeping task retains no old credential view or SQL reader.
             drop(entry);
-            let settled = current
-                && self
-                    .reconcile_connection_role_generation(id, &mut reconciled)
-                    .await
-                && lifetime.is_some()
-                && changed.is_some();
+            // A busy Core metadata lock arms its own release epoch during
+            // this observation. A prior release cannot satisfy a newer pass.
+            let (registered, refused) = observe_registration(
+                current,
+                self.reconcile_connection_role_generation(id, &mut reconciled),
+            )
+            .await;
+            let settled = registered && lifetime.is_some() && changed.is_some();
             let delay = retry.delay(settled, expires, chrono::Utc::now().timestamp_millis());
             tokio::select! {
                 biased;
@@ -96,8 +145,11 @@ impl Runtime {
                 _=physical.lifetime.cancelled()=>return,
                 _=wait_for(cancel.map(CancellationToken::cancelled))=>return,
                 _=&mut replaced=>{},
-                _=wait_for(lifetime)=>{},
+                // A role-only change withdraws packet permissions while
+                // leaving the physical lifetime publication unchanged.
+                _=wait_for(lifetime)=>reconciled=None,
                 _=wait_for(changed)=>{},
+                _=refused.released(),if !settled=>{},
                 _=tokio::time::sleep(delay)=>{},
             }
         }
@@ -107,6 +159,37 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_registration_tracks_only_its_refused_resource() {
+        use metadata_release::ReleaseMutex;
+        let current = ReleaseMutex::new(());
+        let other = ReleaseMutex::new(());
+        let original = current.lock().unwrap();
+        let (_, pending) = observe_registration(true, async { current.try_lock().is_ok() }).await;
+        assert_eq!(pending.len(), 1);
+        let released = pending.released();
+        tokio::pin!(released);
+        drop(other.lock().unwrap());
+        tokio::select! {biased;
+            _=&mut released=>panic!("unrelated metadata woke the attempt"),
+            _=tokio::task::yield_now()=>{},
+        }
+        let (_, early) = observe_registration(true, async { current.try_lock().is_ok() }).await;
+        drop(original);
+        tokio::time::timeout(Duration::from_millis(100), released)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_millis(100), early.released())
+            .await
+            .unwrap();
+        let (settled, none) =
+            observe_registration(true, async { current.try_lock().is_ok() }).await;
+        assert!(settled && none.is_empty());
+        let (settled, none) =
+            observe_registration(false, async { panic!("invalidated owner") }).await;
+        assert!(!settled && none.is_empty());
+    }
 
     #[test]
     fn only_pending_reconciliation_uses_short_retries_and_expiry_precedes_recovery() {

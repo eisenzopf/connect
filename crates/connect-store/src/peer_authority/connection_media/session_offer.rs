@@ -7,6 +7,8 @@ use connect_durable::{OfferDispatch, OperationRecord, OperationState};
 use connect_protocol::provisioning::EndpointTransport;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+mod wake;
+
 const PENDING: u8 = 0;
 const READY: u8 = 1;
 const RETIRED: u8 = 2;
@@ -22,6 +24,7 @@ pub(super) struct Active {
     scopes: Arc<[AuthorityScope]>,
     until: i64,
     phase: AtomicU8,
+    phase_changed: event_listener::Event,
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::OnceLock<u64>,
     audience: Arc<crate::OfferAudience>,
@@ -108,11 +111,18 @@ impl SessionOfferLease {
         &self.active.credentials
     }
     pub fn retire(&self) {
-        let retire = || self.active.phase.store(RETIRED, Ordering::Release);
+        let mut changed = false;
+        let mut retire = || {
+            changed = self.active.phase.swap(RETIRED, Ordering::AcqRel) != RETIRED;
+        };
         if let Some(owner) = self.origin.owner.upgrade() {
             owner.session_offers.remove(&self.origin, retire)
         } else {
             retire()
+        }
+        // Never run a dependent waker under the Session roster lock.
+        if changed {
+            self.active.phase_changed.notify(usize::MAX);
         }
     }
     pub fn current(&self) -> bool {
@@ -182,7 +192,9 @@ impl SessionOfferLease {
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map(|_| ())
                 .map_err(|_| Error::forbidden())
-        })
+        })?;
+        self.active.phase_changed.notify(usize::MAX);
+        Ok(())
     }
 }
 
@@ -259,6 +271,7 @@ impl Store {
             scopes: scopes.into(),
             until: signal.expires_at() / 1000,
             phase: AtomicU8::new(PENDING),
+            phase_changed: event_listener::Event::new(),
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
             audience: prepared.audience()?,

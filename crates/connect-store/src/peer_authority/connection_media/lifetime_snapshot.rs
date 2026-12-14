@@ -49,6 +49,17 @@ impl SnapshotFacts for LifetimeFacts {
         self.session.current() && self.owner.current() && crate::now() < self.expires_at
     }
 }
+impl NativeMediaOrigin {
+    /// Exact scheduling hints for the signed offer. The returned deadline
+    /// is Unix seconds. Re-read current authority after every wake.
+    pub fn session_offer_lifetime(
+        &self,
+    ) -> Option<(i64, impl std::future::Future<Output = ()> + Send + 'static)> {
+        let (until, changed) = self.session_active()?.lifetime_signal();
+        Some((until.min(self.expires_at), changed))
+    }
+}
+
 impl NativeConnectionLifetimeSnapshot {
     /// Arm before the matching generation read. This future pins no grant,
     /// publication or installation. A wake is only a request to recheck.

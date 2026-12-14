@@ -27,6 +27,9 @@ async fn a_signed_owner_cancels_after_old_video_seal_and_resumes_the_same_receiv
 #[cfg(feature = "test-support")]
 #[path = "owner/cancellation.rs"]
 mod cancellation;
+#[cfg(feature = "test-support")]
+#[path = "owner/generations.rs"]
+mod generations;
 #[path = "owner/offer.rs"]
 mod offer;
 #[path = "owner/bridge.rs"]
@@ -54,6 +57,8 @@ async fn scenario(bridge: bool, cancel: bool) {
         ..
     } = pair::connected("EdDSA", true, false).await;
     eprintln!("before replacement: OLD received 880Hz/blue, retained received 440Hz/red; verified actual Opus samples and VP8 RGB24 frames");
+    #[cfg(feature = "test-support")]
+    let original = generations::Original::capture(&f);
     let operation = "rtc-full-av-replacement";
     let offer::Target {
         mut controller,
@@ -68,6 +73,8 @@ async fn scenario(bridge: bool, cancel: bool) {
         allocation,
         public_intent,
     } = offer::start(&f, &host, &mut first, &cid, &initiator, operation, bridge).await;
+    #[cfg(feature = "test-support")]
+    original.retained(&f, &candidate);
     senders.push(opus::producer(&replacement, 660.0));
     senders.push(video_producer(&replacement, red.clone()));
     let mut c = receive(&replacement, 2).await;
@@ -138,10 +145,12 @@ async fn scenario(bridge: bool, cancel: bool) {
     eprintln!(
         "public B: independently decoded first blue VP8 keyframe at the original MID and SSRC"
     );
+    #[cfg(feature = "test-support")]
+    original.retained(&f, &candidate);
     if cancel {
         retained_marker.as_ref().unwrap().pause();
     }
-    submit_original_ready(
+    let response = submit_original_ready(
         &mut target_peer,
         public_ready.clone(),
         &cid,
@@ -149,6 +158,14 @@ async fn scenario(bridge: bool, cancel: bool) {
         &record,
     )
     .await;
+    if let Some(problem) = response {
+        eprintln!(
+            "public Ready response uncertain, code={} reason={}",
+            problem.code, problem.reason
+        );
+    } else {
+        eprintln!("signed public Ready received the original correlated ACK");
+    }
     if cancel {
         #[cfg(feature = "test-support")]
         cancellation::after_seal(
@@ -170,6 +187,8 @@ async fn scenario(bridge: bool, cancel: bool) {
             &directory,
         )
         .await;
+        #[cfg(feature = "test-support")]
+        original.retained(&f, &candidate);
     } else {
         private_marker::with_original_playout(
             [&mut b.audio, &mut b.video, &mut c.audio, &mut c.video],
@@ -191,6 +210,8 @@ async fn scenario(bridge: bool, cancel: bool) {
         )
         .await
         .expect("Retained and successor streams stay open during signed replay");
+        #[cfg(feature = "test-support")]
+        original.published(&f, &candidate);
         drain(&mut b);
         drain(&mut c);
         let green = green.unwrap();
