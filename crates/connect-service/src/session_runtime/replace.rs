@@ -17,8 +17,8 @@ use super::durable_sink::{
 use super::{Admitted, Carriers, DurableOutcome, SessionRuntime};
 use connect_session_runtime::capacity::{Budget, CapacityLedger, Scope, Units};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant, OriginalId,
-    ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
+    ConnectionId, CutAttempt, CutOutcome, CutPlan, Effect, MoveError, MoveRequest, MoveVariant,
+    OriginalId, ParticipantId, ReceiptState, SlotRef, TenantId, TrackKey,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -893,7 +893,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
         // Committing and the takeover attempt are durable before anything is
         // sent; the fresh check, when needed, runs in the same blocking step.
-        let original = plan.original.clone();
+        let original = plan.attempt.original.clone();
         let (accepted, credential, fresh) = {
             let live = self.lock();
             match live.get(&original) {
@@ -911,10 +911,14 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
         let media = self.media.clone();
         let authority = self.fresh.clone();
         let owner = self.owner.get().cloned();
+        let stamp = &plan.attempt;
         let attempt = ExternalAttempt {
-            id: format!("{}:takeover:{}", original, plan.route_generation),
+            id: format!(
+                "{}:takeover:{}:{}",
+                original, stamp.route_generation, stamp.sequence
+            ),
             provider: "device-takeover",
-            idempotency_key: format!("{}:{}", original, plan.route_generation),
+            idempotency_key: format!("{}:{}:{}", original, stamp.route_generation, stamp.sequence),
         };
         let send = move || {
             let allowed = !fresh || authority.still_authorized(&credential);
@@ -930,8 +934,8 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
             } else if let Some(owner) = owner.and_then(|w| w.upgrade()) {
                 // Not sent: definitely unpublished. A revoked grant ends the
                 // move; an unrecorded attempt leaves it to its deadline.
-                let _ = owner.complete_cut(slot, &original, CutOutcome::Unpublished);
-                if !allowed {
+                let completed = owner.complete_cut(slot, &plan.attempt, CutOutcome::Unpublished);
+                if !allowed && matches!(completed, Ok(Ok(()))) {
                     let _ = owner.turn(slot, |s| ((), s.cancel(&original).unwrap_or_default()));
                 }
             }
@@ -991,7 +995,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                     .and_then(|l| l.result_json.clone());
                 self.finish(original, finish_for(state, result))
             }
-            Effect::Reconcile { original, .. } => self.finish(original, Finish::Unknown),
+            Effect::Reconcile { attempt } => self.finish(&attempt.original, Finish::Unknown),
             // The finish carries every outcome; a reservation has nothing
             // else to release.
             _ => DurableOutcome::Committed,
@@ -1010,6 +1014,15 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
 /// lost): handed to the media path in place of any polling.
 impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
+        if let OwnerEvent::CutResult { attempt, outcome } = &event {
+            let Some(owner) = self.owner.get().and_then(Weak::upgrade) else {
+                return;
+            };
+            if !matches!(owner.complete_cut(slot, attempt, *outcome), Ok(Ok(()))) {
+                // Never forward a stale result to a leg handling a retry.
+                return;
+            }
+        }
         let original = OriginalId::new(event.original()).ok();
         let live = self.snapshot(original.as_ref());
         let effects = self.media.event(slot, event, &live);
@@ -1451,8 +1464,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         }
     }
 
-    pub(crate) fn complete_cut(&self, slot: SlotRef, original: &OriginalId, outcome: CutOutcome) {
-        let _ = self.owner.complete_cut(slot, original, outcome);
+    pub(crate) fn complete_cut(&self, slot: SlotRef, attempt: &CutAttempt, outcome: CutOutcome) {
+        self.carriers.deliver(
+            slot,
+            OwnerEvent::CutResult {
+                attempt: attempt.clone(),
+                outcome,
+            },
+        );
     }
 
     /// The authorized Session role of the participant behind `connection`

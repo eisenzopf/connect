@@ -250,11 +250,20 @@ pub(crate) struct Move {
     pub(crate) deferred: Vec<(ParticipantId, crate::session::Withdrawal, u64)>,
 }
 
+/// A single physical publication, scoped by the Session slot that issued
+/// it. Retrying an unpublished cut can target the same route generation.
+/// The adapter returns this entire token unchanged, including on reconcile.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CutAttempt {
+    pub original: OriginalId,
+    pub route_generation: u64,
+    pub sequence: u64,
+}
+
 /// What the adapter must do at the guarded publication.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutPlan {
-    pub original: OriginalId,
-    pub route_generation: u64,
+    pub attempt: CutAttempt,
     /// Directed edges whose source moves from the incumbent to the successor.
     pub switch_sources: Vec<crate::session::Edge>,
     /// Edges the successor starts receiving at the cut.

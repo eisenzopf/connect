@@ -131,7 +131,7 @@ impl ReplaceMedia for Media {
     }
     fn cut(&self, _slot: SlotRef, plan: CutPlan, live: &ReplaceLive) -> Vec<MediaEffect> {
         // The snapshot names the replace being cut.
-        assert_eq!(live.original, plan.original.as_str());
+        assert_eq!(live.original, plan.attempt.original.as_str());
         self.cuts.lock().unwrap().push(plan);
         Vec::new()
     }
@@ -349,7 +349,7 @@ async fn success_writes_accept_one_committing_attempt_and_one_finish() {
         .set_result(&o("op-ok"), r#"{"generation":2}"#.into());
     r.sink.hold();
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     // Published in memory, but not reported done before the finish commits.
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(
@@ -449,7 +449,7 @@ async fn target_lost_after_the_switch_keeps_the_completed_finish() {
     prepared(&r, "op-late").await;
     let plan = ready_and_cut(&r, "op-late").await;
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-late").is_some()).await;
     r.replacer.target_lost(r.slot, &c("phone"));
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -479,7 +479,7 @@ async fn retry_with_the_same_operation_is_one_replace_and_another_intent_conflic
     );
     let plan = ready_and_cut(&r, "op-retry").await;
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-retry").is_some()).await;
     // A lost result: the same submission returns the same finish, no new cut.
     let again = r
@@ -711,7 +711,7 @@ async fn a_finish_that_fails_is_retried_with_the_same_handle_until_it_commits() 
     let accepted = r.sink.memory.record(&key).unwrap().accepted;
     r.sink.failing_finishes.store(8, Ordering::Release);
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish attempts fail", || {
         r.sink.finish_calls.load(Ordering::Acquire) >= 4
     })
@@ -859,7 +859,7 @@ async fn a_cancel_after_the_cut_starts_is_refused_and_stays_committing() {
         ReplaceStatus::Committing
     );
     r.replacer
-        .complete_cut(r.slot, &plan.original, CutOutcome::Published);
+        .complete_cut(r.slot, &plan.attempt, CutOutcome::Published);
     eventually("finish", || finished(&r, "op-late-cancel").is_some()).await;
     let done = finished(&r, "op-late-cancel").unwrap();
     assert_eq!(done.state, DurableState::Completed, "not cancelled");
@@ -1643,5 +1643,59 @@ async fn a_phone_source_replace_carries_the_phone_attach_role() {
             }
         }
     }
+    r.stop.cancel();
+}
+
+#[tokio::test]
+async fn a_stale_adapter_callback_cannot_end_a_second_takeover() {
+    let r = rig();
+    let submit = submit("op-retry", 60_000);
+    let key = submit.key.clone();
+    r.replacer.submit(r.slot, &grant(), submit).unwrap();
+    prepared(&r, "op-retry").await;
+    let first = ready_and_cut(&r, "op-retry").await;
+    r.replacer
+        .complete_cut(r.slot, &first.attempt, CutOutcome::Unpublished);
+
+    // A dependency has changed. Request a fresh attempt for the same original.
+    let owner = r.replacer.owner();
+    let next = owner
+        .turn(r.slot, |s| {
+            (
+                s.begin_cut(&first.attempt.original, owner.now()).unwrap(),
+                Vec::new(),
+            )
+        })
+        .unwrap();
+    assert_ne!(first.attempt, next.attempt);
+    r.carriers.cut(r.slot, next.clone());
+    eventually("second takeover sent", || {
+        r.media.cuts.lock().unwrap().len() == 2
+    })
+    .await;
+    let attempts = r.sink.memory.record(&key).unwrap().attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_ne!(attempts[0].id, attempts[1].id);
+    assert_ne!(attempts[0].idempotency_key, attempts[1].idempotency_key);
+    for outcome in [
+        CutOutcome::Unpublished,
+        CutOutcome::Uncertain,
+        CutOutcome::Published,
+    ] {
+        r.replacer.complete_cut(r.slot, &first.attempt, outcome);
+        assert_eq!(
+            owner
+                .read(r.slot, |s| s.issued_cut(&first.attempt.original).cloned())
+                .unwrap(),
+            Some(next.attempt.clone())
+        );
+    }
+    r.replacer
+        .complete_cut(r.slot, &next.attempt, CutOutcome::Published);
+    eventually("finish retry", || finished(&r, "op-retry").is_some()).await;
+    assert_eq!(
+        r.sink.memory.record(&key).unwrap().state,
+        DurableState::Completed
+    );
     r.stop.cancel();
 }

@@ -19,10 +19,10 @@ pub(crate) fn original_of(effect: &Effect) -> Option<&OriginalId> {
         | Effect::Schedule { original, .. }
         | Effect::ReleaseReservation { original }
         | Effect::Settle { original, .. }
-        | Effect::Reconcile { original, .. }
         | Effect::Discard { original, .. }
         | Effect::ArmDrain { original, .. }
         | Effect::RetireReceiver { original, .. } => Some(original),
+        Effect::Reconcile { attempt } => Some(&attempt.original),
         Effect::FenceSenders { .. } | Effect::FenceRoutes { .. } | Effect::Hint { .. } => None,
     }
 }
@@ -51,7 +51,7 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for RoutedCarriers<S, M> {
     }
 
     fn cut(&self, slot: SlotRef, plan: CutPlan) {
-        if self.replace.owns(&plan.original) {
+        if self.replace.owns(&plan.attempt.original) {
             self.replace.cut(slot, plan);
         } else {
             self.shadow.cut(slot, plan);

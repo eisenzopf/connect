@@ -224,13 +224,21 @@ fn a_move_cannot_make_an_unpermitted_participant_a_source() {
 
 /// A transfer from the agent to the consultant is cut in flight; the
 /// adapter already holds the post-cut table.
-fn transfer_cut_in_flight() -> (Session, std::sync::Arc<crate::routes::RouteView>) {
+fn transfer_cut_in_flight() -> (
+    Session,
+    std::sync::Arc<crate::routes::RouteView>,
+    CutAttempt,
+) {
     transfer_cut_with(BTreeSet::from([c("r")]))
 }
 
 fn transfer_cut_with(
     successor_may_receive: BTreeSet<ConnectionId>,
-) -> (Session, std::sync::Arc<crate::routes::RouteView>) {
+) -> (
+    Session,
+    std::sync::Arc<crate::routes::RouteView>,
+    CutAttempt,
+) {
     use crate::session::{Direction, TrackKey};
     let mut s = session();
     let view = s.route_view();
@@ -272,20 +280,20 @@ fn transfer_cut_with(
         direction: Direction::Receive,
     };
     s.observe_ready(&o("h1"), &rx, generation);
-    s.begin_cut(&o("h1"), 1).unwrap();
+    let attempt = s.begin_cut(&o("h1"), 1).unwrap().attempt;
     s.publish_routes();
-    let pending = view.pending(&o("h1")).expect("post-cut table");
+    let pending = view.pending(&attempt).expect("post-cut table");
     assert_eq!(
         pending.admits(&c("r"), &c("b"), &TrackId::new("audio").unwrap()),
         !successor_may_receive.is_empty()
     );
-    (s, view)
+    (s, view, attempt)
 }
 
-fn no_media_reaches(view: &crate::routes::RouteView, who: &str) {
+fn no_media_reaches(view: &crate::routes::RouteView, attempt: &CutAttempt, who: &str) {
     let audio = TrackId::new("audio").unwrap();
     let tables: Vec<_> = std::iter::once(view.current())
-        .chain(view.pending(&o("h1")))
+        .chain(view.pending(attempt))
         .collect();
     for t in tables {
         assert!(t.fences_receive(who), "{who} still receives");
@@ -299,23 +307,23 @@ fn no_media_reaches(view: &crate::routes::RouteView, who: &str) {
 fn a_successor_revoked_during_the_cut_stops_receiving_in_the_revoking_turn() {
     // Membership revokes the consultant (permit gone) while the cut that
     // makes it the agent's successor is in flight.
-    let (mut s, view) = transfer_cut_in_flight();
+    let (mut s, view, attempt) = transfer_cut_in_flight();
     let effects = s.permit(&p("consultant"), None);
     assert!(effects
         .iter()
         .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
             if removed.contains(&e("x", "b")))));
     s.publish_routes();
-    no_media_reaches(&view, "b");
+    no_media_reaches(&view, &attempt, "b");
     // The adapter reports the publication: settled Revoked, no route for
     // the successor, and the customer's old leg to the agent is cut.
-    let out = s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    let out = s.complete_cut(&attempt, CutOutcome::Published, 2).unwrap();
     assert!(out.contains(&Effect::Settle {
         original: o("h1"),
         state: ReceiptState::Revoked,
     }));
     s.publish_routes();
-    no_media_reaches(&view, "b");
+    no_media_reaches(&view, &attempt, "b");
     assert!(!s
         .edges()
         .any(|x| x.source == c("b") || x.receiver == c("b")));
@@ -331,15 +339,15 @@ fn a_successor_revoked_during_the_cut_stops_receiving_in_the_revoking_turn() {
 
 #[test]
 fn a_policy_receive_withdrawal_during_the_cut_fences_the_successor_now() {
-    let (mut s, view) = transfer_cut_in_flight();
+    let (mut s, view, attempt) = transfer_cut_in_flight();
     let next = s.epoch(&p("consultant")) + 1;
     s.withdraw(&p("consultant"), Withdrawal::Receive, next);
     s.publish_routes();
-    no_media_reaches(&view, "b");
-    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    no_media_reaches(&view, &attempt, "b");
+    s.complete_cut(&attempt, CutOutcome::Published, 2).unwrap();
     assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
     s.publish_routes();
-    no_media_reaches(&view, "b");
+    no_media_reaches(&view, &attempt, "b");
 }
 
 #[test]
@@ -347,36 +355,36 @@ fn a_receive_only_loss_without_receive_routes_publishes_and_fences_by_direction(
     // The move gives the consultant no receive routes: losing receive
     // during the cut does not undo the transfer. The consultant speaks
     // to the customer and hears nothing.
-    let (mut s, view) = transfer_cut_with(BTreeSet::new());
+    let (mut s, view, attempt) = transfer_cut_with(BTreeSet::new());
     let next = s.epoch(&p("consultant")) + 1;
     s.withdraw(&p("consultant"), Withdrawal::Receive, next);
     s.publish_routes();
-    no_media_reaches(&view, "b");
-    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    no_media_reaches(&view, &attempt, "b");
+    s.complete_cut(&attempt, CutOutcome::Published, 2).unwrap();
     assert!(matches!(
         s.receipt(&o("h1")).unwrap().state,
         ReceiptState::Published { .. }
     ));
     s.publish_routes();
-    no_media_reaches(&view, "b");
+    no_media_reaches(&view, &attempt, "b");
     let audio = TrackId::new("audio").unwrap();
     assert!(view.current().admits(&c("b"), &c("r"), &audio));
 }
 
 #[test]
 fn a_binding_fence_during_the_cut_withdraws_the_routes_into_the_successor() {
-    let (mut s, view) = transfer_cut_in_flight();
+    let (mut s, view, attempt) = transfer_cut_in_flight();
     let effects = s.fence_connection(&c("b"));
     assert!(effects
         .iter()
         .any(|x| matches!(x, Effect::FenceRoutes { removed, .. }
             if removed.contains(&e("x", "b")))));
     s.publish_routes();
-    no_media_reaches(&view, "b");
-    s.complete_cut(&o("h1"), CutOutcome::Published, 2).unwrap();
+    no_media_reaches(&view, &attempt, "b");
+    s.complete_cut(&attempt, CutOutcome::Published, 2).unwrap();
     assert_eq!(s.receipt(&o("h1")).unwrap().state, ReceiptState::Revoked);
     s.publish_routes();
-    no_media_reaches(&view, "b");
+    no_media_reaches(&view, &attempt, "b");
     assert_eq!(
         s.attachment(&c("b")).map(|a| &a.state),
         Some(&AttachmentState::Retired)

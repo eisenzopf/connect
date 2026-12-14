@@ -149,23 +149,67 @@ fn unpublished_is_retryable_under_v3_and_the_next_cut_publishes_once() {
     assert_eq!(s.begin_cut(&id, 1), Err(CutRefusal::NotReady));
     assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/prepare"));
     s.observe_ready(&id, &track, *generation);
-    s.begin_cut(&id, 2).unwrap();
+    let plan = s.begin_cut(&id, 2).unwrap();
     assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/request-publish"));
-    s.complete_cut(&id, CutOutcome::Uncertain, 3).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Uncertain, 3)
+        .unwrap();
     assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/uncertain"));
     assert_eq!(s.cancel(&id), Err(MoveError::NotPreparing));
     assert!(s
-        .complete_cut(&id, CutOutcome::Unpublished, 4)
+        .complete_cut(&plan.attempt, CutOutcome::Unpublished, 4)
         .unwrap()
         .is_empty());
     assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/cut-unpublished"));
     assert_eq!(s.phase(&id), Some(&MovePhase::Preparing));
-    s.begin_cut(&id, 5).unwrap();
-    s.complete_cut(&id, CutOutcome::Published, 6).unwrap();
+    let plan = s.begin_cut(&id, 5).unwrap();
+    s.complete_cut(&plan.attempt, CutOutcome::Published, 6)
+        .unwrap();
     assert_eq!(
         s.move_transition(&id),
         Some("ORCH-NOTIFY/after-cut-no-drain")
     );
-    assert!(s.complete_cut(&id, CutOutcome::Published, 7).is_err());
+    assert!(s
+        .complete_cut(&plan.attempt, CutOutcome::Published, 7)
+        .is_err());
     assert_eq!(s.work().publications, 1);
+}
+
+#[test]
+fn a_previous_attempt_cannot_displace_a_retry_at_the_same_route_generation() {
+    let (mut s, request) = fixture();
+    let id = request.original.clone();
+    let track = request.required[0].clone();
+    s.admit(request).unwrap();
+    let effects = s.reserved(&id);
+    let [Effect::Prepare { generation, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    s.observe_ready(&id, &track, *generation);
+    let first = s.begin_cut(&id, 2).unwrap().attempt;
+    s.complete_cut(&first, CutOutcome::Unpublished, 3).unwrap();
+    let second = s.begin_cut(&id, 4).unwrap().attempt;
+    assert_eq!(first.route_generation, second.route_generation);
+    assert_ne!(first.sequence, second.sequence);
+
+    let mut wrong_revision = second.clone();
+    wrong_revision.route_generation += 1;
+    for stale in [&first, &wrong_revision] {
+        for outcome in [
+            CutOutcome::Unpublished,
+            CutOutcome::Published,
+            CutOutcome::Uncertain,
+        ] {
+            assert_eq!(
+                s.complete_cut(stale, outcome, 5),
+                Err(MoveError::StaleAttempt)
+            );
+            assert_eq!(s.issued_cut(&id), Some(&second));
+            assert_eq!(s.move_transition(&id), Some("ORCH-REPLACE/request-publish"));
+            assert_eq!(s.receipt(&id).unwrap().state, ReceiptState::Publishing);
+            assert_eq!(s.work().publications, 0);
+        }
+    }
+    s.complete_cut(&second, CutOutcome::Published, 6).unwrap();
+    assert_eq!(s.work().publications, 1);
+    assert_eq!(s.issued_cut(&id), None);
 }

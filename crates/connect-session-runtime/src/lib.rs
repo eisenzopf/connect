@@ -35,8 +35,8 @@ pub use host::{route, Dispatch, Host, Lane};
 pub use ids::{ConnectionId, InvalidId, OriginalId, ParticipantId, SessionId, TenantId, TrackId};
 pub use model::{ModelMismatch, RuntimeModel};
 pub use moves::{
-    CutOutcome, CutPlan, CutRefusal, Disposition, DrainPolicy, MovePhase, MoveRequest, MoveVariant,
-    ReadyOutcome, RetireReason, RoleScope, TimerKind,
+    CutAttempt, CutOutcome, CutPlan, CutRefusal, Disposition, DrainPolicy, MovePhase, MoveRequest,
+    MoveVariant, ReadyOutcome, RetireReason, RoleScope, TimerKind,
 };
 pub use receipts::{Receipt, ReceiptState};
 pub use routes::{RouteTable, RouteView};

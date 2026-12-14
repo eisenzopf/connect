@@ -7,12 +7,13 @@
 //! a disagreement or a commit outside the decision point is logged.
 use super::{session_key, Admitted, SessionRuntime};
 use connect_session_runtime::{
-    ConnectionId, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy, MoveError,
-    MovePhase, MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId, TrackKey,
+    ConnectionId, CutAttempt, CutOutcome, CutRefusal, Direction, Disposition, DrainPolicy,
+    MoveError, MovePhase, MoveRequest, MoveVariant, OriginalId, RoleScope, SlotRef, TrackId,
+    TrackKey,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Weak,
+    Arc, OnceLock, Weak,
 };
 
 /// Process-wide agreement counters, read by tests and diagnostics.
@@ -80,6 +81,7 @@ pub(crate) struct ShadowReplace {
     slot: SlotRef,
     original: OriginalId,
     successor: ConnectionId,
+    attempt: OnceLock<CutAttempt>,
     decided: AtomicBool,
     settled: AtomicBool,
 }
@@ -241,6 +243,7 @@ impl ShadowReplace {
             slot,
             original,
             successor: new,
+            attempt: OnceLock::new(),
             decided: AtomicBool::new(false),
             settled: AtomicBool::new(false),
         })
@@ -286,6 +289,14 @@ impl ShadowReplace {
                 Some(MovePhase::Reserving) => Decision::NotYet,
                 _ => Decision::Refused("terminal"),
             };
+            if decision == Decision::Cut {
+                let Some(issued) = s.issued_cut(&self.original) else {
+                    return (Decision::Refused("missing-attempt"), Vec::new());
+                };
+                if self.attempt.get_or_init(|| issued.clone()) != issued {
+                    return (Decision::Refused("stale-attempt"), Vec::new());
+                }
+            }
             (decision, Vec::new())
         });
         let decision = decision.unwrap_or(Decision::Refused("stale-slot"));
@@ -308,6 +319,9 @@ impl ShadowReplace {
             let _ = owner.turn(self.slot, |s| {
                 if matches!(s.phase(&self.original), Some(MovePhase::Preparing)) {
                     let _ = s.begin_cut(&self.original, now);
+                }
+                if let Some(issued) = s.issued_cut(&self.original) {
+                    self.attempt.get_or_init(|| issued.clone());
                 }
                 ((), Vec::new())
             });
@@ -351,25 +365,34 @@ impl ShadowReplace {
                 )
             });
         }
-        let in_flight = owner
-            .read(self.slot, |s| {
-                matches!(s.phase(&self.original), Some(MovePhase::CutInFlight { .. }))
-            })
-            .unwrap_or(false);
-        if in_flight {
+        if let Some(attempt) = self.attempt.get() {
             let outcome = if committed {
                 CutOutcome::Published
             } else {
                 CutOutcome::Unpublished
             };
-            let _ = owner.complete_cut(self.slot, &self.original, outcome);
-            if !committed {
+            let completed = owner.complete_cut(self.slot, attempt, outcome);
+            if !committed && matches!(completed, Ok(Ok(()))) {
                 // An unpublished cut may be retried; the Store will not, so
                 // the owner's move is withdrawn rather than left preparing.
                 let _ = owner.cancel(self.slot, &self.original);
             }
-        } else {
-            let _ = owner.cancel(self.slot, &self.original);
+        } else if !committed && !self.decided.load(Ordering::Acquire) {
+            // No Store decision or submission exists. Abandon any unclaimed
+            // shadow plan and cancel together in one owner turn.
+            let _ = owner.turn(self.slot, |s| {
+                let mut effects = Vec::new();
+                if matches!(s.phase(&self.original), Some(MovePhase::CutInFlight { .. })) {
+                    if let Some(unclaimed) = s.issued_cut(&self.original).cloned() {
+                        effects.extend(
+                            s.complete_cut(&unclaimed, CutOutcome::Unpublished, owner.now())
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+                effects.extend(s.cancel(&self.original).unwrap_or_default());
+                ((), effects)
+            });
         }
     }
 
@@ -388,7 +411,9 @@ impl ShadowReplace {
         }
         tracing::info!(target: TARGET, original = %self.original,
             "Shadow replace settled uncertain");
-        let _ = owner.complete_cut(self.slot, &self.original, CutOutcome::Uncertain);
+        if let Some(attempt) = self.attempt.get() {
+            let _ = owner.complete_cut(self.slot, attempt, CutOutcome::Uncertain);
+        }
     }
 
     fn compare(&self, point: &'static str, agrees: impl FnOnce(Option<&MovePhase>) -> bool) {
