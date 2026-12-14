@@ -7,12 +7,14 @@ use connect_durable::{OfferDispatch, OperationRecord, OperationState};
 use connect_protocol::provisioning::EndpointTransport;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+mod successor;
 mod wake;
 mod control;
 mod selection;
 pub use control::PreparedControl;
 mod control_slot;
 pub use control_slot::ControlSlot;
+pub(super) use successor::{SignedRole, Successor};
 
 const PENDING: u8 = 0;
 const READY: u8 = 1;
@@ -33,7 +35,8 @@ pub(super) struct Active {
     admission: crate::runtime_membership::Generation,
     stream_revision: std::sync::atomic::AtomicU64,
     control_held: std::sync::Mutex<Option<Weak<OfferAudience>>>,
-    audience: Arc<crate::OfferAudience>,
+    audience: Option<Arc<crate::OfferAudience>>,
+    topology_floor: std::sync::OnceLock<u64>,
 }
 
 impl Active {
@@ -68,7 +71,11 @@ impl Active {
         view.session_lifetime = SessionLifetime(Some(Arc::downgrade(self)), Some(role));
         if self.phase.load(Ordering::Acquire) == READY {
             view.connection.state = "ready".into();
-            view.connection.revision = 1;
+            view.connection.revision = view.connection.revision.max(1);
+            if let Some(floor) = self.topology_floor.get() {
+                view.session.session.topology_revision =
+                    view.session.session.topology_revision.max(*floor);
+            }
         }
         Ok(view)
     }
@@ -281,7 +288,8 @@ impl Store {
             admission: plan.generation.clone(),
             stream_revision: Default::default(),
             control_held: Default::default(),
-            audience: prepared.audience()?,
+            audience: Some(prepared.audience()?),
+            topology_floor: Default::default(),
         });
         let binding = PeerAuthorityRequest {
             credentials: vec![active.actor.credential_id.clone()],
@@ -337,6 +345,7 @@ impl NativeMediaOrigin {
     pub(super) fn session_offer_current(&self) -> bool {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => active.current(),
+            NativeMediaAdmission::Runtime(runtime) => runtime.activated.current(),
             _ => true,
         }
     }

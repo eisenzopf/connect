@@ -57,6 +57,14 @@ impl RuntimeOffer {
     }
 }
 
+impl Active {
+    /// Current control receipts name a generation-one offer worker. An
+    /// installed successor owns its own generation and retirement resource.
+    fn control_audience(&self) -> Result<&crate::OfferAudience> {
+        self.audience.as_deref().ok_or_else(Error::forbidden)
+    }
+}
+
 impl NativeMediaOrigin {
     fn control_source(
         &self,
@@ -73,7 +81,7 @@ impl NativeMediaOrigin {
                 active.view.endpoint_transport,
                 EndpointTransport::Quic | EndpointTransport::Webtransport
             )
-            || !active.audience.matches_principal(meta)
+            || !active.control_audience()?.matches_principal(meta)
             || self.credential_epoch != 0
             || self.rtp_credential_projection.is_some()
             || meta.actor.credential_id != active.actor.credential_id
@@ -110,12 +118,12 @@ impl NativeMediaOrigin {
                 session: self.session_id(),
                 participant: self.participant_id(),
                 epoch: self.membership_epoch(),
-                subjects: active.audience.recipients(),
+                subjects: active.control_audience()?.recipients(),
                 epochs: if matches!(
                     intent(request)?.command,
                     Command::Subscribe | Command::Unsubscribe
                 ) {
-                    Some(active.audience.original_memberships()?)
+                    Some(active.control_audience()?.original_memberships()?)
                 } else {
                     None
                 },
@@ -190,7 +198,7 @@ impl Store {
             owner: active.actor.identity_id.clone(),
             keys: proof.metadata.durable_keys.ok_or_else(Error::forbidden)?,
             audience: active
-                .audience
+                .control_audience()?
                 .control(&wire.operation_id, digest, command, &origin),
             wire: wire.clone(),
             until: proof

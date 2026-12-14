@@ -1281,6 +1281,7 @@ impl Store {
                 &key,
                 credential_witness.as_ref(),
                 &owner,
+                &guard,
             )?;
             let proof = PeerAuthorityGuard {
                 offer_issuer: connection_projection::Issuer::capture(request, &metadata, &key),

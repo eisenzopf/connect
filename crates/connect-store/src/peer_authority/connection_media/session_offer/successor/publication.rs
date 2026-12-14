@@ -1,0 +1,130 @@
+//! The public grant belongs to the target on the committed original.
+//! No field in the mutable service snapshot can confer that grant.
+use super::*;
+use connect_durable::{ReplacementTransport, SuccessorPublication};
+use connect_protocol::{
+    provisioning::EndpointTransport, replacement_activation::NativeActivationBoundary,
+};
+
+#[derive(serde::Deserialize)]
+struct Receipt {
+    activation_state: String,
+    session_revision: u64,
+    connection_id: String,
+    replaces: String,
+    generation: u64,
+    participant_id: String,
+    membership_epoch: u64,
+    endpoint_id: String,
+    device_id: String,
+    admitted_connection_ids: [String; 1],
+    retained_connection_ids: [String; 1],
+    retired_connection_ids: [String; 1],
+    native_activation: NativeActivationBoundary,
+}
+
+impl Successor {
+    fn check(
+        &self,
+        writer: &connect_durable::Durable,
+        proof: SuccessorPublication,
+    ) -> Result<Receipt> {
+        let answer = proof.consume(writer).map_err(|_| Error::forbidden())?;
+        let source = answer.source.as_ref().ok_or_else(Error::forbidden)?;
+        let scope = source.replacement().ok_or_else(Error::forbidden)?;
+        let target = &self.active.view;
+        let c = &target.connection;
+        let issued = &self.original;
+        let receipt: Receipt =
+            serde_json::from_slice(answer.outcome.as_deref().ok_or_else(Error::forbidden)?)
+                .map_err(|_| Error::forbidden())?;
+        let boundary = &receipt.native_activation;
+        if answer.operation_id != issued.operation.as_bytes()
+            || (answer.owner.tenant().get(), answer.owner.get()) != issued.owner
+            || answer.journal != Some(target.session.conversation_k)
+            || writer.ids().encode(answer.op) != self.active.record
+            || source.session_id != c.session_id
+            || source.conversation_id != c.conversation_id
+            || source.connection_id.as_deref() != Some(issued.old.as_str())
+            || source.expected_revision.and_then(|r| r.checked_add(1))
+                != Some(receipt.session_revision)
+            || scope.actor_participant_id != c.participant_id
+            || scope.actor_epoch != c.membership_epoch
+            || scope.source_connection_id != issued.old
+            || scope.retained_connection_id != issued.retained
+            || scope
+                .candidate_connection_id
+                .as_ref()
+                .is_some_and(|id| id != &c.connection_id)
+            || !matches!(
+                (&target.endpoint_transport, scope.transport),
+                (
+                    EndpointTransport::Quic | EndpointTransport::Webtransport,
+                    Some(ReplacementTransport::Native)
+                ) | (
+                    EndpointTransport::Webrtc,
+                    Some(ReplacementTransport::Webrtc)
+                )
+            )
+            || receipt.activation_state != "ready"
+            || receipt.connection_id != c.connection_id
+            || receipt.generation != c.generation
+            || receipt.participant_id != c.participant_id
+            || receipt.membership_epoch != c.membership_epoch
+            || receipt.device_id != target.device_id
+            || receipt.endpoint_id != c.endpoint_id
+            || receipt.replaces != issued.old
+            || receipt.retained_connection_ids[0] != issued.retained
+            || receipt.admitted_connection_ids[0] != c.connection_id
+            || receipt.retired_connection_ids[0] != issued.old
+            || boundary.operation_record_id != self.active.record
+            || boundary.operation_id != issued.operation
+            || boundary.source_connection_id != issued.old
+            || boundary.target_connection_id != c.connection_id
+            || boundary.target_generation != c.generation
+            || boundary.validate().is_err()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(receipt)
+    }
+}
+
+impl NativeMediaOrigin {
+    pub fn confirm_runtime_successor(self: &Arc<Self>, proof: SuccessorPublication) -> Result<()> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let owner = self.owner.upgrade().ok_or_else(Error::forbidden)?;
+        let writer = owner
+            .session_writer
+            .get()
+            .and_then(|s| s.durable.upgrade())
+            .ok_or_else(Error::forbidden)?;
+        let receipt = runtime.activated.check(&writer, proof)?;
+        let active = &runtime.activated.active;
+        owner.session_offers.publish(self, || {
+            if !owner.current()
+                || !active.current()
+                || active.phase.load(Ordering::Acquire) != PENDING
+            {
+                return Err(Error::forbidden());
+            }
+            active
+                .topology_floor
+                .set(receipt.session_revision)
+                .map_err(|_| Error::forbidden())?;
+            active
+                .stream_revision
+                .compare_exchange(0,receipt.native_activation.stream_revision,Ordering::AcqRel,Ordering::Acquire)
+                .map_err(|_| Error::forbidden())?;
+            active
+                .phase
+                .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| Error::forbidden())?;
+            Ok(())
+        })?;
+        active.phase_changed.notify(usize::MAX);
+        Ok(())
+    }
+}

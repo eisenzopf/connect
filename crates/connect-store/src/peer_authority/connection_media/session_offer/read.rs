@@ -55,7 +55,10 @@ impl NativeMediaOrigin {
         if actor.identity_id != member.identity_id
             || !actor.permits("session_get")
             || !actor.permits_recipient(&active.actor.identity_id)
-            || !active.audience.addressed_to(member)
+            || !active
+                .audience
+                .as_ref()
+                .is_some_and(|a| a.addressed_to(member))
             || !active.presence.active()
             || !active.current()
             || active.phase.load(Ordering::Acquire) != READY
@@ -82,6 +85,7 @@ impl NativeMediaOrigin {
     ) -> Option<&Arc<Active>> {
         match &self.attempt {
             NativeMediaAdmission::Session(active) => Some(active),
+            NativeMediaAdmission::Runtime(runtime) => runtime.activated.published(),
             _ => None,
         }
     }
