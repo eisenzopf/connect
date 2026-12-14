@@ -224,3 +224,5 @@ async fn a_second_connection_keeps_a_due_turn_without_a_timer_poll() {
     drop(f);
     assert_eq!(slots.available_permits(), 2);
 }
+
+mod equal;

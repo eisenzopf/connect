@@ -1,5 +1,6 @@
 //! Hints can trigger a current signed read, never a local selection change.
 use super::*;
+use connect_protocol::native_streams::ReconciliationHint;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::task::Poll;
@@ -7,7 +8,7 @@ use tokio::sync::{futures::OwnedNotified, Notify};
 
 pub(super) struct Hint {
     key: OperationKey,
-    value: connect_protocol::native_streams::ReconciliationHint,
+    value: ReconciliationHint,
     deadline: Instant,
     waiting: Option<Pin<Box<OwnedNotified>>>,
 }
@@ -15,15 +16,32 @@ pub(super) struct Hint {
 // A routing-only commit can preserve the native revision. Observe that new
 // journal identity only when its predecessor is still installed; older results
 // and repeats of the current observation cannot replace progress.
-fn current_hint(
-    entry: &NativeConnection,
-    key: &OperationKey,
-    hint: &connect_protocol::native_streams::ReconciliationHint,
-) -> bool {
+fn current_hint(entry: &NativeConnection, key: &OperationKey, hint: &ReconciliationHint) -> bool {
     let installed = entry.selected.stream_revision.get();
     (hint.stream_revision > installed
         || hint.stream_revision == installed && hint.expected_revision == installed)
         && !entry.reconciliation.as_ref().is_some_and(|s| s.key == *key)
+}
+
+fn completed(entry: &NativeConnection, parent: &str) -> bool {
+    entry.selectors.iter().any(|origin| {
+        origin.completed && origin.record.as_ref().map(OperationRecordId::as_str) == Some(parent)
+    })
+}
+
+impl Hint {
+    // Equal native counters do not order journal identities. Keep the first
+    // eligible read. A distinct, checked parent may displace an unobserved
+    // one, never a queued read for the same operation or host record.
+    fn yields_to(&self, entry: &NativeConnection, next: &ReconciliationHint, known: bool) -> bool {
+        if self.value.stream_revision != next.stream_revision {
+            return self.value.stream_revision < next.stream_revision;
+        }
+        known
+            && self.value.operation_id != next.operation_id
+            && self.value.record_id != next.record_id
+            && !completed(entry, &self.value.subscription_record_id)
+    }
 }
 
 impl Driver {
@@ -93,11 +111,7 @@ impl Driver {
             }
             let eligible = entry.prepared.is_none()
                 && !self.jobs.iter().any(|job| job.key.scope == hint.key.scope)
-                && entry.selectors.iter().any(|origin| {
-                    origin.completed
-                        && origin.record.as_ref().map(OperationRecordId::as_str)
-                            == Some(hint.value.subscription_record_id.as_str())
-                });
+                && completed(entry, &hint.value.subscription_record_id);
             if eligible {
                 if ready.is_none() {
                     if let Ok(slot) = slots.clone().try_acquire_owned() {
@@ -153,13 +167,12 @@ impl Driver {
         {
             return Ok(false);
         }
-        let value = match serde_json::from_value::<
-            connect_protocol::native_streams::ReconciliationHint,
-        >(frame.original()["payload"].clone())
-        {
-            Ok(value) if value.validate().is_ok() => value,
-            _ => return Ok(true),
-        };
+        let value =
+            match serde_json::from_value::<ReconciliationHint>(frame.original()["payload"].clone())
+            {
+                Ok(value) if value.validate().is_ok() => value,
+                _ => return Ok(true),
+            };
         if frame.scope(Scope::Operation) != Some(value.operation_id.as_str())
             || frame.expected_revision().is_some()
         {
@@ -194,12 +207,8 @@ impl Driver {
         if !current_hint(entry, &key, &value) || self.jobs.iter().any(|job| job.key == key) {
             return Ok(true);
         }
-        if !entry.selectors.iter().any(|o| {
-            o.completed
-                && o.record.as_ref().map(OperationRecordId::as_str)
-                    == Some(value.subscription_record_id.as_str())
-        }) && !entry.selectors.iter().any(|o| !o.completed)
-        {
+        let known = completed(entry, &value.subscription_record_id);
+        if !known && !entry.selectors.iter().any(|o| !o.completed) {
             return Ok(true);
         }
         let id = key
@@ -211,7 +220,7 @@ impl Driver {
         if self
             .hints
             .get(&id)
-            .is_some_and(|h| h.value.stream_revision >= value.stream_revision)
+            .is_some_and(|h| !h.yields_to(entry, &value, known))
         {
             return Ok(true);
         }

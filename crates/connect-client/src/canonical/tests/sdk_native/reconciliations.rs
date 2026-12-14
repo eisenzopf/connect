@@ -1,6 +1,7 @@
 //! Signed server callbacks must prove their original journal before confirmation.
 use super::*;
 use sdk::{NativeReconciliationPhase as Phase, StreamSelector};
+mod equal_hints;
 mod journal;
 #[derive(Clone, Copy, Debug)]
 pub(in crate::canonical) enum Case {
@@ -13,6 +14,7 @@ pub(in crate::canonical) enum Case {
     NoCapture,
     NoCaptureRetire,
     Journal(journal::Case),
+    EqualHints(equal_hints::Trial),
     Unsettled,
     Route,
     RouteEqual,
@@ -84,6 +86,15 @@ async fn hint(writer: &mut quinn::SendStream, signer: &Sig9421Signer, case: Case
     if matches!(case, Case::RouteMalformed) {
         payload["resources_changed"] = json!(true);
     }
+    send_hint(writer, signer, case, payload).await;
+}
+
+async fn send_hint(
+    writer: &mut quinn::SendStream,
+    signer: &Sig9421Signer,
+    case: Case,
+    payload: Value,
+) {
     let mut frame = envelope("operation.updated", payload);
     for (field, value) in [
         ("cid", "conv_one"),
@@ -216,6 +227,9 @@ pub(super) async fn emit(
     signal: &Notify,
     caps: &Value,
 ) {
+    if let Case::EqualHints(trial) = case {
+        return equal_hints::emit(trial, reader, writer, signer, signal).await;
+    }
     if let Case::Journal(case) = case {
         journal::emit(case, reader, writer, signer, signal).await;
         return;
