@@ -81,6 +81,7 @@ pub struct SessionOfferLease {
     op: connect_durable::OpKey,
     digest: [u8; 32],
     principal: connect_durable::PrincipalKey,
+    confirmation: connect_durable::OfferPublication,
 }
 impl Drop for SessionOfferLease {
     fn drop(&mut self) {
@@ -146,6 +147,7 @@ impl SessionOfferLease {
                 source.connection_id.as_deref() != Some(self.origin.connection_id())
             })
             || record.outcome.is_none()
+            || !self.confirmation.consume(record)
         {
             return Err(Error::forbidden());
         }
@@ -266,6 +268,7 @@ impl Store {
             origin,
             op: signal.op(),
             principal: signal.owner(),
+            confirmation: signal.publication(),
             digest: *signal.digest(),
         })
     }

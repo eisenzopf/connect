@@ -167,6 +167,12 @@ async fn exercise(changed: bool, activate: bool) {
         let mut wrong = result.clone();
         wrong.operation_id.push(0);
         assert!(lease.publish_ready(&wrong).is_err());
+        let mut forged = result.clone();
+        forged.outcome = Some(b"another body".to_vec());
+        assert!(lease.publish_ready(&forged).is_err());
+        forged = result.clone();
+        forged.revision += 1;
+        assert!(lease.publish_ready(&forged).is_err());
         lease.publish_ready(&result).unwrap();
         assert!(!activation.session_activation_for(origin));
         assert!(lease.publish_ready(&result).is_err());
