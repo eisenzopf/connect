@@ -51,12 +51,7 @@ impl NativeMove {
             || !self.video_selected()
             || !self.edges.remote_current()
             || !self.edges.local_current()
-            || owner
-                .read(self.slot, |s| {
-                    s.issued_cut(&self.original) == Some(&issued.attempt)
-                })
-                .ok()
-                != Some(true)
+            || owner.read(self.slot, |s| s.owns_cut(issued)).ok() != Some(true)
         {
             return Err(Error::forbidden());
         }

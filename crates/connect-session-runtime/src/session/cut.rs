@@ -155,6 +155,15 @@ impl Session {
         self.moves.get(original)?.plan.as_ref().map(|p| &p.attempt)
     }
 
+    /// The plan and token form one immutable instruction. A replay of the
+    /// same token with altered fences or edges cannot claim delivery.
+    pub fn owns_cut(&self, plan: &CutPlan) -> bool {
+        self.moves
+            .get(&plan.attempt.original)
+            .and_then(|m| m.plan.as_ref())
+            == Some(plan)
+    }
+
     /// The Store is the physical writer of this exact followed cut. Its
     /// projection and its reply can arrive in either order.
     #[cfg(feature = "store-projection")]
