@@ -31,6 +31,7 @@ mod owner_allocation;
 mod owner_projection;
 mod owner_start;
 mod owner_webrtc;
+pub(crate) mod owner_video;
 mod owner_start_control;
 mod owner_continuation;
 mod owner_final_current;

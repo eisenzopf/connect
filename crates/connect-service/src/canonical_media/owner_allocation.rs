@@ -24,6 +24,7 @@ pub(super) struct Allocation {
     pub(super) session: connect_store::RuntimeSessionWitness,
     pub(super) credentials: connect_store::RuntimeCredentialWitness,
     pub(super) webrtc: Option<Arc<rvoip_webrtc::canonical::WebRtcPhysicalBinding>>,
+    pub(super) video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     pub(super) intent: OfferIntent,
     credential: String,
     key_id: String,
@@ -195,6 +196,7 @@ impl NativeMove {
         a: &AuthorizedEnvelope,
         physical: &Arc<Physical>,
         intent: &OfferIntent,
+        video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     ) -> Result<Observed> {
         let runtime = self.current()?;
         let authority = a
@@ -242,13 +244,14 @@ impl NativeMove {
         });
         runtime.attach(session, a.principal(), peer.clone(), authority.retained())?;
         let webrtc = if self.endpoint.transport == EndpointTransport::Webrtc {
-            Some(
-                runtime
-                    .webrtc
-                    .get()
-                    .ok_or_else(Error::forbidden)?
-                    .reserve_physical(&peer, physical.lifetime.child_token())?,
-            )
+            let host = runtime.webrtc.get().ok_or_else(Error::forbidden)?;
+            let lifetime = physical.lifetime.child_token();
+            Some(match &video {
+                Some(original) => {
+                    host.reserve_replacement_public_video(&peer, lifetime, original)?
+                }
+                None => host.reserve_physical(&peer, lifetime)?,
+            })
         } else {
             None
         };
@@ -289,6 +292,7 @@ impl NativeMove {
             physical: Arc::downgrade(physical),
             peer: Arc::downgrade(a.peer_admission().ok_or_else(Error::forbidden)?),
             webrtc,
+            video,
             intent: intent.clone(),
             credential: authority.binding().credential_id().to_owned(),
             key_id: proof.key_id().to_owned(),
@@ -353,6 +357,7 @@ impl Runtime {
                 return Err(Error::forbidden());
             }
         }
+        let video = plan.negotiation(record, &intent.offer)?;
         let view = plan.view(self, &intent)?;
         let arrival = plan.arrival(self, a, physical, intent)?;
         let mut attempted = false;
@@ -361,7 +366,8 @@ impl Runtime {
             if original.as_str() != id || plan.endpoint.device != device {
                 return None;
             }
-            plan.allocate(a, physical, &arrival.intent).ok()
+            plan.allocate(a, physical, &arrival.intent, video.clone())
+                .ok()
         });
         if let Err(refusal) = result {
             if attempted {

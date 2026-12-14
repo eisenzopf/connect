@@ -91,7 +91,7 @@ impl Runtime {
         let accepted = allocated.webrtc.as_ref().map(|_| reply(true)).transpose()?;
         let refused = |r: connect_media::replace::target::Refusal| Error::new(r.code, r.message);
         let work = replacer
-            .begin_target_start(slot, &arrival, start.gate())
+            .begin_target_start(slot, &arrival, start.gate(&root))
             .map_err(refused)?;
         let answered = work.is_some();
         if let Some(work) = work {

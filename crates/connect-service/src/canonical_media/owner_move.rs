@@ -28,6 +28,7 @@ pub(crate) struct NativeMove {
     pub(super) retiring: AtomicBool,
     pub(super) retirement_handed_off: AtomicBool,
     pub(super) watch: super::owner_revocation::Watch,
+    pub(super) video: Option<super::owner_video::Video>,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -137,11 +138,13 @@ impl NativeMove {
             .as_ref()
             .map_or(30, |t| t.account.route.policy.timeout_seconds);
         let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(window));
+        let expected_revision = request.expected_revision;
         let plan = Arc::new(Self {
             runtime: Arc::downgrade(runtime).into(),
             retiring: AtomicBool::new(false),
             retirement_handed_off: AtomicBool::new(false),
             watch: Default::default(),
+            video: super::owner_video::Video::capture(runtime, submit, &endpoint.transport)?,
             source,
             retained,
             endpoint,
@@ -161,7 +164,7 @@ impl NativeMove {
             slot: admission.slot,
             original,
             operation: submit.key.operation.clone(),
-            expected_revision: request.expected_revision,
+            expected_revision,
             conversation_k: submit.conversation_k,
             candidate: ConnectionId::from_string(submit.new.as_str()),
             deadline,

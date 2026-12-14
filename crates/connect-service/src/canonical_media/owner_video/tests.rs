@@ -1,0 +1,53 @@
+use super::*;
+
+fn mapped() -> ReplacementVideo {
+    let port = |target: &str| ReplacementVideoStream {
+        previous: "old-camera".into(),
+        replacement: target.to_owned(),
+    };
+    ReplacementVideo {
+        publications: vec![port("preview-A")],
+        receivers: vec![port("public-B")],
+    }
+}
+
+#[test]
+fn private_preview_may_not_rewrite_the_frozen_public_mapping() {
+    let original = Video::new(&mapped(), true, true, || {
+        Ok(("reservation".into(), "nonce".into()))
+    })
+    .expect("setup");
+    let private = original.private();
+    assert!(private.publications.is_empty());
+    assert_eq!(private.receivers[0].replacement.as_str(), "preview-A");
+    assert_eq!(private.receivers[0].previous.as_str(), "old-camera");
+    assert_eq!(
+        original.mapping.receivers[0].replacement.as_str(),
+        "public-B"
+    );
+    let saved = original.reserved.as_ref().expect("A/B setup");
+    assert!(saved.precut_bridge);
+    let echo = wire(saved);
+    echo.validate_mapping("preview-A", "public-B")
+        .expect("unchanged mapping");
+    assert_eq!(echo.reservation_id, "reservation");
+    assert_eq!(echo.nonce, "nonce");
+    assert!(echo.validate_mapping("public-B", "preview-A").is_err());
+}
+
+#[test]
+fn only_a_valid_rtc_pair_can_reserve_public_b() {
+    let mut invalid = mapped();
+    invalid.receivers.clear();
+    assert!(Video::new(&invalid, true, false, || panic!(
+        "must validate before issuing"
+    ))
+    .is_err());
+    invalid = mapped();
+    invalid.receivers[0].replacement = invalid.publications[0].replacement.clone();
+    assert!(Video::new(&invalid, true, false, || panic!("cannot share a role")).is_err());
+    let native =
+        Video::new(&mapped(), false, false, || panic!("no RTC setup")).expect("ordinary native");
+    assert!(native.reserved.is_none());
+    assert_eq!(native.private(), native.mapping);
+}

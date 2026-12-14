@@ -9,6 +9,7 @@ use connect_store::RuntimeReplacement;
 /// once. A live reply resolves the latest state of the same accepted record.
 pub(crate) struct ReplacementObservation {
     pub(crate) scope: RuntimeReplacement,
+    pub(crate) video: Option<Arc<connect_durable::VideoReservation>>,
     digest: String,
     source: ReplaySource,
 }
@@ -49,6 +50,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 };
                 return Ok(Some(ReplacementObservation {
                     scope,
+                    video: entry
+                        .replayed
+                        .as_ref()
+                        .or(entry.finished.as_ref())
+                        .map_or(entry.record.authority.as_ref(), |saved| {
+                            saved.authority.as_ref()
+                        })
+                        .and_then(|authority| authority.video.clone()),
                     digest: entry.record.digest.clone(),
                     source: ReplaySource::Live(entry.slot, id, entry.named.clone()),
                 }));
@@ -60,6 +69,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         let scope = recovered(key, &record)?;
         Ok(Some(ReplacementObservation {
             scope,
+            video: record.authority.as_ref().and_then(|a| a.video.clone()),
             digest: record.digest.clone(),
             source: ReplaySource::Stored(Box::new(record)),
         }))

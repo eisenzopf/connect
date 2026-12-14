@@ -111,6 +111,17 @@ impl Start {
                 "Replacement target has no accepted audio codec",
             )
         })?;
+        let allocated = root.allocated.get().ok_or_else(Error::forbidden)?;
+        if let Some(original) = &allocated.video {
+            original.validate_offer(&intent.offer)?;
+            original.validate_selected(plan.selected())?;
+        } else if intent
+            .offer
+            .get("webrtc_video_receive_reservation")
+            .is_some()
+        {
+            return Err(Error::forbidden());
+        }
         let start = Arc::new(Self {
             root: Arc::downgrade(root),
             record: pending.intent().operation_id.clone(),
@@ -128,7 +139,7 @@ impl Start {
         Ok(start)
     }
 
-    fn gate(&self) -> GatePlan {
+    fn gate(&self, root: &NativeMove) -> GatePlan {
         let streams = self
             .plan
             .selected()
@@ -149,8 +160,20 @@ impl Start {
             .collect();
         GatePlan {
             streams,
-            mapped: None,
-            counted_video_required: false,
+            mapped: Some(
+                root.video
+                    .as_ref()
+                    .map(|v| {
+                        v.private()
+                            .receivers
+                            .into_iter()
+                            .map(|r| r.replacement.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+            counted_video_required: root.endpoint.transport
+                != connect_protocol::provisioning::EndpointTransport::Webrtc,
             nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
         }
     }

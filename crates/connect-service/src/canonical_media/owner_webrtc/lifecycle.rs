@@ -51,11 +51,17 @@ pub(in crate::canonical_media) struct Source {
     generation: u64,
     root: Weak<NativeMove>,
     offer: ReplacementOffer,
+    video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     installed: OnceLock<Weak<Connection>>,
     adopted: CancellationToken,
 }
 
 impl ReplacementSource for Source {
+    fn reserved_public_video(
+        &self,
+    ) -> Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>> {
+        self.video.clone()
+    }
     fn offer(&self) -> Result<ReplacementOffer> {
         self.current()?;
         Ok(self.offer.clone())
@@ -118,6 +124,7 @@ impl Custody {
             record: start.record.clone(),
             generation: start.pending.generation(),
             root: Arc::downgrade(root),
+            video: root.allocated.get().and_then(|a| a.video.clone()),
             offer: ReplacementOffer {
                 participant_id: start.target.connection.participant_id.clone(),
                 offer: start.target.offer.clone(),
