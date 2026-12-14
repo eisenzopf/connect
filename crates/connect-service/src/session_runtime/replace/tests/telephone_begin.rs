@@ -190,3 +190,52 @@ async fn a_deadline_after_dial_needs_confirmed_cleanup_for_expiry() {
         r.stop.cancel();
     }
 }
+
+#[tokio::test]
+async fn a_dropped_call_cannot_strand_the_pending_begin_or_claim_cleanup() {
+    let (r, stamp, stop) = allocated().await;
+    let request = dial(&r, &stamp);
+    r.sink.hold();
+    r.sink.hold_begins.store(true, Ordering::Release);
+    struct Release<'a>(&'a Sink);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let release = Release(&r.sink);
+    let mut started = Box::pin(r.replacer.telephone_begin(&stamp, &request));
+    tokio::select! {
+        _=&mut started=>panic!("held begin returned early"),
+        _=eventually("begin held",||r.sink.begin_calls.load(Ordering::Acquire)==1)=>{}
+    }
+    drop(started);
+    r.replacer.cancel(stamp.slot, &stamp.original);
+    eventually("decision parked", || stop.is_cancelled()).await;
+    assert!(r.carriers.telephone_done(&stamp, Physical::Uncertain));
+    assert!(!r.carriers.telephone_done(&stamp, Physical::Gone));
+    assert_eq!(r.sink.writes().finishes, 0);
+    assert!(r
+        .replacer
+        .owner()
+        .settlement_pending(stamp.slot, &stamp.original));
+    drop(release);
+    eventually("dropped control settled", || {
+        finished(&r, "phone-1").is_some()
+    })
+    .await;
+    assert_eq!(
+        finished(&r, "phone-1").unwrap().state,
+        DurableState::Unknown
+    );
+    assert_eq!(
+        r.sink.writes(),
+        Writes {
+            accepts: 1,
+            externals: 1,
+            finishes: 1,
+            journal_entries: 2
+        }
+    );
+    r.stop.cancel();
+}
