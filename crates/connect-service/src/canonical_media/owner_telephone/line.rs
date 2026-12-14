@@ -135,8 +135,7 @@ impl Line {
         tokio::select! {
             biased;
             _ = self.retired() => {},
-            _ = super::roles::follow(&self, true) => {},
-            _ = super::roles::follow(&self, false) => {},
+            _ = super::roles::follow(&self) => {},
         }
         Box::pin(self.end()).await;
     }

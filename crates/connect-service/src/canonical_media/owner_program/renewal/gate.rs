@@ -28,12 +28,14 @@ pub(super) fn issue(
     [source, receiver]: [End<'_>; 2],
     track: &TrackId,
     topology: u64,
+    routes: u64,
     role: &str,
     selected: impl FnOnce() -> bool,
 ) -> Option<DirectedEdgeWitness> {
     if !connect_protocol::session_control::role_permits_rtp_source(role)
         || track.as_str() != "audio"
         || session.topology_revision() != topology
+        || session.route_generation() != routes
         || !source.exact(session)
         || !receiver.exact(session)
         || !selected()
@@ -78,14 +80,26 @@ mod tests {
             epoch: 7,
         };
         session.project_topology("conversation", 10).unwrap();
-        let old = issue(&mut session, [a, b], &track, 10, "speaker", || true).unwrap();
-        let receive = issue(&mut session, [b, a], &track, 10, "speaker", || true).unwrap();
+        let routes = session.route_generation();
+        let old = issue(&mut session, [a, b], &track, 10, routes, "speaker", || true).unwrap();
+        let receive = issue(&mut session, [b, a], &track, 10, routes, "speaker", || true).unwrap();
         session.restrict_observer(&member).unwrap();
         assert!(!old.current() && receive.current());
         session.project_topology("conversation", 11).unwrap();
-        assert!(issue(&mut session, [a, b], &track, 11, "observer", || true).is_none());
-        assert!(issue(&mut session, [a, b], &track, 10, "speaker", || true).is_none());
-        assert!(issue(&mut session, [a, b], &track, 11, "speaker", || false).is_none());
+        let routes = session.route_generation();
+        assert!(
+            issue(&mut session, [a, b], &track, 11, routes, "observer", || {
+                true
+            })
+            .is_none()
+        );
+        assert!(issue(&mut session, [a, b], &track, 10, routes, "speaker", || true).is_none());
+        assert!(
+            issue(&mut session, [a, b], &track, 11, routes, "speaker", || {
+                false
+            })
+            .is_none()
+        );
         for index in [0, 1] {
             for field in [0, 1, 2] {
                 let mut ends = [a, b];
@@ -94,17 +108,30 @@ mod tests {
                     1 => ends[index].participant = "foreign",
                     _ => ends[index].epoch += 1,
                 }
-                assert!(issue(&mut session, ends, &track, 11, "speaker", || true).is_none());
+                assert!(
+                    issue(&mut session, ends, &track, 11, routes, "speaker", || true).is_none()
+                );
             }
         }
         assert!(session.directed_audio_witness(&phone, &retained).is_none());
-        let fresh = issue(&mut session, [a, b], &track, 11, "speaker", || true).unwrap();
+        let fresh = issue(&mut session, [a, b], &track, 11, routes, "speaker", || true).unwrap();
         assert!(fresh.current() && !old.current() && receive.current());
         assert_ne!(fresh.generation(), old.generation());
         session.restrict_observer(&member).unwrap();
         assert!(!fresh.current() && receive.current());
+        // A concurrent removal of the reverse programme must also
+        // defeat a selection read before that withdrawal.
+        let routes = session.route_generation();
+        session.set_programme(&phone, &[]).unwrap();
+        assert!(!receive.current());
+        assert!(issue(&mut session, [b, a], &track, 11, routes, "speaker", || true).is_none());
+        assert!(session.directed_audio_witness(&retained, &phone).is_none());
+        let routes = session.route_generation();
+        let receive = issue(&mut session, [b, a], &track, 11, routes, "speaker", || true).unwrap();
+        assert!(receive.current());
         session.fence_connection(&retained);
-        assert!(issue(&mut session, [a, b], &track, 11, "speaker", || true).is_none());
+        let routes = session.route_generation();
+        assert!(issue(&mut session, [a, b], &track, 11, routes, "speaker", || true).is_none());
         assert!(!receive.current());
     }
 }

@@ -1,5 +1,6 @@
 //! Follow the two admitted physical presences. Every old sender grant stays
 //! revoked. A later promotion must pass a new Core and Session publication.
+mod watch;
 use super::line::Line;
 use crate::canonical_media::{owner_program::renewal::Sender, Policy};
 use crate::canonical_runtime::{participant_role, Runtime};
@@ -17,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{atomic::Ordering, Arc};
 use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+pub(super) use watch::follow;
 
 #[derive(Clone)]
 pub(in crate::canonical_media) struct Projection {
@@ -102,14 +104,9 @@ async fn project(
     line: &Arc<Line>,
     target: bool,
     role: &RuntimeTelephoneRole,
-) -> Option<()> {
-    let _serial = host
-        .role_scopes
-        .session(role.session())
-        .ok()?
-        .try_lock_owned()
-        .ok()?;
-    let sender = Sender::capture(line, target)?;
+) -> ControlResult<()> {
+    use ParticipantControlError::Authority;
+    let sender = Sender::capture(line, target).ok_or(Authority)?;
     let source = sender.owner();
     let member = &source.member;
     let sid = source.presence.session();
@@ -119,12 +116,14 @@ async fn project(
         || role.session() != sid.as_str()
         || role.conversation() != member.conversation().as_str()
     {
-        return None;
+        return Err(Authority);
     }
-    let generations = sender.generations(line.slot, *line.active.get()?)?;
-    let owner = line.session.upgrade()?;
-    if !Arc::ptr_eq(&owner, host.session_owner.get()?) {
-        return None;
+    let generations = sender
+        .generations(line.slot, *line.active.get().ok_or(Authority)?)
+        .ok_or(Authority)?;
+    let owner = line.session.upgrade().ok_or(Authority)?;
+    if !Arc::ptr_eq(&owner, host.session_owner.get().ok_or(Authority)?) {
+        return Err(Authority);
     }
     let projected = || {
         owner.role_of(sender.origin()).as_deref() == Some(role.role())
@@ -141,7 +140,7 @@ async fn project(
                 .unwrap_or(false)
     };
     if !projected() {
-        host.replacer.get()?.role_changed_at(
+        host.replacer.get().ok_or(Authority)?.role_changed_at(
             sender.origin(),
             role.conversation(),
             role.topology(),
@@ -149,11 +148,11 @@ async fn project(
             Some((line.slot, generations[0])),
         );
         if !projected() {
-            return None;
+            return Err(Authority);
         }
     }
     let desired = participant_role(role.role());
-    let (revision, previous) = host.core.try_participant_role_snapshot(sid, pid).ok()?;
+    let (revision, previous) = host.core.try_participant_role_snapshot(sid, pid)?;
     if previous.as_ref() != Some(&desired) {
         let digest = serde_json::to_vec(&(
             role.conversation(),
@@ -163,7 +162,7 @@ async fn project(
             role.topology(),
             role.role(),
         ))
-        .ok()?;
+        .map_err(|_| Authority)?;
         let op = format!("connection-role-{}", hex::encode(Sha256::digest(digest)));
         let mutation = ParticipantMutation {
             operation_id: op.clone(),
@@ -192,50 +191,18 @@ async fn project(
                 projection.cancellation.clone(),
                 &projection,
             )
-            .await
-            .ok()?;
+            .await?;
         if !role.observed()
             || !projected()
             || !sender.installed(line)
-            || host.core.try_participant_role_snapshot(sid, pid).ok()?.1 != Some(desired)
+            || host.core.try_participant_role_snapshot(sid, pid)?.1 != Some(desired)
         {
-            return None;
+            return Err(Authority);
         }
         host.role_projections.fetch_add(1, Ordering::Relaxed);
     }
     if connect_protocol::session_control::role_permits_rtp_source(role.role()) {
         sender.issue(host, line, role, line.slot, generations)?;
     }
-    Some(())
-}
-
-/// The outer physical-retirement watch remains armed through every role turn.
-/// A completed or denied turn sleeps on its role generation. Short retries
-/// cover a busy coordinator or a compatible concurrent Session refresh.
-pub(super) async fn follow(line: &Arc<Line>, target: bool) {
-    line.membership.telephone_role_changed().await;
-    let mut retry = 0u32;
-    loop {
-        let Some(role) = line.membership.telephone_role(target) else {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            continue;
-        };
-        let done = if line.membership.telephone_sender_current(target) {
-            true
-        } else if let Some(host) = line.host.upgrade() {
-            project(&host, line, target, &role).await.is_some()
-        } else {
-            return;
-        };
-        if done || (retry >= 8 && role.observed()) {
-            role.changed().await;
-            retry = 0;
-            continue;
-        }
-        retry = (retry + 1).min(8);
-        tokio::select! {
-            _=role.changed()=> retry=0,
-            _=tokio::time::sleep(Duration::from_millis(4 << retry)) => {}
-        }
-    }
+    Ok(())
 }
