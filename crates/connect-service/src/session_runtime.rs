@@ -149,6 +149,7 @@ impl From<RuntimeError> for ProjectError {
 }
 
 pub(crate) struct SessionRuntime {
+    unresolved_ends: Arc<ending::UnresolvedEnds>,
     /// The service retains at most this many answered operations, in
     /// addition to pending originals and unresolved physical obligations.
     receipt_capacity: usize,
@@ -207,6 +208,7 @@ impl SessionRuntime {
             receipt_capacity,
             carriers,
             stop,
+            Default::default(),
         )
     }
 
@@ -217,6 +219,7 @@ impl SessionRuntime {
         receipt_capacity: usize,
         carriers: Arc<dyn Carriers>,
         stop: CancellationToken,
+        unresolved_ends: Arc<ending::UnresolvedEnds>,
     ) -> Arc<Self> {
         let (media_tx, media_rx) = unbounded_channel();
         let (owner_tx, owner_rx) = unbounded_channel();
@@ -225,6 +228,7 @@ impl SessionRuntime {
         let depths = Arc::new(Depths::default());
         let runtime = Runtime::with_model(model, shards, receipt_capacity);
         let this = Arc::new(Self {
+            unresolved_ends,
             receipt_capacity: receipt_capacity.max(1),
             deadlines: deadlines::Deadlines::new(runtime.shard_count()),
             joins: terminal::Joins::new(runtime.shard_count()),
@@ -305,6 +309,9 @@ impl SessionRuntime {
     }
 
     pub(crate) fn open(&self, key: SessionKey) -> Result<SlotRef, RuntimeError> {
+        if self.unresolved_ends.contains(&key.session) {
+            return Err(RuntimeError::Stale);
+        }
         self.runtime.open(key)
     }
 

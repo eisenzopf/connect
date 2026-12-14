@@ -169,6 +169,9 @@ async fn restart_reports_the_bound_end_original_without_another_dispatch() {
         .await
         .unwrap();
         assert!(again.closed.is_empty());
+        let session = connect_session_runtime::SessionId::new("solo").unwrap();
+        assert_eq!(recovered.unresolved_ends.contains(&session), dispatched);
+        assert_eq!(again.unresolved_ends, recovered.unresolved_ends);
         // Each read seals a fresh cursor. Verify both positions by
         // resuming the journal, then compare every other field exactly.
         let mut resumed = world.operation_events(&cursor);

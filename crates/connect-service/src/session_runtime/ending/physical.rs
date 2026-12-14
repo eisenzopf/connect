@@ -103,10 +103,14 @@ impl Runtime {
     }
 
     pub(crate) fn session_fenced(&self, sid: &str) -> Result<bool> {
+        let key = self.end_key(sid)?;
+        if self.unresolved_ends.contains(&key.session) {
+            return Ok(true);
+        }
         let Some(owner) = self.session_owner.get() else {
             return Ok(false);
         };
-        match owner.resolve(&self.end_key(sid)?) {
+        match owner.resolve(&key) {
             Ok(slot) => owner
                 .read(slot, |s| s.fenced_for_end())
                 .map_err(|_| stale()),

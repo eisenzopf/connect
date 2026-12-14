@@ -21,6 +21,8 @@ use std::{collections::HashMap, sync::Arc};
 /// What recovery did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Recovered {
+    /// These remain fenced even on a later boot with no new close-outs.
+    pub(crate) unresolved_ends: Arc<super::ending::UnresolvedEnds>,
     /// Operations closed: Failed `interrupted`, Failed `expired` or Unknown.
     pub(crate) closed: Vec<durable::OperationRecord>,
     /// Effect attempts closed Unknown.
@@ -124,10 +126,12 @@ async fn recover_with_cost(
             // index per collection instead of a scan for every decision.
             let mut by_op = HashMap::with_capacity(operations.len());
             let mut inputs = Vec::with_capacity(operations.len());
+            let mut unresolved_ends = super::ending::UnresolvedEnds::default();
             for record in &operations {
                 let key = match record.command {
                     durable::Command::SessionEnd => {
                         super::ending::source(record)?;
+                        unresolved_ends.retain(record)?;
                         session_end_id
                     }
                     durable::Command::ConnectionReplace => {
@@ -219,6 +223,7 @@ async fn recover_with_cost(
                     OperationClose::Unknown => durable::Close::Unknown,
                 };
                 let done = tx.close_operation(record.op, record.state, record.revision, close)?;
+                unresolved_ends.retain(&done)?;
                 closed.push(done);
             }
             // A failed lookup or a later batch failure aborts the entire
@@ -246,6 +251,7 @@ async fn recover_with_cost(
             }
             Ok((
                 Recovered {
+                    unresolved_ends: Arc::new(unresolved_ends),
                     closed,
                     effects: closed_effects,
                     rehold: plan.rehold,

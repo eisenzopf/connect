@@ -122,6 +122,7 @@ pub(crate) fn start_owner(
     store: Arc<Store>,
     durable: Arc<durable::Durable>,
     rehold: &[connect_session_runtime::recovery::Rehold],
+    unresolved_ends: Arc<super::ending::UnresolvedEnds>,
     stop: CancellationToken,
 ) -> (Arc<SessionRuntime>, Arc<ServiceReplacer>) {
     let limits = store.limits();
@@ -148,7 +149,7 @@ pub(crate) fn start_owner(
         replace: replace.clone(),
         shadow: Arc::new(ShadowCarriers::default()),
     });
-    let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop);
+    let owner = SessionRuntime::with_model(model, 32, 1024, carriers, stop, unresolved_ends);
     let replacer = Arc::new(Replacer::new(owner.clone(), replace));
     media.install(&replacer);
     (owner, replacer)
@@ -173,6 +174,7 @@ mod tests {
             store.clone(),
             durable,
             &recovered.rehold,
+            recovered.unresolved_ends.clone(),
             stop.clone(),
         );
         assert!(Arc::ptr_eq(&owner, replacer.owner()));
