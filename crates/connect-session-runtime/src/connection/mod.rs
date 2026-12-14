@@ -36,7 +36,7 @@
 //! (committed) or leaves no record at all (refused).
 //!
 //! Duplicate protection: an original's status is answered from memory only
-//! while its entry is retained (see [`ConnectionBook::new`]). After a retired
+//! while its entry is retained (see [`ConnectionBook::with_model`]). After a retired
 //! entry is evicted, a retry of the same original is protected only by the
 //! durable store, which must keep `Accepted` keyed by original and refuse a
 //! second acceptance of it.
@@ -55,7 +55,7 @@ pub use types::{
     Answer, AttemptId, ConnectionEffect, ConnectionError, ConnectionFact, ConnectionState,
     ConnectionView, Durable, EndpointId, Medium, NegotiatedStream, Observed, Offer, OfferAdmit,
     OfferOutcome, OfferPhase, OfferRequest, OfferStatus, OfferedStream, PrepareSpec, Readiness,
-    ReadyReport, RetireCause, RuntimeConnectionId, StreamDirection, MAX_STREAMS,
+    ReadyReport, Reservation, RetireCause, RuntimeConnectionId, StreamDirection, MAX_STREAMS,
 };
 
 use crate::ids::{ConnectionId, OriginalId};
@@ -64,6 +64,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 type Effects = Vec<ConnectionEffect>;
 
 struct OfferOp {
+    reservation: Reservation,
     original: OriginalId,
     digest: String,
     deadline: u64,
@@ -77,7 +78,7 @@ struct Entry<B> {
     /// lease expiry, resources and preparation record belong to the shared
     /// `binding` module (and quota to `capacity`), not to this one. The book
     /// stores whatever that module hands in at prepare, keeps it with the
-    /// entry until eviction, and never reads it.
+    /// entry until eviction. The host checks it on each admission.
     binding: B,
     generation: u64,
     revision: u64,

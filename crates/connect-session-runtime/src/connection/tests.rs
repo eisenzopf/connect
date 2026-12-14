@@ -74,10 +74,23 @@ pub(super) fn answer(generation: u64) -> Answer {
     }
 }
 
-const READY: ReadyReport = ReadyReport {
-    stream_revision: 1,
-    participant_revision: 1,
-};
+fn ready_report() -> ReadyReport {
+    ReadyReport {
+        streams: answer(1).streams,
+        stream_revision: 1,
+        participant_revision: 1,
+    }
+}
+
+fn ticket(effects: &[ConnectionEffect]) -> &Reservation {
+    effects
+        .iter()
+        .find_map(|eff| match eff {
+            ConnectionEffect::Durable(Durable::Accepted { reservation, .. }) => Some(reservation),
+            _ => None,
+        })
+        .expect("accepted reservation")
+}
 
 fn accepted(admit: OfferAdmit) -> Effects {
     match admit {
@@ -119,7 +132,11 @@ fn negotiating(book: &mut ConnectionBook, n: &str) -> AttemptId {
     assert!(!offered
         .iter()
         .any(|e| matches!(e, ConnectionEffect::Negotiate { .. })));
-    attempt_of(&book.reserved(&oid(&format!("op-{n}")), 1).unwrap())
+    attempt_of(
+        &book
+            .reserved(&oid(&format!("op-{n}")), ticket(&offered), 1)
+            .unwrap(),
+    )
 }
 
 /// Prepare, offer, commit, answer and ready. Returns the attempt.
@@ -127,7 +144,7 @@ fn ready_connection(book: &mut ConnectionBook, n: &str) -> AttemptId {
     book.prepare(spec(n)).unwrap();
     let a = negotiating(book, n);
     applied(book.answered(&rid(&format!("core-{n}")), a, answer(1)));
-    applied(book.ready(&rid(&format!("core-{n}")), a, READY, 5));
+    applied(book.ready(&rid(&format!("core-{n}")), a, ready_report(), 5));
     a
 }
 
@@ -146,7 +163,7 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
         durables(&offered)[..],
         [Durable::Accepted { deadline: 100, .. }]
     ));
-    let started = book.reserved(&oid("op-1"), 1).unwrap();
+    let started = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     assert!(durables(&started).is_empty());
     let a = attempt_of(&started);
     assert!(offered
@@ -161,7 +178,7 @@ fn full_lifetime_writes_accepted_finished_retired_and_nothing_else() {
         OfferPhase::Answered
     );
 
-    let ready = applied(book.ready(&rid("core-1"), a, READY, 7));
+    let ready = applied(book.ready(&rid("core-1"), a, ready_report(), 7));
     match durables(&ready)[..] {
         [Durable::Finished {
             outcome: OfferOutcome::Completed,
@@ -233,10 +250,12 @@ fn negotiation_starts_only_after_the_acceptance_commits() {
     );
     assert_eq!(book.get(&cid("c-1")).unwrap().attempt, None);
 
-    let started = book.reserved(&oid("op-1"), 1).unwrap();
+    let started = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     attempt_of(&started);
     assert!(
-        book.reserved(&oid("op-1"), 1).unwrap().is_empty(),
+        book.reserved(&oid("op-1"), ticket(&offered), 1)
+            .unwrap()
+            .is_empty(),
         "duplicate confirm"
     );
 }
@@ -245,8 +264,11 @@ fn negotiation_starts_only_after_the_acceptance_commits() {
 fn a_failed_reservation_records_nothing_and_allows_a_new_offer() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    accepted(book.offer(request("1"), 0).unwrap());
-    assert!(book.reservation_failed(&oid("op-1")).unwrap().is_empty());
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
+    assert!(book
+        .reservation_failed(&oid("op-1"), ticket(&offered))
+        .unwrap()
+        .is_empty());
     assert_eq!(book.status(&oid("op-1")), None);
     let again = accepted(book.offer(request("1"), 0).unwrap());
     assert_eq!(durables(&again).len(), 1);
@@ -280,7 +302,10 @@ fn stale_and_foreign_reports_change_nothing() {
         book.answered(&rid("core-1"), wrong, answer(1)),
         Observed::Stale
     );
-    assert_eq!(book.ready(&rid("core-1"), wrong, READY, 1), Observed::Stale);
+    assert_eq!(
+        book.ready(&rid("core-1"), wrong, ready_report(), 1),
+        Observed::Stale
+    );
     assert_eq!(book.released(&rid("core-1"), wrong), Observed::Stale);
     assert_eq!(book.refused(&rid("core-unknown"), a), Observed::Stale);
     assert_eq!(book.get(&cid("c-1")), before);
@@ -324,7 +349,7 @@ fn answers_must_narrow_the_offer() {
         assert_eq!(book.answered(&r, a, x), Observed::Invalid);
     }
     assert_eq!(
-        book.ready(&r, a, READY, 1),
+        book.ready(&r, a, ready_report(), 1),
         Observed::Invalid,
         "ready before answer"
     );
@@ -334,19 +359,20 @@ fn answers_must_narrow_the_offer() {
     changed.streams[0].codec = "g.711-mu".into();
     assert_eq!(book.answered(&r, a, changed), Observed::Invalid);
     let zero = ReadyReport {
+        streams: answer(1).streams,
         stream_revision: 0,
         participant_revision: 1,
     };
     assert_eq!(book.ready(&r, a, zero, 1), Observed::Invalid);
-    applied(book.ready(&r, a, READY, 1));
-    assert_eq!(book.ready(&r, a, READY, 2), Observed::Duplicate);
+    applied(book.ready(&r, a, ready_report(), 1));
+    assert_eq!(book.ready(&r, a, ready_report(), 2), Observed::Duplicate);
 }
 
 #[test]
 fn cancel_while_acceptance_pends_finishes_only_once_committed() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    accepted(book.offer(request("1"), 0).unwrap());
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
     assert!(
         book.cancel(&oid("op-1")).unwrap().is_empty(),
         "nothing may name an original the store has not accepted"
@@ -356,7 +382,7 @@ fn cancel_while_acceptance_pends_finishes_only_once_committed() {
         OfferPhase::Aborting(OfferOutcome::Cancelled)
     );
     assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
-    let effects = book.reserved(&oid("op-1"), 1).unwrap();
+    let effects = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     assert!(
         !effects
             .iter()
@@ -377,11 +403,13 @@ fn cancel_while_acceptance_pends_finishes_only_once_committed() {
     }
     assert_eq!(book.cancel(&oid("op-1")), Err(ConnectionError::Finished));
     assert!(
-        book.reserved(&oid("op-1"), 1).unwrap().is_empty(),
+        book.reserved(&oid("op-1"), ticket(&offered), 1)
+            .unwrap()
+            .is_empty(),
         "duplicate"
     );
     assert_eq!(
-        book.reservation_failed(&oid("op-1")),
+        book.reservation_failed(&oid("op-1"), ticket(&offered)),
         Err(ConnectionError::WrongState),
         "a refusal after the commit contradicts the store"
     );
@@ -391,11 +419,13 @@ fn cancel_while_acceptance_pends_finishes_only_once_committed() {
 fn a_refused_acceptance_after_a_cancel_records_nothing() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    accepted(book.offer(request("1"), 0).unwrap());
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
     assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
     // ORCH-OPERATION/offer-reserve-refused-cancelling ends the
     // previously visible declaration. Only that local hint can escape.
-    let refused = book.reservation_failed(&oid("op-1")).unwrap();
+    let refused = book
+        .reservation_failed(&oid("op-1"), ticket(&offered))
+        .unwrap();
     assert!(durables(&refused).is_empty());
     assert!(
         matches!(refused.as_slice(),[ConnectionEffect::Hint{fact,..}] if fact.state==ConnectionState::Retired && fact.generation==2)
@@ -407,7 +437,7 @@ fn a_refused_acceptance_after_a_cancel_records_nothing() {
     assert!(book.offer(request("1"), 1).is_err());
     assert_eq!(view.offer, None);
     assert!(
-        book.reserved(&oid("op-1"), 1).is_err(),
+        book.reserved(&oid("op-1"), ticket(&offered), 1).is_err(),
         "nothing left to start"
     );
 }
@@ -416,9 +446,9 @@ fn a_refused_acceptance_after_a_cancel_records_nothing() {
 fn a_deadline_while_acceptance_pends_waits_for_the_store() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    accepted(book.offer(request("1"), 0).unwrap());
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
     assert!(book.expire(&oid("op-1"), 100).is_empty());
-    let done = book.reserved(&oid("op-1"), 1).unwrap();
+    let done = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     assert!(matches!(
         durables(&done)[..],
         [Durable::Finished {
@@ -433,12 +463,12 @@ fn a_retire_while_acceptance_pends_ends_the_connection_either_way() {
     // Committed: one Finished(Ended) record retires it.
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    accepted(book.offer(request("1"), 0).unwrap());
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
     assert!(book
         .retire(&cid("c-1"), RetireCause::Revoked)
         .unwrap()
         .is_empty());
-    let done = book.reserved(&oid("op-1"), 1).unwrap();
+    let done = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     assert!(matches!(
         durables(&done)[..],
         [Durable::Finished {
@@ -453,9 +483,11 @@ fn a_retire_while_acceptance_pends_ends_the_connection_either_way() {
 
     // Refused: nothing recorded, the Connection still retires, as a hint.
     book.prepare(spec("2")).unwrap();
-    accepted(book.offer(request("2"), 0).unwrap());
+    let offered = accepted(book.offer(request("2"), 0).unwrap());
     book.retire(&cid("c-2"), RetireCause::Revoked).unwrap();
-    let refused = book.reservation_failed(&oid("op-2")).unwrap();
+    let refused = book
+        .reservation_failed(&oid("op-2"), ticket(&offered))
+        .unwrap();
     assert!(matches!(refused[..], [ConnectionEffect::Hint { .. }]));
     let view = book.get(&cid("c-2")).unwrap();
     assert_eq!(view.fact.state, ConnectionState::Retired);
@@ -463,13 +495,15 @@ fn a_retire_while_acceptance_pends_ends_the_connection_either_way() {
 
     // A deadline first, then a retire, then a refusal: still retired.
     book.prepare(spec("3")).unwrap();
-    accepted(book.offer(request("3"), 0).unwrap());
+    let offered = accepted(book.offer(request("3"), 0).unwrap());
     assert!(book.expire(&oid("op-3"), 100).is_empty());
     assert!(book
         .retire(&cid("c-3"), RetireCause::Ended)
         .unwrap()
         .is_empty());
-    let refused = book.reservation_failed(&oid("op-3")).unwrap();
+    let refused = book
+        .reservation_failed(&oid("op-3"), ticket(&offered))
+        .unwrap();
     assert!(matches!(refused[..], [ConnectionEffect::Hint { .. }]));
     assert_eq!(
         book.get(&cid("c-3")).unwrap().fact.state,
@@ -482,10 +516,11 @@ fn a_retire_while_acceptance_pends_ends_the_connection_either_way() {
 fn a_refusal_after_negotiation_started_is_rejected_and_changes_nothing() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    negotiating(&mut book, "1");
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
+    attempt_of(&book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap());
     let before = book.get(&cid("c-1"));
     assert_eq!(
-        book.reservation_failed(&oid("op-1")),
+        book.reservation_failed(&oid("op-1"), ticket(&offered)),
         Err(ConnectionError::WrongState)
     );
     assert_eq!(book.get(&cid("c-1")), before);
@@ -501,7 +536,10 @@ fn cancel_during_negotiation_aborts_and_finishes_on_release() {
     assert!(matches!(effects[..], [ConnectionEffect::Abort { attempt, .. }] if attempt == a));
     assert!(book.cancel(&oid("op-1")).unwrap().is_empty());
     // Late readiness from the aborted attempt never completes the original.
-    assert_eq!(book.ready(&rid("core-1"), a, READY, 3), Observed::Stale);
+    assert_eq!(
+        book.ready(&rid("core-1"), a, ready_report(), 3),
+        Observed::Stale
+    );
     let done = applied(book.released(&rid("core-1"), a));
     assert!(matches!(
         durables(&done)[..],
@@ -720,27 +758,38 @@ fn retained_terminal_entries_are_bounded() {
 fn effects_are_routed_to_the_host_lanes() {
     let mut book = ConnectionBook::new(8);
     book.prepare(spec("1")).unwrap();
-    let effects = accepted(book.offer(request("1"), 0).unwrap());
-    let lanes: Vec<Lane> = effects.iter().map(ConnectionEffect::lane).collect();
+    let offered = accepted(book.offer(request("1"), 0).unwrap());
+    let lanes: Vec<Lane> = offered.iter().map(ConnectionEffect::lane).collect();
     assert_eq!(lanes, vec![Lane::Store, Lane::Timer]);
-    let started = book.reserved(&oid("op-1"), 1).unwrap();
+    let started = book.reserved(&oid("op-1"), ticket(&offered), 1).unwrap();
     let lanes: Vec<Lane> = started.iter().map(ConnectionEffect::lane).collect();
     assert_eq!(lanes, vec![Lane::Media]);
 }
 
 #[test]
 fn work_and_effects_do_not_depend_on_resident_connections() {
-    fn lifetime(book: &mut ConnectionBook) -> Vec<ConnectionEffect> {
+    fn lifetime(book: &mut ConnectionBook, marker: &Reservation) -> Vec<ConnectionEffect> {
         let mut all = book.prepare(spec("probe")).unwrap();
         all.extend(accepted(book.offer(request("probe"), 0).unwrap()));
-        let started = book.reserved(&oid("op-probe"), 1).unwrap();
+        let started = book.reserved(&oid("op-probe"), ticket(&all), 1).unwrap();
         let a = attempt_of(&started);
         all.extend(started);
         all.extend(applied(book.answered(&rid("core-probe"), a, answer(1))));
-        all.extend(applied(book.ready(&rid("core-probe"), a, READY, 1)));
+        all.extend(applied(book.ready(
+            &rid("core-probe"),
+            a,
+            ready_report(),
+            1,
+        )));
         all.extend(book.retire(&cid("c-probe"), RetireCause::Ended).unwrap());
         all.extend(applied(book.released(&rid("core-probe"), a)));
-        // Attempt IDs differ with history; compare everything else.
+        // Attempt IDs and the per-reservation token differ with history.
+        // Compare all other details and the number of effects.
+        for effect in &mut all {
+            if let ConnectionEffect::Durable(Durable::Accepted { reservation, .. }) = effect {
+                *reservation = marker.clone();
+            }
+        }
         all.into_iter()
             .map(|e| match e {
                 ConnectionEffect::Negotiate {
@@ -781,7 +830,11 @@ fn work_and_effects_do_not_depend_on_resident_connections() {
         let a = negotiating(&mut crowded, &n);
         crowded.answered(&rid(&format!("core-{n}")), a, answer(1));
     }
-    assert_eq!(lifetime(&mut empty), lifetime(&mut crowded));
+    let marker = Reservation::issue();
+    assert_eq!(
+        lifetime(&mut empty, &marker),
+        lifetime(&mut crowded, &marker)
+    );
     assert_eq!(crowded.stats().live, 10_000);
     assert_eq!(crowded.stats().bound_attempts, 10_000);
 }
@@ -1035,125 +1088,4 @@ fn errors_display_their_name() {
     assert_eq!(ConnectionError::Conflict.to_string(), "Conflict");
 }
 
-#[test]
-fn readiness_cannot_overtake_the_original_deadline() {
-    for now in [100, 101, u64::MAX] {
-        let mut book = ConnectionBook::new(4);
-        book.prepare(spec("1")).unwrap();
-        let a = negotiating(&mut book, "1");
-        let core = rid("core-1");
-        applied(book.answered(&core, a, answer(1)));
-        let effects = applied(book.ready(&core, a, READY, now));
-        assert!(
-            matches!(effects.as_slice(), [ConnectionEffect::Abort {attempt,..}] if *attempt==a)
-        );
-        assert!(book.expire(&oid("op-1"), now).is_empty());
-        assert_eq!(book.ready(&core, a, READY, now), Observed::Stale);
-        let end = applied(book.released(&core, a));
-        assert!(matches!(
-            durables(&end).as_slice(),
-            [Durable::Finished {
-                outcome: OfferOutcome::Expired,
-                readiness: None,
-                ..
-            }]
-        ));
-        assert_eq!(book.released(&core, a), Observed::Stale);
-        assert_eq!(book.stats().bound_attempts, 0);
-    }
-}
-
-#[test]
-fn a_delayed_acceptance_cannot_dispatch_a_revoked_or_expired_transport() {
-    use std::cell::Cell;
-    for revoked in [false, true] {
-        let mut book = ConnectionBook::with_model(
-            crate::RuntimeModel::compiled(),
-            4,
-            |current: &Cell<bool>, _, revision| OfferAuthority {
-                binding: true,
-                current: current.get(),
-                capacity: true,
-                expected_revision: Some(revision),
-            },
-        );
-        book.prepare_bound(spec("1"), Cell::new(true)).unwrap();
-        accepted(book.offer(request("1"), 0).unwrap());
-        let original = oid("op-1");
-        if revoked {
-            book.binding(&cid("c-1")).unwrap().set(false);
-            assert!(book.offer(request("1"), 1).is_err());
-            assert!(book.cancel(&original).is_err());
-        }
-        let now = if revoked { 1 } else { 100 };
-        let end = book.reserved(&original, now).unwrap();
-        let expected = if revoked {
-            OfferOutcome::Ended
-        } else {
-            OfferOutcome::Expired
-        };
-        assert!(
-            matches!(end.as_slice(),[ConnectionEffect::Durable(Durable::Finished{outcome,readiness:None,..})] if *outcome==expected)
-        );
-        assert!(book.reserved(&original, now).unwrap().is_empty());
-        assert!(book.expire(&original, 101).is_empty());
-        assert_eq!(book.stats().bound_attempts, 0);
-        assert_eq!(book.stats().live, 0);
-    }
-}
-
-#[test]
-fn live_binding_revision_and_quota_are_required_before_any_reservation() {
-    use std::cell::Cell;
-    let mut book = ConnectionBook::with_model(
-        crate::RuntimeModel::compiled(),
-        4,
-        |facts: &Cell<OfferAuthority>, _, _| facts.get(),
-    );
-    let mut facts = OfferAuthority {
-        current: true,
-        binding: true,
-        capacity: true,
-        expected_revision: Some(0),
-    };
-    book.prepare_bound(spec("1"), Cell::new(facts)).unwrap();
-    let key = cid("c-1");
-    facts.expected_revision = Some(1);
-    for bad in [
-        OfferAuthority {
-            binding: false,
-            ..facts
-        },
-        OfferAuthority {
-            current: false,
-            ..facts
-        },
-        OfferAuthority {
-            expected_revision: Some(2),
-            ..facts
-        },
-        OfferAuthority {
-            capacity: false,
-            ..facts
-        },
-    ] {
-        book.binding(&key).unwrap().set(bad);
-        assert!(book.offer(request("1"), 0).is_err());
-        assert!(book.get(&key).unwrap().offer.is_none());
-    }
-    book.binding(&key).unwrap().set(facts);
-    accepted(book.offer(request("1"), 0).unwrap());
-    let a = attempt_of(&book.reserved(&oid("op-1"), 1).unwrap());
-    let core = rid("core-1");
-    applied(book.answered(&core, a, answer(1)));
-    book.binding(&key).unwrap().set(OfferAuthority {
-        current: false,
-        ..facts
-    });
-    assert_eq!(book.ready(&core, a, READY, 5), Observed::Invalid);
-    assert_ne!(book.get(&key).unwrap().fact.state, ConnectionState::Ready);
-    assert!(matches!(
-        book.retire(&key, RetireCause::Revoked).unwrap().as_slice(),
-        [ConnectionEffect::Abort { .. }]
-    ));
-}
+mod custody;

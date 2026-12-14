@@ -133,8 +133,10 @@ pub struct Answer {
 }
 
 /// The adapter's physical admission: media can flow on the answered streams.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadyReport {
+    /// Exact negotiated bindings observed usable by the adapter.
+    pub streams: Vec<NegotiatedStream>,
     pub stream_revision: u64,
     pub participant_revision: u64,
 }
@@ -240,6 +242,24 @@ pub struct ConnectionFact {
     pub stream_revision: Option<u64>,
 }
 
+/// Correlation for one in-flight journal acceptance. Only the host's
+/// completion carries it back. It never becomes a journal key or wire ID.
+/// Holding an old response prevents reuse even after eviction or restart.
+#[derive(Clone, Debug)]
+pub struct Reservation(std::sync::Arc<()>);
+
+impl Reservation {
+    pub(super) fn issue() -> Self {
+        Self(std::sync::Arc::new(()))
+    }
+}
+impl PartialEq for Reservation {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Reservation {}
+
 /// Durable results. These are the only things this module asks storage to
 /// keep; each is a value the durable store writes, never a write performed
 /// here. Live negotiation, answers, readiness and bindings stay in memory.
@@ -248,6 +268,8 @@ pub enum Durable {
     /// The `connection.offer` original was accepted: its ID and intent digest
     /// for duplicate protection and the receipt.
     Accepted {
+        /// Return this local token with the answer. Never persist it.
+        reservation: Reservation,
         original: OriginalId,
         digest: String,
         connection: ConnectionId,

@@ -108,13 +108,16 @@ impl<B> ConnectionBook<B> {
             request.deadline,
             now,
         )?;
+        let reservation = Reservation::issue();
         e.offer = Some(OfferOp {
+            reservation: reservation.clone(),
             original: request.original.clone(),
             digest: request.digest.clone(),
             deadline: request.deadline,
             phase: OfferPhase::Reserving,
         });
         effects.push(ConnectionEffect::Durable(Durable::Accepted {
+            reservation,
             original: request.original.clone(),
             digest: request.digest,
             connection: request.connection.clone(),
@@ -136,10 +139,17 @@ impl<B> ConnectionBook<B> {
     pub fn reserved(
         &mut self,
         original: &OriginalId,
+        reservation: &Reservation,
         now: u64,
     ) -> Result<Effects, ConnectionError> {
         let id = self.connection_of(original)?;
         let e = self.entries.get_mut(&id).expect("indexed");
+        if e.offer
+            .as_ref()
+            .is_some_and(|op| &op.reservation != reservation)
+        {
+            return Err(ConnectionError::WrongState);
+        }
         let outcome = match e.offer.as_ref().map(|o| o.phase) {
             Some(OfferPhase::Reserving) => {
                 // The store can answer after a timer or a revocation, even
@@ -181,9 +191,16 @@ impl<B> ConnectionBook<B> {
     pub fn reservation_failed(
         &mut self,
         original: &OriginalId,
+        reservation: &Reservation,
     ) -> Result<Effects, ConnectionError> {
         let id = self.connection_of(original)?;
         let e = self.entries.get_mut(&id).expect("indexed");
+        if e.offer
+            .as_ref()
+            .is_some_and(|op| &op.reservation != reservation)
+        {
+            return Err(ConnectionError::WrongState);
+        }
         let phase = e
             .offer
             .as_ref()

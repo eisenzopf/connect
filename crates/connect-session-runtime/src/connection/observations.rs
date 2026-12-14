@@ -56,14 +56,26 @@ impl<B> ConnectionBook<B> {
         match e.offer.as_ref().map(|o| o.phase) {
             Some(OfferPhase::Answered) => {}
             Some(OfferPhase::Negotiating) => return Observed::Invalid,
-            Some(OfferPhase::Finished(OfferOutcome::Completed)) => return Observed::Duplicate,
+            Some(OfferPhase::Finished(OfferOutcome::Completed)) => {
+                return if e.readiness.as_ref().is_some_and(|ready| {
+                    ready.stream_revision == report.stream_revision
+                        && ready.participant_revision == report.participant_revision
+                        && report.covers(&ready.streams)
+                }) {
+                    Observed::Duplicate
+                } else {
+                    Observed::Invalid
+                };
+            }
             _ => return Observed::Stale,
         }
         let facts = (self.authority)(&e.binding, &e.spec, e.revision);
         let deadline = e.offer.as_ref().expect("answered").deadline;
         match e.transport.ready(
             facts,
-            report.stream_revision > 0 && report.participant_revision > 0,
+            report.stream_revision > 0
+                && report.participant_revision > 0
+                && report.covers(&e.answer.as_ref().expect("answered").streams),
             deadline,
             now,
         ) {
@@ -165,5 +177,14 @@ impl<B> ConnectionBook<B> {
             }
             ConnectionState::Retired => Observed::Stale,
         }
+    }
+}
+
+impl ReadyReport {
+    fn covers(&self, expected: &[NegotiatedStream]) -> bool {
+        // The answer has unique IDs and at most MAX_STREAMS entries.
+        // Equal cardinality plus inclusion rejects duplicates and extras.
+        self.streams.len() == expected.len()
+            && expected.iter().all(|stream| self.streams.contains(stream))
     }
 }
