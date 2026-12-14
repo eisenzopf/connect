@@ -30,14 +30,7 @@ impl Scene {
         let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
         let other = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
         f.store.record_identity_durable_keys(&owner, 1, 2).unwrap();
-        let target = f
-            .store
-            .issue(
-                &owner,
-                scope,
-                crate::now() + 600,
-            )
-            .unwrap();
+        let target = f.store.issue(&owner, scope, crate::now() + 600).unwrap();
         let generation = f
             .store
             .endpoint_directory()
@@ -332,3 +325,24 @@ fn an_installed_origin_tracks_session_endpoint_key_and_installation_retirement()
 }
 
 mod controller;
+
+#[test]
+fn a_generated_public_name_never_implies_an_explicit_candidate_claim() {
+    let mut scene = Scene::new();
+    assert!(!scene.source.runtime_claimed_candidate());
+    for claimed in [false, true] {
+        scene.original.candidate = claimed.then(|| scene.connection.connection_id.clone());
+        let proof = scene.admit();
+        let store = &scene.f.store;
+        let next = store
+            .runtime_successor_origin(
+                &scene.source,
+                &store.runtime_target_witness(&proof).unwrap(),
+                &proof.runtime_session_witness().unwrap(),
+                &scene.connection,
+                CORE,
+            )
+            .unwrap();
+        assert_eq!(next.runtime_claimed_candidate(), claimed);
+    }
+}
