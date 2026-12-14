@@ -97,11 +97,11 @@ impl Registry {
             return;
         };
         let name = origin.connection_id();
-        if session
+        let removed = session
             .members
             .get(name)
-            .is_some_and(|item| item.ptr_eq(&Arc::downgrade(origin)))
-        {
+            .is_some_and(|item| item.ptr_eq(&Arc::downgrade(origin)));
+        if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
             if session.members.is_empty() {
@@ -109,6 +109,34 @@ impl Registry {
             }
         }
         end();
+        drop(lane);
+        drop(old);
+        // No legacy Connection mutation will wake the lifecycle worker.
+        // The Session-local withdrawal is final before any listener runs.
+        if removed {
+            if let Some(owner) = origin.owner.upgrade() {
+                owner.store_changed(&[crate::StoreChange::SessionInput(sid.into())], false, &[]);
+            }
+        }
+    }
+
+    pub(crate) fn attached(&self, sid: &str, member: Option<(&str, u64)>) -> Result<bool> {
+        crate::authority_facts::used_process_state();
+        let guard = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        let Some(session) = guard.get(sid) else {
+            return Ok(false);
+        };
+        // Only a published physical lifetime counts. Dormant but connected
+        // ports preserve presence without manufacturing a first-flow fact.
+        for entry in session.members.values() {
+            let origin = entry.upgrade().ok_or_else(Error::storage)?;
+            if member.is_none_or(|m| m == (origin.participant_id(), origin.membership_epoch()))
+                && origin.current_session_attachment()?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn snapshot(

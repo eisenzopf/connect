@@ -26,14 +26,30 @@ pub(super) async fn original(
         .unwrap();
     f.store.load_runtime_memberships().unwrap();
     let request = f.native_request_for(1, 600, "delivery");
+    dispatch(f, db, 1, owner, &request).await
+}
+
+pub(super) async fn dispatch(
+    f: &Fixture,
+    db: Arc<d::Durable>,
+    member: usize,
+    owner: d::PrincipalKey,
+    request: &crate::PeerAuthorityRequest,
+) -> (
+    Arc<d::Durable>,
+    Arc<OfferAudience>,
+    Arc<d::Accepted>,
+    d::EffectKey,
+    crate::SessionOfferLease,
+) {
     let proof = f
         .store
         .admit_session_offer_peer(
-            &request,
+            request,
             &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
         )
         .unwrap();
-    let plan = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
+    let plan = f.store.plan_session_offer(&f.keys[member], &proof).unwrap();
     let audience = plan.audience().unwrap();
     assert_eq!(audience.recipients().len(), 4);
     let wire = plan.intent();
@@ -50,9 +66,9 @@ pub(super) async fn original(
         connection_id: Some(wire.connection_id.clone()),
         expected_revision: wire.expected_revision,
         authority: Some(d::OperationAuthority::Offer(d::OfferAuthority {
-            actor_participant_id: f.pids[1].clone(),
+            actor_participant_id: f.pids[member].clone(),
             actor_epoch: 1,
-            initiator_identity: guest,
+            initiator_identity: plan.view().session.actor.identity_id.clone(),
         })),
     };
     let operation = wire.operation_id.clone();

@@ -41,6 +41,73 @@ pub(super) fn join(
             participant:r.get(4)?,epoch:r.get(5)?,eligible:r.get(6)?,state:r.get(7)?
         })
     ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    seal(c, cid, pid, epoch, at, observation)
+}
+
+/// Session-owned attachments have no Connections row. The issued reader
+/// supplies the current physical member. Confirm the identity and role in
+/// the same transaction that commits the immutable lifecycle snapshot.
+pub(super) fn session_join(
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    view: &crate::PeerConnectionProjection,
+    at: i64,
+) -> Result<Option<(MemberView, SessionJoinedParticipant)>> {
+    let actor = &view.session.actor;
+    let sid = origin.session_id();
+    let cid = origin.conversation_id();
+    let pid = origin.participant_id();
+    let epoch = origin.membership_epoch();
+    if view.connection.state != "ready"
+        || view.connection.connection_id != origin.connection_id()
+        || view.connection.generation != origin.generation()
+        || view.session.session.id != sid
+        || actor.participant_id != pid
+        || actor.membership_epoch != epoch
+        || !actor.active
+        || actor.conversation_id != cid
+    {
+        return Err(Error::forbidden());
+    }
+    let observation = c
+        .query_row(
+            "SELECT p.kind,sp.role,COALESCE(i.display_name,i.alias),a.state
+         FROM session_participants sp JOIN participants p ON p.participant_id=sp.participant_id
+             AND p.membership_epoch=sp.membership_epoch
+         JOIN identities i ON i.id=p.identity_id
+         LEFT JOIN session_connected_presence a ON a.session_id=sp.session_id
+             AND a.participant_id=p.participant_id AND a.membership_epoch=p.membership_epoch
+         WHERE sp.session_id=?1 AND p.participant_id=?2 AND p.membership_epoch=?3
+             AND p.conversation_id=?4 AND p.identity_id=?5 AND sp.role=?6
+             AND sp.state='present' AND p.active=1 AND i.revoked=0",
+            params![sid, pid, epoch, cid, actor.identity_id, view.presence_role],
+            |r| {
+                Ok(Observation {
+                    identity: actor.identity_id.clone(),
+                    kind: r.get(0)?,
+                    role: r.get(1)?,
+                    name: r.get(2)?,
+                    participant: pid.into(),
+                    epoch,
+                    eligible: true,
+                    state: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| Error::storage())?
+        .ok_or_else(Error::forbidden)?;
+    seal(c, cid, pid, epoch, at, observation)
+}
+
+fn seal(
+    c: &Connection,
+    cid: &str,
+    pid: &str,
+    epoch: u64,
+    at: i64,
+    observation: Observation,
+) -> Result<Option<(MemberView, SessionJoinedParticipant)>> {
     let state = match observation.state.as_deref() {
         None => Appearance::Accepted,
         Some("left") => Appearance::Left,
