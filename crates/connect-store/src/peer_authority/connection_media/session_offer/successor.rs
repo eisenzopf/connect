@@ -106,7 +106,8 @@ impl SignedRole {
             // A replacement's public snapshot is decoded by its own history.
             audience: Audience::Successor {
                 conversation: intent.conversation_id.clone(),
-                subjects: member.subjects.into_boxed_slice(),
+                keys: self.original.owner,
+                subjects: member.subjects.into(),
                 epochs: member.memberships,
             },
             topology_floor: Default::default(),
@@ -144,6 +145,16 @@ impl NativeMediaOrigin {
             return Err(Error::forbidden());
         }
         Ok(Some(view.session_lifetime))
+    }
+
+    /// The activation receipt fixes the starting revision. Only exact
+    /// committed controls on this physical origin can advance it.
+    pub fn successor_stream_revision(&self) -> Option<u64> {
+        let active = self.session_active()?;
+        let revision = active.revision().ok()?;
+        (self.runtime_successor_current() == Some(true)
+            && active.phase.load(Ordering::Acquire) == READY)
+            .then_some(revision)
     }
 
     pub fn retire_runtime_successor(self: &Arc<Self>) {

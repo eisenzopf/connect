@@ -7,6 +7,7 @@ use connect_protocol::replacement_activation::{
 };
 
 mod fixture;
+mod controls;
 use fixture::Move;
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 use super::*;
 mod offers;
+mod successor;
 
 fn conversation(owner: &SessionRuntime, slot: SlotRef) {
     owner

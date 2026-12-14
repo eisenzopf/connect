@@ -1220,9 +1220,19 @@ impl Policy {
         id: &ConnectionId,
         expected: impl FnOnce(Option<&Arc<Connection>>) -> bool,
     ) {
+        if let Some(entry) = self.take_selected(id, expected) {
+            self.project_detach(&entry);
+        }
+    }
+
+    fn take_selected(
+        &self,
+        id: &ConnectionId,
+        expected: impl FnOnce(Option<&Arc<Connection>>) -> bool,
+    ) -> Option<Arc<Connection>> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if !expected(entries.get(id)) {
-            return;
+            return None;
         }
         if let Some(binding) = entries
             .get(id)
@@ -1233,11 +1243,11 @@ impl Policy {
         let removed = entries.remove(id);
         drop(entries);
         self.remove_private_rtp_member(id);
-        if let Some(connection) = removed {
+        if let Some(connection) = &removed {
             connection.origin.retire_runtime_successor();
             connection.physical_retirement.changed.notify_waiters();
-            self.project_detach(&connection);
         }
+        removed
     }
     pub(crate) fn assistant_source(
         &self,

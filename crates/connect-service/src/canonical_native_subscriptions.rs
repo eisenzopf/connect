@@ -30,6 +30,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 struct Policy {
+    _codec: crate::canonical_session_codecs::origins::Registration<
+        crate::canonical_session_codecs::RequestOrigin,
+    >,
     runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
     domain: Arc<()>,
@@ -70,14 +73,14 @@ impl Runtime {
         let listener = self
             .install_reconciliation_delivery(entry.clone(), origin.clone(), physical)
             .map_err(|_| DispatchError::Authority)?;
-        self.codec_origins
-            .lock()
-            .map_err(|_| DispatchError::Capacity)?
-            .insert(entry.origin.connection_id().into(), origin);
+        let codec = self.codec_origins
+            .register(entry.origin.connection_id(), origin)
+            .ok_or(DispatchError::Capacity)?;
         result.enable_subscriptions(
             &native,
             &self.core,
             Arc::new(Policy {
+                _codec: codec,
                 runtime: Arc::downgrade(self).into(),
                 entry,
                 domain: Arc::new(()),
@@ -102,12 +105,11 @@ impl Runtime {
             .map_err(crate::canonical_native::registration_error)?;
         let listener =
             self.install_reconciliation_delivery(entry.clone(), origin.clone(), physical)?;
-        self.codec_origins
-            .lock()
-            .map_err(|_| connect_protocol::Error::storage())?
-            .insert(entry.origin.connection_id().into(), origin);
         self.ensure_session_codec_worker()?;
         let policy = Arc::new(Policy {
+            _codec: self.codec_origins
+                .register(entry.origin.connection_id(), origin)
+                .ok_or_else(connect_protocol::Error::storage)?,
             runtime: Arc::downgrade(self).into(),
             entry,
             domain: Arc::new(()),

@@ -68,6 +68,27 @@ impl PreparedControl {
         Ok(slot)
     }
 
+    /// A quality change affects only the signed target's own report cadence.
+    /// No selector expansion, roster sweep or borrowed peer is involved.
+    pub fn quality_read(
+        &self,
+        store: &Store,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<NativeMediaRead> {
+        self.check(store, proof)?;
+        if self.intent().quality_interval_ms().is_none()
+            || self.intent().expected_revision != Some(self.stream_revision())
+        {
+            return Err(Error::forbidden());
+        }
+        let read = store.session_media_read(self.origin(), None, Some(&proof._scopes))?;
+        self.check(store, proof)?;
+        if !read.current() || read.target().connection.state != "ready" {
+            return Err(Error::forbidden());
+        }
+        Ok(read)
+    }
+
     pub fn require_selection(&self, observed: &SelectionObservation) -> Result<()> {
         observed.validate()?;
         if !matches!(
@@ -113,6 +134,21 @@ impl ControlSlot {
     /// A known pre-effect refusal can release the original after settlement.
     pub fn no_effect(&mut self) {
         self.resolved = true;
+    }
+
+    /// Confirm the synchronous adapter setter without changing the stream
+    /// revision or granting a new source. The adapter owns the live cadence.
+    pub fn confirm_quality(&mut self, control: &PreparedControl, interval_ms: u64) -> Result<()> {
+        if !self.original(control)
+            || !self.dispatched
+            || self.resolved
+            || control.intent().quality_interval_ms() != Some(interval_ms)
+            || control.intent().expected_revision != Some(self.revision)
+        {
+            return Err(Error::forbidden());
+        }
+        self.resolved = true;
+        Ok(())
     }
 
     pub fn publish_selection(

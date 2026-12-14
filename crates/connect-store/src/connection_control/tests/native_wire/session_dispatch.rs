@@ -7,6 +7,7 @@ use std::sync::Arc;
 mod end;
 mod lifetime_wake;
 mod role_wake;
+mod quality;
 mod selection_review;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {

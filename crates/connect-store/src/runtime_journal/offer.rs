@@ -41,7 +41,7 @@ pub(crate) fn visible(
     data: &Value,
 ) -> Result<bool> {
     let Some(
-        command @ ("connection.offer" | "connection.end" | "stream.subscribe"
+        command @ ("connection.offer" | "connection.end" | "connection.update" | "stream.subscribe"
         | "stream.unsubscribe"),
     ) = data["command_type"].as_str()
     else {
@@ -98,7 +98,11 @@ impl Acceptance<'_> {
     ) -> Result<bool> {
         if !matches!(
             self.command,
-            "connection.offer" | "connection.end" | "stream.subscribe" | "stream.unsubscribe"
+            "connection.offer"
+                | "connection.end"
+                | "connection.update"
+                | "stream.subscribe"
+                | "stream.unsubscribe"
         ) || !actor.permits(self.command)
         {
             return Ok(false);

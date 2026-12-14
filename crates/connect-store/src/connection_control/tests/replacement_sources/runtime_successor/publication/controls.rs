@@ -1,0 +1,158 @@
+//! Real signed target, durable acceptance and published receipt. The media
+//! observations here are controlled at the adapter seam.
+use super::*;
+use crate::{AuthorityWait, PeerCommand};
+use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
+
+fn scene() -> Scene {
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    for op in ["connection.end", "stream.subscribe", "stream.unsubscribe"] {
+        if !scope.operations.iter().any(|s| s == op) {
+            scope.operations.push(op.into());
+        }
+    }
+    Scene::with_scope(scope)
+}
+
+fn request(scene: &Scene, command: Command) -> PeerAuthorityRequest {
+    let mut request = scene.request.clone();
+    let (operation, payload) = match command {
+        Command::End => ("end", json!({"reason_code":1000,"reason":"finished"})),
+        Command::Subscribe => (
+            "listen",
+            json!({"subscriptions":[{"from_participant":scene.f.pids[1]}]}),
+        ),
+        Command::Unsubscribe => ("quiet", json!({"strm_ids":["guest-audio"]})),
+        _ => unreachable!(),
+    };
+    request.command = PeerCommand::NativeStream(Intent {
+        command,
+        operation_id: operation.into(),
+        conversation_id: scene.f.cid.clone(),
+        session_id: scene.original.session.clone(),
+        connection_id: scene.connection.connection_id.clone(),
+        expected_revision: Some(5),
+        by_participant: None,
+        payload,
+    });
+    request
+}
+
+fn grant(
+    s: &Scene,
+    request: &PeerAuthorityRequest,
+) -> crate::Result<Option<crate::PeerAuthorityGuard>> {
+    s.f.store.admit_session_control_peer(
+        request,
+        &AuthorityWait::new(std::time::Duration::from_secs(1)),
+        None,
+    )
+}
+
+#[tokio::test]
+async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let _writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    assert_eq!(origin.successor_stream_revision(), None);
+    let signed = request(&s, Command::End);
+    assert!(grant(&s, &signed).unwrap().is_none());
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    let mut other = signed.clone();
+    other.device.id = "foreign".into();
+    assert!(grant(&s, &other).is_err());
+    let mut other = signed.clone();
+    other.credentials[0] = s.original.target.as_ref().unwrap().controller.clone();
+    assert!(grant(&s, &other).is_err());
+    let proof = grant(&s, &signed).unwrap().unwrap();
+    let control = s.f.store.prepare_session_control(&proof).unwrap();
+    assert!(Arc::ptr_eq(control.origin(), &origin));
+    assert!(control.revision_matches());
+    let expected = crate::ControlOrigin {
+        record_id: s.original.record.clone(),
+        connection_id: s.connection.connection_id.clone(),
+        generation: 2,
+        revision: 2,
+        device_id: s.request.device.id.clone(),
+        endpoint_id: s.connection.endpoint_id.clone(),
+        participant_id: s.original.participant.clone(),
+        membership_epoch: s.original.epoch,
+        predecessor: Some(s.original.source.clone()),
+    };
+    assert_eq!(control.reference().unwrap(), expected);
+    assert!(control.audience().control_memberships().is_none());
+    let mut slot = control.reserve(&s.f.store, &proof).unwrap();
+    assert_eq!(origin.successor_stream_revision(), Some(5));
+    origin.retire_runtime_successor();
+    assert_eq!(origin.successor_stream_revision(), None);
+    assert!(slot.dispatch(&control).is_err());
+    assert!(control.check(&s.f.store, &proof).is_err());
+    assert_eq!(control.reference().unwrap(), expected);
+    drop(proof);
+    assert!(grant(&s, &signed).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn subscriptions_use_the_moved_peer_epoch_and_connection_generation() {
+    let mut s = scene();
+    let draft = Move::accepted(&mut s).await;
+    let _writer = draft.db.clone();
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    for command in [Command::Subscribe, Command::Unsubscribe] {
+        let signed = request(&s, command);
+        let proof = grant(&s, &signed).unwrap().unwrap();
+        let store = &s.f.store;
+        let control = store.prepare_session_control(&proof).unwrap();
+        let digest = crate::transitions::digest(&serde_json::to_value(control.intent()).unwrap())
+            .unwrap()
+            .0;
+        assert_eq!(hex::encode(control.audience().request_digest()), digest);
+        assert!(control
+            .audience()
+            .control_memberships()
+            .unwrap()
+            .contains(&(s.original.participant.clone(), s.original.epoch)));
+        assert_eq!(control.reference().unwrap().generation, 2);
+        {
+            let _held = store.connection().unwrap();
+            control
+                .validate_selection_sources(store, &proof, None, &["audio".into()])
+                .unwrap();
+            let (receiver, peers) = control.selection_reads(store, &proof, None).unwrap();
+            assert!(receiver.current());
+            assert!(
+                peers.is_empty(),
+                "no unrelated legacy receiver can supply a Session grant"
+            );
+        }
+        let mut slot = control.reserve(store, &proof).unwrap();
+        slot.dispatch(&control).unwrap();
+        let mut observed = SelectionObservation {
+            command_type: command,
+            connection_id: s.connection.connection_id.clone(),
+            connection_generation: 1,
+            expected_revision: 5,
+            stream_revision: if command == Command::Unsubscribe {
+                6
+            } else {
+                5
+            },
+            resources_changed: false,
+            stream_bindings: None,
+        };
+        assert!(slot.publish_selection(&control, &observed).is_err());
+        observed.connection_generation = 2;
+        slot.publish_selection(&control, &observed).unwrap();
+    }
+    let end = grant(&s, &request(&s, Command::End)).unwrap().unwrap();
+    let stale = s.f.store.prepare_session_control(&end).unwrap();
+    assert!(!stale.revision_matches());
+    assert_eq!(stale.stream_revision(), 6);
+    assert_eq!(origin.successor_stream_revision(), Some(6));
+}

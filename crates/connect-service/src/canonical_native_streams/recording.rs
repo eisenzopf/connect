@@ -1,0 +1,195 @@
+//! Settle an observed physical result without repeating the engine action.
+use super::*;
+
+/// Original engine outcome retained by the same control worker after command
+/// readers leave. Recording these values can never invoke the engine again.
+pub(crate) enum CapturedStreamOutcome {
+    Committed(connect_store::NativeStreamCommitted),
+    NoEffect(connect_store::NativeStreamNoEffect),
+    Uncertain(connect_store::NativeStreamLease),
+}
+impl CapturedStreamOutcome {
+    pub(crate) fn record(
+        &self,
+        store: &connect_store::Store,
+    ) -> Result<connect_protocol::transitions::OperationRecord> {
+        match self {
+            Self::Committed(receipt) => store.complete_native_stream(receipt),
+            Self::NoEffect(receipt) => store.record_native_stream_without_effect(receipt),
+            Self::Uncertain(lease) => store.native_stream_attempt_uncertain(lease),
+        }
+    }
+}
+
+impl CapturedStreamOutcome {
+    /// Called only after original command readers leave. Retains the same
+    /// captured outcome in its original worker; never runs another media effect.
+    pub(crate) async fn settle(
+        &self,
+        store: &connect_store::Store,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> bool {
+        settle_stream_recording(stop, || self.record(store)).await
+    }
+}
+pub(crate) fn stream_recording_retryable(error: &Error) -> bool {
+    // These failures leave the same historical receipt unrecorded.
+    matches!(
+        error.code.as_str(),
+        "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+    )
+}
+
+pub(super) async fn settle_completed_native_end(
+    mut receipt: connect_store::NativeStreamCommitted,
+    store: &Arc<connect_store::Store>,
+    stop: &tokio_util::sync::CancellationToken,
+) -> bool {
+    while !stop.is_cancelled() {
+        // This short fair wait is used only after the physical connection has
+        // ended. Do not run it on the async media/control executor or retain
+        // the initiating authorized envelope while waiting for its writer.
+        let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
+        let blocking_wait = wait.clone();
+        let store = store.clone();
+        let mut original = crate::runtime_retention::spawn_blocking(
+            crate::runtime_retention::Kind::NativeRetirement,
+            move || {
+                let outcome = store.complete_native_end_with_wait(&receipt, &blocking_wait);
+                (receipt, outcome)
+            },
+        );
+        let completed = tokio::select! {
+            result = &mut original => result,
+            _ = stop.cancelled() => {
+                wait.cancel();
+                // The original owner's stop still joins the current Store call.
+                let _ = original.await;
+                return false;
+            }
+        };
+        let Ok((original_receipt, outcome)) = completed else {
+            return false;
+        };
+        receipt = original_receipt;
+        match outcome {
+            Ok(_) => return true,
+            Err(error) if stream_recording_retryable(&error) => {}
+            Err(error) => {
+                tracing::debug!(code = %error.code, "Original physical end recording refused permanently");
+                return false;
+            }
+        }
+        tokio::select! {
+            _ = stop.cancelled() => return false,
+            _ = tokio::time::sleep(Duration::from_millis(15)) => {},
+        }
+    }
+    false
+}
+
+async fn settle_stream_recording<T>(
+    stop: &tokio_util::sync::CancellationToken,
+    mut record: impl FnMut() -> Result<T>,
+) -> bool {
+    loop {
+        if stop.is_cancelled() {
+            return false;
+        }
+        match record() {
+            Ok(_) => return true,
+            Err(error) if stream_recording_retryable(&error) => {}
+            Err(error) => {
+                tracing::debug!(code=%error.code, "Original stream outcome recording refused permanently");
+                return false;
+            }
+        }
+        tokio::select! { biased;
+            _ = stop.cancelled() => return false,
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod outcome_recording_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn temporary_recording_failures_keep_one_original_capture_until_success() {
+        struct Capture(Arc<AtomicUsize>);
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let capture = Capture(dropped.clone());
+        let original = &capture as *const Capture;
+        let stop = CancellationToken::new();
+        let mut calls = 0;
+        assert!(
+            settle_stream_recording(&stop, || {
+                assert_eq!(&capture as *const Capture, original);
+                assert_eq!(dropped.load(Ordering::SeqCst), 0);
+                calls += 1;
+                match calls {
+                    1 => Err(Error::new(
+                        "authority-busy",
+                        "Original reply still holds Read",
+                    )),
+                    2 => Err(Error::storage()),
+                    3 => Err(Error::new(
+                        "capacity-exceeded",
+                        "Durable operation journal capacity exceeded",
+                    )),
+                    _ => Ok(()),
+                }
+            })
+            .await
+        );
+        assert_eq!(calls, 4);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        drop(capture);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn permanent_recording_conflict_does_not_keep_an_idle_worker() {
+        let stop = CancellationToken::new();
+        let mut calls = 0;
+        assert!(
+            !settle_stream_recording(&stop, || -> Result<()> {
+                calls += 1;
+                Err(Error::new(
+                    "conflict",
+                    "Original receipt cannot be recorded",
+                ))
+            })
+            .await
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn runtime_stop_during_temporary_recording_does_not_start_another_attempt() {
+        for code in ["authority-busy", "capacity-exceeded"] {
+            let stop = CancellationToken::new();
+            let mut calls = 0;
+            assert!(
+                !settle_stream_recording(&stop, || -> Result<()> {
+                    calls += 1;
+                    stop.cancel();
+                    Err(Error::new(
+                        code,
+                        "Original metadata recording is temporarily unavailable",
+                    ))
+                })
+                .await
+            );
+            assert_eq!(calls, 1, "{code}");
+        }
+    }
+}

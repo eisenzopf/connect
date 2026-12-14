@@ -5,6 +5,8 @@ use super::{ConnectionId, SessionRuntime, SlotRef};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+mod release;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Attached {
     pub(crate) runtime: ConnectionId,

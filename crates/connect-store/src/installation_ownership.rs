@@ -640,6 +640,11 @@ impl Store {
         #[cfg(not(feature = "memory-diagnostics"))]
         value
     }
+    /// Wait for the last scope and observation to leave an original batch.
+    /// Call reap_idle_packet_observers on a blocking worker after this hint.
+    pub async fn packet_observers_retiring(&self) {
+        self.packet_connections.retiring().await
+    }
     /// Drive the exact queued idle batch from an existing owned blocking
     /// custodian, with no caller SQL/file-authority/registry guard retained.
     pub fn reap_idle_packet_observers(&self) -> Result<bool> {

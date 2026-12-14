@@ -4,6 +4,8 @@ use connect_protocol::connection_control::{PrepareRequest, PreparedConnection};
 use serde_json::Value;
 mod session_offer;
 mod delivery;
+mod control;
+pub(super) use control::ControlAudience;
 pub(super) use session_offer::Issuer;
 pub(crate) enum PreparedSource {
     Ledger(String),
@@ -68,34 +70,6 @@ pub struct OfferAudience {
 }
 
 impl OfferAudience {
-    pub(super) fn control(&self, operation: &str, digest: [u8; 32], command: RuntimeConnectionCommand, origin:&Arc<crate::NativeMediaOrigin>) -> Arc<Self> {
-        // A child operation inherits its parent's exact read ceiling.
-        // Only the parent may emit a public Connection event.
-        Arc::new(Self {
-            command,
-            control_origin: Arc::downgrade(origin),
-            installation: self.installation.clone(),
-            owner: self.owner.clone(),
-            operation: operation.to_owned(),
-            connection: self.connection.clone(),
-            conversation: self.conversation.clone(),
-            session: self.session.clone(),
-            participant: self.participant.clone(),
-            epoch: self.epoch,
-            keys: self.keys,
-            recipients: self.recipients.clone(),
-            control_memberships: matches!(command, RuntimeConnectionCommand::Subscribe(_) | RuntimeConnectionCommand::Unsubscribe(_))
-                .then(|| self.delivery.as_ref().map(|d| d.memberships.clone())).flatten(),
-            request_digest: digest,
-            delivery: None,
-        })
-    }
-
-    pub(super) fn matches_principal(&self, meta: &CredentialMetadata) -> bool {
-        Some(self.keys) == meta.durable_keys
-            && self.owner == meta.actor.identity_id
-    }
-
     pub fn request_digest(&self) -> [u8; 32] {
         self.request_digest
     }
@@ -105,10 +79,6 @@ impl OfferAudience {
     pub(super) fn control_origin(&self) -> Option<Arc<crate::NativeMediaOrigin>> {
         self.control_origin.upgrade()
     }
-    pub(super) fn original_memberships(&self) -> Result<&[(String,u64)]> {
-        self.delivery.as_ref().map(|d|d.memberships.as_ref()).ok_or_else(Error::forbidden)
-    }
-
     pub(crate) fn installed(
         &self,
         owner: &Arc<InstallationOwnership>,

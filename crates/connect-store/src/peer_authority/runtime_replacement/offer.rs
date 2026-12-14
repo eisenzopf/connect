@@ -9,6 +9,7 @@ use crate::runtime_journal::offer::Acceptance;
 pub enum RuntimeConnectionCommand {
     Offer,
     End([u8; 32]),
+    Update([u8; 32]),
     Subscribe([u8; 32]),
     Unsubscribe([u8; 32]),
 }
@@ -18,6 +19,7 @@ impl RuntimeConnectionCommand {
         match self {
             Self::Offer => "connection.offer",
             Self::End(_) => "connection.end",
+            Self::Update(_) => "connection.update",
             Self::Subscribe(_) => "stream.subscribe",
             Self::Unsubscribe(_) => "stream.unsubscribe",
         }

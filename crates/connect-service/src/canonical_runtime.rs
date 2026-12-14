@@ -90,11 +90,8 @@ pub(crate) struct Runtime {
     /// Entry points of runtime-owned `connection.replace`.
     pub(crate) replacer:
         crate::back_reference::Late<Arc<crate::session_runtime::replace_wiring::ServiceReplacer>>,
-    pub(crate) codec_origins: Mutex<
-        std::collections::BTreeMap<
-            String,
-            Arc<rvoip_uctp::v2::native_requests::NativeRequestOrigin>,
-        >,
+    pub(crate) codec_origins: crate::canonical_session_codecs::origins::Index<
+        crate::canonical_session_codecs::RequestOrigin,
     >,
     pub(crate) invitation_callers: Mutex<crate::canonical_invitations::Callers>,
     pub(crate) host_configuration_closed: Mutex<bool>,
@@ -398,7 +395,7 @@ impl Runtime {
             session_namespace: connect_session_runtime::TenantId::new(store.installation_id()?)
                 .map_err(|_| Error::storage())?,
             session_owner: std::sync::OnceLock::new(),
-            codec_origins: Mutex::new(Default::default()),
+            codec_origins: Default::default(),
             session_reconnect_worker: Mutex::new(None),
             invitation_callers: Mutex::new(Default::default()),
             host_configuration_closed: Mutex::new(false),
@@ -597,6 +594,7 @@ impl Runtime {
                     .count(),
             )
         });
+        let codec = self.codec_origins.counts();
         let dtmf = self.dtmf_listeners.try_lock().ok().map(|entries| {
             (
                 entries.len(),
@@ -617,7 +615,8 @@ impl Runtime {
                 "lifecycle": worker(&self.session_lifecycle_worker),
                 "codec": worker(&self.session_codec_worker)
             },
-            "codec_origin_strong_entries": self.codec_origins.try_lock().ok().map(|m| m.len()),
+            "codec_origin_strong_entries": codec.map(|(_, live)| live),
+            "codec_origin_weak_entries": codec.map(|(slots, _)| slots),
             "replacement_strong_entries": replacements.map(|(entries, _)| entries),
             "replacement_committed_entries": replacements.map(|(_, committed)| committed),
             "invitation_job_entries": self.invitation_jobs.try_lock().ok().map(|m| m.len()),

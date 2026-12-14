@@ -19,11 +19,15 @@ enum Origin {
     Telephone(Weak<Line>),
 }
 impl Origin {
-    fn current(&self) -> bool {
+    fn refresh(&self, target: &mut ConnectionState) -> bool {
         match self {
-            Self::Native(origin) => origin
-                .upgrade()
-                .is_some_and(|o| o.runtime_successor_current() == Some(true)),
+            Self::Native(origin) => {
+                let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision()) else {
+                    return false;
+                };
+                target.stream_revision = Some(revision);
+                true
+            }
             Self::Telephone(line) => line.upgrade().is_some_and(|l| l.current()),
         }
     }
@@ -170,7 +174,7 @@ impl Publications {
         let observations = owner
             .read(slot, |s| {
                 cuts.into_iter()
-                    .map(|cut| {
+                    .map(|mut cut| {
                         let current = s.attachment(&cut.runtime).is_some_and(|a| {
                             a.generation == cut.generation
                                 && a.membership_epoch == cut.target.membership_epoch
@@ -179,7 +183,7 @@ impl Publications {
                                     a.state,
                                     connect_session_runtime::AttachmentState::Active
                                 )
-                        }) && cut.origin.current();
+                        }) && cut.origin.refresh(&mut cut.target);
                         RuntimePublication {
                             topology_revision: cut.topology,
                             target: cut.target,

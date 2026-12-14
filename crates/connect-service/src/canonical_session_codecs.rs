@@ -17,13 +17,16 @@ use rvoip_uctp::v2::{
     Envelope,
 };
 use std::{
-    collections::HashMap,
     sync::{Arc, Weak},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
 mod admission;
+mod worker;
+use worker::run;
+pub(crate) mod origins;
+pub(crate) type RequestOrigin = Arc<rvoip_uctp::v2::native_requests::NativeRequestOrigin>;
 use admission::Slot;
 
 struct Policy {
@@ -289,74 +292,6 @@ impl Runtime {
         Ok(())
     }
 }
-struct Installed(Arc<Store>);
-impl Drop for Installed {
-    fn drop(&mut self) {
-        self.0.uninstall_session_codec_coordinator();
-    }
-}
-async fn run(runtime: Weak<Runtime>, store: Arc<Store>, stop: CancellationToken) {
-    let _installed = Installed(store.clone());
-    let mut jobs = tokio::task::JoinSet::new();
-    let mut active = HashMap::new();
-    let mut interval = tokio::time::interval(Duration::from_millis(100));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut recovery = tokio::time::Instant::now();
-    let Some(mut commits) = runtime.upgrade().map(|host| host.media.commits()) else {
-        return;
-    };
-    // A failed scan, or targets not yet finished, ask for another turn.
-    let mut again = true;
-    loop {
-        tokio::select! { biased;
-            _ = stop.cancelled() => break,
-            result = jobs.join_next_with_id(), if !jobs.is_empty() => {
-                match result { Some(Ok((id, ()))) => { active.remove(&id); }, Some(Err(error)) => { active.remove(&error.id()); }, None => () }
-            }
-            _ = interval.tick() => {
-                let Some(host) = runtime.upgrade() else { break };
-                host.reap_control_polls();
-                if let Ok(mut origins) = host.codec_origins.lock() { origins.retain(|_, origin| origin.current()); }
-                drop(host);
-                let recover = recovery.elapsed() >= Duration::from_secs(1);
-                if recover { recovery = tokio::time::Instant::now(); }
-                let db = store.clone();
-                let due = commits.due() || again || recover || !active.is_empty();
-                again = true;
-                let scan = crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::CodecScan, move || {
-                    // Existing owned scan, before taking any SQL/file guards.
-                    // Lease Drop only queued this exact original close batch.
-                    db.reap_idle_packet_observers()?;
-                    if !due { return Ok(Vec::new()); }
-                    if recover { db.recover_native_streams(64)?; }
-                    db.reconcile_session_codec_jobs(db.limits().connections.min(64))?;
-                    db.pending_session_codec_targets(db.limits().connections.min(32))
-                }).await;
-                let Ok(Ok(targets)) = scan else { continue };
-                again = !targets.is_empty();
-                for target in targets {
-                    if active.len() >= 16 { break; }
-                    let key = (target.batch_record_id.clone(), target.connection_id.clone());
-                    if active.values().any(|v| v == &key) { continue; }
-                    let job = jobs.spawn(execute(runtime.clone(), store.clone(), stop.child_token(), target));
-                    active.insert(job.id(), key);
-                }
-            }
-        }
-    }
-    // Stop each original execution, then join its pending admission and captured
-    // outcome. Runtime drain retains the same outer deadline; a timeout remains
-    // an incomplete drain, never permission to claim natural closure.
-    stop.cancel();
-    while let Some(result) = jobs.join_next().await {
-        if result.is_err() {
-            if let Some(host) = runtime.upgrade() {
-                host.retirement_failed
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-    }
-}
 enum Captured {
     Success(Arc<NativeStreamCommitted>),
     NoEffect(Arc<NativeStreamNoEffect>),
@@ -398,14 +333,17 @@ async fn execute(
         // Take metadata from an observed signed initial offer or credential
         // refresh. No database snapshot can manufacture a physical origin.
         let parts = runtime.upgrade().and_then(|host| {
-            let origin = host
-                .codec_origins
-                .lock()
-                .ok()?
-                .get(&target.connection_id)?
-                .clone();
+            let origin = host.codec_origins.get(&target.connection_id)?;
+            if !origin.current() {
+                return None;
+            }
             let id = origin.request_scope(0).origin.media.connection.clone();
             let entry = host.media.entry(&id).ok()?;
+            if entry.origin.connection_id() != target.connection_id
+                || entry.origin.generation() != target.generation
+            {
+                return None;
+            }
             Some((host.connection_native_adapter(&id).ok()?, origin, id, entry))
         });
         if let Some((native, origin, id, entry)) = parts {
