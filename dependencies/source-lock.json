@@ -4046,6 +4046,12 @@
       "path": "patches/rvoip/connect-core-session-view-retirement.patch",
       "sha256": "46a9a9c45e6d124d4c3d4d1960d312726b2e60cbdaf40af57247fa7617696954",
       "source": "Group peer views by Session and use the physical permit ledger for exact close cleanup without scanning unrelated views."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-core-native-preparation-retirement.patch",
+      "sha256": "b899766e025fcb654352770ab51d6a7bf8c64a7a9f69be8bef7eb69d2b465211",
+      "source": "Retire native and WebRTC preparations from the exact Session bucket and release their registrations on transfer or teardown."
     }
   ]
 }
