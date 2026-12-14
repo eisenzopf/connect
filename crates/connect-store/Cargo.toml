@@ -39,6 +39,8 @@ tempfile.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
+# Enable the same isolated writer fixtures when running this crate alone.
+connect-store = { path = ".", features = ["test-support"] }
 # The shared-file check: connect-durable tables live beside the Store tables.
 connect-durable = { path = "../connect-durable" }
 # Actual Core PCM conformance only; no shipping dependency or public fixture API.

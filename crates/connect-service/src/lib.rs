@@ -75,6 +75,7 @@ pub(crate) mod orchestration_owner;
 #[allow(dead_code)]
 mod session_runtime;
 pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
+pub use session_runtime::durable_open::durable_installation_for_backup;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;

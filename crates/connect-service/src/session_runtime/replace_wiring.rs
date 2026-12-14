@@ -106,6 +106,9 @@ fn now_ms() -> u64 {
 pub(crate) fn open_and_recover(
     store: &Arc<Store>,
 ) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
+    store
+        .verify_durable_bindings()
+        .map_err(|_| durable::Error::Storage)?;
     let durable = Arc::new(super::durable_open::open(store.path(), false)?);
     let recovered = std::thread::scope(|scope| {
         scope

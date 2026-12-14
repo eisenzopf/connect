@@ -132,7 +132,7 @@ pub use operations::{
     Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, OperationSource,
     Outcome, PurgeReport, Status,
 };
-pub use schema::{PERIOD_TABLES, TABLES};
+pub use schema::{installation_fingerprint, PERIOD_TABLES, TABLES};
 pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};
 
 /// Why a durable call did not complete. Messages carry no row contents.

@@ -1,4 +1,7 @@
 //! Consistent SQLite snapshots and explicit, backup-gated schema transitions.
+mod durable;
+#[cfg(feature = "test-support")]
+pub mod schema_fixture;
 use crate::{Store, SCHEMA_VERSION};
 use connect_protocol::{Error, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -384,29 +387,37 @@ fn inspect(connection: &Connection) -> Result<Snapshot> {
         let mut statement = connection
             .prepare(&format!("SELECT * FROM {table} ORDER BY 1,2"))
             .map_err(|_| Error::storage())?;
-        let columns = statement.column_count();
-        let mut rows = statement.query([]).map_err(|_| Error::storage())?;
-        while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-            for index in 0..columns {
-                use rusqlite::types::ValueRef;
-                let value = row.get_ref(index).map_err(|_| Error::storage())?;
-                let bytes = match value {
-                    ValueRef::Null => b"null".to_vec(),
-                    ValueRef::Integer(v) => format!("i:{v}").into_bytes(),
-                    ValueRef::Real(v) => format!("f:{v}").into_bytes(),
-                    ValueRef::Text(v) => [b"t:", v].concat(),
-                    ValueRef::Blob(v) => [b"b:", v].concat(),
-                };
-                digest.update((bytes.len() as u64).to_be_bytes());
-                digest.update(bytes);
-            }
-        }
+        digest_rows(&mut statement, &mut digest)?;
+    }
+    if schema >= 147 {
+        durable::extend_digest(connection, &mut digest)?;
     }
     Ok(Snapshot {
         installation_id,
         schema,
         digest: hex::encode(digest.finalize()),
     })
+}
+
+fn digest_rows(statement: &mut rusqlite::Statement<'_>, digest: &mut Sha256) -> Result<()> {
+    let columns = statement.column_count();
+    let mut rows = statement.query([]).map_err(|_| Error::storage())?;
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        for index in 0..columns {
+            use rusqlite::types::ValueRef;
+            let value = row.get_ref(index).map_err(|_| Error::storage())?;
+            let bytes = match value {
+                ValueRef::Null => b"null".to_vec(),
+                ValueRef::Integer(v) => format!("i:{v}").into_bytes(),
+                ValueRef::Real(v) => format!("f:{v}").into_bytes(),
+                ValueRef::Text(v) => [b"t:", v].concat(),
+                ValueRef::Blob(v) => [b"b:", v].concat(),
+            };
+            digest.update((bytes.len() as u64).to_be_bytes());
+            digest.update(bytes);
+        }
+    }
+    Ok(())
 }
 
 impl Store {

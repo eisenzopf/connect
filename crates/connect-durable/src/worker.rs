@@ -430,7 +430,7 @@ fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
         )
         .map_err(storage)?;
     connection.set_prepared_statement_cache_capacity(256);
-    schema::migrate(&mut connection)?;
+    schema::migrate(&mut connection, config)?;
     if let Some(setup) = &config.transition_journal {
         if !(setup.register)(&connection) {
             return Err(Error::Storage);
