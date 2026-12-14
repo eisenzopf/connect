@@ -6,6 +6,30 @@ fn begin(f: &Fixture, open: &Open) -> durable::Result<durable::Done<()>> {
     f.rt.block_on(open.begin().wait())
 }
 
+fn independent(f: &Fixture, operation: &str) -> (Open, Admission) {
+    let mut input = f.request.clone();
+    input.operation = operation.into();
+    let cursor = f.world.cursor();
+    // An unanswered original still owns its public Connection. A second
+    // operation may not take that name, even after an uncertain dispatch.
+    assert!(matches!(
+        f.rt.block_on(input.clone().reserve(&f.db, f.world.store.clone())),
+        Err(durable::Error::Conflict(
+            "public connection name already in use"
+        ))
+    ));
+    assert!(f.world.operation_events(&cursor).is_empty());
+    input.source.connection_id = Some(format!("connection-{operation}"));
+    let Reservation::New(open) =
+        f.rt.block_on(input.clone().reserve(&f.db, f.world.store.clone()))
+            .unwrap()
+            .value
+    else {
+        panic!("an independent Connection did not obtain its own original")
+    };
+    (open, input)
+}
+
 #[test]
 fn a_lost_dispatch_reply_never_authorizes_a_send_or_a_second_attempt() {
     for committed in [false, true] {
@@ -29,7 +53,7 @@ fn a_lost_dispatch_reply_never_authorizes_a_send_or_a_second_attempt() {
             }
         );
         // A rolled-back effect ordinal may be reused by this independent offer.
-        let next = f.open("other");
+        let (next, _) = independent(&f, "other");
         let _other = readiness::register(&next);
         begin(&f, &next).unwrap();
         let (_, other_effect) = next.begun().unwrap();
@@ -166,13 +190,13 @@ fn unknown_is_not_reported_as_a_cancellation_or_as_an_interrupted_restart() {
             .unwrap();
     assert_eq!(state.state, durable::EffectState::Unknown);
     assert!(begin(&f, &open).is_err());
-    let unresolved = f.open("offer-1");
+    let (unresolved, request) = independent(&f, "offer-1");
     let _retained = readiness::register(&unresolved);
     begin(&f, &unresolved).unwrap();
     readiness::claim(&f.db, &unresolved);
     let Fixture {
         world,
-        request,
+        request: _,
         db,
         rt,
         dir,
