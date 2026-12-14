@@ -307,3 +307,5 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
         .session_presence(&f.keys[0], "other-conversation", &f.sid)
         .is_err());
 }
+
+mod projection;

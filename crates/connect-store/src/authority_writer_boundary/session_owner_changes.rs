@@ -138,17 +138,17 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         sql.push_str(&format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_owner_{event}_{row}
             AFTER {event} ON main.audience_resources WHEN {row}.kind='session'
-            BEGIN SELECT {change}('session-audience',{row}.id,NULL); END;
-            CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_presence_{event}_{row}
-            AFTER {event} ON main.session_connected_presence
-            BEGIN SELECT {change}('session-presence',{row}.session_id,NULL); END;"
+            BEGIN SELECT {change}('session-audience',{row}.id,NULL); END;"
         ));
     }
 
     // A new offer needs additive changes too. They do not withdraw an
     // established codec, route, or peer grant. Coalesce by Session at commit.
     sql.push_str(&format!(
-        "CREATE TEMP TRIGGER IF NOT EXISTS connect_session_projection
+        "CREATE TEMP TRIGGER IF NOT EXISTS connect_membership_presence_insert
+        AFTER INSERT ON main.session_participant_facts
+        BEGIN SELECT {change}('session-presence',NEW.session_id,NULL); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS connect_session_projection
         AFTER UPDATE OF state,state_revision,topology_revision,updated_at,ended_reason,media ON main.sessions
         WHEN OLD.state IS NOT NEW.state OR OLD.state_revision IS NOT NEW.state_revision
           OR OLD.topology_revision IS NOT NEW.topology_revision OR OLD.updated_at IS NOT NEW.updated_at
@@ -225,7 +225,7 @@ mod tests {
             INSERT INTO endpoints VALUES('e',1);
             CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision,state,state_revision,updated_at,ended_reason,media);
             CREATE TABLE audience_resources(kind,id);
-            CREATE TABLE session_connected_presence(session_id);
+            CREATE TABLE session_participant_facts(session_id);
             CREATE TABLE session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json);
             CREATE TABLE session_reconnect_boundaries(session_id,deadline_millis);
             CREATE TABLE main_sessions(session_id,conversation_id);

@@ -84,7 +84,8 @@ fn append(
         ));
     }
     c.execute(
-        "INSERT INTO session_participant_facts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO session_participant_facts(fact_id,conversation_id,session_id,participant_id,
+           membership_epoch,kind,fact_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             id,
             session.conversation_id,
@@ -97,7 +98,6 @@ fn append(
         ],
     )
     .map_err(|_| Error::storage())?;
-    c.execute("INSERT INTO session_connected_presence VALUES(?1,?2,?3,?4,?5) ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET state=excluded.state,fact_id=excluded.fact_id",params![session.id,pid,epoch,if kind=="session_participant_joined"{"joined"}else{"left"},id]).map_err(|_|Error::storage())?;
     let correlation: Option<(String, String)> = c
         .query_row(
             "SELECT actor,operation_id FROM journal_context WHERE singleton=1",

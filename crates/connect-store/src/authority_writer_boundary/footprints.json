@@ -2112,15 +2112,6 @@
         "native_operation_record_id"
       ]
     },
-    "session_connected_presence": {
-      "columns": [
-        "session_id",
-        "participant_id",
-        "membership_epoch",
-        "state",
-        "fact_id"
-      ]
-    },
     "session_control": {
       "columns": [
         "session_id",
@@ -2200,6 +2191,7 @@
     },
     "session_participant_facts": {
       "columns": [
+        "fact_k",
         "fact_id",
         "conversation_id",
         "session_id",
