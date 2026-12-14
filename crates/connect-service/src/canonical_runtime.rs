@@ -82,6 +82,7 @@ pub(crate) struct Runtime {
     pub(crate) session_owner: std::sync::OnceLock<Arc<crate::session_runtime::SessionRuntime>>,
     /// The process's one connect-durable handle (boundary entry 8), opened
     /// and recovered while this runtime is built.
+    pub(crate) endpoints: connect_store::EndpointDirectory,
     pub(crate) durable: Arc<connect_durable::Durable>,
     /// Capacity start-up recovery holds again before the owner admits.
     pub(crate) replace_rehold: Mutex<Vec<connect_session_runtime::recovery::Rehold>>,
@@ -373,6 +374,7 @@ impl Runtime {
             .map_err(|_| Error::storage())?;
         Ok(Arc::new(Self {
             model,
+            endpoints: store.endpoint_directory()?,
             durable,
             replace_rehold: Mutex::new(recovered.rehold),
             replacer: std::sync::OnceLock::new(),

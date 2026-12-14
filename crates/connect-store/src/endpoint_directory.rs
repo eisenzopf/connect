@@ -1,0 +1,215 @@
+//! Verified device and endpoint facts. Bootstrap once, then suspend affected
+//! entries before commit and refresh only those keys under the existing
+//! writer. Runtime lookup never takes the Store connection.
+use crate::media_authorization::{established::Key, Registry};
+use crate::Store;
+use connect_protocol::{provisioning::EndpointTransport, Error, Result};
+use rusqlite::{Connection, Row};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
+
+/// Contains private route metadata. Authentication is a separate check.
+pub struct VerifiedEndpoint {
+    pub id: String,
+    pub tenant: String,
+    pub identity: String,
+    pub revision: u64,
+    pub device: String,
+    pub device_kind: String,
+    pub device_platform: String,
+    pub transport: EndpointTransport,
+    pub address: String,
+    pub capabilities: Vec<String>,
+    pub secret_ref: Option<String>,
+    pub route_owner: String,
+}
+impl VerifiedEndpoint {
+    fn dependencies(&self) -> [Key; 3] {
+        [
+            Key::new("identity", &self.identity, None),
+            Key::new("identity", &self.route_owner, None),
+            Key::new("device", &self.device, None),
+        ]
+    }
+}
+
+#[derive(Clone)]
+pub struct EndpointDirectory(Weak<Registry>);
+
+impl EndpointDirectory {
+    pub fn verified(&self, endpoint: &str) -> Option<Arc<VerifiedEndpoint>> {
+        let registry = self.0.upgrade()?;
+        if registry.stopped() {
+            return None;
+        }
+        let index = registry.endpoints.0.get()?.read().ok()?;
+        if index.suspended.contains_key(endpoint) {
+            return None;
+        }
+        index.by_id.get(endpoint).cloned()
+    }
+    /// Fence an old observation even after a revoke and regrant.
+    pub fn current(&self, original: &Arc<VerifiedEndpoint>) -> bool {
+        self.verified(&original.id)
+            .is_some_and(|active| Arc::ptr_eq(&active, original))
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    by_id: HashMap<String, Arc<VerifiedEndpoint>>,
+    dependents: HashMap<Key, BTreeSet<String>>,
+    suspended: HashMap<String, Arc<()>>,
+}
+impl Entries {
+    fn insert(&mut self, value: VerifiedEndpoint) {
+        for key in value.dependencies() {
+            self.dependents
+                .entry(key)
+                .or_default()
+                .insert(value.id.clone());
+        }
+        self.by_id.insert(value.id.clone(), Arc::new(value));
+    }
+    fn remove(&mut self, id: &str) {
+        let Some(value) = self.by_id.remove(id) else {
+            return;
+        };
+        for key in value.dependencies() {
+            if let Some(ids) = self.dependents.get_mut(&key) {
+                ids.remove(id);
+                if ids.is_empty() {
+                    self.dependents.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Index(OnceLock<RwLock<Entries>>);
+pub(crate) type Suspended = HashMap<String, Arc<()>>;
+
+impl Index {
+    pub(crate) fn suspend(&self, changes: &BTreeSet<Key>, pending: &mut Suspended) -> Result<()> {
+        let Some(entries) = self.0.get() else {
+            return Ok(());
+        };
+        let mut affected = BTreeSet::new();
+        {
+            let entries = entries.read().map_err(|_| Error::storage())?;
+            for key in changes {
+                if let Some(id) = key.endpoint_id() {
+                    affected.insert(id.to_owned());
+                }
+                if let Some(ids) = entries.dependents.get(key) {
+                    affected.extend(ids.iter().cloned());
+                }
+            }
+        }
+        if !affected.is_empty() {
+            let mut entries = entries.write().map_err(|_| Error::storage())?;
+            for id in affected {
+                let ticket = Arc::new(());
+                entries.suspended.insert(id.clone(), ticket.clone());
+                pending.insert(id, ticket);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn settle(&self, c: &Connection, pending: Suspended, clean: bool) {
+        let Some(entries) = self.0.get() else {
+            return;
+        };
+        for (id, ticket) in pending {
+            let next = if clean {
+                one(c, &id)
+            } else {
+                Err(Error::storage())
+            };
+            let Ok(mut entries) = entries.write() else {
+                return;
+            };
+            if entries
+                .suspended
+                .get(&id)
+                .is_none_or(|current| !Arc::ptr_eq(current, &ticket))
+            {
+                continue;
+            }
+            entries.remove(&id);
+            entries.suspended.remove(&id);
+            match next {
+                Ok(Some(value)) => entries.insert(value),
+                Ok(None) => {}
+                Err(_) => tracing::error!("Endpoint refresh failed, authority withdrawn"),
+            }
+        }
+    }
+}
+
+const VERIFIED:&str=
+    "SELECT e.id,e.tenant_id,e.identity_id,e.revision,e.device_id,d.kind,d.platform,
+            e.transport,e.address,e.capabilities_json,e.secret_ref,r.id
+     FROM endpoints e
+     JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0
+     JOIN identities r ON r.id=COALESCE(e.route_owner_id,e.identity_id) AND r.tenant_id=e.tenant_id AND r.revoked=0
+     JOIN devices d ON d.id=e.device_id AND d.tenant_id=e.tenant_id AND d.identity_id=e.identity_id AND d.revoked=0
+     WHERE e.verification_state='verified' AND e.verified_at IS NOT NULL AND e.verification_evidence IS NOT NULL";
+
+fn decode(row: &Row<'_>) -> rusqlite::Result<Result<VerifiedEndpoint>> {
+    let transport: String = row.get(7)?;
+    let capabilities: String = row.get(9)?;
+    let (Ok(transport), Ok(capabilities)) = (
+        serde_json::from_value(serde_json::Value::String(transport)),
+        serde_json::from_str(&capabilities),
+    ) else {
+        return Ok(Err(Error::storage()));
+    };
+    Ok(Ok(VerifiedEndpoint {
+        id: row.get(0)?,
+        tenant: row.get(1)?,
+        identity: row.get(2)?,
+        revision: row.get(3)?,
+        device: row.get(4)?,
+        device_kind: row.get(5)?,
+        device_platform: row.get(6)?,
+        transport,
+        address: row.get(8)?,
+        capabilities,
+        secret_ref: row.get(10)?,
+        route_owner: row.get(11)?,
+    }))
+}
+fn one(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
+    use rusqlite::OptionalExtension;
+    c.prepare_cached(&format!("{VERIFIED} AND e.id=?1"))
+        .map_err(|_| Error::storage())?
+        .query_row([id], decode)
+        .optional()
+        .map_err(|_| Error::storage())?
+        .transpose()
+}
+
+impl Store {
+    pub fn endpoint_directory(&self) -> Result<EndpointDirectory> {
+        let index = &self.media_authorization.endpoints;
+        if index.0.get().is_none() {
+            let mut c = self.connection()?;
+            // Serialize first installation with writers on joined handles.
+            let tx = c
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| Error::storage())?;
+            if index.0.get().is_none() {
+                let mut entries = Entries::default();
+                let mut select = tx.prepare(VERIFIED).map_err(|_| Error::storage())?;
+                for row in select.query_map([], decode).map_err(|_| Error::storage())? {
+                    entries.insert(row.map_err(|_| Error::storage())??);
+                }
+                let _ = index.0.set(RwLock::new(entries));
+            }
+            tx.rollback().map_err(|_| Error::storage())?;
+        }
+        Ok(EndpointDirectory(Arc::downgrade(&self.media_authorization)))
+    }
+}

@@ -176,6 +176,8 @@ mod provider_message_endpoints;
 mod providers;
 pub use provider_message_endpoints::ProviderMessageEndpoint;
 mod provisioning;
+mod endpoint_directory;
+pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use peer_credentials::{CredentialMetadata, PeerSigningKey};
 mod recipient_receipts;
 mod sms_eligibility;

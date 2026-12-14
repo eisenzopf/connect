@@ -130,6 +130,9 @@ impl State {
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
+        if registry.endpoints.suspend(&changes, &mut slot.endpoint_changes).is_err() {
+            return true;
+        }
         if registry
             .session_owners
             .suspend_affected(&changes, &mut slot.owner_suspended)
@@ -287,6 +290,9 @@ fn fact(table: &str, media_ceiling: MediaCeiling) -> Option<Fact> {
                 "address",
                 "capabilities_json",
                 "verification_state",
+                "revision",
+                "route_owner_id",
+                "secret_ref",
             ],
         ),
         "conversations" => ("conversation", "id", None, &["id", "tenant_id", "closed"]),

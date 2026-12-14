@@ -998,3 +998,76 @@ fn queued_credential_revocation_rechecks_expired_actor_before_any_effect() {
         0
     );
 }
+
+#[test]
+fn runtime_directory_serves_verified_facts_and_withdraws_exact_generations() {
+    let f = Fixture::new();
+    let directory = f.store.endpoint_directory().unwrap();
+    let mut installed = Vec::new();
+    for (index, name) in ["alice", "bob"].iter().enumerate() {
+        let identity = f.identity(name, name);
+        let device = format!("device_{name}");
+        let id = endpoint_id(
+            f.store
+                .execute_provisioning(
+                    &f.admin,
+                    endpoint_command(
+                        &format!("create_{name}"),
+                        &identity,
+                        &device,
+                        EndpointTransport::Quic,
+                        &format!("quic://{name}.example:4433"),
+                    ),
+                )
+                .unwrap(),
+        );
+        assert!(directory.verified(&id).is_none(), "unverified endpoint");
+        let verify = ProvisioningCommand::VerifyEndpoint {
+            operation_id: format!("verify_{name}"),
+            endpoint_id: id.clone(),
+            expected_revision: 0,
+            evidence_ref: "proof_fixture".into(),
+        };
+        f.store.execute_provisioning(&f.admin, verify).unwrap();
+        let endpoint = directory.verified(&id).unwrap();
+        assert_eq!(endpoint.identity, identity);
+        assert_eq!(endpoint.device, device);
+        assert_eq!(endpoint.revision, 1);
+        assert_eq!(endpoint.transport, EndpointTransport::Quic);
+        assert_eq!(endpoint.id, id);
+        assert!(directory.current(&endpoint));
+        // A competing writer must not cause read-side SQL or invalidate an
+        // unrelated current generation.
+        let blocker = f.connection();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(directory.current(&endpoint));
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(installed.len(), index);
+        installed.push(endpoint);
+    }
+    let first = &installed[0];
+    let second = &installed[1];
+    assert!(directory.current(first));
+    let revoke = |expected_revision| ProvisioningCommand::RevokeEndpoint {
+        operation_id: "revoke_first".into(),
+        endpoint_id: first.id.clone(),
+        expected_revision,
+    };
+    assert!(f.store.execute_provisioning(&f.admin, revoke(0)).is_err());
+    assert!(directory.current(first));
+    f.store.execute_provisioning(&f.admin, revoke(1)).unwrap();
+    assert!(!directory.current(first));
+    assert!(directory.verified(&first.id).is_none());
+    assert!(directory.current(second));
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "revoke_second_actor".into(),
+                identity_id: second.identity.clone(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(!directory.current(second));
+}
