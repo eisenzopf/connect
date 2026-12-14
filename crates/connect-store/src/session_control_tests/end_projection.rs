@@ -237,3 +237,37 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
     assert_eq!(fact["reason_code"], 486);
     assert_eq!(fact["reason"], "busy");
 }
+
+#[test]
+fn fresh_end_after_activation_distinguishes_authorized_conflict_from_denial() {
+    let f = Fixture::new();
+    f.apply(0, f.invite());
+    f.accept(1, 0);
+    let mut command = f.request(
+        "original",
+        Some(1),
+        Action::End {
+            reason_code: 200,
+            reason: "finished".into(),
+        },
+    );
+    f.apply(1, command.clone());
+    let store = Arc::new(f.store);
+    store.load_runtime_memberships().unwrap();
+    command.operation_id = "second-end".into();
+    command.expected_revision = Some(2);
+    let refused = |actor: usize, r: &Request| {
+        store
+            .session_end_projection(&f.keys[actor], r.clone(), None)
+            .err()
+            .expect("cannot reopen an ended Session")
+            .code
+    };
+    assert_eq!(refused(1, &command), "forbidden");
+    assert_eq!(refused(0, &command), "conflict");
+    command.by_participant = Some(f.pids[1].clone());
+    assert_eq!(refused(0, &command), "forbidden");
+    command.by_participant = None;
+    command.session_id = "unknown-session".into();
+    assert_eq!(refused(0, &command), "forbidden");
+}

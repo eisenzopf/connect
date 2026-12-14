@@ -47,10 +47,26 @@ impl Store {
         let expires = peer.map_or(meta.actor.expires_at, |proof| {
             proof.expires_at().min(meta.actor.expires_at)
         });
-        let scope = owner
-            .memberships
-            .session_end(&meta.actor, &request)?
-            .ok_or_else(Error::forbidden)?;
+        let Some(scope) = owner.memberships.session_end(&meta.actor, &request)? else {
+            // The live directory deliberately drops terminal Sessions. Only
+            // after admission under the current fences may a manager learn
+            // that a fresh command conflicts with a recorded end. This read
+            // can never produce a grant or recreate the live Session.
+            manager(&c, &meta.actor, &request)?;
+            crate::audience::require_original(
+                &c,
+                &meta.actor,
+                &request.conversation_id,
+                ContentKind::Session,
+                &request.session_id,
+            )?;
+            let prior = crate::sessions::get(&c, &request.conversation_id, &request.session_id)?;
+            return Err(if prior.state == "ended" {
+                conflict()
+            } else {
+                Error::forbidden()
+            });
+        };
         if request.expected_revision != Some(scope.view.session.topology_revision)
             || scope.view.session.topology_revision >= 9_007_199_254_740_991
         {
