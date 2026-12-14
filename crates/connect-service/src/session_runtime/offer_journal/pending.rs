@@ -63,6 +63,23 @@ impl Open {
         Ok(self.completion(journal, answer))
     }
 
+    /// A failed append never permits a caller to replace a selected Ready
+    /// with a later cancellation, or to issue the external attempt again.
+    pub(crate) fn retry_selected(
+        &self,
+        journal: Arc<dyn JournalWriter>,
+    ) -> connect_protocol::Result<Pending<durable::OperationRecord>> {
+        if self.committed.get().is_some() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let answer = self
+            .attempt
+            .answer
+            .get()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        Ok(self.completion(journal, answer.clone()))
+    }
+
     /// The handle selects its worker. No caller can substitute a different
     /// installation with the same numeric key, revision and epoch.
     fn completion(

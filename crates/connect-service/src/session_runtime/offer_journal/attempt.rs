@@ -18,6 +18,9 @@ pub(super) struct Attempt {
     started: AtomicBool,
     issued: OnceLock<Issued>,
     acknowledged: AtomicBool,
+    pub(super) registered: OnceLock<()>,
+    pub(super) retirement: OnceLock<(u64, u64)>,
+    pub(super) retired: AtomicBool,
     pub(super) answer: OnceLock<Answer>,
     pub(super) written_revision: std::sync::atomic::AtomicU64,
     #[cfg(test)]
@@ -112,14 +115,9 @@ impl Open {
 
     pub(super) fn owns(&self, row: &durable::OperationRecord) -> bool {
         row.op == self.op()
-            && row.command == durable::Command::ConnectionOffer
-            && row.owner == self.request.owner
-            && row.operation_id == self.request.operation.as_bytes()
             && row.accepted_at == self.handle.accepted_at()
             && row.accepted_revision == self.handle.revision()
-            && row.source.as_deref() == Some(&self.request.source)
-            && row.journal == Some(self.request.conversation)
-            && row.digest == super::audience_digest(&self.request.digest, &self.request.subjects)
+            && self.request.matches_record(row)
     }
 
     /// Resolve a lost BEGIN acknowledgment in the terminal job. A rolled

@@ -27,8 +27,8 @@ impl Admission {
         {
             return Err(Error::forbidden());
         }
-        let mut digest = [0; 32];
-        hex::decode_to_slice(prepared.digest()?, &mut digest).map_err(|_| Error::storage())?;
+        let audience = prepared.audience()?;
+        let digest = audience.request_digest();
         Ok(Self {
             owner: durable::PrincipalKey::new(durable::TenantKey::new(tenant), principal),
             identity: actor.identity_id.clone(),
@@ -49,7 +49,7 @@ impl Admission {
                 )),
             },
             subjects: prepared.recipients().to_vec(),
-            audience: Some(prepared.audience()?),
+            audience: Some(audience),
             conversation: session.conversation_k,
             until: until.checked_mul(1000).ok_or_else(Error::forbidden)?,
         })
@@ -75,5 +75,16 @@ impl Admission {
 
     pub(crate) fn scoped_digest(&self) -> String {
         hex::encode(super::audience_digest(&self.digest, &self.subjects))
+    }
+
+    /// A normalized wire digest alone does not include the actor epoch or
+    /// conversation address. Validate every immutable field on a cold replay.
+    pub(crate) fn matches_record(&self, row: &durable::OperationRecord) -> bool {
+        row.command == durable::Command::ConnectionOffer
+            && row.owner == self.owner
+            && row.operation_id == self.operation.as_bytes()
+            && row.source.as_deref() == Some(&self.source)
+            && row.journal == Some(self.conversation)
+            && row.digest == super::audience_digest(&self.digest, &self.subjects)
     }
 }
