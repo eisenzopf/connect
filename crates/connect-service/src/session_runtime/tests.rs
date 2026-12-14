@@ -929,3 +929,5 @@ async fn an_earlier_deadline_interrupts_a_sleep_and_stale_timers_cannot_expire_a
 }
 
 mod attachments;
+
+mod terminal;

@@ -174,7 +174,12 @@ impl Worker {
                 }
                 self.agenda.arm(job, millis);
             }
-            Ok(Ok(Reconnect::Ended { .. })) => self.cleanup(sid).await,
+            Ok(Ok(Reconnect::Ended { conversation })) => {
+                if let Some(runtime) = self.runtime.upgrade() {
+                    runtime.terminal_session(&conversation, &sid);
+                }
+                self.cleanup(sid).await
+            }
             _ => self.agenda.arm(job, now() + 250),
         }
     }

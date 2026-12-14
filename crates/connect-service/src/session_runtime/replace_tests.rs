@@ -1953,3 +1953,6 @@ async fn telephone_context_needs_the_committed_handle_for_this_principal_and_ope
 }
 #[path = "replace_peer_tests.rs"]
 mod peer_resources;
+
+#[path="replace_terminal_tests.rs"]
+mod terminal;

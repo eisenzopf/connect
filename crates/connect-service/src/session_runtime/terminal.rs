@@ -1,0 +1,113 @@
+//! Terminal commands and reconnect expiry identify the same installation,
+//! conversation and live Session. A still-issued cut keeps only the fenced
+//! owner until its physical result arrives. The writer keeps its own work.
+use super::*;
+use std::{collections::HashMap, sync::Mutex};
+
+type Named = (SlotRef, OriginalId);
+
+/// Each ticket is held by its exact Store queue item, including while a
+/// blocking writer runs or retries. Dropping an unsent item cannot advertise
+/// a commit. Duplicate deliveries do not retire each other's observations.
+#[derive(Default)]
+pub(super) struct Settlements(Mutex<HashMap<Named, usize>>);
+
+pub(super) struct Ticket {
+    pending: Arc<Settlements>,
+    name: Named,
+}
+
+impl Settlements {
+    pub(super) fn register(self: &Arc<Self>, slot: SlotRef, effect: &Effect) -> Option<Ticket> {
+        let id = match effect {
+            Effect::Settle { original, .. } => original,
+            Effect::Reconcile { attempt } => &attempt.original,
+            _ => return None,
+        };
+        let name = (slot, id.clone());
+        let mut pending = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        *pending.entry(name.clone()).or_default() += 1;
+        Some(Ticket {
+            pending: self.clone(),
+            name,
+        })
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut pending = self.pending.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(count) = pending.get_mut(&self.name) {
+            *count -= 1;
+            if *count == 0 {
+                pending.remove(&self.name);
+            }
+        }
+    }
+}
+
+impl SessionRuntime {
+    pub(super) fn settlement_pending(&self, slot: SlotRef, original: &OriginalId) -> bool {
+        self.lanes
+            .settlements
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&(slot, original.clone()))
+    }
+
+    pub(crate) fn terminal(
+        &self,
+        key: &SessionKey,
+        conversation: &str,
+    ) -> Result<bool, RuntimeError> {
+        let slot = match self.resolve(key) {
+            Ok(slot) => slot,
+            Err(RuntimeError::UnknownSession) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        self.turn(slot, |s| {
+            if s.conversation() != Some(conversation) {
+                return (false, Vec::new());
+            }
+            (true, s.end())
+        })
+    }
+}
+
+impl crate::canonical_runtime::Runtime {
+    pub(crate) fn terminal_session(&self, conversation: &str, session: &str) {
+        let Some(owner) = self.session_owner.get() else {
+            return;
+        };
+        let Ok(session) = connect_session_runtime::SessionId::new(session) else {
+            return;
+        };
+        let key = SessionKey {
+            tenant: self.session_namespace.clone(),
+            session,
+        };
+        if let Err(RuntimeError::Poisoned) = owner.terminal(&key, conversation) {
+            tracing::error!("Cannot fence terminal Session on a poisoned shard");
+            self.stop.cancel();
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// A local lifecycle observation. Only a verified absence counts as
+    /// released. A missing runtime or poisoned shard is a distinct failure.
+    pub fn native_session_resident_for_test(&self, session: &str) -> Option<bool> {
+        let runtime = self.canonical_runtime.get()?;
+        let key = SessionKey {
+            tenant: runtime.session_namespace.clone(),
+            session: connect_session_runtime::SessionId::new(session).ok()?,
+        };
+        match runtime.session_owner.get()?.resolve(&key) {
+            Ok(_) => Some(true),
+            Err(RuntimeError::UnknownSession) => Some(false),
+            Err(_) => None,
+        }
+    }
+}

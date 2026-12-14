@@ -1,11 +1,54 @@
 //! Resolve operation status, accepted views and durable receipts.
 use super::*;
+use connect_protocol::transitions::OperationState;
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
-    /// Ordinary status: owner memory plus the committed finish. A move the
-    /// owner has published is Committing until its finish commits.
+    /// Never infer publication from a missing slot. A terminal Session may
+    /// have been released while its exact, accepted finish is queued, being
+    /// written, or awaiting a retry. All three are positive evidence.
+    fn progress<T>(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        read: impl FnOnce(&Live, OperationState) -> T,
+    ) -> Option<T> {
+        let receipt = self
+            .owner
+            .receipt(slot, original)
+            .ok()
+            .flatten()
+            .map(|r| r.state);
+        let waiting = receipt.is_none() && self.owner.settlement_pending(slot, original);
+        let live = self.carriers.lock();
+        let entry = live.get(original)?;
+        if entry.slot != slot || entry.accept_refused.is_some() {
+            return None;
+        }
+        let state = match receipt {
+            None if entry.accepted.is_some()
+                && (waiting || entry.finishing || entry.owed.is_some()) =>
+            {
+                OperationState::Committing
+            }
+            None if entry
+                .replayed
+                .as_ref()
+                .is_some_and(|d| d.state == DurableState::Committing) =>
+            {
+                OperationState::Committing
+            }
+            Some(ReceiptState::Preparing) if entry.prepared => OperationState::Preparing,
+            Some(ReceiptState::Accepted | ReceiptState::Preparing) | None => {
+                OperationState::Accepted
+            }
+            Some(_) => OperationState::Committing,
+        };
+        Some(read(entry, state))
+    }
+
+    /// The public record also requires a successful view of the same original.
     pub(crate) fn status(&self, slot: SlotRef, original: &OriginalId) -> ReplaceStatus {
-        if let Some(entry) = self.carriers.lock().get(original) {
+        self.progress(slot, original, |entry, state| {
             if let Some(done) = entry.finished.as_ref().or(entry.replayed.as_ref()) {
                 return if done.state.is_final() {
                     ReplaceStatus::Finished(done.clone())
@@ -18,26 +61,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
             if entry.cancel_requested {
                 return ReplaceStatus::CancelRequested;
             }
-        }
-        let prepared = self
-            .carriers
-            .lock()
-            .get(original)
-            .is_some_and(|entry| entry.prepared);
-        match self
-            .owner
-            .receipt(slot, original)
-            .ok()
-            .flatten()
-            .map(|r| r.state)
-        {
-            Some(ReceiptState::Accepted) | None => ReplaceStatus::Accepted,
-            // Strict gate 1: Preparing only once the target's allocation is
-            // accepted, which the media path says by finishing preparation.
-            Some(ReceiptState::Preparing) if prepared => ReplaceStatus::Preparing,
-            Some(ReceiptState::Preparing) => ReplaceStatus::Accepted,
-            Some(_) => ReplaceStatus::Committing,
-        }
+            match state {
+                OperationState::Committing => ReplaceStatus::Committing,
+                OperationState::Preparing => ReplaceStatus::Preparing,
+                _ => ReplaceStatus::Accepted,
+            }
+        })
+        .unwrap_or(ReplaceStatus::Accepted)
     }
 
     /// Wait for the accepted record of a submitted replace: woken by the
@@ -70,56 +100,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     /// The record view of an accepted live replace, if it is accepted.
     pub(crate) fn view(&self, slot: SlotRef, original: &OriginalId) -> Option<AcceptView> {
-        let (record_id, created_at, expires_at) = {
-            let live = self.carriers.lock();
-            let entry = live.get(original)?;
-            if let Some(refused) = entry.accept_refused {
-                let _ = refused;
-                return None;
-            }
-            let record_id = entry
+        self.progress(slot, original, |entry, underlying| {
+            let accepted = entry
                 .accepted
                 .as_ref()
-                .map(|a| a.record_id.clone())
-                .or_else(|| {
-                    entry
-                        .replayed
-                        .as_ref()
-                        .map(|r| r.accepted.record_id.clone())
-                })?;
-            (
-                record_id,
-                entry.created_at,
-                entry.record.expires_at.map(|ms| ms / 1000),
-            )
-        };
-        let underlying = match self
-            .owner
-            .receipt(slot, original)
-            .ok()
-            .flatten()
-            .map(|r| r.state)
-        {
-            Some(ReceiptState::Preparing)
-                if self
-                    .carriers
-                    .lock()
-                    .get(original)
-                    .is_some_and(|entry| entry.prepared) =>
-            {
-                connect_protocol::transitions::OperationState::Preparing
-            }
-            Some(ReceiptState::Accepted | ReceiptState::Preparing) | None => {
-                connect_protocol::transitions::OperationState::Accepted
-            }
-            Some(_) => connect_protocol::transitions::OperationState::Committing,
-        };
-        Some(AcceptView {
-            record_id,
-            created_at,
-            expires_at,
-            underlying,
-        })
+                .or_else(|| entry.replayed.as_ref().map(|r| &r.accepted))?;
+            Some(AcceptView {
+                record_id: accepted.record_id.clone(),
+                created_at: entry.created_at,
+                expires_at: entry.record.expires_at.map(|ms| ms / 1000),
+                underlying,
+            })
+        })?
     }
 
     /// Why the accepted record was refused, once its write ended.

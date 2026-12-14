@@ -75,7 +75,7 @@ struct Depths {
 }
 
 enum StoreWork {
-    Effect(SlotRef, Effect),
+    Effect(SlotRef, Effect, Option<terminal::Ticket>),
 }
 
 /// Lane senders. Sending never waits: each lane is drained by its own worker.
@@ -83,6 +83,7 @@ struct Lanes {
     media: UnboundedSender<(SlotRef, Effect)>,
     owner: UnboundedSender<(SlotRef, OriginalId)>,
     store: UnboundedSender<StoreWork>,
+    settlements: Arc<terminal::Settlements>,
     notice: UnboundedSender<(SlotRef, Effect)>,
     depths: Arc<Depths>,
 }
@@ -99,7 +100,12 @@ impl Dispatch for Lanes {
         }
     }
     fn store(&self, slot: SlotRef, effect: Effect) {
-        if self.store.send(StoreWork::Effect(slot, effect)).is_ok() {
+        let ticket = self.settlements.register(slot, &effect);
+        if self
+            .store
+            .send(StoreWork::Effect(slot, effect, ticket))
+            .is_ok()
+        {
             self.depths.store.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -164,6 +170,7 @@ pub(crate) struct Attachment<'a> {
 
 mod attachments;
 mod projections;
+mod terminal;
 use projections::Projections;
 
 impl SessionRuntime {
@@ -204,6 +211,7 @@ impl SessionRuntime {
                 media: media_tx,
                 owner: owner_tx,
                 store: store_tx,
+                settlements: Default::default(),
                 notice: notice_tx,
                 depths: depths.clone(),
             },
@@ -330,11 +338,24 @@ impl SessionRuntime {
         if self.stop.is_cancelled() {
             return Err(RuntimeError::Stale);
         }
-        let ((value, effects), changed) = self.runtime.turn_with_deadline(slot, self.now(), f)?;
+        let (((value, effects), release), changed) =
+            self.runtime
+                .turn_with_deadline(slot, self.now(), |session| {
+                    let outcome = f(session);
+                    (outcome, session.can_release())
+                })?;
         if changed {
             self.deadlines.wake(slot.shard());
         }
         route(&self.lanes, slot, effects);
+        if release {
+            // A simultaneous terminal command can close the slot first.
+            // Its generation check prevents either side touching a successor.
+            match self.close(slot) {
+                Ok(()) | Err(RuntimeError::Stale) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(value)
     }
 
@@ -537,7 +558,7 @@ async fn store_worker(
     loop {
         let next =
             tokio::select! { biased; _ = stop.cancelled() => None, next = rx.recv() => next };
-        let Some(StoreWork::Effect(slot, effect)) = next else {
+        let Some(StoreWork::Effect(slot, effect, _ticket)) = next else {
             return;
         };
         depths.store.fetch_sub(1, Ordering::Relaxed);
