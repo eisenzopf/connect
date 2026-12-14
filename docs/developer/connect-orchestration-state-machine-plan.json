@@ -11730,12 +11730,190 @@
             "local_evidence_sha256": {
               "root/verify-c92ef384-unit.log": "3200fae82d45737cdd26c305ce3a0a9a31ba87765fde7d6d090366fca93cdb12"
             }
+          },
+          {
+            "commit": "7b4617df5e77483ba42157e9ba8a256110c3c4e5",
+            "scope": "Media admission, endpoint wake and move diagnostics",
+            "observed": "264 targeted service checks passed, 296 filtered. Both independent signed move probes failed before observing continuity, with errors opening the original connection. These runs predate the observer correction.",
+            "local_evidence_sha256": {
+              "root/service-proof-7b4617df.log": "baffd40fb096917e944dcaed752ab91ccb08b12446685a366cde76d1621249ef",
+              "root/moves-7b4617df.log": "325332e77123878de932501ad610bced48d4121e26329ec4b2aa598cff115057"
+            }
+          },
+          {
+            "commit": "599c1e1a0dceeae6eb0fc8ee97b43730c2aa9bab",
+            "scope": "Pre-answer failure traced in the signed fixture",
+            "observed": "With diagnostic tracing enabled, the signed expected answer failed at media configuration. The host command had already been authenticated. The added tracing initializer is excluded from behavioral evidence.",
+            "local_evidence_sha256": {
+              "root/observe-599c1e1a.log": "d210b7999b0b70af88871b4f0678e25485c58cf200c239cd2789a5c625b6adb3"
+            }
+          },
+          {
+            "commit": "d778af6953d9d3e7d13b201d988071f4901e531e",
+            "scope": "Audio preparation observer counterexample",
+            "observed": "Three failures. The signed Session origin could not construct its local data observer even for audio. The unoccupied legacy writer path returned forbidden. With the connection held both controls returned authority-busy.",
+            "local_evidence_sha256": {
+              "root/verify-d778af69-unit.log": "01fbed1a793a1f4c721c76d6a62e99f0ce0c450dc62d97a654bff401bb15b6d7"
+            }
+          },
+          {
+            "commit": "84048cfb0eb08e6d4a8b64a81cb443a54d2adbf8",
+            "scope": "Observer attribution and public follow-on failures",
+            "observed": "48 targeted Store checks passed. The public signed suite passed four cases and failed nine. Seven stopped at stream.subscribe. One returned 403 instead of 409 for changed pending intent and one returned an error correlated to the original instead of the retry after cancellation. A separate diagnostic printed the correlation match. The original suite did not use that diagnostic. This revision predates the subscription switch.",
+            "local_evidence_sha256": {
+              "root/verify-84048cfb-unit.log": "7749d73b3d5d04c72a711a22e1c82a530c2981d2925bf5c34cf45b13f0a22ec6",
+              "root/offers-84048cfb.log": "612dfe06b572921e48ca999fedf9478b06c37b5a9cb1da7724fbab03583f8785",
+              "root/replay-84048cfb.log": "a5699d094d878db723b24c674be77b363e0efc5cceec984c93b9a993faba5bb2"
+            }
+          },
+          {
+            "commit": "3cb76254301a9c264bb88935a58508730511d948",
+            "scope": "Public name collisions on independent fixtures",
+            "observed": "Six Store checks passed, two failed. A second offer could use a name already held by an older writer or a prior installation, breaking snapshot capture.",
+            "local_evidence_sha256": {
+              "owner/name-overlap.log": "9bfa3d7e33f402e00d7fff1b2c75848cc2f89dfc899e42ae36f3f51f7de0be15"
+            }
+          },
+          {
+            "commit": "1bf68f8e48a0bbbf2cc1277033cdcc215de59643",
+            "scope": "Offer name index cost regression",
+            "observed": "129 durable checks passed, one failed, four ignored. Duplicate acceptance took 110 VM steps against the existing 109-step maximum.",
+            "local_evidence_sha256": {
+              "root/core-1bf68f8e.log": "8451b920dc96ecd68d43fef28175d2da382d857c2edefdf46efebb6c2c8f99e7"
+            }
+          },
+          {
+            "commit": "94b24efee31addb13c6e29190d63d5136a080446",
+            "scope": "Unique name and duplicate receipt budget",
+            "observed": "130 durable checks passed, four ignored. Bound the partial unique index to the positive command range below ConnectionReplace. An exhaustive command-code test checks the predicate. The duplicate-acceptance budget is unchanged.",
+            "local_evidence_sha256": {
+              "root/core-94b24efe.log": "ac1f1b3441c3744d7b9635e3e0ed0b0904afda39279ee27b5c310737563488a4"
+            }
+          },
+          {
+            "commit": "ac75e442b37ea482ff6d2d47bb8c33be9cc03d7f",
+            "scope": "Component integration with exact successor proof",
+            "observed": "674 runtime, media, durable and orchestration checks passed in 42 suites, five ignored. The successor receipt requires both the original committed job and the matching confirmed device signal. No end-to-end move qualification.",
+            "local_evidence_sha256": {
+              "root/core-ac75e442.log": "983d419b9983994aaa9a13537f2b3f50ff28af6949a6549c53fb2796b63077ea"
+            }
+          },
+          {
+            "commit": "053a7d83924c45eb30e668e16f84d3ad873ea6e3",
+            "scope": "Integrated signed test helper did not compile",
+            "observed": "The mixed enrollment and control fixtures expected different return types from a shared test helper. Neither the compilation nor the unexecuted checks are passes.",
+            "local_evidence_sha256": {
+              "root/verify-053a7d83-unit.log": "84146d02ee8d04f7a3a802c3795ca297b63ce3b222eca973fc5f1d1ea1bf4b9e"
+            }
+          },
+          {
+            "commit": "81774ddbc03d7b8e1cfc3c9c7570fb10f69fab9c",
+            "scope": "Local SIP role and credential counterexample",
+            "observed": "An isolated service selection passed 131 checks, 384 filtered. Separate credential controls passed two and failed one. Removing only DTMF scope withdrew the original SIP route even though a fresh read still permitted the call. No network SIP qualification.",
+            "local_evidence_sha256": {
+              "proof/sip-publish-81774ddb.log": "15d8a2f6fededfe9a42c44c2a8769871981d12b4f0756d80ac4b1c00184cb5d9",
+              "proof/sip-route-grant-81774ddb.rs": "c068d6a6cf60c2e7bf332ac7e1ea2ad08524feadf2adfac2b90d5ae5e5f893ec",
+              "proof/sip-route-grant-81774ddb.log": "ccf44692b09fb9486376eb5d24156157a6566c8f99bc694c4dc9a8af3f9ab97b"
+            }
+          },
+          {
+            "commit": "640a07773121975dfd15e06bcf139d372454e67d",
+            "scope": "Isolated SIP dialog and withdrawal controls",
+            "observed": "Two adapter metadata checks passed, 848 filtered. These are local exact route and dialog comparisons without signaling a provider.",
+            "local_evidence_sha256": {
+              "proof/sip-confirmed-dialog-upstream.log": "55caa6731d761de18a64c091467c5202464d6b6c89519ac207461807ec570746"
+            }
+          },
+          {
+            "commit": "d6b349a0ddcc5945218748bb27e2aa43030b0ff5",
+            "scope": "Composed upstream reproducibility",
+            "observed": "Both clean preparations verified the combined pending offer and two SIP patches against the integrated lock. No wire or media qualification from dependency checks.",
+            "local_evidence_sha256": {
+              "root/prep-sip-d6b349a0.log": "d460b460c07adff4ddb213f29169a0c2052d2aad5b7aa5a1c64815a20dc64d1b",
+              "root/prep-full-d6b349a0.log": "d23b32812fd04f02d3f34cbd346d2a6463a7e02b958d79fc2ebaaf43683ad707"
+            }
+          },
+          {
+            "commit": "bc3f34af18c77abf74269701d5383e73d4a600fd",
+            "scope": "Mixed legacy enrollment and Session admission",
+            "observed": "181 Store checks passed, one failed and four were ignored. A mixed enrollment test could no longer issue its original ledger grant after the Session path was selected.",
+            "local_evidence_sha256": {
+              "root/verify-bc3f34af-unit.log": "3d47bee94db70d0b869c148c283c6171537815a6047d34d71858761ff8523fe8"
+            }
+          },
+          {
+            "commit": "112929951d184fd9ba2f254a42a89345264052e2",
+            "scope": "Separate admission paths and bounded selection reads",
+            "observed": "42 targeted Store checks passed, 2143 filtered. Includes the mixed enrollment and public-name controls.",
+            "local_evidence_sha256": {
+              "root/verify-11292995-unit.log": "8382bf7da49837f0b92ca9a57b589f4637738809187b4c887691e5c26f477ed6"
+            }
+          },
+          {
+            "commit": "3f8cc8517c0cd8221669615a6d82f2e06d79f9c6",
+            "scope": "Held and resumed grant coverage",
+            "observed": "182 Store checks passed, four ignored and 1999 filtered. A separate reviewer fixture then failed the self-source and observer restrictions. It passed 14 other checks.",
+            "local_evidence_sha256": {
+              "root/verify-3f8cc851-unit.log": "d1083492dab7ba30a8cf6ab3c04cf6288ea07f4a036761374b957a4eaf3867b9",
+              "journal/endpoint/selection-3f8cc851-red.log": "3c00195f8bd57b6414b950868029c3bfb8c79f109a570ade5653a0e5de7b473f",
+              "journal/endpoint/selection-review.rs": "6e63d5ecbb640e4a5b9391da2a86669627fca6dff7ee9e65f1052f7767f1c4e4"
+            }
+          },
+          {
+            "commit": "9bb0dc88e5eb458469ffc7304194d5b4777ae32e",
+            "scope": "Independent paired direction and scope rerun",
+            "observed": "44 focused Store checks passed. The reviewer repeated the additional direction control unchanged and passed all 15 checks. Self-selection and observer publication were excluded while a fresh speaker interval could publish again. This does not establish actual media delivery.",
+            "local_evidence_sha256": {
+              "root/verify-9bb0dc88-unit.log": "44df9775879b0a73699427d83d5017e80b1cf3b825ecb8bc6e835a3fa0a0d5b4",
+              "journal/endpoint/9bb0dc88.log": "c37e71cfa9bce184dcfba74ba829781cb6e3baa8daf5baaf251e83a5b29d3c33"
+            }
+          },
+          {
+            "commit": "77e9c62cc812098d21620f6c43b528d5267ae486",
+            "scope": "Reverse collision with a validated preparation",
+            "observed": "The separate normalized control reproduced both pending and Ready name capture by the remaining ledger path. Two passed, two failed. It derives each preparation ID and checks normalization.",
+            "local_evidence_sha256": {
+              "owner/reverse-validated.log": "c0758162ab27ecb73e8b53a720b28690f006c8b4e2af89c1c061706e476092d0",
+              "owner/reverse-new-tests.diff": "22454d7c1a0e3460c84d017fa91b4fdd6fdb265c502a0b5206054de92f4b895b"
+            }
+          },
+          {
+            "commit": "0d24c538f6b79d377bb61b3f4eb289d8757c028c",
+            "scope": "Reverse collision fixture precondition",
+            "observed": "44 Store checks passed, one failed. The reverse test changed the operation without rebuilding the derived preparation ID, so the request was invalid before it could exercise the intended guard.",
+            "local_evidence_sha256": {
+              "root/verify-0d24c538-unit.log": "f3cd28203b93c0bffa0d8faba5160d916ec13b9268bd07854f3b735842dc6c86"
+            }
+          },
+          {
+            "commit": "8273bbd0004a441b527bc844ae32de48cd28b3dc",
+            "scope": "Scoped capability checks and corrected namespace probe",
+            "observed": "45 targeted Store checks passed, 2141 filtered. The valid second preparation is refused in pending and Ready cases. Missing named participants and incompatible capabilities are checked against the active Session with the legacy connection held.",
+            "local_evidence_sha256": {
+              "root/verify-8273bbd0-unit.log": "658f6035e283d5fe2403f4be4bcb6516f2dbcd7e361a4d0e5d45abe93a3ad7f5"
+            }
+          },
+          {
+            "commit": "4cd5711a427f58935431f1856ad60c739fcde7f5",
+            "scope": "Independent normalized reverse guard and successor component run",
+            "observed": "42 targeted Store checks passed, two ignored and 2146 filtered on the reviewer branch. Pending and ready reservations remained intact. No integrated adapter result is inferred.",
+            "local_evidence_sha256": {
+              "owner/owner-signed-current.log": "04930455c9f74f6edeebeac64319849912f4844a313df96294b1930072b2d75d"
+            }
+          },
+          {
+            "commit": "ded0d45b52c7498c0c93a401666e3f34e1bc217e",
+            "scope": "Pending retry intent comparison",
+            "observed": "45 targeted Store checks passed, 2141 filtered. A different normalized stream on the authenticated original returns conflict. Changed credential and public connection remain forbidden. Correlation after cancellation still requires the public SDK.",
+            "local_evidence_sha256": {
+              "root/verify-ded0d45b-unit.log": "0f25fe9936901765c0c1b1244f01cfff215da7a480affc033868c1f8e61f5013"
+            }
           }
         ],
         "open": [
-          "Verify the integrated public signed offer, stream, retirement, replay and restart paths and their effect on replacements. Requalify the failed audio, cancellation and revocation cases and the entire move through cleanup against fewer than 100 statements and zero Store DML.",
-          "Migrate remaining commands and scheduler work. Delete obsolete writers and tables after positive, negative and recovery evidence. Repeat the scale measurements on the integrated path.",
-          "Keep G6-058 on hold. The original matrix, remote providers, ARM and publication remain outside this checkpoint."
+          "Complete signed public offers, stream changes and End, verify pending callback and cancellation timing on the current integrated service, then remove superseded paths when justified by behavior.",
+          "Verify live moves, permission changes, failed and uncertain dispatch, restart, retained media and the original SQL limits. Remove the over-broad SIP credential withdrawal without weakening its media grants.",
+          "Migrate the remaining library and server commands, remove obsolete tables and polling, and verify the local scale and continuity criteria. Keep G6-058 on hold and preserve all acceptance mappings."
         ]
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
