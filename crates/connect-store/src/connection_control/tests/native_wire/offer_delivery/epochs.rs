@@ -12,7 +12,7 @@ fn member(f: &Fixture, index: usize) -> MemberView {
         .unwrap()
 }
 
-fn readmit(f: &Fixture, index: usize) {
+pub(super) fn readmit(f: &Fixture, index: usize) {
     let before = member(f, index);
     for (operation, change) in [
         (

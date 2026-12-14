@@ -71,7 +71,7 @@ impl PreparedControl {
     pub(in crate::peer_authority::connection_media::session_offer) fn reconciliation_result(
         &self,
         row: &OperationRecord,
-    ) -> Result<(u64, Option<Arc<ReconciliationHint>>)> {
+    ) -> Result<(SelectionObservation, Option<Arc<ReconciliationHint>>)> {
         if row.command != connect_durable::Command::StreamReconcile {
             return Err(Error::forbidden());
         }
@@ -83,7 +83,7 @@ impl PreparedControl {
             return Err(Error::forbidden());
         }
         if observed.resources_changed {
-            return Ok((observed.stream_revision, None));
+            return Ok((observed, None));
         }
         let hint = ReconciliationHint {
             operation_id: self.wire.operation_id.clone(),
@@ -101,7 +101,7 @@ impl PreparedControl {
             resources_changed: false,
         };
         hint.validate()?;
-        Ok((observed.stream_revision, Some(Arc::new(hint))))
+        Ok((observed, Some(Arc::new(hint))))
     }
 
     /// Validate an outstanding server turn against its original source.
