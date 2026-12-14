@@ -54,3 +54,59 @@ impl Start {
         self.lease(scope, None, true)
     }
 }
+
+impl Start {
+    pub(in crate::canonical_media) fn bind_bridge(
+        &self,
+        scope: &MediaScope<'_>,
+        bridge: &rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
+        held: Option<&(dyn Any + Send + Sync)>,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        let deny = || StreamControlError::Authority;
+        let root = self.root.upgrade().ok_or_else(deny)?;
+        let handle = root.prepared.get().ok_or_else(deny)?;
+        let original = root
+            .video
+            .as_ref()
+            .and_then(|v| v.bridge.as_ref())
+            .ok_or_else(deny)?;
+        let token = original.ownership.get().ok_or_else(deny)?;
+        let MediaPurpose::Receive { source } = scope.purpose else {
+            return Err(deny());
+        };
+        if !bridge.is_current()
+            || !root.video_selected()
+            || bridge.original_intent() != handle.intent()
+            || !bridge.matches_ownership(token)
+            || bridge.target() != token.target()
+            || scope.connection != &root.candidate
+            || scope.conversation != bridge.conversation()
+            || scope.session != bridge.session()
+            || !crate::canonical_replacement::continuation::same_public_video_source(
+                source,
+                bridge.source(),
+            )
+        {
+            return Err(deny());
+        }
+        if let Some(held) = held {
+            let invocation = held.downcast_ref::<Invocation>().ok_or_else(deny)?;
+            let HeldPhase::BridgeVideo(plan) = &invocation.phase else {
+                return Err(deny());
+            };
+            if !std::ptr::eq(self, Arc::as_ptr(&invocation.started()?.start))
+                || !bridge.matches_original_plan(plan.media())
+                || plan.media().request().operation_id != self.record
+            {
+                return Err(deny());
+            }
+        } else if !original
+            .scope
+            .get()
+            .is_some_and(|s| std::ptr::eq(bridge, Arc::as_ptr(s)))
+        {
+            return Err(deny());
+        }
+        self.lease(scope, None, true)
+    }
+}

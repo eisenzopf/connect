@@ -254,6 +254,9 @@ impl NativeMove {
 
     pub(crate) fn discard(&self) {
         self.cancel.cancel();
+        if let Some(video) = self.video.as_ref() {
+            video.stop_bridge();
+        }
         self.release_preparation();
         if let Some(handle) = self.prepared.get() {
             handle.cancel();

@@ -342,9 +342,7 @@ impl Runtime {
         if a.envelope().original()["payload"]["replacement_preparation"]["profile"]
             == connect_protocol::webrtc_public_video_bridge::READY_PROFILE
         {
-            let outcome = self
-                .replacement_public_video_bridge_ready(a, physical, &credential)
-                .await;
+            let outcome=self.session_public_video_ready(&a,&physical);
             let _ = tx.send(outcome);
             return Ok(());
         }

@@ -121,6 +121,13 @@ impl NativeMove {
             result["webrtc_public_video_phase"] =
                 serde_json::to_value(video.observation(self, true)?)
                     .map_err(|_| Error::storage())?;
+            if let Some(bridge) = self.bridge_snapshot() {
+                if bridge.feeding.is_none() || bridge.decoded_ready.is_none() {
+                    return Err(Error::forbidden());
+                }
+                result["webrtc_public_video_bridge"] =
+                    serde_json::to_value(bridge).map_err(|_| Error::storage())?;
+            }
         }
         Ok(result.to_string())
     }

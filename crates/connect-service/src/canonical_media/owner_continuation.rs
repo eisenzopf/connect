@@ -105,7 +105,8 @@ impl Invocation {
                 | (HeldPhase::AudioPreroll { .. }, ReplacementPhase::Preroll, None)
                 | (HeldPhase::VideoPreroll { .. }, ReplacementPhase::Preroll, None)
                 | (HeldPhase::ReserveVideo, ReplacementPhase::ReserveVideo, None) => true,
-                (HeldPhase::WarmVideo(expected), ReplacementPhase::WarmVideo, Some(plan))
+                (HeldPhase::BridgeVideo(expected), ReplacementPhase::BridgeVideo, Some(plan))
+                | (HeldPhase::WarmVideo(expected), ReplacementPhase::WarmVideo, Some(plan))
                 | (HeldPhase::FreezeVideo(expected), ReplacementPhase::FreezeVideo, Some(plan))
                 | (HeldPhase::Commit(expected), ReplacementPhase::Commit, Some(plan)) => {
                     expected.media().audience().same_intent(plan.audience())
@@ -161,6 +162,7 @@ impl Invocation {
             }
             (
                 HeldPhase::Commit(planned)
+                | HeldPhase::BridgeVideo(planned)
                 | HeldPhase::WarmVideo(planned)
                 | HeldPhase::FreezeVideo(planned),
                 MediaControlIntent::DeviceReplacement { plan },

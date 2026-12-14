@@ -29,12 +29,13 @@ impl Runtime {
         physical: &Arc<Physical>,
     ) -> Result<Reply> {
         let intent = crate::canonical_native::intent(command.envelope())?;
-        let marker: ReadyMarker = serde_json::from_value(
-            intent.offer["replacement_preparation"].clone(),
-        )
-        .map_err(|_| Error::new("invalid-request", "Invalid public receiver observation"))?;
-        marker.validate_shape()?;
-        let record = &marker.operation_record_id;
+        let evidence = &intent.offer["replacement_preparation"];
+        let record = evidence["operation_record_id"]
+            .as_str()
+            .ok_or_else(Error::forbidden)?;
+        let bridge =
+            evidence["profile"] == connect_protocol::webrtc_public_video_bridge::READY_PROFILE;
+        let evidence = evidence.clone();
         let owner = self.replacer.get().ok_or_else(Error::forbidden)?;
         let (key, original, slot, named) =
             owner.find_record(record).ok_or_else(Error::forbidden)?;
@@ -58,7 +59,6 @@ impl Runtime {
         if !arrival.physical_valid || arrival.webrtc.is_none() {
             return Err(Error::forbidden());
         }
-        video.capture_ready(self, &root, command, physical, marker)?;
         let (view, status) = owner
             .view_status(slot, &original)
             .ok_or_else(Error::forbidden)?;
@@ -66,12 +66,26 @@ impl Runtime {
             return Err(Error::forbidden());
         }
         allocation.current(physical, command)?;
-        if !video
-            .public
-            .confirmed
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
-            video.public.signal.notify_one();
+        if bridge {
+            let marker = serde_json::from_value(evidence).map_err(|_| Error::forbidden())?;
+            video
+                .bridge
+                .as_ref()
+                .ok_or_else(Error::forbidden)?
+                .decode(&root, marker)?;
+        } else {
+            let marker: ReadyMarker =
+                serde_json::from_value(evidence).map_err(|_| Error::forbidden())?;
+            marker.validate_shape()?;
+            video.capture_ready(self, &root, command, physical, marker)?;
+            allocation.current(physical, command)?;
+            if !video
+                .public
+                .confirmed
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                video.public.signal.notify_one();
+            }
         }
         Ok(Reply {
             record: replace_submit::live_record(&key.operation, &named, &view, &status),

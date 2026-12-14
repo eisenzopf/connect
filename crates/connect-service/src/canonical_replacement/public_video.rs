@@ -4,6 +4,7 @@ use connect_store::NativeReplacementPublicVideoReservation;
 use std::sync::OnceLock;
 mod bridge;
 mod bridge_activation;
+pub(crate) use bridge_activation::wait_for_post_cut_picture_turn;
 pub(super) mod bridge_journal;
 mod final_seal;
 pub(super) mod installation;

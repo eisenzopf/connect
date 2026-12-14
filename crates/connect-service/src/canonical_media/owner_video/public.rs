@@ -106,17 +106,25 @@ impl Video {
             root: root.clone(),
             phase: HeldPhase::FreezeVideo(plan.clone()),
         };
-        let frontier = loop {
-            let (result, excluded) = metadata_release::recording_async(
-                runtime
-                    .core
-                    .try_anchor_staged_public_video_with_reservation(&plan, reserved, &freeze),
-            )
-            .await;
-            if let Some(current) = result.map_err(|_| Error::forbidden())? {
-                break current;
-            }
-            root.wait_release(&cancel, excluded).await?;
+        let withdrawal = if let Some(bridge) = self.bridge.as_ref() {
+            Some(Box::pin(bridge.anchor(root, self, &plan, &freeze)).await?)
+        } else {
+            None
+        };
+        let frontier = match withdrawal.as_ref() {
+            Some(w) => w.frontier_owner().clone(),
+            None => loop {
+                let (result, excluded) = metadata_release::recording_async(
+                    runtime
+                        .core
+                        .try_anchor_staged_public_video_with_reservation(&plan, reserved, &freeze),
+                )
+                .await;
+                if let Some(current) = result.map_err(|_| Error::forbidden())? {
+                    break current;
+                }
+                root.wait_release(&cancel, excluded).await?;
+            },
         };
         if frontier.operation_id() != handle.intent().operation_id
             || frontier.source_connection() != &handle.intent().source
@@ -131,10 +139,15 @@ impl Video {
             phase: HeldPhase::WarmVideo(plan.clone()),
         };
         let warm = loop {
-            let (result, excluded) = metadata_release::recording(|| {
-                runtime
+            let (result, excluded) = metadata_release::recording(|| match withdrawal.as_ref() {
+                Some(w) => runtime
                     .core
-                    .try_prepare_staged_public_video_warm_with_held(&plan, &authority)
+                    .try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(
+                        &plan, w, &authority,
+                    ),
+                None => runtime
+                    .core
+                    .try_prepare_staged_public_video_warm_with_held(&plan, &authority),
             });
             if let Some(warm) = result.map_err(|_| Error::forbidden())? {
                 break Arc::new(warm);

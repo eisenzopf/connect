@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 // with usable video if the encoder coalesces the post-cut request.
 const WEBRTC_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
 
-pub(super) async fn wait_for_post_cut_picture_turn(
+pub(crate) async fn wait_for_post_cut_picture_turn(
     previous_picture_at: Instant,
     until: Instant,
     stop: &CancellationToken,

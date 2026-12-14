@@ -38,6 +38,9 @@ impl Runtime {
         &self,
         record: &OperationRecord,
     ) -> Option<ReceiverVideoRelease> {
+        if let Some(plan)=self.replacer.get().and_then(|r|r.native_plan(&record.record_id)){
+            return plan.provisional_floor(record);
+        }
         let root = self.receiver_video_original(record)?;
         root.public_video.receiver_video_boundary(&root, false)
     }
@@ -46,6 +49,9 @@ impl Runtime {
         &self,
         record: &OperationRecord,
     ) -> Option<Vec<u32>> {
+        if let Some(plan)=self.replacer.get().and_then(|r|r.native_plan(&record.record_id)){
+            return plan.pre_cut_keyframes(record);
+        }
         let root = self.receiver_video_original(record)?;
         let preparation = &root.public_video;
         let scope = preparation.bridge_scope.get()?;

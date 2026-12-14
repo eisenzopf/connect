@@ -1,5 +1,6 @@
 //! Immutable target video mapping. A WebRTC preview A and public B belong
 //! to the original accepted command. An offer can only echo that setup.
+mod bridge;
 mod frozen;
 pub(super) use frozen::same_offer;
 mod phase;
@@ -35,6 +36,7 @@ pub(super) struct Video {
     reserved: Option<Arc<VideoReservation>>,
     resources: preroll::Resources,
     public: public::Public,
+    bridge: Option<Box<bridge::Bridge>>,
 }
 
 fn mapping(stream: &ReplacementVideoStream) -> Mapping {
@@ -137,6 +139,7 @@ impl Video {
             reserved,
             resources: Default::default(),
             public: Default::default(),
+            bridge: bridge.then(Default::default),
         })
     }
 
@@ -177,6 +180,10 @@ impl NativeMove {
         record: &str,
         offer: &serde_json::Value,
     ) -> Result<Option<Arc<ReservedReplacementVideo>>> {
+        bridge::require_echo(
+            offer,
+            self.video.as_ref().is_some_and(|v| v.bridge.is_some()),
+        )?;
         if self
             .video
             .as_ref()

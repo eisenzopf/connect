@@ -1586,6 +1586,9 @@ impl MediaPolicy for Policy {
         bridge: &rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
         held: Option<&(dyn Any + Send + Sync)>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if let Some(staged)=self.staged_targets.get(scope.connection)? {
+            return staged.bind_bridge(scope,bridge,held);
+        }
         if let Some(held) = held {
             let invocation = held
                 .downcast_ref::<crate::canonical_replacement::continuation::Invocation>()

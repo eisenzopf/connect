@@ -104,6 +104,7 @@ use connect_media::replace::OwnerEvents;
 pub(crate) enum HeldPhase {
     Attach,
     Activate(AudioAudiencePlan),
+    BridgeVideo(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     WarmVideo(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     FreezeVideo(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),
     Commit(rvoip_core::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan),

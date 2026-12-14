@@ -82,7 +82,6 @@ impl Video {
         let [scope] = scopes.as_slice() else {
             return Err(Error::forbidden());
         };
-        let target = scope.target();
         let frame = scope
             .successful_final_keyframe_submission()
             .ok_or_else(Error::forbidden)?;
@@ -90,9 +89,41 @@ impl Video {
             .original_frame()
             .frame_realm()
             .ok_or_else(Error::forbidden)?;
-        let c = self.context(root, true)?;
+        self.coordinate(
+            root,
+            point,
+            cut.frontier.final_ordinal().ok_or_else(Error::forbidden)?,
+            frame.timestamp_rtp(),
+            true,
+        )
+    }
+
+    pub(super) fn coordinate(
+        &self,
+        root: &NativeMove,
+        point: rvoip_core::staged_streams::SourceFrameRealmPoint,
+        ceiling: u64,
+        timestamp: u32,
+        published: bool,
+    ) -> Result<ReceiverVideoRelease> {
+        let cut = self.public.cut.get().ok_or_else(Error::forbidden)?;
+        if point.incarnation() != cut.frontier.realm_incarnation() || point.ordinal() <= ceiling {
+            return Err(Error::forbidden());
+        }
+        let c = self.context(root, published)?;
+        let target = self
+            .resources
+            .reserved
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .target();
         let release = ReceiverVideoRelease {
-            profile: PROFILE.into(),
+            profile: if published {
+                PROFILE
+            } else {
+                connect_protocol::replacement_receiver_video_release::POST_CUT_PROFILE
+            }
+            .into(),
             operation_record_id: c.operation_record_id.into(),
             operation_id: c.operation_id.into(),
             reservation_id: c.intent.reservation_id.clone(),
@@ -105,20 +136,20 @@ impl Video {
             source_cut_id: cut.id.clone(),
             original_frame: OriginalFrameFloor {
                 realm: format!("{:032x}", point.incarnation()),
-                last_old_ordinal: cut
-                    .frontier
-                    .final_ordinal()
-                    .ok_or_else(Error::forbidden)?
-                    .to_string(),
+                last_old_ordinal: ceiling.to_string(),
                 ordinal: point.ordinal().to_string(),
             },
             floor: PresentationFloor::WebrtcRtp {
                 physical_writer_incarnation: format!("{:032x}", target.physical_writer_incarnation),
-                primary_ssrc: frame.native_ssrc(),
-                first_public_rtp_timestamp: frame.timestamp_rtp(),
+                primary_ssrc: self.binding()?.primary_ssrc,
+                first_public_rtp_timestamp: timestamp,
             },
         };
-        release.validate()?;
+        if published {
+            release.validate()?;
+        } else {
+            release.validate_post_cut()?;
+        }
         Ok(release)
     }
 

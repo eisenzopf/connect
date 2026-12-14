@@ -155,22 +155,23 @@ impl Service {
                     None
                 };
                 use connect_protocol::transitions::OperationState;
-                let phase=if intent.is_none() {
-                    None
+                let (phase,bridge)=if intent.is_none() {
+                    (None,None)
                 } else if record.state==OperationState::Completed {
-                    record.result.as_ref().and_then(|v|v.get("webrtc_public_video_phase"))
-                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?
+                    let value=record.result.as_ref().ok_or_else(Error::storage)?;
+                    let phase=value.get("webrtc_public_video_phase")
+                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?;
+                    let bridge=value.get("webrtc_public_video_bridge")
+                        .map(|p| serde_json::from_value(p.clone())).transpose().map_err(|_|Error::storage())?;
+                    (phase,bridge)
                 } else if matches!(record.state,OperationState::Preparing|OperationState::Ready|OperationState::Committing) {
-                    self.canonical_runtime.get().and_then(|r|r.replacer.get()).and_then(|r|r.native_plan(id))
-                        .map(|p|p.video_phase()).transpose()?.flatten()
-                } else {None};
+                    match self.canonical_runtime.get().and_then(|r|r.replacer.get()).and_then(|r|r.native_plan(id)) {
+                        Some(plan)=>(plan.video_phase()?,plan.bridge_snapshot()),
+                        None=>(None,None),
+                    }
+                } else {(None,None)};
                 if !current(){return Err(Error::forbidden());}
-                return Ok(OperationObservation {
-                    record,
-                    intent,
-                    phase,
-                    bridge: None,
-                });
+                return Ok(OperationObservation {record,intent,phase,bridge});
             }
         }
         let store = self.store.clone();
