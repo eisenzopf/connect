@@ -13264,10 +13264,121 @@
             "local_evidence_sha256": {
               "root/prepare-b7d35cb5.log": "b7d8b97ea9ba9a52702965000643fcfec7f6c2307b10b5442999eeed9be05abf"
             }
+          },
+          {
+            "commit": "d85cf9a96bd3eca5120f56b4675c5489cdd42cf8",
+            "scope": "Earlier Service restart failure",
+            "observed": "349 passed, one failed and 271 were filtered. The original end after restart was not recovered by this check. Its sealed cursor handling was subsequently corrected.",
+            "local_evidence_sha256": {
+              "root/service-proof-d85cf9a96.log": "11153349520cd4e0db50bd66dc0977e92807c7ba2785db8f05217515b0a7be9c"
+            }
+          },
+          {
+            "commit": "67fc62062e4b0e126ab61e31c293985dcde8a0ef",
+            "scope": "Service replay and end control checks before later dispatch changes",
+            "observed": "357 passed, 271 filtered. Includes restart through the sealed cursor, acceptance conflict, original identity, fresh signed and HTTP paths and withdrawal. This result predates the newer hold and local Service integration.",
+            "local_evidence_sha256": {
+              "root/service-proof-67fc62062.log": "e34303444f193fce6d4ab82bb11f66875de379a81e5992bbb8b8cdfc5af7d8e0"
+            }
+          },
+          {
+            "commit": "20402c8ede0f3b1839f0925870b208c8bc427454",
+            "scope": "Runtime, orchestration and durable component runs",
+            "observed": "547 passed and five were ignored across the component runs. This does not exercise the full Service or a live call.",
+            "local_evidence_sha256": {
+              "root/core-20402c8ed.log": "0fae23f938a52880a4d52a8bf63a5f2dd84a7798b9511de4f72ffc995d5d3cc6"
+            }
+          },
+          {
+            "commit": "393f5dc56e4db374a1071e5479f787b50ab885f7",
+            "scope": "Earlier end hold build",
+            "observed": "Result type alias mismatch prevented Service tests from compiling. No behavior result.",
+            "local_evidence_sha256": {
+              "root/service-proof-393f5dc56.log": "d131b50c374df238edd9ad8637551c6d30674c341cfb940e537ea3a0de80850d"
+            }
+          },
+          {
+            "commit": "20402c8ede0f3b1839f0925870b208c8bc427454",
+            "scope": "End hold and peer admission build failures",
+            "observed": "The earlier Service build repeated the Result alias mismatch, corrected in 56e50ef50. The upstream peer admission test hit trait recursion before execution. Its test build limit changed in 317c810b5.",
+            "local_evidence_sha256": {
+              "root/service-proof-20402c8ed.log": "83472ac4b029324905bd15d868a76ce50c0682d9e8064a8e9438e894b4935469",
+              "root/uctp-b7d35cb5.log": "edea193fd5f40f27a3a4239c5d099428ca9a4d8ad62043e7eef29b2b00c87627",
+              "root/prepare-f9b77064.log": "1f4711901d173cbccaa9434d8063863ea9b0e19a213a6c0d7b0bce8d8550ca4e"
+            }
+          },
+          {
+            "commit": "317c810b50299afab3cdacd1ae721eb030a73db9",
+            "scope": "Prior peer registration and adoption",
+            "observed": "196 passed, one failed, 20 filtered. A receiver-only video registration stalled before ordinary adoption on the driver read deadline. The same executable failed all three isolated repetitions.",
+            "local_evidence_sha256": {
+              "root/uctp-f9b77064.log": "c765fe2a640b90383371b5e51423854e0b98d21b89a903c33741e81d3e805378",
+              "root/uctp-f9b77064-receiver.log": "4270ed1edc8f7cd571e25eb54cc8c49a0061e425b2a8c5630978b58ea423ba23"
+            }
+          },
+          {
+            "commit": "91e62552235c2c7a157a9734082de30f63e15ab1",
+            "scope": "Store dispatch and end ownership",
+            "observed": "221 passed, 2051 filtered, no ignored tests. The direct writer guard and scoped receipt tests ran on this earlier schema. This run did not include the later presence projection.",
+            "local_evidence_sha256": {
+              "root/verify-91e625522-unit.log": "c0e8391e4ec3821bd915336f5045b83f987b607c17376b9fe1975604d22de236"
+            }
+          },
+          {
+            "commit": "e2fefee39e9658eb4c125eea367907ce17be91fa",
+            "scope": "Indexed physical retirement",
+            "observed": "Pinned upstream prepared twice. Fourteen Core tests passed, 1045 filtered. Includes pending route replacement, close during view installation, rebinding, and retirement while unrelated shards are locked. These are component checks only.",
+            "local_evidence_sha256": {
+              "root/prepare-09c5eaca.log": "8437aa39e13407bd95c4aa91c5587e69014b8585c1c10552edba9cf02c40348d",
+              "root/upstream-core-09c5eaca.log": "5d76b09a13a1144d2b6480d5a2bd9b90248894ab245c35ea5f44f2af6fcdfabb"
+            }
+          },
+          {
+            "commit": "b809f8c1c4205e0751400450a1b6de8429ca6cbe",
+            "scope": "Signed Session end on an earlier integration",
+            "observed": "Three of five passed. The guest end after a sibling left returned Protocol. The changed retry missed the refused conflict and shutdown also panicked. Physical continuity, changed-input refusal and the full signed restart evidence remain open.",
+            "local_evidence_sha256": {
+              "root/moves-b809f8c1c.log": "a0475ea990709bda3f7533600edfc71f5ab1721617719f231a343b9da3160a36"
+            }
+          },
+          {
+            "commit": "4c0986f732a1b19b294e20982dbc7cc7b4f242db",
+            "scope": "Direct signed and HTTP client receipt controls",
+            "observed": "Client author’s isolated run. The corrected baseline had one pass, four failures. On the revised client 239 passed, 148 filtered. Incomplete results retain their original update. Completion requires the command, record, same topology, ended state and exact reason. Integration and CLI checks pending.",
+            "local_evidence_sha256": {
+              "proof/session-end-2af790955/end-direct-red2.log": "f3b18ddd3f672d65587a086db26ace6c5779351e765c653f5d5e85080ee03631",
+              "proof/session-end-2af790955/end-direct-green2.log": "7760ab557d408d6edda72454cfad1ff64e773261766ddadf61bf31a3e1983de9",
+              "proof/session-end-2af790955/end-direct-green2-binary.sha": "2c0fdfed4ae075da8dccc6a141da89dbfe2d3454045700fd1bb6520007d2b558"
+            }
+          },
+          {
+            "commit": "a44af42c4d1d251b111b7b821e03d067593d76d1",
+            "scope": "Session appearance schema first test build",
+            "observed": "The schema replaces mutable connected presence with indexed immutable facts. Test compilation failed with E0583 from the module path. The next revision fixed it and strengthened JSON binding checks following review.",
+            "local_evidence_sha256": {
+              "root/verify-a44af42c4-unit.log": "ed87790865d6422cc2534c580d13fd5e42259f215e15be2dfd8d5daac4971072"
+            }
+          },
+          {
+            "commit": "ac3921baf6bbf0063c671e316423f8fa578d78e9",
+            "scope": "Latest appearance, grouped terminal departure and Store control checks",
+            "observed": "241 passed, one failed and 2032 were filtered. The immutable projection preserved rollback, a different epoch, reopen and indexed lookup. The true_conversation_and_identity_writers_still_fence_original_av_epochs_without_restore control failed with storage-unavailable at negatives.rs line 85 before conversation close. Baseline comparison pending.",
+            "local_evidence_sha256": {
+              "root/verify-ac3921baf-unit.log": "ce4daba3801b0253ca9232d9a23426d64654ae9ea8c1145d01eba50bbac3c87e"
+            }
+          },
+          {
+            "commit": "2cb24d4fac3da126132ce8b78c93e2aac62ff2c9",
+            "scope": "Scoped denial for a changed end request",
+            "observed": "Signed peer admission previously converted a Store conflict into generic refusal. Bind a denial only after rechecking the same source, current actor and exact scope. The denial cannot retrieve the receipt or dispatch a command. The signed rerun remains pending.",
+            "local_evidence_sha256": {
+              "root/moves-b809f8c1c.log": "a0475ea990709bda3f7533600edfc71f5ab1721617719f231a343b9da3160a36"
+            }
           }
         ],
         "open": [
-          "Verify the integrated Session end dispatch under competing commands, authority change, repeated restart, capacity limits and physical teardown. Require the same original on status and on retries.",
+          "Resolve signed sibling end, changed input, a real conversation close, receiver-only adoption and the runtime drop panic. Recheck the latest integrated client, CLI, Store, Service, restart, authorization and physical teardown before accepting any switch.",
+          "Remove redundant lifecycle writes and avoid polling or re-reading unchanged projections. Keep original events and exact epochs for replay and recheck authorization on delivery.",
           "Legacy library SessionEnd is separate. Complete its service binding and remove replaced Store writers with their tests once the affected behavior is verified.",
           "Resolve signed audio, quality, ACK ordering, codec and stale selection failures. Keep existing decoder thresholds, exact test IDs and the runtime drop panic visible.",
           "Complete invitation owner publication and cold replay. Remove ordinary live decision queries and remaining event timers, then retire the original writers and tables as the callers switch.",
