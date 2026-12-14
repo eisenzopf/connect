@@ -170,6 +170,8 @@ fn check_book(ctx: &str, book: &ConnectionBook, ids: &[ConnectionId], ledger: &L
             }
             ConnectionState::Retired => {
                 assert!(v.attempt.is_none(), "{ctx}: retired but bound");
+                assert!(v.readiness.is_none() && v.observed_at.is_none());
+                assert!(v.answer.is_none() && v.fact.stream_revision.is_none());
                 assert!(v.retired.is_some());
             }
             ConnectionState::Preparing => {
