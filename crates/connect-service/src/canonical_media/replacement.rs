@@ -401,11 +401,8 @@ impl Policy {
         }
         let id = ConnectionId::from_string(read.context().source_runtime_connection_id.clone());
         let source = self
-            .telephone_targets
-            .lock()
+            .telephone_target(&id)
             .map_err(|_| deny())?
-            .get(&id)
-            .and_then(Weak::upgrade)
             .ok_or_else(deny)?;
         let _ = source.established_owner(phone).map_err(|_| deny())?;
         Ok(Some(source))
@@ -426,11 +423,8 @@ impl Policy {
             }
             connect_store::NativeReplacementSourceRead::Telephone(phone, _) => {
                 let source = self
-                    .telephone_targets
-                    .lock()
+                    .telephone_target(&id)
                     .map_err(|_| deny())?
-                    .get(&id)
-                    .and_then(Weak::upgrade)
                     .ok_or_else(deny)?;
                 let _ = source.established_owner(phone).map_err(|_| deny())?;
                 source.principal().map_err(|_| deny())

@@ -989,10 +989,41 @@ impl Policy {
         })
     }
 
+    pub(in crate::canonical_media) fn remove_initial_rtp_member(
+        &self,
+        id: &ConnectionId,
+        leg: &Arc<crate::initial_telephone::policy::Leg>,
+    ) {
+        self.remove_private_groups(id, |member| {
+            matches!(member, Physical::InitialSip(owner) if owner.ptr_eq(&Arc::downgrade(leg)))
+        });
+    }
+
+    pub(in crate::canonical_media) fn remove_replacement_rtp_member(
+        &self,
+        id: &ConnectionId,
+        target: &Arc<crate::telephone_replacement::media::Policy>,
+    ) {
+        self.remove_private_groups(id, |member| {
+            matches!(member, Physical::EstablishedSip(owner) if owner.ptr_eq(&Arc::downgrade(target)))
+        });
+    }
+
     pub(in crate::canonical_media) fn remove_private_rtp_member(&self, id: &ConnectionId) {
+        self.remove_private_groups(id, |_| true);
+    }
+
+    fn remove_private_groups(&self, id: &ConnectionId, matches: impl Fn(&Physical) -> bool) {
         let groups = self.private_rtp.snapshot();
         if let Some(removed) = groups.get(id) {
             for group in removed {
+                if !group
+                    .members
+                    .get(id)
+                    .is_some_and(|member| matches(&member.physical))
+                {
+                    continue;
+                }
                 group.retire();
                 // A remaining physical incarnation retains its private exclusion
                 // and may still take the authorized Return.
