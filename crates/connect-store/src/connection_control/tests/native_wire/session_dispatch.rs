@@ -9,6 +9,7 @@ mod lifetime_wake;
 mod role_wake;
 mod quality;
 mod selection_review;
+mod signing;
 mod catalog;
 mod sql;
 
