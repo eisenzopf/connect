@@ -16,7 +16,8 @@ pub(super) struct Pending {
     owner: Weak<crate::RouteView>,
     turn: EndTurn,
     original: Original,
-    issuer: IdentityId,
+    issuer: Actor,
+    requires_manager: bool,
     by: Option<SessionMember>,
     reason_code: u16,
     reason: Box<str>,
@@ -73,7 +74,10 @@ impl EndTurn {
 impl TerminalFence {
     pub fn committed(&self, session: &mut Session) -> Result<(), Refusal> {
         if !session.awaiting_terminal_commit()
-            || !session.terminal_commit.as_ref().is_some_and(|t| Arc::ptr_eq(t, &self.0))
+            || !session
+                .terminal_commit
+                .as_ref()
+                .is_some_and(|t| Arc::ptr_eq(t, &self.0))
         {
             return Err(Refusal::Unavailable);
         }
@@ -160,7 +164,11 @@ impl SessionMembership {
     ) -> Result<EndDispatch, Refusal> {
         self.require_routes(session)?;
         if let Some(Joining::Requested(held)) = &self.joining {
-            if held.original.id == original.id && held.issuer == actor.identity {
+            if held.original.id == original.id && held.issuer.identity == actor.identity {
+                let current = self.actor(actor).and_then(|id| self.end_member(id));
+                if current != held.by || (held.requires_manager && !self.is_manager(actor)) {
+                    return Err(Refusal::Forbidden);
+                }
                 return Err(if held.original == *original {
                     Refusal::Unavailable
                 } else {
@@ -169,28 +177,18 @@ impl SessionMembership {
             }
             return Err(Refusal::Ended);
         }
-        if let Some(revision) = self.begin(original, expected, false)? {
-            if self
-                .end_issuer
-                .as_deref()
-                .is_none_or(|(id, owner)| *id != original.id || *owner != actor.identity)
-                || self
-                    .actor(actor)
-                    .and_then(|id| self.end_member(id))
-                    .is_none()
-            {
-                return Err(Refusal::Forbidden);
-            }
+        let command = Command::new(original, actor, Verb::End);
+        if let Some(revision) = self.begin(command, expected, false)? {
             return Ok(EndDispatch::Replay { revision });
         }
         if !valid_reason(reason) {
             return Err(Refusal::InvalidRequest);
         }
         let member = self.actor(actor).and_then(|id| self.end_member(id));
-        let authorized = member.as_ref().is_some_and(|by| {
-            self.state_of(&by.participant) == Some(PresenceState::Accepted)
-                || self.is_manager(actor)
-        });
+        let requires_manager = member
+            .as_ref()
+            .is_some_and(|by| self.state_of(&by.participant) != Some(PresenceState::Accepted));
+        let authorized = member.is_some() && (!requires_manager || self.is_manager(actor));
         let from = match self.phase {
             Phase::Invited => EndFrom::Inviting,
             Phase::Accepted if self.grace.is_some() => EndFrom::Grace,
@@ -204,7 +202,8 @@ impl SessionMembership {
         let pending = Arc::new(Pending {
             owner: Arc::downgrade(&session.route_view()),
             original: original.clone(),
-            issuer: actor.identity.clone(),
+            issuer: actor.clone(),
+            requires_manager,
             by: member,
             reason_code,
             reason: reason.into(),
@@ -238,13 +237,12 @@ impl SessionMembership {
         let pending = &ticket.0;
         let recipients = self.end_recipients();
         let (ending, effects, releases) = self.finish(session, EndKind::Ended, &pending.reason);
-        self.end_issuer = Some(Box::new((
-            pending.original.id.clone(),
-            pending.issuer.clone(),
-        )));
         Ok(self.commit(
             session,
-            &pending.original,
+            Command {
+                requires_manager: pending.requires_manager,
+                ..Command::new(&pending.original, &pending.issuer, Verb::End)
+            },
             None,
             Fact::SessionEnded {
                 by: pending.by.clone(),

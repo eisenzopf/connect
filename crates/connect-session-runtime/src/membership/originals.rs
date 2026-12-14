@@ -6,13 +6,23 @@ use super::Refusal;
 use crate::ids::OriginalId;
 use std::collections::{HashMap, VecDeque};
 
-pub(super) struct Originals {
-    applied: HashMap<OriginalId, (Box<str>, u64)>,
+pub(super) struct Originals<A = ()> {
+    applied: HashMap<OriginalId, (Box<str>, u64, A)>,
     order: VecDeque<OriginalId>,
     capacity: usize,
 }
 
 impl Originals {
+    pub(super) fn check(&self, id: &OriginalId, digest: &str) -> Result<Option<u64>, Refusal> {
+        self.check_with(id, digest, |_| Ok(()))
+    }
+
+    pub(super) fn record(&mut self, id: &OriginalId, digest: &str, revision: u64) {
+        self.record_with(id, digest, revision, ());
+    }
+}
+
+impl<A> Originals<A> {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             applied: HashMap::new(),
@@ -21,19 +31,27 @@ impl Originals {
         }
     }
 
-    /// `Ok(Some(revision))` replays, `Ok(None)` is new.
-    pub(super) fn check(&self, id: &OriginalId, digest: &str) -> Result<Option<u64>, Refusal> {
-        match self.applied.get(id) {
-            None => Ok(None),
-            Some((d, revision)) if &**d == digest => Ok(Some(*revision)),
-            Some(_) => Err(Refusal::Conflict),
+    /// Validate current authority before disclosing a saved revision or a conflict.
+    pub(super) fn check_with(
+        &self,
+        id: &OriginalId,
+        digest: &str,
+        authorize: impl FnOnce(&A) -> Result<(), Refusal>,
+    ) -> Result<Option<u64>, Refusal> {
+        let Some((saved, revision, scope)) = self.applied.get(id) else {
+            return Ok(None);
+        };
+        authorize(scope)?;
+        if saved.as_ref() != digest {
+            return Err(Refusal::Conflict);
         }
+        Ok(Some(*revision))
     }
 
-    pub(super) fn record(&mut self, id: &OriginalId, digest: &str, revision: u64) {
+    pub(super) fn record_with(&mut self, id: &OriginalId, digest: &str, revision: u64, scope: A) {
         if self
             .applied
-            .insert(id.clone(), (digest.into(), revision))
+            .insert(id.clone(), (digest.into(), revision, scope))
             .is_none()
         {
             self.order.push_back(id.clone());
@@ -48,7 +66,7 @@ impl Originals {
     /// Forget originals whose writes were refused, so a retry is decided
     /// afresh against the reloaded state.
     pub(super) fn forget_revisions(&mut self, revisions: &std::collections::BTreeSet<u64>) {
-        self.applied.retain(|_, (_, r)| !revisions.contains(r));
+        self.applied.retain(|_, (_, r, _)| !revisions.contains(r));
         let applied = &self.applied;
         self.order.retain(|id| applied.contains_key(id));
     }

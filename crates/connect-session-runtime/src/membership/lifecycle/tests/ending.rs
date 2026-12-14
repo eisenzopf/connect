@@ -95,7 +95,7 @@ fn only_joining_the_exact_original_produces_the_end_fact() {
     assert!(routes.can_release());
     assert!(m.ending().is_none());
     assert_eq!(m.revision(), 1);
-    assert_eq!(m.replay(&orig("end")), Ok(None));
+    assert_eq!(m.replay(&orig("end"), &a("bob")), Ok(None));
     assert!(!m.permits(&p("alice"), Permission::Receive));
     assert!(!m.permits(&p("bob"), Permission::Send));
     assert!(m.attach(&mut routes, &a("alice"), c("fresh")).is_err());

@@ -21,6 +21,8 @@ pub struct CancelInvitation<'a> {
 pub struct InvitationSource {
     pub original: OriginalId,
     pub issuer: IdentityId,
+    /// Managers with an explicit scope may issue without a Session presence.
+    pub issuer_member: Option<(ParticipantId, u64)>,
     pub revision: u64,
 }
 
@@ -84,7 +86,8 @@ impl SessionMembership {
         if by.epoch != request.epoch || by.identity != actor.identity {
             return Err(Refusal::Forbidden);
         }
-        if let Some(revision) = self.begin(original, expected, self.phase == Phase::Invited)? {
+        let command = Command::new(original, actor, Verb::Cancel);
+        if let Some(revision) = self.begin(command, expected, self.phase == Phase::Invited)? {
             return Ok(Answer::Replay { revision });
         }
         if !valid_reason(request.reason) || request.cancelled_at <= 0 {
@@ -97,7 +100,7 @@ impl SessionMembership {
         let (ending, effects, releases) = self.finish(session, EndKind::Cancelled, request.reason);
         Ok(self.commit(
             session,
-            original,
+            command,
             None,
             Fact::Cancelled {
                 ending,
@@ -125,8 +128,10 @@ impl SessionMembership {
                 epoch: presence.epoch,
             };
             let pending = match presence.state {
-                PresenceState::Invited => Some(invitations::check_invitation(
+                PresenceState::Invited => Some(replies::check_invitation(
+                    id,
                     presence,
+                    None,
                     self.revision(),
                     authorized,
                     Event::SessionCancel,

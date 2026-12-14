@@ -50,9 +50,10 @@ impl SessionMembership {
 
     /// The actor's participant, if its presence is under an open epoch.
     pub(super) fn actor(&self, actor: &Actor) -> Option<&ParticipantId> {
-        self.by_identity
-            .get(&actor.identity)
-            .filter(|p| self.presence[*p].epoch > self.closed_epoch(p))
+        self.by_identity.get(&actor.identity).filter(|p| {
+            let m = &self.presence[*p];
+            m.identity == actor.identity && m.epoch > self.closed_epoch(p)
+        })
     }
 
     pub(super) fn state_of(&self, participant: &ParticipantId) -> Option<PresenceState> {
@@ -99,11 +100,11 @@ impl SessionMembership {
     /// expected revision (reject and cancel of an unaccepted invitation).
     pub(super) fn begin(
         &self,
-        original: &Original,
+        command: Command<'_>,
         expected: Option<u64>,
         optional: bool,
     ) -> Result<Option<u64>, Refusal> {
-        if let Some(revision) = self.originals.check(&original.id, &original.digest)? {
+        if let Some(revision) = self.replay_command(command)? {
             return Ok(Some(revision));
         }
         if self.joining.is_some() {
@@ -129,16 +130,15 @@ impl SessionMembership {
     pub(super) fn commit(
         &mut self,
         session: &mut Session,
-        original: &Original,
+        command: Command<'_>,
         extra: Option<&ParticipantId>,
         fact: Fact,
         mut effects: Vec<Effect>,
         releases: Vec<Release>,
     ) -> Answer {
         self.advance(session, &mut effects);
-        self.originals
-            .record(&original.id, &original.digest, self.revision);
-        let intent = self.intent(&original.id, extra, fact);
+        self.record_command(command, &fact);
+        let intent = self.intent(&command.original.id, extra, fact);
         Answer::from(Decision {
             revision: self.revision,
             intent: Some(intent),
