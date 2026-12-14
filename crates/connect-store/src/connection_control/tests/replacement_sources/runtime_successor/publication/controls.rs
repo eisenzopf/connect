@@ -5,6 +5,8 @@ use crate::connection_control::tests::control_receipt::Attempt;
 use crate::{AuthorityWait, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent, SelectionObservation};
 
+mod moved_selection;
+
 fn scene() -> Scene {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     for op in ["connection.end", "stream.subscribe", "stream.unsubscribe"] {

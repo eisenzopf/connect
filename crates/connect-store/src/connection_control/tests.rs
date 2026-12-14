@@ -531,6 +531,10 @@ impl Fixture {
                 },
             )
             .unwrap();
+        self.enrolled_request(actor, slot)
+    }
+
+    fn enrolled_request(&self, actor: usize, slot: &str) -> crate::PeerAuthorityRequest {
         crate::PeerAuthorityRequest {
             credentials: vec![self.keys[actor].clone()],
             device: crate::PeerDeviceClaim {
